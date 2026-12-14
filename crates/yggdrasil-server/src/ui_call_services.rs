@@ -8,11 +8,12 @@ use crate::services::{
     ServiceError, classes, extensions as extension_service, paging, parking, secretary,
 };
 use crate::tenant::TenantContext;
-use crate::ui_call_apps::{app_error, choices, from_form, non_empty, parse_payload, to_form};
+use crate::ui_call_apps::{app_error, choices, from_form, parse_payload, to_form};
 use crate::ui_cdr::PERSONAL_DATA_LETTURA;
 use crate::ui_extensions::{EXTENSIONS_ELENCO, EXTENSIONS_SCRITTURA};
 use crate::ui_manage::{
-    Entity, TenantGuard, fail, redirect_to, rejected_field, tenant_guard, with_status,
+    Entity, TenantGuard, fail, first_rejected, non_empty, redirect_to, rejected_field,
+    tenant_guard, with_status,
 };
 use yggdrasil_acl::{Level, Module, RequiredPermission};
 use yggdrasil_telephony::page_group::{AutoAnswer, PageGroup, PageMode};
@@ -76,14 +77,6 @@ fn service_error(error: ServiceError, field: &'static str) -> ManageError {
             with_status(status, ManageError::general(ui::FILTER_ASTERISK_DOWN))
         }
         _ => app_error(error, field),
-    }
-}
-
-/// Il primo errore di validazione condivisa, sul suo campo.
-fn first_rejected(errors: Vec<(&'static str, &'static str)>) -> Result<(), ManageError> {
-    match errors.first() {
-        Some((field, message)) => Err(rejected_field(field, message)),
-        None => Ok(()),
     }
 }
 
@@ -184,7 +177,7 @@ fn lot_input(form: ParkingLotForm) -> Result<(String, parking::ParkingLotInput),
         timeout_s: Some(form.timeout_s),
         on_timeout,
         fallback: from_form(&form.fallback, "fallback")?,
-        music_class: non_empty(form.music_class),
+        music_class: non_empty(&form.music_class),
         announce_slot: Some(form.announce_slot),
     };
     Ok((form.name.trim().to_string(), input))

@@ -415,6 +415,36 @@ pub fn app_state() -> Result<AppState, ManageError> {
     })
 }
 
+/// Istante BSON → secondi Unix (arrotondati verso il basso anche prima del
+/// 1970), come li mostrano le viste della UI e della TUI.
+pub fn unix_seconds(at: mongodb::bson::DateTime) -> i64 {
+    at.timestamp_millis().div_euclid(1000)
+}
+
+/// Il valore di un campo del modulo senza spazi ai bordi; `None` se resta
+/// vuoto.
+pub fn non_empty(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
+/// Il primo dei rifiuti di un modulo controllato prima dello strato di
+/// servizio (campo e messaggio), come [`rejected_field`]; nessuno: `Ok`.
+pub fn first_rejected(errors: Vec<(&'static str, &'static str)>) -> Result<(), ManageError> {
+    match errors.first() {
+        Some((field, message)) => Err(rejected_field(field, message)),
+        None => Ok(()),
+    }
+}
+
+/// Un esito dello strato di servizio tradotto da `map` nel messaggio del
+/// modulo, con lo stato HTTP dell'esito sulla risposta (vedi
+/// [`with_status`]).
+pub fn fail_as(error: ServiceError, map: impl FnOnce(ServiceError) -> ManageError) -> ManageError {
+    let status = error.status();
+    with_status(status, map(error))
+}
+
 /// Host con cui il browser ha raggiunto il server (intestazione `Host`
 /// senza porta), da proporre come server SIP ai telefoni; `None` se manca o
 /// non è un nome o un indirizzo valido.

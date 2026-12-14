@@ -55,7 +55,7 @@ pub(crate) fn reference_text(reference: &FirmwareReference) -> String {
 fn unix(rfc3339: &str) -> Option<i64> {
     mongodb::bson::DateTime::parse_rfc3339_str(rfc3339)
         .ok()
-        .map(|at| at.timestamp_millis() / 1000)
+        .map(crate::ui_manage::unix_seconds)
 }
 
 /// Errori del servizio con i testi condivisi.

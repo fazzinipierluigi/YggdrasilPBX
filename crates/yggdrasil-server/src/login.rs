@@ -202,26 +202,6 @@ pub(crate) fn login_failure(
     }
 }
 
-/// Database del tenant `tenant` se esiste ed è attivo (come
-/// [`crate::resolve_tenant`]); `None` per uno slug non valido, un tenant
-/// inesistente o non attivo.
-pub(crate) async fn active_tenant(
-    state: &crate::AppState,
-    tenant: &str,
-) -> Result<Option<(yggdrasil_db::TenantSlug, mongodb::Database)>, LoginError> {
-    let Ok(slug) = yggdrasil_db::TenantSlug::parse(tenant) else {
-        return Ok(None);
-    };
-    match yggdrasil_db::get_tenant(&state.mongo, &slug).await {
-        Ok(Some(document)) if document.status == yggdrasil_db::TenantStatus::Active => {
-            let db = state.mongo.tenant(&slug);
-            Ok(Some((slug, db)))
-        }
-        Ok(_) => Ok(None),
-        Err(error) => Err(internal(error)),
-    }
-}
-
 /// Server function `tenant_login` della UI: [`create_tenant_session`] nel
 /// database del tenant, cookie `ygg_session` firmato con la chiave di
 /// `AppState` e redirect alla dashboard `/{tenant}/`.
@@ -235,12 +215,14 @@ pub async fn ui_tenant_login(
 ) -> Result<(), leptos::prelude::ServerFnError> {
     let login = crate::ui_auth::LoginPage::Tenant(&tenant);
     let (state, jar) = crate::ui_auth::server_fn_request(login).await?;
-    let session = match active_tenant(&state, &tenant).await {
-        Ok(Some((slug, db))) => create_tenant_session(&db, &username, &password)
+    let session = match crate::tenant::active_tenant(&state, &tenant).await {
+        Ok(context) => create_tenant_session(&context.db, &username, &password)
             .await
-            .map(|session| (slug, session)),
-        Ok(None) => dummy_password_verification(&password).and(Err(LoginError::InvalidCredentials)),
-        Err(error) => Err(error),
+            .map(|session| (context.slug, session)),
+        Err(crate::tenant::ActiveTenantError::NotFound) => {
+            dummy_password_verification(&password).and(Err(LoginError::InvalidCredentials))
+        }
+        Err(crate::tenant::ActiveTenantError::Db(error)) => Err(internal(error)),
     };
     let (slug, session) = session.map_err(|error| {
         report_failure(&state, error, server_fn_client_ip());

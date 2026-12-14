@@ -20,7 +20,7 @@ use crate::services::actor::Actor;
 use crate::services::roles::{self, NewRole, RolePatch, RoleView};
 use crate::services::users::{self, NewUser, PageRequest, UserFilter, UserPatch, UserView};
 use crate::tenant::{AppState, TenantContext};
-use crate::ui_manage::{TenantGuard, redirect_to, tenant_guard, with_status};
+use crate::ui_manage::{TenantGuard, fail_as, non_empty, redirect_to, tenant_guard, with_status};
 use axum::http::StatusCode;
 use futures::TryStreamExt;
 use mongodb::bson::doc;
@@ -173,8 +173,7 @@ pub(crate) fn manage_error(error: ServiceError, subject: Subject) -> ManageError
 
 /// [`manage_error`] con lo stato HTTP sulla risposta.
 pub(crate) fn fail(error: ServiceError, subject: Subject) -> ManageError {
-    let status = error.status();
-    with_status(status, manage_error(error, subject))
+    fail_as(error, |error| manage_error(error, subject))
 }
 
 // --------------------------------------------------------------- viste ----
@@ -230,9 +229,7 @@ pub(crate) fn grant_entries(grants: &[GrantView]) -> Result<Vec<GrantEntry>, Man
 pub(crate) fn row(user: UserView, actions: users::UserActions) -> UserRow {
     UserRow {
         local: matches!(user.auth_source, AuthSource::Local),
-        last_login_unix: user
-            .last_login_at
-            .map(|at| at.timestamp_millis().div_euclid(1000)),
+        last_login_unix: user.last_login_at.map(crate::ui_manage::unix_seconds),
         id: user.id,
         username: user.username,
         display_name: user.display_name,
@@ -359,11 +356,6 @@ pub(crate) fn modules(actor: &Actor) -> Vec<ModuleView> {
         .collect()
 }
 
-fn non_empty(value: String) -> Option<String> {
-    let trimmed = value.trim();
-    (!trimmed.is_empty()).then(|| trimmed.to_string())
-}
-
 /// Password scelta (vuota: generata). Mai tagliata: gli spazi contano.
 fn chosen_password(value: String) -> Option<String> {
     (!value.is_empty()).then_some(value)
@@ -373,7 +365,7 @@ pub(crate) fn new_user(input: UserInput) -> NewUser {
     NewUser {
         username: input.username,
         display_name: input.display_name,
-        email: non_empty(input.email),
+        email: non_empty(&input.email),
         password: chosen_password(input.password),
         roles: input.roles,
     }
@@ -409,12 +401,12 @@ fn ui_users_list(tenant: String, q: String, after: String) -> ManageFuture<Users
             &state,
             &context,
             UserFilter {
-                q: non_empty(q),
+                q: non_empty(&q),
                 ..UserFilter::default()
             },
             PageRequest {
                 limit: PAGE_LIMIT,
-                after: non_empty(after),
+                after: non_empty(&after),
             },
         )
         .await
@@ -496,7 +488,7 @@ fn ui_users_update(tenant: String, id: String, input: UserUpdateInput) -> Manage
             &id,
             UserPatch {
                 display_name: Some(input.display_name),
-                email: Some(non_empty(input.email)),
+                email: Some(non_empty(&input.email)),
                 active: Some(input.active),
             },
         )
@@ -653,7 +645,7 @@ fn ui_roles_create(tenant: String, input: RoleInput) -> ManageFuture<RoleRow> {
             NewRole {
                 slug: input.slug.trim().to_string(),
                 name: input.name,
-                description: non_empty(input.description),
+                description: non_empty(&input.description),
                 priority: Some(input.priority),
                 grants: grant_entries(&input.grants)?,
             },
@@ -681,7 +673,7 @@ fn ui_roles_update(tenant: String, input: RoleInput) -> ManageFuture<RoleRow> {
             input.slug.trim(),
             RolePatch {
                 name: Some(input.name),
-                description: Some(non_empty(input.description)),
+                description: Some(non_empty(&input.description)),
                 priority: Some(input.priority),
                 grants: Some(grant_entries(&input.grants)?),
             },

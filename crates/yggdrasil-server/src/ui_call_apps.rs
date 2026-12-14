@@ -10,7 +10,7 @@ use crate::services::{
 use crate::tenant::{AppState, TenantContext};
 use crate::ui_extensions::{EXTENSIONS_ELENCO, EXTENSIONS_SCRITTURA};
 use crate::ui_manage::{
-    Entity, TenantGuard, fail, redirect_to, rejected_field, tenant_guard, with_status,
+    Entity, TenantGuard, fail, non_empty, redirect_to, rejected_field, tenant_guard, with_status,
 };
 use crate::ui_queues::{QUEUES_ELENCO, QUEUES_LETTURA, QUEUES_SCRITTURA};
 use std::collections::BTreeMap;
@@ -112,11 +112,6 @@ pub(crate) fn parse_payload<T: serde::de::DeserializeOwned>(
     payload: &str,
 ) -> Result<T, ManageError> {
     serde_json::from_str(payload).map_err(|_| rejected_field("payload", ui::INVALID_CALL_APP))
-}
-
-pub(crate) fn non_empty(value: String) -> Option<String> {
-    let value = value.trim().to_string();
-    (!value.is_empty()).then_some(value)
 }
 
 fn kind_value(kind: DestinationKind) -> &'static str {
@@ -579,8 +574,8 @@ fn sound_create(
             &context,
             sounds::NewSound {
                 name,
-                description: non_empty(description),
-                phone_code: non_empty(phone_code),
+                description: non_empty(&description),
+                phone_code: non_empty(&phone_code),
             },
         )
         .await
@@ -611,8 +606,8 @@ fn sound_update(
             &context,
             &name,
             sounds::SoundChanges {
-                description: non_empty(description),
-                phone_code: non_empty(phone_code),
+                description: non_empty(&description),
+                phone_code: non_empty(&phone_code),
             },
         )
         .await
@@ -856,17 +851,17 @@ fn ivr_input(form: IvrForm) -> Result<(String, ivrs::IvrInput), ManageError> {
         );
     }
     let input = ivrs::IvrInput {
-        number: non_empty(form.number),
+        number: non_empty(&form.number),
         greeting: form.greeting,
         options,
         timeout_s: Some(form.timeout_s),
         timeout_repeats: Some(form.timeout_repeats),
         no_input: from_form(&form.no_input, "no_input")?,
-        invalid_sound: non_empty(form.invalid_sound),
+        invalid_sound: non_empty(&form.invalid_sound),
         invalid_attempts: Some(form.invalid_attempts),
         invalid: from_form(&form.invalid, "invalid")?,
         direct_dial: form.direct_dial,
-        external_class: non_empty(form.external_class),
+        external_class: non_empty(&form.external_class),
     };
     Ok((form.name, input))
 }
@@ -1030,14 +1025,14 @@ fn group_input(form: RingGroupForm) -> Result<(String, ring_groups::RingGroupInp
         })
         .collect();
     let input = ring_groups::RingGroupInput {
-        number: non_empty(form.number),
+        number: non_empty(&form.number),
         strategy,
         members,
         ring_s: Some(form.ring_s),
         no_answer: from_form(&form.no_answer, "no_answer")?,
-        cid_prefix: non_empty(form.cid_prefix),
+        cid_prefix: non_empty(&form.cid_prefix),
         confirm_external: form.confirm_external,
-        external_class: non_empty(form.external_class),
+        external_class: non_empty(&form.external_class),
     };
     Ok((form.name, input))
 }
@@ -1147,7 +1142,7 @@ fn queue_app_save(tenant: String, number: String, payload: String) -> ManageFutu
             .await
             .map_err(|error| fail(ServiceError::internal(error), Entity::Queue))?
             .ok_or_else(|| fail(ServiceError::NotFound, Entity::Queue))?;
-        let max_wait_s = match non_empty(form.max_wait_s.clone()) {
+        let max_wait_s = match non_empty(&form.max_wait_s) {
             Some(value) => Some(
                 value
                     .parse()
@@ -1155,7 +1150,7 @@ fn queue_app_save(tenant: String, number: String, payload: String) -> ManageFutu
             ),
             None => None,
         };
-        let max_len = match non_empty(form.max_len.clone()) {
+        let max_len = match non_empty(&form.max_len) {
             Some(value) => Some(
                 value
                     .parse()
@@ -1175,11 +1170,11 @@ fn queue_app_save(tenant: String, number: String, payload: String) -> ManageFutu
                     random: form.moh_random,
                 }
             },
-            join_sound: non_empty(form.join_sound.clone()),
+            join_sound: non_empty(&form.join_sound),
             announce_every_s: form.announce_every_s,
             announce_position: form.announce_position,
             announce_holdtime: form.announce_holdtime,
-            periodic_sound: non_empty(form.periodic_sound.clone()),
+            periodic_sound: non_empty(&form.periodic_sound),
             max_wait_s,
             on_timeout: optional_exit(&form.on_timeout)?.filter(|_| max_wait_s.is_some()),
             max_len,

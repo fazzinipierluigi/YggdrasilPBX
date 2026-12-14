@@ -185,8 +185,8 @@ fn ban_row(ban: Ban) -> BanRow {
         ip: ban.ip,
         rule: ban_rule_name(ban.rule).to_string(),
         scope: scope_name(ban.scope).to_string(),
-        start_unix: ban.start.timestamp_millis().div_euclid(1000),
-        end_unix: ban.end.timestamp_millis().div_euclid(1000),
+        start_unix: crate::ui_manage::unix_seconds(ban.start),
+        end_unix: crate::ui_manage::unix_seconds(ban.end),
         recidive: ban.recidive,
         by: ban.by,
     }

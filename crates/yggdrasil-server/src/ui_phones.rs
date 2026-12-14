@@ -20,7 +20,6 @@ use crate::ui_manage::{
     Entity, TenantGuard, app_state, fail, redirect_to, rejected_field, require_platform,
     tenant_guard,
 };
-use mongodb::bson::DateTime;
 use yggdrasil_acl::{Level, Module, RequiredPermission};
 use yggdrasil_telephony::provisioning::custom::{TemplateError, TemplateMode};
 use yggdrasil_telephony::provisioning::{
@@ -104,10 +103,6 @@ fn done_path(slug: &str, tab: &str, outcome: &str) -> String {
 }
 
 // ------------------------------------------------------- conversioni ----
-
-fn unix(at: Option<DateTime>) -> Option<i64> {
-    at.map(|at| at.timestamp_millis().div_euclid(1000))
-}
 
 fn vendor_name(vendor: Vendor) -> &'static str {
     match vendor {
@@ -245,16 +240,19 @@ fn phone_row(row: ServicePhoneRow) -> PhoneRow {
         model: row.model,
         extension: row.extension,
         label: row.label,
-        last_fetch_unix: unix(row.last_fetch_at),
+        last_fetch_unix: row.last_fetch_at.map(crate::ui_manage::unix_seconds),
         last_fetch_ip: row.last_fetch_ip,
         last_fetch_scheme: row.last_fetch_scheme.map(|s| scheme_name(s).to_string()),
-        last_directory_unix: unix(row.last_directory_at),
+        last_directory_unix: row.last_directory_at.map(crate::ui_manage::unix_seconds),
     }
 }
 
 fn fetch_row(fetch: FetchView) -> FetchRow {
     FetchRow {
-        at_unix: unix(fetch.at).unwrap_or_default(),
+        at_unix: fetch
+            .at
+            .map(crate::ui_manage::unix_seconds)
+            .unwrap_or_default(),
         ip: fetch.ip,
         file: fetch.file,
         user_agent: fetch.user_agent,
@@ -264,7 +262,10 @@ fn fetch_row(fetch: FetchView) -> FetchRow {
 
 fn refused_row(refused: RefusedView) -> RefusedRow {
     RefusedRow {
-        at_unix: unix(refused.at).unwrap_or_default(),
+        at_unix: refused
+            .at
+            .map(crate::ui_manage::unix_seconds)
+            .unwrap_or_default(),
         ip: refused.ip,
         reason: refused.reason.map(|reason| {
             match reason {
@@ -288,8 +289,8 @@ fn unknown_row(row: UnknownRow) -> UnknownPhoneRow {
         model_hint: row.model_hint,
         ip: row.ip,
         user_agent: row.user_agent,
-        first_seen_unix: unix(row.first_seen),
-        last_seen_unix: unix(row.last_seen),
+        first_seen_unix: row.first_seen.map(crate::ui_manage::unix_seconds),
+        last_seen_unix: row.last_seen.map(crate::ui_manage::unix_seconds),
         count: row.count,
     }
 }
@@ -299,7 +300,7 @@ fn settings_view(view: ProvisioningView) -> ProvisioningSettingsView {
         url: view.url,
         url_masked: view.url_masked,
         enabled: view.enabled,
-        previous_until_unix: unix(view.previous_until),
+        previous_until_unix: view.previous_until.map(crate::ui_manage::unix_seconds),
         sip_host: view.sip_host.unwrap_or_default(),
         resync_min: view.resync_min,
         language: language_name(view.language).to_string(),
@@ -400,7 +401,10 @@ fn detail_view(detail: PhoneDetail, preview: String, with_template: bool) -> Pho
         },
         // Mai `last_personal`: il servizio non lo dà al dettaglio.
         last_directory: detail.last_directory.map(|last| DirectoryFetchRow {
-            at_unix: unix(last.at).unwrap_or_default(),
+            at_unix: last
+                .at
+                .map(crate::ui_manage::unix_seconds)
+                .unwrap_or_default(),
             ip: last.ip,
             format: last.format,
             scheme: scheme_name(last.scheme).to_string(),
@@ -903,7 +907,7 @@ pub(crate) fn directory_view(view: service::DirectorySettingsView) -> DirectoryS
         max_entries: view.max_entries,
         refresh_min: view.refresh_min,
         outside_prefix: view.outside_prefix,
-        updated_unix: unix(view.updated_at),
+        updated_unix: view.updated_at.map(crate::ui_manage::unix_seconds),
         url_masked: view.url_masked,
         formats: view
             .formats
@@ -1034,7 +1038,7 @@ fn tftp_view(view: crate::services::tftp::TftpView) -> TftpSettingsView {
         status: ListenerStatusView {
             listening: view.listener.listening,
             error: view.listener.error,
-            since_unix: unix(view.listener.since),
+            since_unix: view.listener.since.map(crate::ui_manage::unix_seconds),
             transfers: view.transfers,
             refused_untrusted: view.refused_untrusted,
         },
@@ -1566,7 +1570,7 @@ fn template(
                 .as_ref()
                 .map(|t| t.keys.iter().map(key_row).collect())
                 .unwrap_or_default(),
-            updated_at_unix: saved.and_then(|t| unix(t.updated_at)),
+            updated_at_unix: saved.and_then(|t| t.updated_at.map(crate::ui_manage::unix_seconds)),
             choices: key_choices(&ctx),
         }))
     })
@@ -1719,7 +1723,8 @@ fn files(tenant: String) -> ManageFuture<Vec<FileTemplateRowView>> {
                     vendor: vendor_name(info.vendor).to_string(),
                     model: info.model.to_string(),
                     mode: template.map(|t| file_mode_name(t.mode).to_string()),
-                    updated_at_unix: template.and_then(|t| unix(t.updated_at)),
+                    updated_at_unix: template
+                        .and_then(|t| t.updated_at.map(crate::ui_manage::unix_seconds)),
                     error: template.is_some_and(|t| t.error),
                     phones: u32::try_from(count).unwrap_or(u32::MAX),
                 })
@@ -1758,9 +1763,9 @@ fn file(
                 saved: true,
                 mode: file_mode_name(saved.mode).to_string(),
                 source: saved.source,
-                updated_at_unix: unix(saved.updated_at),
+                updated_at_unix: saved.updated_at.map(crate::ui_manage::unix_seconds),
                 last_error: saved.last_error.map(|failure| TemplateFailureRow {
-                    at_unix: unix(failure.at),
+                    at_unix: failure.at.map(crate::ui_manage::unix_seconds),
                     mac: failure.mac,
                     message: failure.message,
                 }),

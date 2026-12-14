@@ -164,6 +164,35 @@ pub async fn resolve_tenant(
     Ok(next.run(request).await)
 }
 
+/// Perché [`active_tenant`] non dà un tenant.
+#[derive(Debug, Error)]
+pub enum ActiveTenantError {
+    /// Slug non valido, tenant inesistente o non attivo.
+    #[error("tenant inesistente o non attivo")]
+    NotFound,
+
+    #[error("errore database: {0}")]
+    Db(#[from] DbError),
+}
+
+/// Il tenant `slug` se lo slug è valido e il tenant esiste ed è attivo (come
+/// [`resolve_tenant`]), con il suo database. Condivisa dal login, dalla
+/// guardia delle server function della UI e dalla Web CTI, che danno ognuna
+/// il proprio esito a [`ActiveTenantError::NotFound`].
+pub async fn active_tenant(
+    state: &AppState,
+    slug: &str,
+) -> Result<TenantContext, ActiveTenantError> {
+    let slug = TenantSlug::parse(slug).map_err(|_| ActiveTenantError::NotFound)?;
+    match get_tenant(&state.mongo, &slug).await? {
+        Some(document) if document.status == TenantStatus::Active => {
+            let db = state.mongo.tenant(&slug);
+            Ok(TenantContext { slug, db })
+        }
+        _ => Err(ActiveTenantError::NotFound),
+    }
+}
+
 pub fn mount_with_tenant_prefix(routes: Router<AppState>) -> Router<AppState> {
     Router::new()
         .nest("/{tenant}", routes.clone())

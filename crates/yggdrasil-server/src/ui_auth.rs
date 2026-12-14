@@ -27,7 +27,7 @@ use yggdrasil_acl::{
 };
 use yggdrasil_auth::platform_admin::{PLATFORM_ADMINS_COLLECTION, PlatformAdmin};
 use yggdrasil_auth::session::{PLATFORM_SESSIONS_COLLECTION, validate_session};
-use yggdrasil_db::{TenantSlug, TenantStatus, get_tenant};
+use yggdrasil_db::TenantSlug;
 use yggdrasil_ui::server::AccessLevel;
 
 /// Chi può aprire una pagina (o chiamare una server function).
@@ -3229,18 +3229,16 @@ async fn authenticate_tenant(
     jar: &SignedCookieJar,
     route: Option<(&str, &str)>,
 ) -> Result<(TenantUser, crate::auth::TenantPrincipal), UiAuthError> {
-    let Ok(slug) = TenantSlug::parse(tenant) else {
-        return Err(UiAuthError::Unauthenticated);
-    };
     let Some(cookie) = jar.get(SESSION_COOKIE_NAME) else {
         return Err(UiAuthError::Unauthenticated);
     };
-    match get_tenant(&state.mongo, &slug).await {
-        Ok(Some(document)) if document.status == TenantStatus::Active => {}
-        Ok(_) => return Err(UiAuthError::Unauthenticated),
-        Err(error) => return Err(internal(error)),
-    }
-    let db = state.mongo.tenant(&slug);
+    let TenantContext { slug, db } = match crate::tenant::active_tenant(state, tenant).await {
+        Ok(context) => context,
+        Err(crate::tenant::ActiveTenantError::NotFound) => {
+            return Err(UiAuthError::Unauthenticated);
+        }
+        Err(crate::tenant::ActiveTenantError::Db(error)) => return Err(internal(error)),
+    };
     let Some(principal) = tenant_principal(state, &slug, &db, cookie.value())
         .await
         .map_err(|_| UiAuthError::Internal)?
@@ -3390,7 +3388,18 @@ pub async fn require_tenant_self_session(
 
 /// Come [`crate::ui_manage::tenant_guard`], per le server function di
 /// piattaforma.
+///
+/// La guardia della UI ([`ui_guard`]) ha già verificato la sessione di una
+/// server function o di una pagina con accesso `PlatformSession` e ha messo
+/// l'amministratore nelle estensioni della richiesta: se c'è, si usa quello
+/// senza rileggere la sessione. Altrimenti (per esempio le chiamate del
+/// canale locale della TUI) si verifica qui.
 pub async fn require_platform() -> Result<PlatformAdminId, ServerFnError> {
+    let verified = use_context::<axum::http::request::Parts>()
+        .and_then(|parts| parts.extensions.get::<PlatformAdminId>().cloned());
+    if let Some(admin) = verified {
+        return Ok(admin);
+    }
     let (state, jar) = server_fn_request(LoginPage::Platform).await?;
     authorize_platform(&state, &jar)
         .await

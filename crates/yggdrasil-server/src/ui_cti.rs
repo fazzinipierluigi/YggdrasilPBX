@@ -421,7 +421,10 @@ fn contact_row(contact: Contact) -> CtiContactRow {
     }
 }
 
-/// Un cursore vuoto è «dall'inizio».
+/// Un cursore vuoto è «dall'inizio». Il valore arriva dal client così come
+/// il servizio l'ha dato e non si ripulisce dagli spazi, a differenza del
+/// cursore dei token personali (`ui_personal_tokens::cursor`), che viene da
+/// un campo del modulo.
 fn cursor(after: String) -> Option<String> {
     (!after.is_empty()).then_some(after)
 }

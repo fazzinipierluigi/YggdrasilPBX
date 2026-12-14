@@ -18,7 +18,8 @@ use crate::ui_call_apps::{CDR_LETTURA, CDR_SCRITTURA, parse_payload};
 use crate::ui_cdr::PERSONAL_DATA_LETTURA;
 use crate::ui_extensions::{EXTENSIONS_LETTURA, EXTENSIONS_SCRITTURA};
 use crate::ui_manage::{
-    Entity, TenantGuard, fail, redirect_to, rejected_field, tenant_guard, with_status,
+    Entity, TenantGuard, fail, first_rejected, redirect_to, rejected_field, tenant_guard,
+    with_status,
 };
 use crate::voicemail::spool::Folder;
 use yggdrasil_acl::{Level, Module, RequiredPermission};
@@ -131,14 +132,6 @@ fn service_error(error: ServiceError, area: Area) -> ManageError {
         _ => return fail(error, Entity::Settings),
     };
     with_status(status, mapped)
-}
-
-/// Il primo errore di validazione condivisa, sul suo campo.
-fn first_rejected(errors: Vec<(&'static str, &'static str)>) -> Result<(), ManageError> {
-    match errors.first() {
-        Some((field, message)) => Err(rejected_field(field, message)),
-        None => Ok(()),
-    }
 }
 
 fn folder_value(folder: Folder) -> &'static str {

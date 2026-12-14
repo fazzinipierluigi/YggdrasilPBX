@@ -12,9 +12,8 @@
 use crate::services::ServiceError;
 use crate::services::contacts::{self as service, LookupResult, SettingsView};
 use crate::ui_manage::{
-    Entity, TenantGuard, fail, redirect_to, rejected_field, tenant_guard, with_status,
+    Entity, TenantGuard, fail, redirect_to, rejected_field, tenant_guard, unix_seconds, with_status,
 };
-use mongodb::bson::DateTime;
 use yggdrasil_acl::{Level, Module, RequiredPermission};
 use yggdrasil_telephony::contacts::{
     CallerNameMode, Contact, ContactFields, ContactNumber, ContactPatch, ContactsSettings,
@@ -81,10 +80,6 @@ pub(crate) fn service_error(error: ServiceError) -> ManageError {
         }
         other => fail(other, Entity::Settings),
     }
-}
-
-pub(crate) fn unix(at: DateTime) -> i64 {
-    at.timestamp_millis().div_euclid(1000)
 }
 
 pub(crate) fn number_views(contact: &Contact) -> Vec<NumberView> {
@@ -222,8 +217,8 @@ fn contact_get(tenant: String, id: String) -> ManageFuture<ContactDetail> {
         Ok(ContactDetail {
             id: contact.id.to_hex(),
             label: label_of(&contact),
-            created_unix: unix(contact.created_at),
-            updated_unix: unix(contact.updated_at),
+            created_unix: unix_seconds(contact.created_at),
+            updated_unix: unix_seconds(contact.updated_at),
             form: ContactForm {
                 first_name: contact.first_name.clone(),
                 last_name: contact.last_name.clone(),

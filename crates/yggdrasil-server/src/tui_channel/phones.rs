@@ -120,10 +120,7 @@ fn tftp_view(view: tftp_service::TftpView) -> TftpSettingsView {
         status: ListenerStatusView {
             listening: view.listener.listening,
             error: view.listener.error,
-            since_unix: view
-                .listener
-                .since
-                .map(|at| at.timestamp_millis().div_euclid(1000)),
+            since_unix: view.listener.since.map(crate::ui_manage::unix_seconds),
             transfers: view.transfers,
             refused_untrusted: view.refused_untrusted,
         },

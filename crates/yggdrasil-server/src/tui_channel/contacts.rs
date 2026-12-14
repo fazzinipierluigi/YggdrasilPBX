@@ -106,10 +106,6 @@ fn domain_type(kind: NumberType) -> domain::NumberType {
         .unwrap_or(domain::NumberType::Altro)
 }
 
-fn unix(date: mongodb::bson::DateTime) -> i64 {
-    date.timestamp_millis().div_euclid(1000)
-}
-
 fn row(contact: &Contact) -> ContactRow {
     ContactRow {
         id: contact.id.to_hex(),
@@ -141,8 +137,8 @@ fn detail(contact: &Contact) -> ContactDetail {
             notes: contact.notes.clone(),
             numbers: row(contact).numbers,
         },
-        created_unix: unix(contact.created_at),
-        updated_unix: unix(contact.updated_at),
+        created_unix: crate::ui_manage::unix_seconds(contact.created_at),
+        updated_unix: crate::ui_manage::unix_seconds(contact.updated_at),
     }
 }
 

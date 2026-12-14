@@ -357,14 +357,14 @@ impl Connection {
         password: &str,
     ) -> Result<(Auth, Identity), &'static str> {
         let state = &self.shared.state;
-        let (slug, session) = match crate::login::active_tenant(state, tenant).await {
-            Ok(Some((slug, db))) => create_tenant_session(&db, username, password)
+        let (slug, session) = match crate::tenant::active_tenant(state, tenant).await {
+            Ok(context) => create_tenant_session(&context.db, username, password)
                 .await
-                .map(|session| (slug, session)),
-            Ok(None) => {
+                .map(|session| (context.slug, session)),
+            Err(crate::tenant::ActiveTenantError::NotFound) => {
                 dummy_password_verification(password).and(Err(LoginError::InvalidCredentials))
             }
-            Err(error) => Err(error),
+            Err(crate::tenant::ActiveTenantError::Db(error)) => Err(crate::login::internal(error)),
         }
         .map_err(login_message)?;
         let Some(cookie) = cookie_header(state, SESSION_COOKIE_NAME, &session) else {

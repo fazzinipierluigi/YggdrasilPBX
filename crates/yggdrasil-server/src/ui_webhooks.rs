@@ -26,9 +26,8 @@ use crate::services::webhooks::{
 };
 use crate::ui_applications::{APPLICATIONS_LETTURA, APPLICATIONS_SCRITTURA, Subject, manage_error};
 use crate::ui_cdr::PERSONAL_DATA_LETTURA;
-use crate::ui_manage::{TenantGuard, tenant_guard, with_status};
+use crate::ui_manage::{TenantGuard, fail_as, non_empty, tenant_guard, unix_seconds};
 use crate::webhooks::registry::app_level;
-use mongodb::bson::DateTime;
 use yggdrasil_acl::{Level, Module};
 use yggdrasil_auth::webhook::{AttemptDoc, DeliveryStatus};
 use yggdrasil_ui::applications as application_texts;
@@ -112,15 +111,10 @@ pub(crate) fn webhook_error(error: ServiceError, subject: WebhookSubject) -> Man
 
 /// [`webhook_error`] con lo stato HTTP sulla risposta.
 fn fail(error: ServiceError, subject: WebhookSubject) -> ManageError {
-    let status = error.status();
-    with_status(status, webhook_error(error, subject))
+    fail_as(error, |error| webhook_error(error, subject))
 }
 
 // --------------------------------------------------------------- viste ----
-
-fn unix(at: DateTime) -> i64 {
-    at.timestamp_millis().div_euclid(1000)
-}
 
 fn status_name(status: WebhookStatus) -> &'static str {
     match status {
@@ -157,7 +151,7 @@ pub(crate) fn row_from_view(view: &WebhookView) -> WebhookRow {
         events_count: u32::try_from(view.effective_events.len()).unwrap_or(u32::MAX),
         groups: groups_of(&view.effective_events),
         status: status_name(view.status).to_string(),
-        last_delivery_at: last.map(|(at, _)| unix(at)),
+        last_delivery_at: last.map(|(at, _)| unix_seconds(at)),
         last_delivery_ok: last.map(|(_, ok)| ok),
     }
 }
@@ -197,8 +191,8 @@ pub(crate) fn detail(actor: &Actor, app: &ApplicationView, view: WebhookView) ->
         description: view.description,
         events: view.events,
         enabled: view.enabled,
-        suspended_at: view.suspended_at.map(unix),
-        previous_secret_expires_at: view.previous_secret_expires_at.map(unix),
+        suspended_at: view.suspended_at.map(unix_seconds),
+        previous_secret_expires_at: view.previous_secret_expires_at.map(unix_seconds),
         choices: choices(app),
         can_act: applications::can_act_on(actor, app),
     }
@@ -214,8 +208,8 @@ fn delivery_row(summary: &DeliverySummary) -> DeliveryRow {
         .to_string(),
         event_type: summary.event_type.clone(),
         status: summary.status.as_str().to_string(),
-        created_at: unix(summary.created_at),
-        next_attempt_at: summary.next_attempt_at.map(unix),
+        created_at: unix_seconds(summary.created_at),
+        next_attempt_at: summary.next_attempt_at.map(unix_seconds),
         attempts_count: summary.attempts_count,
         last_status_code: summary
             .last_attempt
@@ -230,7 +224,7 @@ fn delivery_row(summary: &DeliverySummary) -> DeliveryRow {
 
 fn attempt_view(attempt: &AttemptDoc) -> AttemptView {
     AttemptView {
-        at: unix(attempt.at),
+        at: unix_seconds(attempt.at),
         duration_ms: attempt.duration_ms,
         status_code: attempt.status_code,
         error: attempt.error.clone(),
@@ -256,15 +250,10 @@ pub(crate) fn delivery_detail_view(detail: DeliveryDetail, can_act: bool) -> Del
     }
 }
 
-fn non_empty(value: String) -> Option<String> {
-    let trimmed = value.trim();
-    (!trimmed.is_empty()).then(|| trimmed.to_string())
-}
-
 fn new_webhook(input: WebhookInput) -> NewWebhook {
     NewWebhook {
         url: input.url,
-        description: non_empty(input.description),
+        description: non_empty(&input.description),
         events: input.events,
         enabled: None,
     }
@@ -275,7 +264,7 @@ fn new_webhook(input: WebhookInput) -> NewWebhook {
 fn webhook_patch(input: WebhookUpdateInput) -> WebhookPatch {
     WebhookPatch {
         url: Some(input.url),
-        description: Some(non_empty(input.description)),
+        description: Some(non_empty(&input.description)),
         events: Some(input.events),
         enabled: input.enabled,
     }
@@ -469,11 +458,11 @@ fn ui_webhooks_deliveries(
             &context,
             &app_id,
             &webhook_id,
-            non_empty(status),
+            non_empty(&status),
             None,
             PageRequest {
                 limit: PAGE_LIMIT,
-                after: non_empty(after),
+                after: non_empty(&after),
             },
         )
         .await
@@ -587,6 +576,7 @@ inventory::submit! {
 mod tests {
     use super::*;
     use crate::webhooks::registry::numbers_visible;
+    use mongodb::bson::DateTime;
     use std::collections::BTreeMap;
     use yggdrasil_acl::GrantEntry;
     use yggdrasil_auth::webhook::{DeliveryKind, EnvelopeView};
