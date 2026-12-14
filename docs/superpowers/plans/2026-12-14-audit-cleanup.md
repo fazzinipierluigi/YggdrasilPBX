@@ -54,12 +54,12 @@
 - `require_platform` legge prima `PlatformAdminId` dalle estensioni della richiesta messe dalla guardia (`ui_auth.rs:3758`). Solo se manca rifà `authorize_platform`.
 - Helper in `ui_manage.rs`: `unix_seconds(DateTime) -> i64` (con `div_euclid`; corregge `ui_firmware.rs:55`), `non_empty(&str) -> Option<String>`, `first_rejected`, `fail(ServiceError) -> ServerFnError`. Le copie locali di S1-10 si rimuovono. I due `cursor` restano separati, perché la semantica è diversa, con un commento ciascuno.
 
-- [ ] **Passo 1:** test nuovo `it::ui_auth_reads::ivr_get_authenticates_once`. Conta le operazioni Mongo con il `CommandMonitor` del driver: un `find` su `users` per richiesta a `ivr_get`. Prima della modifica fallisce (ne fa ≥ 9).
-- [ ] **Passo 2:** `username` in `TenantPrincipal` ed eliminazione della seconda lettura (S1-02).
-- [ ] **Passo 3:** `TenantGuard` e migrazione di tutti i chiamanti (S1-01, S1-05). `Visibility::of`, `choices` e `refused` in `ui_call_apps.rs`, più `ui_routes.rs`, senza I/O aggiuntivo.
-- [ ] **Passo 4:** `active_tenant` in `tenant.rs` (S1-07), `require_platform` con `PlatformAdminId` (S1-06) e helper comuni (S1-10).
-- [ ] **Passo 5:** `test.sh -p yggdrasil-server ui_` e `test.sh -p yggdrasil-server ui_server_fn_access`, verdi; il test del Passo 1 passa.
-- [ ] **Passo 6:** fmt, clippy e commit `refactor: autenticazione della UI una volta per richiesta`.
+- [x] **Passo 1:** test nuovo `it::ui_auth_reads::ivr_get_authenticates_once`. Conta le operazioni Mongo con il `CommandMonitor` del driver: un `find` su `users` per richiesta a `ivr_get`. Prima della modifica fallisce (ne fa ≥ 9).
+- [x] **Passo 2:** `username` in `TenantPrincipal` ed eliminazione della seconda lettura (S1-02).
+- [x] **Passo 3:** `TenantGuard` e migrazione di tutti i chiamanti (S1-01, S1-05). `Visibility::of`, `choices` e `refused` in `ui_call_apps.rs`, più `ui_routes.rs`, senza I/O aggiuntivo.
+- [x] **Passo 4:** `active_tenant` in `tenant.rs` (S1-07), `require_platform` con `PlatformAdminId` (S1-06) e helper comuni (S1-10).
+- [x] **Passo 5:** `test.sh -p yggdrasil-server ui_` e `test.sh -p yggdrasil-server ui_server_fn_access`, verdi; il test del Passo 1 passa.
+- [x] **Passo 6:** fmt, clippy e commit `refactor: autenticazione della UI una volta per richiesta`.
 
 ### Task 2: Percorsi caldi di MongoDB (S2-01, S2-09, S2-10, S3-03, S3-04, S3-07, S3-06, S1-08, S1-03)
 
@@ -231,7 +231,7 @@
 
 ### Task 11: Tipi condivisi fra server, UI e TUI (V-01, U-13, decisioni 7 e 8)
 
-- [ ] **Passo 1:** spec `docs/superpowers/specs/2026-12-1x-shared-wire-types-design.md`, scritta con `superpowers:brainstorming` insieme all'utente. Contenuto: crate dei tipi, criteri per unire una struct, conversioni che restano, migrazione per moduli. Si parte dal censimento delle 298 struct di `yggdrasil-ui/src/server` e dei 48 tipi della TUI, divisi fra gemelli esatti, gemelli con conversione e tipi propri.
+- [ ] **Passo 1:** spec `docs/superpowers/specs/2026-12-1x-shared-wire-types-design.md`, scritta con `superpowers:brainstorming` insieme all'utente. Crate nuovo e separato `crates/yggdrasil-wire` (decisione dell'utente del 2026-12-14: non `yggdrasil-shared`), solo serde, compilabile in WASM. Contenuto: criteri per unire una struct, conversioni che restano, migrazione per moduli. Si parte dal censimento delle 298 struct di `yggdrasil-ui/src/server` e dei 48 tipi della TUI, divisi fra gemelli esatti, gemelli con conversione e tipi propri.
 - [ ] **Passo 2:** piano dalla spec (`superpowers:writing-plans`), con i suoi task. Si aggiungono a questo piano come sotto-caselle.
 
 ### Task 12: Script e CI (V-03, V-04, V-08)
