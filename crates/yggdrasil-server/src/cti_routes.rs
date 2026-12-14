@@ -57,8 +57,9 @@ inventory::submit! {
 /// Controllo di `available` del bus: il bus non avvisa i cambi, la
 /// connessione li cerca a questo passo.
 const AVAILABLE_POLL: Duration = Duration::from_secs(1);
-/// Al più questi id di chiamata «già avvisati» per connessione: oltre, si
-/// ricomincia (un `call.ended` perso non fa crescere la memoria).
+/// Al più questi id di chiamata «già avvisati» per connessione: oltre, se
+/// ne toglie uno per far posto al nuovo (un `call.ended` perso non fa
+/// crescere la memoria, e le altre chiamate già avvisate restano note).
 const MAX_NOTIFIED: usize = 256;
 /// Dimensione massima di un frame del client: ogni messaggio chiude.
 const MAX_CLIENT_FRAME: usize = 1024;
@@ -367,7 +368,10 @@ impl Connection {
                     }
                     // I ping ricevono il pong dal protocollo.
                     Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
-                    Some(Ok(Message::Close(_))) | Some(Err(_)) | None => return Err(None),
+                    // Un frame oltre `MAX_CLIENT_FRAME` è anch'esso un
+                    // messaggio del client: 1008 come gli altri (§10.3).
+                    Some(Err(error)) => return Err(read_error(error)),
+                    Some(Ok(Message::Close(_))) | None => return Err(None),
                 },
                 event = self.events.recv() => match event {
                     Ok(event) => self.on_event(&event),
@@ -481,10 +485,7 @@ impl Connection {
             if event.kind == "call.ended" {
                 self.notified.remove(id);
             } else {
-                if self.notified.len() >= MAX_NOTIFIED {
-                    self.notified.clear();
-                }
-                self.notified.insert(id.to_string());
+                remember(&mut self.notified, id);
             }
         }
         self.pending.insert(topic.as_str());
@@ -549,6 +550,34 @@ async fn voicemail_audio(
     }
 }
 
+/// Un errore di lettura del WebSocket: il frame del client oltre
+/// `MAX_CLIENT_FRAME` (errore di capacità) chiude con 1008 come ogni altro
+/// messaggio del client; il resto è un client andato, chiuso senza frame.
+fn read_error(error: axum::Error) -> End {
+    match error
+        .into_inner()
+        .downcast_ref::<tokio_tungstenite::tungstenite::Error>()
+    {
+        Some(tokio_tungstenite::tungstenite::Error::Capacity(_)) => Some(POLICY_VIOLATION),
+        _ => None,
+    }
+}
+
+/// Segna `id` fra le chiamate già avvisate. Al tetto `MAX_NOTIFIED` ne
+/// toglie una sola per far posto (mai tutte: le altre perderebbero il loro
+/// `call.ended`).
+fn remember(notified: &mut HashSet<String>, id: &str) {
+    if notified.contains(id) {
+        return;
+    }
+    if notified.len() >= MAX_NOTIFIED
+        && let Some(old) = notified.iter().next().cloned()
+    {
+        notified.remove(&old);
+    }
+    notified.insert(id.to_string());
+}
+
 /// L'errore del servizio come risposta: assente 404 (mai 403), cambiato
 /// nel frattempo 409, il resto 500 senza dettagli.
 fn audio_error(error: ServiceError) -> Response {
@@ -559,7 +588,16 @@ fn audio_error(error: ServiceError) -> Response {
             "Il messaggio è cambiato nel frattempo.",
         ),
         other => {
-            tracing::error!("Web CTI: ascolto della segreteria non riuscito: {other:?}");
+            // Solo la variante o lo stato: i messaggi di `Invalid`,
+            // `Unavailable` e `CallRefused` possono avere numeri o id.
+            let kind = match &other {
+                ServiceError::CallRefused { code, .. } => format!("rifiuto {code}"),
+                ServiceError::Invalid { field, .. } | ServiceError::Malformed { field, .. } => {
+                    format!("valore non valido in {field}")
+                }
+                other => format!("stato {}", other.status().as_u16()),
+            };
+            tracing::error!("Web CTI: ascolto della segreteria non riuscito: {kind}");
             internal()
         }
     }
@@ -569,6 +607,27 @@ fn audio_error(error: ServiceError) -> Response {
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    /// Al tetto si toglie una sola chiamata già avvisata, mai tutte: le
+    /// altre conservano il loro `call.ended`.
+    #[test]
+    fn notified_drops_one_at_the_cap() {
+        let mut notified = HashSet::new();
+        for n in 0..MAX_NOTIFIED {
+            remember(&mut notified, &format!("c{n}"));
+        }
+        assert_eq!(notified.len(), MAX_NOTIFIED);
+        // Un id già noto non toglie niente.
+        remember(&mut notified, "c0");
+        assert_eq!(notified.len(), MAX_NOTIFIED);
+        remember(&mut notified, "nuova");
+        assert_eq!(notified.len(), MAX_NOTIFIED);
+        assert!(notified.contains("nuova"));
+        let kept = (0..MAX_NOTIFIED)
+            .filter(|n| notified.contains(&format!("c{n}")))
+            .count();
+        assert_eq!(kept, MAX_NOTIFIED - 1);
+    }
 
     /// `Modified` (il messaggio è cambiato fra la ricerca e la lettura) è
     /// 409; l'assente 404, mai 403; il resto 500 senza dettagli.

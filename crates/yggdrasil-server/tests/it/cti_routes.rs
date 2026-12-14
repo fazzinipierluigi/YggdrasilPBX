@@ -12,13 +12,14 @@ use crate::common::{self, WS_WAIT, WsClient, ws_close, ws_open, ws_recv, ws_send
 use crate::users_service::{Fx, add_role, add_user, fixture};
 
 use futures::{SinkExt, StreamExt, TryStreamExt};
-use mongodb::bson::{Document, doc};
+use mongodb::bson::{DateTime, Document, doc};
 use serde_json::{Value, json};
 use std::net::SocketAddr;
 use std::time::Duration;
 use tokio_tungstenite::tungstenite::Message;
 use yggdrasil_acl::{Level, Module, assign_roles};
 use yggdrasil_auth::session::TENANT_SESSIONS_COLLECTION;
+use yggdrasil_db::{TenantDocument, TenantStatus};
 use yggdrasil_server::calls::CallOrigin;
 use yggdrasil_server::events::bus::{BROADCAST_CAPACITY, SnapshotChange, TenantEvent};
 use yggdrasil_server::events::ws::ProtocolTimings;
@@ -326,6 +327,63 @@ async fn cross_site_and_bearer_refused() {
     .expect("stessa origine");
 }
 
+/// Isolamento fra tenant: il cookie valido di acme sul percorso di beta
+/// (tenant attivo) è 401, sul WebSocket e sull'audio; con un tenant
+/// sconosciuto vince il 404, senza cookie, con un Bearer o con il cookie.
+#[tokio::test]
+async fn other_tenant_cookie_401_unknown_tenant_404() {
+    let s = scene().await;
+    s.fx.state
+        .mongo
+        .control()
+        .collection::<TenantDocument>("tenants")
+        .insert_one(TenantDocument {
+            slug: "beta".to_string(),
+            display_name: "beta".to_string(),
+            status: TenantStatus::Active,
+            created_at: DateTime::now(),
+        })
+        .await
+        .unwrap();
+    let (_, _, token) =
+        app_with_token(&s.fx, "App", &[(Module::Voicemail, Level::Scrittura)]).await;
+    let bearer = format!("Bearer {token}");
+    let addr = common::ws_server(s.fx.state.clone()).await;
+    let http = reqwest::Client::new();
+    let audio = |tenant: &str| format!("http://{addr}/{tenant}/cti/voicemail/abc/audio");
+
+    assert_eq!(
+        refused(ws_open(addr, "/beta/cti/events", &[("cookie", &s.mario_cookie)]).await),
+        401
+    );
+    let response = http
+        .get(audio("beta"))
+        .header("cookie", &s.mario_cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 401);
+
+    let cases: [Vec<(&str, &str)>; 3] = [
+        vec![],
+        vec![("authorization", &bearer)],
+        vec![("authorization", &bearer), ("cookie", &s.mario_cookie)],
+    ];
+    for headers in &cases {
+        assert_eq!(
+            refused(ws_open(addr, "/nope/cti/events", headers).await),
+            404,
+            "upgrade con {headers:?}"
+        );
+        let mut request = http.get(audio("nope"));
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        let response = request.send().await.unwrap();
+        assert_eq!(response.status(), 404, "audio con {headers:?}");
+    }
+}
+
 // ---------------------------------------------------------- messaggi ----
 
 #[tokio::test]
@@ -581,6 +639,10 @@ async fn ws_client_message_1008() {
     // Un messaggio binario.
     let mut ws = open_hello(addr, &s.mario_cookie, json!("212")).await;
     ws.send(Message::binary(vec![1, 2, 3])).await.unwrap();
+    assert_eq!(ws_close(&mut ws).await.0, 1008);
+    // Un frame da 2 KB, oltre il tetto di 1024 byte: 1008 anche lui (§10.3).
+    let mut ws = open_hello(addr, &s.mario_cookie, json!("212")).await;
+    ws.send(Message::text("x".repeat(2048))).await.unwrap();
     assert_eq!(ws_close(&mut ws).await.0, 1008);
     // I ping del protocollo ricevono il pong e non chiudono.
     let mut ws = open_hello(addr, &s.mario_cookie, json!("212")).await;
