@@ -222,10 +222,8 @@ async fn full_router_serves_health_login_and_extension_creation_together() {
     );
     let login_response = router.clone().oneshot(login).await.unwrap();
     assert_eq!(login_response.status(), StatusCode::OK);
-    let cookie = common::ui::cookie_pair_of(
-        &login_response,
-        yggdrasil_server::auth::SESSION_COOKIE_NAME,
-    );
+    let cookie =
+        common::ui::cookie_pair_of(&login_response, yggdrasil_server::auth::SESSION_COOKIE_NAME);
 
     // 3. Due creazioni di interni reali, autenticate con il cookie del login.
     let create_100 = axum::http::Request::builder()
