@@ -403,7 +403,11 @@ async fn pin_timer_waits_for_prompt_end() {
     h.call("c1");
     let id = h.played("c1", "sound:conf-getpin").await;
     // Un prompt più lungo dei 5 s senza tasti: il tentativo non si chiude.
-    tokio::time::sleep(Duration::from_millis(5600)).await;
+    // L'orologio di tokio si ferma solo qui, così gli accessi a MongoDB del
+    // resto del test non vedono scadere i loro timeout.
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_millis(5600)).await;
+    tokio::time::resume();
     assert_eq!(
         h.ari
             .count("play_media c1 sound:conf-invalidpin,sound:conf-getpin"),

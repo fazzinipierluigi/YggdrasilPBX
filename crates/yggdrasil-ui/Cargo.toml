@@ -46,6 +46,7 @@ js-sys.workspace = true
 time = { version = "0.3.55", default-features = false }
 
 [dev-dependencies]
+yggdrasil-testkit = { workspace = true }
 # I test di rendering (tests/ssr.rs) richiedono la feature `ssr`, attiva anche
 # in `cargo test --workspace`.
 yggdrasil-ui = { path = ".", features = ["ssr"] }

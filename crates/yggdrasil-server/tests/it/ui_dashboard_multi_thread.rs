@@ -20,7 +20,6 @@ use crate::common;
 use axum::http::{StatusCode, header};
 use axum::response::IntoResponse;
 use axum_extra::extract::cookie::{Cookie, SignedCookieJar};
-use std::sync::Arc;
 use tower::ServiceExt;
 use yggdrasil_acl::{GrantEntry, Level, Module, Role, assign_roles};
 use yggdrasil_asterisk_supervisor::{AsteriskState, AsteriskStatus, status_channel};
@@ -38,24 +37,8 @@ async fn the_dashboard_page_is_complete_on_a_multi_thread_runtime() {
     let ctx = MongoContext::connect(&mongo.uri).await.unwrap();
     let (status, receiver) = status_channel();
     let state = AppState {
-        contacts_lookup: Default::default(),
-        mongo: Arc::new(ctx),
-        key: common::test_cookie_key(),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        asterisk_reload: Arc::new(tokio::sync::Notify::new()),
         asterisk_status: receiver,
-        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
-        ari: None,
-        hotdesk: Default::default(),
-        services: Default::default(),
-        security: Default::default(),
-        backup: Default::default(),
-        asterisk_config_dir: std::env::temp_dir(),
-        asterisk_data_dir: std::env::temp_dir(),
-        asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
-        sip_tls: Default::default(),
-        provisioning: Default::default(),
-        tftp: Default::default(),
+        ..AppState::for_tests(ctx)
     };
     state
         .mongo

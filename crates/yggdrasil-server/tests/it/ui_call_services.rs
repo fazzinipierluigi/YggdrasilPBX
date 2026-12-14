@@ -5,18 +5,15 @@
 //! reale.
 
 use crate::common;
+use crate::common::ui::user_with;
 
 use axum::http::{StatusCode, header};
-use axum::response::IntoResponse;
-use axum_extra::extract::cookie::{Cookie, SignedCookieJar};
 use mongodb::bson::DateTime;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use tower::ServiceExt;
-use yggdrasil_acl::{GrantEntry, Level, Module, Role, assign_roles};
-use yggdrasil_auth::session::{TENANT_SESSIONS_COLLECTION, create_session};
+use yggdrasil_acl::{Level, Module};
 use yggdrasil_db::{TenantDocument, TenantSlug, TenantStatus};
-use yggdrasil_server::auth::SESSION_COOKIE_NAME;
 use yggdrasil_server::services::astdb::{AstDb, AstDbFuture, HotDesk};
 use yggdrasil_server::services::extensions::{NewExtension, create_extension};
 use yggdrasil_server::services::{paging, parking, secretary};
@@ -115,24 +112,11 @@ async fn fixture() -> Fixture {
     let backend: Arc<dyn AstDb> = astdb.clone();
     let (calls_tx, calls_rx) = tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable);
     let state = AppState {
-        contacts_lookup: Default::default(),
-        mongo: Arc::new(ctx),
-        key: common::test_cookie_key(),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        asterisk_reload: Arc::new(tokio::sync::Notify::new()),
-        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
         active_calls: calls_rx,
-        ari: None,
         hotdesk: HotDesk::new(Some(backend)),
-        services: Default::default(),
-        security: Default::default(),
-        backup: Default::default(),
         asterisk_config_dir: dir.path().to_path_buf(),
         asterisk_data_dir: dir.path().to_path_buf(),
-        asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
-        sip_tls: Default::default(),
-        provisioning: Default::default(),
-        tftp: Default::default(),
+        ..AppState::for_tests(ctx)
     };
     state
         .mongo
@@ -177,57 +161,6 @@ fn tenant(state: &AppState) -> TenantContext {
     let slug = TenantSlug::parse("acme").unwrap();
     let db = state.mongo.tenant(&slug);
     TenantContext { slug, db }
-}
-
-/// Utente di `acme` con le sole grant indicate; il cookie della sessione.
-async fn user_with(state: &AppState, username: &str, grants: &[(Module, Level)]) -> String {
-    let slug = TenantSlug::parse("acme").unwrap();
-    let db = state.mongo.tenant(&slug);
-    let role = format!("ruolo-{username}");
-    db.collection::<Role>("roles")
-        .insert_one(Role {
-            slug: role.clone(),
-            name: role.clone(),
-            description: None,
-            priority: 10,
-            is_system: false,
-            grants: grants
-                .iter()
-                .map(|(module, level)| GrantEntry {
-                    module: *module,
-                    level: *level,
-                })
-                .collect(),
-        })
-        .await
-        .unwrap();
-    let user = yggdrasil_auth::user::create_user(&db, username, username, None, "password123")
-        .await
-        .unwrap();
-    assign_roles(&state.mongo, &slug, &user.user_id, vec![role])
-        .await
-        .unwrap();
-    let session = create_session(
-        &db,
-        TENANT_SESSIONS_COLLECTION,
-        &user.user_id,
-        std::time::Duration::from_secs(3600),
-    )
-    .await
-    .unwrap();
-    let response = SignedCookieJar::new(state.key.clone())
-        .add(Cookie::new(SESSION_COOKIE_NAME, session.token))
-        .into_response();
-    response
-        .headers()
-        .get(header::SET_COOKIE)
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .split(';')
-        .next()
-        .unwrap()
-        .to_string()
 }
 
 struct Reply {

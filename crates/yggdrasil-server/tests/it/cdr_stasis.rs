@@ -1,7 +1,7 @@
 //! Registro chiamate delle chiamate degli interni in Stasis (Fase 4, pezzo
 //! 4, spec §9): per ogni scena registrata su Asterisk 22.11 con le due
 //! strade (fixture `cdr/stasis/{scena}-dial.jsonl` e `-stasis.jsonl`) il
-//! record è lo stesso. MongoDB con testcontainers.
+//! record è lo stesso. MongoDB di test (pool o container).
 
 use crate::common;
 

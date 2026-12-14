@@ -3,67 +3,19 @@
 //! mascherata, moduli con i testi condivisi, rotazione dell'URL con lo slug
 //! digitato e conferma dell'HTTP in chiaro. Tutto a 100×30.
 
-use std::path::PathBuf;
-
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::Terminal;
-use ratatui::backend::TestBackend;
+use crossterm::event::KeyCode;
 use serde_json::{Value, json};
 
+use crate::common::{draw, login, open, press, type_text};
 use yggdrasil_tui::ui::phones::PhonesCall;
-use yggdrasil_tui::ui::{Action, App, ConnectOutcome, Env, Purpose};
-use yggdrasil_tui::{Identity, InitSystem, LogPaths, Op, Permissions, ServiceMode};
+use yggdrasil_tui::ui::{Action, App, Purpose};
+use yggdrasil_tui::{Identity, Op, Permissions};
 use yggdrasil_ui::backup::SLUG_MISMATCH;
 use yggdrasil_ui::phones::{
     HOW_TO_CONNECT, INVALID_MAC, NO_PHONES, NOT_CONFIGURED, PHONE_SAVED, PLAIN_HTTP_WARNING,
     ROTATE_CONFIRM, ROTATE_IMMEDIATE, WARNING_NEVER_FETCHED,
 };
 use yggdrasil_ui::server::{AccessLevel, PhoneForm, PlatformProvisioningForm, ProvisioningForm};
-
-fn env() -> Env {
-    Env {
-        is_root: true,
-        init: Some(InitSystem::Systemd),
-        logs: LogPaths {
-            yggdrasil: PathBuf::from("/var/log/yggdrasil/yggdrasil.log"),
-            asterisk: PathBuf::from("/var/log/yggdrasil/asterisk.log"),
-        },
-        openrc_logs: Vec::new(),
-        sudo_command: "sudo yggdrasil tui".to_string(),
-    }
-}
-
-fn screen(app: &App) -> String {
-    let mut terminal = Terminal::new(TestBackend::new(100, 30)).expect("terminale");
-    terminal.draw(|frame| app.render(frame)).expect("disegno");
-    let buffer = terminal.backend().buffer();
-    let mut out = String::new();
-    for y in 0..buffer.area.height {
-        for x in 0..buffer.area.width {
-            out.push_str(buffer[(x, y)].symbol());
-        }
-        out.push('\n');
-    }
-    out
-}
-
-fn press(app: &mut App, code: KeyCode) -> Vec<Action> {
-    app.handle_key(KeyEvent::new(code, KeyModifiers::NONE))
-}
-
-fn type_text(app: &mut App, text: &str) {
-    for c in text.chars() {
-        press(app, KeyCode::Char(c));
-    }
-}
-
-fn login(identity: Identity) -> App {
-    let mut app = App::new(env());
-    app.start();
-    app.on_connect(ConnectOutcome::Connected(ServiceMode::Normal));
-    app.on_login(Ok(identity));
-    app
-}
 
 fn platform() -> App {
     login(Identity::Platform {
@@ -81,21 +33,6 @@ fn tenant(phones: AccessLevel) -> App {
             ..Permissions::default()
         },
     })
-}
-
-/// Apre la sezione e dà il fuoco al contenuto.
-fn open(app: &mut App, label: &str) -> Vec<Action> {
-    let index = app
-        .menu_labels()
-        .iter()
-        .position(|l| *l == label)
-        .expect("voce nel menu");
-    for _ in 0..index {
-        press(app, KeyCode::Down);
-    }
-    let actions = press(app, KeyCode::Enter);
-    press(app, KeyCode::Tab);
-    actions
 }
 
 fn call(app: &mut App, call: PhonesCall, value: Value) -> Vec<Action> {
@@ -181,7 +118,7 @@ fn list_shows_the_phones_and_the_not_configured_notice() {
         op: Op::ProvisioningGet,
     }));
     call(&mut app, PhonesCall::List, phones_json());
-    let out = screen(&app);
+    let out = draw(&app, 100, 30);
     for text in [
         "80:5e:c0:aa:16:01",
         "Yealink T54W",
@@ -197,7 +134,7 @@ fn list_shows_the_phones_and_the_not_configured_notice() {
     }
     assert!(!out.contains(NOT_CONFIGURED), "{out}");
     call(&mut app, PhonesCall::Settings, settings_json(false));
-    let out = screen(&app);
+    let out = draw(&app, 100, 30);
     assert!(out.contains(NOT_CONFIGURED), "{out}");
 }
 
@@ -206,7 +143,7 @@ fn empty_list_says_so() {
     let mut app = tenant(AccessLevel::Scrittura);
     open(&mut app, "Telefoni");
     call(&mut app, PhonesCall::List, json!([]));
-    assert!(screen(&app).contains(NO_PHONES));
+    assert!(draw(&app, 100, 30).contains(NO_PHONES));
 }
 
 #[test]
@@ -225,7 +162,7 @@ fn detail_shows_the_masked_preview_and_the_warnings() {
         }]
     );
     call(&mut app, PhonesCall::Detail, detail_json());
-    let out = screen(&app);
+    let out = draw(&app, 100, 30);
     for text in [
         "Indirizzo MAC: 80:5e:c0:aa:16:01",
         "Trasporto: UDP",
@@ -238,7 +175,7 @@ fn detail_shows_the_masked_preview_and_the_warnings() {
     }
     // Esc torna all'elenco.
     press(&mut app, KeyCode::Esc);
-    assert!(screen(&app).contains("Snom D785"));
+    assert!(draw(&app, 100, 30).contains("Snom D785"));
 }
 
 #[test]
@@ -253,7 +190,11 @@ fn create_form_uses_the_shared_validation_and_builds_the_operation() {
     type_text(&mut app, "non-un-mac");
     assert!(press(&mut app, KeyCode::Enter).is_empty());
     let (start, _) = INVALID_MAC.split_at(30);
-    assert!(screen(&app).contains(start), "{}", screen(&app));
+    assert!(
+        draw(&app, 100, 30).contains(start),
+        "{}",
+        draw(&app, 100, 30)
+    );
 
     // MAC in un'altra forma: si normalizza.
     for _ in 0.."non-un-mac".len() {
@@ -280,7 +221,7 @@ fn create_form_uses_the_shared_validation_and_builds_the_operation() {
         }
     );
     app.on_reply(Purpose::Submit, Ok(Value::Null));
-    assert!(screen(&app).contains(&format!("✓ {PHONE_SAVED}")));
+    assert!(draw(&app, 100, 30).contains(&format!("✓ {PHONE_SAVED}")));
 }
 
 #[test]
@@ -304,7 +245,7 @@ fn unknown_phone_prefills_the_create_form() {
             "count": 3
         }]),
     );
-    let out = screen(&app);
+    let out = draw(&app, 100, 30);
     for text in [
         "80:5e:c0:aa:16:09",
         "192.168.1.77",
@@ -346,7 +287,7 @@ fn settings_tab_shows_the_url_and_saves_with_shared_checks() {
         op: Op::ProvisioningGet,
     }));
     call(&mut app, PhonesCall::Settings, settings_json(true));
-    let out = screen(&app);
+    let out = draw(&app, 100, 30);
     for text in [
         "https://pbx.example.org/_prov/********/",
         "sip.example.org",
@@ -387,13 +328,13 @@ fn rotation_asks_for_the_typed_slug() {
     press(&mut app, KeyCode::Right);
     call(&mut app, PhonesCall::Settings, settings_json(true));
     press(&mut app, KeyCode::Char('r'));
-    let out = screen(&app);
+    let out = draw(&app, 100, 30);
     assert!(out.contains(&ROTATE_CONFIRM[..40]), "{out}");
     assert!(out.contains(ROTATE_IMMEDIATE), "{out}");
 
     // Senza lo slug, o con uno diverso, non parte nulla.
     assert!(press(&mut app, KeyCode::Enter).is_empty());
-    assert!(screen(&app).contains(&SLUG_MISMATCH[..20]));
+    assert!(draw(&app, 100, 30).contains(&SLUG_MISMATCH[..20]));
     press(&mut app, KeyCode::Down);
     type_text(&mut app, "beta");
     assert!(press(&mut app, KeyCode::Enter).is_empty());
@@ -424,7 +365,7 @@ fn platform_plain_http_asks_for_confirmation() {
         Purpose::Provisioning,
         Ok(json!({"public_url": null, "sip_host": null, "allow_plain_http": false})),
     );
-    let out = screen(&app);
+    let out = draw(&app, 100, 30);
     assert!(out.contains(NOT_CONFIGURED), "{out}");
 
     press(&mut app, KeyCode::Char('m'));
@@ -438,7 +379,7 @@ fn platform_plain_http_asks_for_confirmation() {
         app.on_reply(Purpose::PlainHttpCheck, Ok(plain_http(false)))
             .is_empty()
     );
-    let out = screen(&app);
+    let out = draw(&app, 100, 30);
     assert!(out.contains(&PLAIN_HTTP_WARNING[..40]), "{out}");
     // Esc annulla senza inviare; di nuovo e questa volta si conferma.
     assert!(press(&mut app, KeyCode::Esc).is_empty());
@@ -525,7 +466,7 @@ fn plain_http_confirmation_follows_the_server_not_the_open_form() {
         app.on_reply(Purpose::PlainHttpCheck, Ok(plain_http(false)))
             .is_empty()
     );
-    let out = screen(&app);
+    let out = draw(&app, 100, 30);
     assert!(out.contains(&PLAIN_HTTP_WARNING[..40]), "{out}");
     let actions = press(&mut app, KeyCode::Char('s'));
     assert!(
@@ -576,7 +517,7 @@ fn detail_shows_the_effective_lines_and_the_secure_sip_warnings() {
     });
     detail["warnings"] = json!(["cifrato_rifiutato_in_chiaro", "certificato_non_copre_host"]);
     call(&mut app, PhonesCall::Detail, detail);
-    let out = screen(&app);
+    let out = draw(&app, 100, 30);
     for text in [
         "Trasporto: TLS",
         "Linee effettive",
@@ -606,7 +547,11 @@ fn create_form_accepts_the_tls_transport() {
     // UDP → TCP → TLS.
     press(&mut app, KeyCode::Right);
     press(&mut app, KeyCode::Right);
-    assert!(screen(&app).contains("TLS"), "{}", screen(&app));
+    assert!(
+        draw(&app, 100, 30).contains("TLS"),
+        "{}",
+        draw(&app, 100, 30)
+    );
     let actions = press(&mut app, KeyCode::Enter);
     let [Action::Call { op, .. }] = actions.as_slice() else {
         panic!("atteso un solo comando: {actions:?}");
@@ -660,7 +605,7 @@ fn directory_tab_shows_the_settings_and_saves_them() {
         PhonesCall::Directory,
         directory_json(false, false),
     );
-    let out = screen(&app);
+    let out = draw(&app, 100, 30);
     for text in [
         DIRECTORY_CARD,
         &format!("{DIRECTORY_ENABLE}: No"),
@@ -673,7 +618,7 @@ fn directory_tab_shows_the_settings_and_saves_them() {
     }
     assert!(!out.contains(DIRECTORY_PLAIN_HTTP_WARNING), "{out}");
     call(&mut app, PhonesCall::Directory, directory_json(true, true));
-    let out = screen(&app);
+    let out = draw(&app, 100, 30);
     assert!(out.contains(&format!("{DIRECTORY_ENABLE}: Sì")), "{out}");
     assert!(out.contains(DIRECTORY_PLAIN_HTTP_WARNING), "{out}");
 
@@ -697,7 +642,11 @@ fn directory_tab_shows_the_settings_and_saves_them() {
         }
     );
     app.on_reply(Purpose::Submit, Ok(directory_json(true, true)));
-    assert!(screen(&app).contains(DIRECTORY_SAVED), "{}", screen(&app));
+    assert!(
+        draw(&app, 100, 30).contains(DIRECTORY_SAVED),
+        "{}",
+        draw(&app, 100, 30)
+    );
 }
 
 /// Un errore del server sul campo resta nel modulo, con il testo condiviso.
@@ -718,9 +667,9 @@ fn directory_form_shows_the_server_error() {
         )),
     );
     assert!(
-        screen(&app).contains(DIRECTORY_NO_LISTS),
+        draw(&app, 100, 30).contains(DIRECTORY_NO_LISTS),
         "{}",
-        screen(&app)
+        draw(&app, 100, 30)
     );
 }
 
@@ -745,7 +694,7 @@ fn detail_shows_the_last_directory_fetch() {
          "url": "https://pbx.example.org/_prov/<token>/dir/805ec0aa1601/yealink-interni.xml"}
     ]});
     call(&mut app, PhonesCall::Detail, detail.clone());
-    let out = screen(&app);
+    let out = draw(&app, 100, 30);
     assert!(
         out.contains(&format!("{DIRECTORY_LAST}: {DIRECTORY_NEVER}")),
         "{out}"
@@ -759,7 +708,7 @@ fn detail_shows_the_last_directory_fetch() {
         "unchanged": false
     });
     call(&mut app, PhonesCall::Detail, detail);
-    let out = screen(&app);
+    let out = draw(&app, 100, 30);
     for text in [
         "2026-12-07 10:42",
         "192.0.2.10",

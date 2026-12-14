@@ -1,15 +1,12 @@
 //! Audio, IVR, ring group, code, follow-me e destinazioni nella TUI: viste a
 //! 80×24, voci di menu, operazioni inviate e regole condivise con la web.
 
-use std::path::PathBuf;
-
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::Terminal;
-use ratatui::backend::TestBackend;
+use crossterm::event::KeyCode;
 use serde_json::{Value, json};
 
-use yggdrasil_tui::ui::{Action, App, ConnectOutcome, Env, Fetch, Overlay, Purpose, Section};
-use yggdrasil_tui::{ClientError, Identity, InitSystem, LogPaths, ManageError, Op, ServiceMode};
+use crate::common::{env, open, ops, press, screen, to_json, type_text};
+use yggdrasil_tui::ui::{Action, App, ConnectOutcome, Fetch, Overlay, Purpose, Section};
+use yggdrasil_tui::{ClientError, Identity, ManageError, Op, ServiceMode};
 use yggdrasil_ui::call_apps::SOUND_IMPORT_UNAVAILABLE;
 use yggdrasil_ui::server::{
     AccessLevel, CallAppRow, DESTINATION_CYCLE, DUPLICATE_IVR_KEY, DestinationChoices,
@@ -25,33 +22,6 @@ use yggdrasil_ui::server::{
 
 // --- Ambiente ---------------------------------------------------------------
 
-fn env() -> Env {
-    Env {
-        is_root: false,
-        init: Some(InitSystem::Systemd),
-        logs: LogPaths {
-            yggdrasil: PathBuf::from("/var/log/yggdrasil/yggdrasil.log"),
-            asterisk: PathBuf::from("/var/log/yggdrasil/asterisk.log"),
-        },
-        openrc_logs: Vec::new(),
-        sudo_command: "sudo yggdrasil tui".to_string(),
-    }
-}
-
-fn screen(app: &App) -> String {
-    let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("terminale");
-    terminal.draw(|frame| app.render(frame)).expect("disegno");
-    let buffer = terminal.backend().buffer();
-    let mut out = String::new();
-    for y in 0..buffer.area.height {
-        for x in 0..buffer.area.width {
-            out.push_str(buffer[(x, y)].symbol());
-        }
-        out.push('\n');
-    }
-    out
-}
-
 /// Il testo della colonna del contenuto, senza gli a capo: una frase lunga
 /// si legge intera.
 fn content(app: &App) -> String {
@@ -65,18 +35,8 @@ fn content(app: &App) -> String {
         .join(" ")
 }
 
-fn press(app: &mut App, code: KeyCode) -> Vec<Action> {
-    app.handle_key(KeyEvent::new(code, KeyModifiers::NONE))
-}
-
-fn type_text(app: &mut App, text: &str) {
-    for c in text.chars() {
-        press(app, KeyCode::Char(c));
-    }
-}
-
 fn tenant(permissions: Permissions) -> App {
-    let mut app = App::new(env());
+    let mut app = App::new(env(false));
     app.start();
     app.on_connect(ConnectOutcome::Connected(ServiceMode::Normal));
     app.on_login(Ok(Identity::Tenant {
@@ -92,25 +52,8 @@ fn writer() -> App {
     tenant(Permissions::all(AccessLevel::Scrittura))
 }
 
-fn open(app: &mut App, label: &str) {
-    let index = app
-        .menu_labels()
-        .iter()
-        .position(|l| *l == label)
-        .expect("voce nel menu");
-    for _ in 0..index {
-        press(app, KeyCode::Down);
-    }
-    press(app, KeyCode::Enter);
-    press(app, KeyCode::Tab);
-}
-
 fn reply(app: &mut App, section: Section, fetch: Fetch, value: Value) -> Vec<Action> {
     app.on_reply(Purpose::Manage(section, fetch), Ok(value))
-}
-
-fn to_json<T: serde::Serialize>(value: &T) -> Value {
-    serde_json::to_value(value).expect("json")
 }
 
 fn submitted(actions: &[Action]) -> Op {
@@ -135,16 +78,6 @@ fn command(actions: &[Action]) -> Op {
         ] => op.clone(),
         other => panic!("atteso un comando, ottenuto {other:?}"),
     }
-}
-
-fn ops(actions: &[Action]) -> Vec<Op> {
-    actions
-        .iter()
-        .filter_map(|action| match action {
-            Action::Call { op, .. } => Some(op.clone()),
-            _ => None,
-        })
-        .collect()
 }
 
 fn form_of(app: &App) -> &yggdrasil_tui::ui::Form {

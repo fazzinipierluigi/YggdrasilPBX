@@ -17,6 +17,7 @@ futures = { workspace = true }
 tokio = { workspace = true, features = ["fs", "io-util"] }
 
 [dev-dependencies]
+yggdrasil-testkit = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "fs", "net"] }
 axum = { workspace = true }
 zipsign-api = { workspace = true, features = ["verify-tar", "sign-tar"] }

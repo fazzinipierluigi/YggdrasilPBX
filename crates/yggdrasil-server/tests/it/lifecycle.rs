@@ -1,30 +1,10 @@
 use axum::{Router, routing::get};
-use std::collections::BTreeSet;
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
-use std::sync::Mutex;
 use std::time::Duration;
 use tracing::level_filters::LevelFilter;
 use yggdrasil_asterisk_supervisor::{BackoffConfig, SupervisorConfig};
 use yggdrasil_server::{Config, LoggingConfig, Mode, run_with_asterisk};
-
-/// Porta libera mai consegnata prima in questo processo di test. Il kernel
-/// può riassegnare una porta appena rilasciata: senza il registro due test
-/// in parallelo possono ricevere la stessa porta. `BTreeSet` perché
-/// `HashSet::new` non è `const`.
-fn free_port() -> u16 {
-    static HANDED_OUT: Mutex<BTreeSet<u16>> = Mutex::new(BTreeSet::new());
-    loop {
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
-        if HANDED_OUT.lock().unwrap().insert(port) {
-            return port;
-        }
-    }
-}
 
 fn test_http_config(port: u16) -> Config {
     Config {
@@ -60,7 +40,7 @@ fn test_asterisk_config(tmp: &std::path::Path) -> SupervisorConfig {
         download_url: "http://example.invalid/unused".to_string(),
         public_keys: vec![],
         version: "22.0.1".to_string(),
-        ari_port: free_port(),
+        ari_port: yggdrasil_testkit::free_port(),
         ari_username: "yggdrasil".to_string(),
         ari_password: "changeme".to_string(),
         health_check_interval: Duration::from_millis(200),
@@ -76,7 +56,7 @@ fn test_asterisk_config(tmp: &std::path::Path) -> SupervisorConfig {
 
 #[tokio::test]
 async fn asterisk_startup_failure_also_stops_the_http_server() {
-    let http_port = free_port();
+    let http_port = yggdrasil_testkit::free_port();
     let tmp = tempfile::tempdir().unwrap();
     let asterisk_config = test_asterisk_config(tmp.path());
     let nonexistent_binary = PathBuf::from("/nonexistent/asterisk-binary");
@@ -127,7 +107,7 @@ async fn asterisk_startup_failure_also_stops_the_http_server() {
 
 #[tokio::test]
 async fn clean_shutdown_stops_both_subsystems_successfully() {
-    let http_port = free_port();
+    let http_port = yggdrasil_testkit::free_port();
     let tmp = tempfile::tempdir().unwrap();
     let asterisk_config = test_asterisk_config(tmp.path());
     // Un binario che esiste sempre e resta vivo indefinitamente: il fake legge

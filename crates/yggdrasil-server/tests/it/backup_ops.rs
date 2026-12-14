@@ -3,6 +3,7 @@
 //! della spec del backup).
 
 use crate::common;
+use crate::common::ui::tenant_db_of;
 
 use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
@@ -81,7 +82,7 @@ async fn add_tenant(env_mongo: &MongoContext, data_dir: &Path, slug: &str, pin: 
     )
     .await
     .unwrap();
-    let db = tenant_db(env_mongo, slug);
+    let db = tenant_db_of(env_mongo, slug);
     for number in ["100", "101"] {
         create_extension(&db, number, "Mario Rossi", slug)
             .await
@@ -99,10 +100,6 @@ async fn add_tenant(env_mongo: &MongoContext, data_dir: &Path, slug: &str, pin: 
 
 fn voicemail_dir(data_dir: &Path, slug: &str) -> PathBuf {
     yggdrasil_asterisk_supervisor::voicemail_spool_dir(data_dir).join(format!("tenant-{slug}"))
-}
-
-fn tenant_db(mongo: &MongoContext, slug: &str) -> mongodb::Database {
-    mongo.tenant(&TenantSlug::parse(slug).unwrap())
 }
 
 async fn env() -> Env {
@@ -150,24 +147,10 @@ async fn env() -> Env {
 /// rigenerazione è quella vera.
 fn app_state(env: &Env) -> AppState {
     AppState {
-        contacts_lookup: Default::default(),
-        mongo: env.mongo.clone(),
-        key: common::test_cookie_key(),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        asterisk_reload: Arc::new(tokio::sync::Notify::new()),
-        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
-        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
-        ari: None,
         hotdesk: yggdrasil_server::services::astdb::HotDesk::new(None),
-        services: Default::default(),
-        security: Default::default(),
-        backup: Default::default(),
         asterisk_config_dir: env.config_dir.clone(),
         asterisk_data_dir: env.data_dir.clone(),
-        asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
-        sip_tls: Default::default(),
-        provisioning: Default::default(),
-        tftp: Default::default(),
+        ..AppState::for_tests(env.mongo.clone())
     }
 }
 
@@ -284,7 +267,7 @@ async fn snapshot(
     mongo: &MongoContext,
     slug: &str,
 ) -> BTreeMap<String, (Vec<Document>, Vec<String>)> {
-    let db = tenant_db(mongo, slug);
+    let db = tenant_db_of(mongo, slug);
     let mut out = BTreeMap::new();
     for name in TENANT_INCLUDED {
         out.insert(
@@ -329,7 +312,7 @@ fn names_in(dir: &Path) -> Vec<String> {
 }
 
 async fn extension_name(mongo: &MongoContext, slug: &str, number: &str) -> Option<String> {
-    tenant_db(mongo, slug)
+    tenant_db_of(mongo, slug)
         .collection::<Document>("extensions")
         .find_one(doc! { "_id": number })
         .await
@@ -338,7 +321,7 @@ async fn extension_name(mongo: &MongoContext, slug: &str, number: &str) -> Optio
 }
 
 async fn rename_extension(mongo: &MongoContext, slug: &str, number: &str, name: &str) {
-    let result = tenant_db(mongo, slug)
+    let result = tenant_db_of(mongo, slug)
         .collection::<Document>("extensions")
         .update_one(
             doc! { "_id": number },
@@ -618,7 +601,7 @@ async fn listing_handles_missing_summary_truncated_file_and_bad_names() {
 #[tokio::test]
 async fn restore_tenant_recreates_excluded_indexes_and_keeps_their_data() {
     let env = env().await;
-    let db = tenant_db(&env.mongo, "acme");
+    let db = tenant_db_of(&env.mongo, "acme");
     add_excluded_indexes(&db).await;
     let done = run_backup(&env.ctx, BackupKind::Manual).await.unwrap();
     // Dopo il backup: documenti nelle escluse e un indice perso.
@@ -658,7 +641,7 @@ async fn restore_tenant_brings_back_config_files_and_indexes() {
     let done = run_backup(&env.ctx, BackupKind::Manual).await.unwrap();
 
     // Modifiche dopo il backup: configurazione, file e un indice.
-    let db = tenant_db(&env.mongo, "acme");
+    let db = tenant_db_of(&env.mongo, "acme");
     rename_extension(&env.mongo, "acme", "100", "Cambiato").await;
     db.collection::<Document>("extensions")
         .delete_one(doc! { "_id": "101" })
@@ -747,7 +730,7 @@ async fn restore_tenant_leaves_other_tenants_and_platform_untouched() {
 async fn restore_tenant_keeps_excluded_collections() {
     let env = env().await;
     let done = run_backup(&env.ctx, BackupKind::Manual).await.unwrap();
-    let db = tenant_db(&env.mongo, "acme");
+    let db = tenant_db_of(&env.mongo, "acme");
     for name in ["cdr", "audit_log", "recordings"] {
         db.collection::<Document>(name)
             .insert_one(doc! { "_id": "dopo il backup" })
@@ -777,19 +760,21 @@ async fn restore_tenant_clears_web_sessions() {
         .await
         .unwrap()
     };
-    session(tenant_db(&env.mongo, "acme")).await;
-    session(tenant_db(&env.mongo, "beta")).await;
+    session(tenant_db_of(&env.mongo, "acme")).await;
+    session(tenant_db_of(&env.mongo, "beta")).await;
     let regen = FakeRegen::new(&env.mongo, 0);
     restore_tenant(&env.ctx, &regen, &done.name, "acme")
         .await
         .unwrap();
     assert!(
-        docs(&tenant_db(&env.mongo, "acme"), "sessions")
+        docs(&tenant_db_of(&env.mongo, "acme"), "sessions")
             .await
             .is_empty()
     );
     assert_eq!(
-        docs(&tenant_db(&env.mongo, "beta"), "sessions").await.len(),
+        docs(&tenant_db_of(&env.mongo, "beta"), "sessions")
+            .await
+            .len(),
         1
     );
 }
@@ -869,7 +854,7 @@ async fn restore_tenant_failure_rolls_back() {
 #[tokio::test]
 async fn restore_tenant_refuses_unknown_migrations() {
     let env = env().await;
-    let db = tenant_db(&env.mongo, "acme");
+    let db = tenant_db_of(&env.mongo, "acme");
     db.collection::<Document>("_schema_migrations")
         .insert_one(doc! { "_id": "telephony:9999", "applied_at": DateTime::now() })
         .await
@@ -927,7 +912,7 @@ async fn restore_tenant_creates_a_missing_tenant() {
         .delete_one(doc! { "_id": "beta" })
         .await
         .unwrap();
-    let db = tenant_db(&env.mongo, "beta");
+    let db = tenant_db_of(&env.mongo, "beta");
     for name in db.list_collection_names().await.unwrap() {
         db.collection::<Document>(&name).drop().await.unwrap();
     }
@@ -969,7 +954,7 @@ async fn restore_tenant_pins_come_from_the_backup() {
     let done = run_backup(&env.ctx, BackupKind::Manual).await.unwrap();
 
     // PIN cambiato dal pannello dopo il backup, poi dal telefono.
-    let db = tenant_db(&env.mongo, "acme");
+    let db = tenant_db_of(&env.mongo, "acme");
     set_box(&db, &active_box("100", "1111")).await.unwrap();
     yggdrasil_telephony::config_gen::generate_config(&env.mongo, &env.config_dir, &env.data_dir)
         .await
@@ -1008,7 +993,7 @@ async fn restore_tenant_keeps_other_tenants_phone_changed_pins() {
     restore_tenant(&env.ctx, &state, &done.name, "acme")
         .await
         .unwrap();
-    let beta = tenant_db(&env.mongo, "beta");
+    let beta = tenant_db_of(&env.mongo, "beta");
     assert_eq!(
         get_box(&beta, "100").await.unwrap().unwrap().pin.expose(),
         "3333"
@@ -1060,7 +1045,7 @@ async fn platform_stays_bootstrapped_with_the_only_tenant_suspended() {
     let mongo = &test_mongo.ctx;
     let tmp = tempfile::tempdir().unwrap();
     add_tenant(mongo, tmp.path(), "acme", "4711").await;
-    let acme = tenant_db(mongo, "acme");
+    let acme = tenant_db_of(mongo, "acme");
     yggdrasil_auth::user::create_user(&acme, "Admin", "admin", None, "password123")
         .await
         .unwrap();
@@ -1290,7 +1275,7 @@ async fn restore_tenant_failure_while_creating_a_missing_tenant_removes_it() {
         .delete_one(doc! { "_id": "beta" })
         .await
         .unwrap();
-    let db = tenant_db(&env.mongo, "beta");
+    let db = tenant_db_of(&env.mongo, "beta");
     for name in db.list_collection_names().await.unwrap() {
         db.collection::<Document>(&name).drop().await.unwrap();
     }
@@ -1376,7 +1361,7 @@ async fn restore_keeps_a_suspended_tenant_suspended() {
 #[tokio::test]
 async fn tenant_restore_keeps_user_fields() {
     let env = env().await;
-    let db = tenant_db(&env.mongo, "acme");
+    let db = tenant_db_of(&env.mongo, "acme");
     let user = yggdrasil_auth::user::create_user(&db, "Mario Rossi", "mrossi", None, "password123")
         .await
         .unwrap();
@@ -1462,7 +1447,7 @@ async fn tenant_backup_has_token_hash_only() {
 
     let env = env().await;
     let slug = TenantSlug::parse("acme").unwrap();
-    let db = tenant_db(&env.mongo, "acme");
+    let db = tenant_db_of(&env.mongo, "acme");
     let now = DateTime::from_millis(1_800_000_000_000);
     let app = ApplicationDoc {
         id: "6f1c2a52-8b5e-4c1e-9a43-2f0d6c7e8a91".to_string(),

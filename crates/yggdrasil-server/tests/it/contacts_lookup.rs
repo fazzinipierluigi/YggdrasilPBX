@@ -2,9 +2,10 @@
 //! §9.1, §9.3 e §9.4): solo `127.0.0.1`, chiave solo in `X-Ygg-Key`,
 //! risposta 200 con `Content-Length` o 403 a corpo vuoto, regole di
 //! `caller_name`, tempo massimo lato server, variabili globali via ARI e
-//! statistiche. MongoDB con testcontainers; client HTTP su `127.0.0.1`.
+//! statistiche. MongoDB di test (pool o container); client HTTP su `127.0.0.1`.
 
 use crate::common;
+use crate::common::ui::{add_tenant_with_status, tenant_db};
 
 use axum::Router;
 use std::net::SocketAddr;
@@ -16,7 +17,7 @@ use tokio::net::TcpListener;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 use yggdrasil_ari::{ActiveCalls, AriClient};
-use yggdrasil_db::{MongoContext, TenantDocument, TenantSlug, TenantStatus};
+use yggdrasil_db::{MongoContext, TenantStatus};
 use yggdrasil_server::AppState;
 use yggdrasil_server::contacts::lookup::{self, KEY_HEADER, LOOKUP_TIMEOUT};
 use yggdrasil_telephony::contacts::{
@@ -32,24 +33,9 @@ fn state_with(
     calls: watch::Receiver<ActiveCalls>,
 ) -> AppState {
     AppState {
-        contacts_lookup: Default::default(),
-        tftp: Default::default(),
-        mongo: Arc::new(mongo),
-        key: axum_extra::extract::cookie::Key::generate(),
-        shutdown: CancellationToken::new(),
-        asterisk_reload: Arc::new(tokio::sync::Notify::new()),
-        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
         active_calls: calls,
         ari,
-        hotdesk: Default::default(),
-        services: Default::default(),
-        security: Default::default(),
-        backup: Default::default(),
-        asterisk_config_dir: std::env::temp_dir(),
-        asterisk_data_dir: std::env::temp_dir(),
-        asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
-        sip_tls: Default::default(),
-        provisioning: Default::default(),
+        ..AppState::for_tests(mongo)
     }
 }
 
@@ -88,25 +74,6 @@ async fn start(state: &AppState) -> (SocketAddr, CancellationToken) {
     }
 }
 
-async fn add_tenant(state: &AppState, slug: &str, status: TenantStatus) {
-    state
-        .mongo
-        .control()
-        .collection::<TenantDocument>("tenants")
-        .insert_one(TenantDocument {
-            slug: slug.to_string(),
-            display_name: slug.to_string(),
-            status,
-            created_at: mongodb::bson::DateTime::now(),
-        })
-        .await
-        .unwrap();
-}
-
-fn tenant_db(state: &AppState, slug: &str) -> mongodb::Database {
-    state.mongo.tenant(&TenantSlug::parse(slug).unwrap())
-}
-
 async fn add_contact(
     state: &AppState,
     slug: &str,
@@ -139,7 +106,7 @@ async fn set_mode(state: &AppState, slug: &str, caller_name: CallerNameMode) {
 
 /// Tenant `acme` attivo con il contatto `Mario Rossi` al numero [`NUMBER`].
 async fn acme(state: &AppState) {
-    add_tenant(state, "acme", TenantStatus::Active).await;
+    add_tenant_with_status(state, "acme", TenantStatus::Active).await;
     add_contact(state, "acme", "Mario", "Rossi", "", "02 12345678").await;
 }
 
@@ -389,7 +356,7 @@ async fn lookup_forms_national_and_international() {
 async fn lookup_duplicate_rule() {
     let mongo = common::start().await;
     let state = state(&mongo).await;
-    add_tenant(&state, "acme", TenantStatus::Active).await;
+    add_tenant_with_status(&state, "acme", TenantStatus::Active).await;
     // Stessa azienda: il nome dell'azienda.
     add_contact(&state, "acme", "Anna", "Bianchi", "Acme Srl", "0611111111").await;
     add_contact(&state, "acme", "Luca", "Verdi", "Acme Srl", "0611111111").await;
@@ -424,8 +391,8 @@ async fn lookup_duplicate_rule() {
 async fn lookup_is_tenant_scoped() {
     let mongo = common::start().await;
     let state = state(&mongo).await;
-    add_tenant(&state, "acme", TenantStatus::Active).await;
-    add_tenant(&state, "beta", TenantStatus::Active).await;
+    add_tenant_with_status(&state, "acme", TenantStatus::Active).await;
+    add_tenant_with_status(&state, "beta", TenantStatus::Active).await;
     add_contact(&state, "beta", "Bruno", "Beta", "", "02 12345678").await;
     let (addr, _shutdown) = start(&state).await;
     assert_eq!(
@@ -461,7 +428,7 @@ async fn lookup_is_tenant_scoped() {
 async fn suspended_tenant_and_bad_slug_are_empty() {
     let mongo = common::start().await;
     let state = state(&mongo).await;
-    add_tenant(&state, "fermo", TenantStatus::Suspended).await;
+    add_tenant_with_status(&state, "fermo", TenantStatus::Suspended).await;
     add_contact(&state, "fermo", "Mario", "Rossi", "", "02 12345678").await;
     // Contatti nel database di un tenant che non è registrato.
     add_contact(&state, "fantasma", "Mario", "Rossi", "", "02 12345678").await;

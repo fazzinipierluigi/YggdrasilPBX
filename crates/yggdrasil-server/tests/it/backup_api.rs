@@ -5,6 +5,7 @@
 //! MongoDB: uno alla volta, sotto `flock`.
 
 use crate::common;
+use crate::common::ui::tenant_db_of;
 
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
@@ -87,10 +88,6 @@ fn cookie_header(state: &AppState, name: &str, token: String) -> String {
         .to_string()
 }
 
-fn tenant_db(mongo: &MongoContext, slug: &str) -> mongodb::Database {
-    mongo.tenant(&TenantSlug::parse(slug).unwrap())
-}
-
 /// Tenant con migrazioni vere, interni 100 e 101 e un audio.
 async fn add_tenant(mongo: &MongoContext, data_dir: &Path, slug: &str) {
     provision_tenant(
@@ -102,7 +99,7 @@ async fn add_tenant(mongo: &MongoContext, data_dir: &Path, slug: &str) {
     )
     .await
     .unwrap();
-    let db = tenant_db(mongo, slug);
+    let db = tenant_db_of(mongo, slug);
     for number in ["100", "101"] {
         create_extension(&db, number, "Mario Rossi", slug)
             .await
@@ -160,24 +157,10 @@ async fn fixture_full(asterisk: bool, free: Option<u64>) -> Fixture {
         BackupShared::new(dir.clone())
     };
     let state = AppState {
-        contacts_lookup: Default::default(),
-        mongo,
-        key: common::test_cookie_key(),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        asterisk_reload: Arc::new(tokio::sync::Notify::new()),
-        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
-        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
-        ari: None,
-        hotdesk: Default::default(),
-        services: Default::default(),
-        security: Default::default(),
         backup,
         asterisk_config_dir: config_dir,
         asterisk_data_dir: data_dir,
-        asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
-        sip_tls: Default::default(),
-        provisioning: Default::default(),
-        tftp: Default::default(),
+        ..AppState::for_tests(mongo)
     };
     let admin = yggdrasil_auth::platform_admin::create_platform_admin(
         &control,
@@ -397,7 +380,7 @@ async fn wait_for_file(dir: &Path, name: &str) {
 }
 
 async fn extension_name(mongo: &MongoContext, slug: &str, number: &str) -> Option<String> {
-    tenant_db(mongo, slug)
+    tenant_db_of(mongo, slug)
         .collection::<Document>("extensions")
         .find_one(doc! { "_id": number })
         .await
@@ -1069,7 +1052,7 @@ async fn delete_204_404_409() {
 async fn restore_endpoint_restores_and_audits() {
     let fx = fixture().await;
     let name = backup_now(&fx).await;
-    let db = tenant_db(&fx.state.mongo, "acme");
+    let db = tenant_db_of(&fx.state.mongo, "acme");
     db.collection::<Document>("extensions")
         .update_one(
             doc! { "_id": "100" },
@@ -1212,13 +1195,13 @@ async fn restore_errors() {
     assert_eq!(reply.code(), "validation");
     assert_eq!(reply.field().as_deref(), Some("tenant"));
 
-    tenant_db(&fx.state.mongo, "acme")
+    tenant_db_of(&fx.state.mongo, "acme")
         .collection::<Document>("_schema_migrations")
         .insert_one(doc! { "_id": "telephony:9999", "applied_at": mongodb::bson::DateTime::now() })
         .await
         .unwrap();
     let newer = backup_with_fresh_ctx(&fx).await;
-    tenant_db(&fx.state.mongo, "acme")
+    tenant_db_of(&fx.state.mongo, "acme")
         .collection::<Document>("_schema_migrations")
         .delete_one(doc! { "_id": "telephony:9999" })
         .await
@@ -1288,7 +1271,7 @@ async fn restore_errors() {
 #[tokio::test]
 async fn restore_of_encrypted_tenant_with_tls_off_warns() {
     let fx = fixture().await;
-    tenant_db(&fx.state.mongo, "acme")
+    tenant_db_of(&fx.state.mongo, "acme")
         .collection::<Document>("extensions")
         .update_one(
             doc! { "_id": "100" },
@@ -1338,13 +1321,13 @@ async fn restore_of_encrypted_tenant_with_tls_off_warns() {
 async fn restore_with_unknown_migrations_is_422_with_the_names() {
     let fx = fixture().await;
     // Una migrazione che questa versione non conosce, nel backup.
-    tenant_db(&fx.state.mongo, "acme")
+    tenant_db_of(&fx.state.mongo, "acme")
         .collection::<Document>("_schema_migrations")
         .insert_one(doc! { "_id": "telephony:9999", "applied_at": mongodb::bson::DateTime::now() })
         .await
         .unwrap();
     let name = backup_now(&fx).await;
-    tenant_db(&fx.state.mongo, "acme")
+    tenant_db_of(&fx.state.mongo, "acme")
         .collection::<Document>("_schema_migrations")
         .delete_one(doc! { "_id": "telephony:9999" })
         .await

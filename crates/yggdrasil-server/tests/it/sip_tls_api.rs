@@ -7,6 +7,7 @@
 //! sotto `flock`.
 
 use crate::common;
+use crate::common::ui::tenant_db_of;
 
 use std::io::Write;
 use std::net::IpAddr;
@@ -87,10 +88,6 @@ fn cookie_header(state: &AppState, name: &str, token: String) -> String {
         .to_string()
 }
 
-fn tenant_db(mongo: &MongoContext, slug: &str) -> mongodb::Database {
-    mongo.tenant(&TenantSlug::parse(slug).unwrap())
-}
-
 /// Scrive la coppia nei file sorgente, `0640`.
 fn write_source(fx_cert: &Path, fx_key: &Path, pem: &Pem) {
     for (path, text) in [(fx_cert, &pem.cert), (fx_key, &pem.key)] {
@@ -134,7 +131,7 @@ async fn fixture(pem: Option<&Pem>) -> Fixture {
     .await
     .unwrap();
     yggdrasil_telephony::extension::create_extension(
-        &tenant_db(&mongo, "acme"),
+        &tenant_db_of(&mongo, "acme"),
         "100",
         "Mario Rossi",
         "acme",
@@ -149,18 +146,7 @@ async fn fixture(pem: Option<&Pem>) -> Fixture {
     let (status_tx, status_rx) = yggdrasil_asterisk_supervisor::status_channel();
     status_tx.send_modify(|s| s.state = AsteriskState::Running);
     let state = AppState {
-        contacts_lookup: Default::default(),
-        mongo,
-        key: common::test_cookie_key(),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        asterisk_reload: Arc::new(tokio::sync::Notify::new()),
         asterisk_status: status_rx,
-        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
-        ari: None,
-        hotdesk: Default::default(),
-        services: Default::default(),
-        security: Default::default(),
-        backup: Default::default(),
         asterisk_config_dir: config_dir.clone(),
         asterisk_data_dir: data_dir,
         asterisk_control: control_tx,
@@ -169,8 +155,7 @@ async fn fixture(pem: Option<&Pem>) -> Fixture {
             restart_timeout: Duration::from_millis(300),
             ..SipTlsShared::new(source)
         }),
-        provisioning: Default::default(),
-        tftp: Default::default(),
+        ..AppState::for_tests(mongo)
     };
     yggdrasil_auth::platform_admin::create_platform_admin(
         &control,
@@ -681,7 +666,7 @@ async fn disable_with_references_is_409() {
     let pem = new_pair();
     let fx = fixture(Some(&pem)).await;
     assert_eq!(enable(&fx).await.status, StatusCode::OK);
-    let db = tenant_db(&fx.state.mongo, "acme");
+    let db = tenant_db_of(&fx.state.mongo, "acme");
     db.collection::<Document>("extensions")
         .update_one(
             doc! { "_id": "100" },
@@ -804,7 +789,7 @@ async fn tenant_session_cannot_reach_platform_sip_tls() {
     let pem = new_pair();
     let fx = fixture(Some(&pem)).await;
     let session = yggdrasil_auth::session::create_session(
-        &tenant_db(&fx.state.mongo, "acme"),
+        &tenant_db_of(&fx.state.mongo, "acme"),
         yggdrasil_auth::session::TENANT_SESSIONS_COLLECTION,
         "admin",
         Duration::from_secs(3600),
@@ -1066,7 +1051,7 @@ async fn platform_session_only() {
     let pem = new_pair();
     let fx = fixture(Some(&pem)).await;
     let session = yggdrasil_auth::session::create_session(
-        &tenant_db(&fx.state.mongo, "acme"),
+        &tenant_db_of(&fx.state.mongo, "acme"),
         yggdrasil_auth::session::TENANT_SESSIONS_COLLECTION,
         "admin",
         Duration::from_secs(3600),
@@ -1312,7 +1297,7 @@ async fn patch_errors_table() {
     assert_eq!(enable(&fx).await.status, StatusCode::OK);
 
     // Tenant che usano il TLS: 409 `in_use` con chi e quanto.
-    let db = tenant_db(&fx.state.mongo, "acme");
+    let db = tenant_db_of(&fx.state.mongo, "acme");
     db.collection::<Document>("trunks")
         .insert_one(doc! { "_id": "t1", "transport": "tls" })
         .await

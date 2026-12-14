@@ -1,8 +1,9 @@
 //! Server TFTP in sola lettura (Fase 3, pezzo 5, Task 3, spec §8): filtro
 //! d'ingresso, nomi, decisione comune con l'HTTPS, trasferimenti e tetti.
-//! MongoDB con testcontainers; client UDP di prova su `127.0.0.1`.
+//! MongoDB di test (pool o container); client UDP di prova su `127.0.0.1`.
 
 use crate::common;
+use crate::common::ui::add_tenant_db;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -18,13 +19,11 @@ use std::time::Duration;
 use tokio::net::UdpSocket;
 use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
-use yggdrasil_db::apply_pending;
 use yggdrasil_server::provisioning::{plain_app, rebuild_index};
 use yggdrasil_server::security::{EventRow, FirewallSnapshot};
 use yggdrasil_server::tftp::proto::{Packet, encode, parse};
 use yggdrasil_server::tftp::{TftpShared, run};
 use yggdrasil_server::{AppState, ClientAddr, ClientScheme};
-use yggdrasil_telephony::TELEPHONY_MIGRATIONS;
 use yggdrasil_telephony::extension::{create_extension, find_extension, set_extension_encryption};
 use yggdrasil_telephony::provisioning::custom::TemplateMode;
 use yggdrasil_telephony::provisioning::file_templates::put_file_template;
@@ -68,32 +67,17 @@ fn phone(mac: &str, vendor: Vendor, model: &str, extension: Option<&str>) -> Pho
 
 async fn state_on(uri: &str, transfers: usize) -> AppState {
     AppState {
-        mongo: Arc::new(yggdrasil_db::MongoContext::connect(uri).await.unwrap()),
-        key: axum_extra::extract::cookie::Key::generate(),
-        shutdown: CancellationToken::new(),
-        asterisk_reload: Arc::new(tokio::sync::Notify::new()),
-        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
-        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
-        ari: None,
-        hotdesk: Default::default(),
-        services: Default::default(),
-        security: Default::default(),
-        backup: Default::default(),
-        sip_tls: Default::default(),
         provisioning: yggdrasil_server::provisioning::ProvisioningShared {
             render_binary: Some(std::path::PathBuf::from(env!("CARGO_BIN_EXE_yggdrasil"))),
             ..Default::default()
         },
-        asterisk_config_dir: std::env::temp_dir(),
-        asterisk_data_dir: std::env::temp_dir(),
-        asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
-        contacts_lookup: Default::default(),
         tftp: Arc::new(TftpShared {
             bind_addr: "127.0.0.1".parse().unwrap(),
             retry: Duration::from_millis(200),
             transfers: Arc::new(tokio::sync::Semaphore::new(transfers)),
             ..TftpShared::default()
         }),
+        ..AppState::for_tests(yggdrasil_db::MongoContext::connect(uri).await.unwrap())
     }
 }
 
@@ -106,26 +90,6 @@ fn free_port() -> u16 {
         .port()
 }
 
-async fn add_tenant(state: &AppState, slug: &str) -> Database {
-    state
-        .mongo
-        .control()
-        .collection::<Document>("tenants")
-        .insert_one(doc! {
-            "_id": slug,
-            "display_name": slug,
-            "status": "active",
-            "created_at": DateTime::now(),
-        })
-        .await
-        .unwrap();
-    let db = state
-        .mongo
-        .tenant(&yggdrasil_db::TenantSlug::parse(slug).unwrap());
-    apply_pending(&db, &TELEPHONY_MIGRATIONS).await.unwrap();
-    db
-}
-
 /// acme: interno 190 con un Yealink T54W; il TFTP in ascolto su una porta
 /// libera di `127.0.0.1`. `transfers`: permessi globali dei trasferimenti.
 async fn env_with(transfers: usize) -> Env {
@@ -133,7 +97,7 @@ async fn env_with(transfers: usize) -> Env {
     let mut state = state_on(&mongo.uri, transfers).await;
     let fw_dir = tempfile::tempdir().unwrap();
     state.provisioning.firmware_dir = fw_dir.path().to_path_buf();
-    let acme = add_tenant(&state, "acme").await;
+    let acme = add_tenant_db(&state, "acme").await;
     create_extension(&acme, "190", "Mario Rossi", "acme")
         .await
         .unwrap();

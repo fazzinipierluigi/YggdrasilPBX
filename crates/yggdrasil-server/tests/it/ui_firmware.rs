@@ -10,21 +10,17 @@
 //!   (stessi controlli e stessi errori della REST).
 
 use crate::common;
+use crate::common::ui::{platform_cookie, signed_cookie};
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use axum::response::IntoResponse;
-use axum_extra::extract::cookie::{Cookie, SignedCookieJar};
 use sha2::{Digest, Sha256};
 use std::net::IpAddr;
 use tower::ServiceExt;
 use yggdrasil_acl::{GrantEntry, Level, Module, Role, assign_roles};
-use yggdrasil_auth::session::{
-    PLATFORM_SESSIONS_COLLECTION, TENANT_SESSIONS_COLLECTION, create_session,
-};
+use yggdrasil_auth::session::{TENANT_SESSIONS_COLLECTION, create_session};
 use yggdrasil_db::{TenantDocument, TenantSlug, TenantStatus, apply_pending};
 use yggdrasil_server::auth::SESSION_COOKIE_NAME;
-use yggdrasil_server::platform_auth::PLATFORM_SESSION_COOKIE_NAME;
 use yggdrasil_server::{AppState, ClientAddr, ui};
 use yggdrasil_telephony::provisioning::{self as prov, FIRMWARE_MIGRATIONS};
 use yggdrasil_ui::phones as texts;
@@ -48,28 +44,14 @@ async fn fixture() -> Fixture {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("firmware");
     let state = AppState {
-        contacts_lookup: Default::default(),
-        mongo: std::sync::Arc::new(ctx),
-        key: common::test_cookie_key(),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
-        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
-        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
-        ari: None,
-        hotdesk: Default::default(),
-        services: Default::default(),
-        security: Default::default(),
-        backup: Default::default(),
         asterisk_config_dir: tmp.path().to_path_buf(),
         asterisk_data_dir: tmp.path().to_path_buf(),
-        asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
-        tftp: Default::default(),
-        sip_tls: Default::default(),
         provisioning: yggdrasil_server::provisioning::ProvisioningShared {
             firmware_dir: dir.clone(),
             free_space_override: Some(u64::MAX / 4),
             ..Default::default()
         },
+        ..AppState::for_tests(ctx)
     };
     apply_pending(&state.mongo.control(), &FIRMWARE_MIGRATIONS)
         .await
@@ -98,43 +80,6 @@ async fn fixture() -> Fixture {
         state,
         platform,
     }
-}
-
-fn signed_cookie(state: &AppState, name: &str, value: String) -> String {
-    let response = SignedCookieJar::new(state.key.clone())
-        .add(Cookie::new(name.to_string(), value))
-        .into_response();
-    response
-        .headers()
-        .get(header::SET_COOKIE)
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .split(';')
-        .next()
-        .unwrap()
-        .to_string()
-}
-
-async fn platform_cookie(state: &AppState) -> String {
-    let admin = yggdrasil_auth::platform_admin::create_platform_admin(
-        &state.mongo.control(),
-        "Amministratore",
-        "root",
-        None,
-        "password123",
-    )
-    .await
-    .unwrap();
-    let session = create_session(
-        &state.mongo.control(),
-        PLATFORM_SESSIONS_COLLECTION,
-        &admin.admin_id,
-        std::time::Duration::from_secs(3600),
-    )
-    .await
-    .unwrap();
-    signed_cookie(state, PLATFORM_SESSION_COOKIE_NAME, session.token)
 }
 
 /// Un amministratore dei telefoni di `acme`.

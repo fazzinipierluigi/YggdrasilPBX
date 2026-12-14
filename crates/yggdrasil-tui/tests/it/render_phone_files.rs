@@ -5,16 +5,13 @@
 //! sezione di piattaforma «Firmware» (libreria, predefiniti, cancellazione
 //! con conferma). Tutto a 100×30.
 
-use std::path::PathBuf;
-
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::Terminal;
-use ratatui::backend::TestBackend;
+use crossterm::event::KeyCode;
 use serde_json::{Value, json};
 
+use crate::common::{draw, login, open, press};
 use yggdrasil_tui::ui::phones::PhonesCall;
-use yggdrasil_tui::ui::{Action, App, ConnectOutcome, Env, FieldKind, Overlay, Purpose};
-use yggdrasil_tui::{FirmwareChoice, Identity, InitSystem, LogPaths, Op, Permissions, ServiceMode};
+use yggdrasil_tui::ui::{Action, App, FieldKind, Overlay, Purpose};
+use yggdrasil_tui::{FirmwareChoice, Identity, Op, Permissions};
 use yggdrasil_ui::phones::{
     CHOICE_OFF, CHOICE_PLATFORM, DEFAULTS_TITLE, ERROR_BADGE, FILE_MISSING_BADGE,
     FILE_TEMPLATE_BADGE, LAST_ERROR_TITLE, LIBRARY_TITLE, MODE_EXTRA, MODE_GENERATED,
@@ -25,37 +22,10 @@ use yggdrasil_ui::phones::{
 };
 use yggdrasil_ui::server::AccessLevel;
 
-fn env() -> Env {
-    Env {
-        is_root: true,
-        init: Some(InitSystem::Systemd),
-        logs: LogPaths {
-            yggdrasil: PathBuf::from("/var/log/yggdrasil/yggdrasil.log"),
-            asterisk: PathBuf::from("/var/log/yggdrasil/asterisk.log"),
-        },
-        openrc_logs: Vec::new(),
-        sudo_command: "sudo yggdrasil tui".to_string(),
-    }
-}
-
-fn screen(app: &App) -> String {
-    let mut terminal = Terminal::new(TestBackend::new(100, 30)).expect("terminale");
-    terminal.draw(|frame| app.render(frame)).expect("disegno");
-    let buffer = terminal.backend().buffer();
-    let mut out = String::new();
-    for y in 0..buffer.area.height {
-        for x in 0..buffer.area.width {
-            out.push_str(buffer[(x, y)].symbol());
-        }
-        out.push('\n');
-    }
-    out
-}
-
 /// Il contenuto come testo continuo (senza il menu a sinistra): le righe
 /// lunghe vanno a capo.
 fn flat(app: &App) -> String {
-    screen(app)
+    draw(app, 100, 30)
         .lines()
         .map(|line| line.split_once('│').map_or(line, |(_, content)| content))
         .collect::<Vec<_>>()
@@ -70,21 +40,9 @@ fn shows(app: &App, text: &str) -> bool {
     flat(app).contains(&wanted)
 }
 
-fn press(app: &mut App, code: KeyCode) -> Vec<Action> {
-    app.handle_key(KeyEvent::new(code, KeyModifiers::NONE))
-}
-
 fn tick(app: &mut App) -> Vec<Action> {
     let now = app.now;
     app.on_tick(now)
-}
-
-fn login(identity: Identity) -> App {
-    let mut app = App::new(env());
-    app.start();
-    app.on_connect(ConnectOutcome::Connected(ServiceMode::Normal));
-    app.on_login(Ok(identity));
-    app
 }
 
 fn platform() -> App {
@@ -103,21 +61,6 @@ fn tenant(phones: AccessLevel) -> App {
             ..Permissions::default()
         },
     })
-}
-
-/// Apre la sezione e dà il fuoco al contenuto.
-fn open(app: &mut App, label: &str) -> Vec<Action> {
-    let index = app
-        .menu_labels()
-        .iter()
-        .position(|l| *l == label)
-        .expect("voce nel menu");
-    for _ in 0..index {
-        press(app, KeyCode::Down);
-    }
-    let actions = press(app, KeyCode::Enter);
-    press(app, KeyCode::Tab);
-    actions
 }
 
 fn call(app: &mut App, call: PhonesCall, value: Value) -> Vec<Action> {
@@ -198,7 +141,11 @@ fn files_tab_lists_models_with_the_error_badge() {
         "Snom D785",
         MODE_GENERATED,
     ] {
-        assert!(shows(&app, text), "manca «{text}»:\n{}", screen(&app));
+        assert!(
+            shows(&app, text),
+            "manca «{text}»:\n{}",
+            draw(&app, 100, 30)
+        );
     }
 }
 
@@ -210,7 +157,7 @@ fn reader_never_asks_for_the_source() {
     assert!(press(&mut app, KeyCode::Enter).is_empty());
     assert!(press(&mut app, KeyCode::Char('x')).is_empty());
     assert!(app.overlays.is_empty());
-    assert!(!shows(&app, "sorgente"), "{}", screen(&app));
+    assert!(!shows(&app, "sorgente"), "{}", draw(&app, 100, 30));
 }
 
 #[test]
@@ -236,7 +183,11 @@ fn source_is_read_only_scrolls_and_previews() {
         "80:5e:c0:aa:16:01",
         "riga.sorgente.1 = 1",
     ] {
-        assert!(shows(&app, text), "manca «{text}»:\n{}", screen(&app));
+        assert!(
+            shows(&app, text),
+            "manca «{text}»:\n{}",
+            draw(&app, 100, 30)
+        );
     }
     assert!(!shows(&app, "riga.sorgente.70 = 70"));
     // Niente modifica della sorgente dalla TUI (spec §14).
@@ -245,8 +196,16 @@ fn source_is_read_only_scrolls_and_previews() {
     for _ in 0..4 {
         press(&mut app, KeyCode::PageDown);
     }
-    assert!(shows(&app, "riga.sorgente.70 = 70"), "{}", screen(&app));
-    assert!(!shows(&app, "riga.sorgente.1 = 1"), "{}", screen(&app));
+    assert!(
+        shows(&app, "riga.sorgente.70 = 70"),
+        "{}",
+        draw(&app, 100, 30)
+    );
+    assert!(
+        !shows(&app, "riga.sorgente.1 = 1"),
+        "{}",
+        draw(&app, 100, 30)
+    );
 
     // Anteprima per il telefono di esempio, poi per il telefono del modello.
     let actions = press(&mut app, KeyCode::Char('p'));
@@ -276,7 +235,11 @@ fn source_is_read_only_scrolls_and_previews() {
         "riga 3: variabile sconosciuta",
         "account.1.password = ********",
     ] {
-        assert!(shows(&app, text), "manca «{text}»:\n{}", screen(&app));
+        assert!(
+            shows(&app, text),
+            "manca «{text}»:\n{}",
+            draw(&app, 100, 30)
+        );
     }
     press(&mut app, KeyCode::Char('t'));
     let actions = press(&mut app, KeyCode::Char('p'));
@@ -293,7 +256,7 @@ fn source_is_read_only_scrolls_and_previews() {
     );
     // Esc torna all'elenco.
     press(&mut app, KeyCode::Esc);
-    assert!(shows(&app, "Snom D785"), "{}", screen(&app));
+    assert!(shows(&app, "Snom D785"), "{}", draw(&app, 100, 30));
 }
 
 #[test]
@@ -361,7 +324,11 @@ fn firmware_tab_lists_models_with_status_and_sets_the_choice() {
         &firmware_missing_text("10.1.2"),
         NO_FIRMWARE_VENDOR,
     ] {
-        assert!(shows(&app, text), "manca «{text}»:\n{}", screen(&app));
+        assert!(
+            shows(&app, text),
+            "manca «{text}»:\n{}",
+            draw(&app, 100, 30)
+        );
     }
     // Scelta: dalla versione scelta si torna a «Come la piattaforma».
     assert!(press(&mut app, KeyCode::Char('m')).is_empty());
@@ -473,7 +440,11 @@ fn phone_detail_shows_firmware_file_badge_and_new_warnings() {
         WARNING_TEMPLATE_INVALID,
         &firmware_missing_text("96.86.0.99"),
     ] {
-        assert!(shows(&app, text), "manca «{text}»:\n{}", screen(&app));
+        assert!(
+            shows(&app, text),
+            "manca «{text}»:\n{}",
+            draw(&app, 100, 30)
+        );
     }
 }
 
@@ -526,7 +497,11 @@ fn platform_library_shows_entries_usage_and_defaults() {
         DEFAULTS_TITLE,
         TUI_UPLOAD_ELSEWHERE,
     ] {
-        assert!(shows(&app, text), "manca «{text}»:\n{}", screen(&app));
+        assert!(
+            shows(&app, text),
+            "manca «{text}»:\n{}",
+            draw(&app, 100, 30)
+        );
     }
     // Nessun firmware della piattaforma è un firmware del tenant.
     let tenant = tenant(AccessLevel::Scrittura);

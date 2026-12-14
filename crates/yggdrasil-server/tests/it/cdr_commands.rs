@@ -1,7 +1,7 @@
 //! Registro chiamate dei comandi sulle chiamate (Fase 4, pezzo 5, spec
 //! §10.3): per ogni scena registrata su Asterisk 22.11 dal Task 1 (fixture
 //! `cdr/commands/{scena}.jsonl`) il record della tabella del §10.3.
-//! MongoDB con testcontainers.
+//! MongoDB di test (pool o container).
 
 use crate::common;
 

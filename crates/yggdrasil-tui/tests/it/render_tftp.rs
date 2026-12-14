@@ -3,75 +3,19 @@
 //! errore, modulo con la convalida condivisa) e guida DHCP del tenant con le
 //! righe «Da verificare». Tutto a 100×40.
 
-use std::path::PathBuf;
-
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::Terminal;
-use ratatui::backend::TestBackend;
+use crossterm::event::KeyCode;
 use serde_json::{Value, json};
 
+use crate::common::{draw, login, open, press};
 use yggdrasil_tui::ui::phones::PhonesCall;
-use yggdrasil_tui::ui::{Action, App, ConnectOutcome, Env, Purpose};
-use yggdrasil_tui::{Identity, InitSystem, LogPaths, Op, Permissions, ServiceMode};
+use yggdrasil_tui::ui::{Action, App, Purpose};
+use yggdrasil_tui::{Identity, Op, Permissions};
 use yggdrasil_ui::phones::{
     DHCP_GUIDE_TITLE, DHCP_NO_GUIDE, INVALID_TFTP_PORT, LAN_CARD_TITLE, LISTENER_ERROR,
     LISTENER_OFF, LISTENER_ON, TFTP_OFF_NOTE, TFTP_PORT_IS_SIP, TFTP_TITLE, TFTP_URL_MASKED_NOTE,
     TO_VERIFY,
 };
 use yggdrasil_ui::server::AccessLevel;
-
-fn env() -> Env {
-    Env {
-        is_root: true,
-        init: Some(InitSystem::Systemd),
-        logs: LogPaths {
-            yggdrasil: PathBuf::from("/var/log/yggdrasil/yggdrasil.log"),
-            asterisk: PathBuf::from("/var/log/yggdrasil/asterisk.log"),
-        },
-        openrc_logs: Vec::new(),
-        sudo_command: "sudo yggdrasil tui".to_string(),
-    }
-}
-
-fn screen(app: &App) -> String {
-    let mut terminal = Terminal::new(TestBackend::new(100, 40)).expect("terminale");
-    terminal.draw(|frame| app.render(frame)).expect("disegno");
-    let buffer = terminal.backend().buffer();
-    let mut out = String::new();
-    for y in 0..buffer.area.height {
-        for x in 0..buffer.area.width {
-            out.push_str(buffer[(x, y)].symbol());
-        }
-        out.push('\n');
-    }
-    out
-}
-
-fn press(app: &mut App, code: KeyCode) -> Vec<Action> {
-    app.handle_key(KeyEvent::new(code, KeyModifiers::NONE))
-}
-
-fn login(identity: Identity) -> App {
-    let mut app = App::new(env());
-    app.start();
-    app.on_connect(ConnectOutcome::Connected(ServiceMode::Normal));
-    app.on_login(Ok(identity));
-    app
-}
-
-fn open(app: &mut App, label: &str) -> Vec<Action> {
-    let index = app
-        .menu_labels()
-        .iter()
-        .position(|l| *l == label)
-        .expect("voce nel menu");
-    for _ in 0..index {
-        press(app, KeyCode::Down);
-    }
-    let actions = press(app, KeyCode::Enter);
-    press(app, KeyCode::Tab);
-    actions
-}
 
 fn platform_view() -> App {
     let mut app = login(Identity::Platform {
@@ -102,7 +46,7 @@ fn tftp_json(enabled: bool, port: u16, listening: bool, error: Option<&str>) -> 
 fn listening_tftp_shows_state_counters_and_the_port_69_guide() {
     let mut app = platform_view();
     app.on_reply(Purpose::Tftp, Ok(tftp_json(true, 6969, true, None)));
-    let out = screen(&app);
+    let out = draw(&app, 100, 40);
     for text in [
         TFTP_TITLE,
         LISTENER_ON,
@@ -119,7 +63,7 @@ fn listening_tftp_shows_state_counters_and_the_port_69_guide() {
 fn stopped_tftp_says_off() {
     let mut app = platform_view();
     app.on_reply(Purpose::Tftp, Ok(tftp_json(false, 6969, false, None)));
-    let out = screen(&app);
+    let out = draw(&app, 100, 40);
     assert!(out.contains(LISTENER_OFF), "{out}");
     assert!(!out.contains(LISTENER_ON), "{out}");
 }
@@ -131,7 +75,7 @@ fn failed_listener_shows_the_error() {
         Purpose::Tftp,
         Ok(tftp_json(true, 6969, false, Some("indirizzo già in uso"))),
     );
-    let out = screen(&app);
+    let out = draw(&app, 100, 40);
     for text in [LISTENER_ERROR, "indirizzo già in uso"] {
         assert!(out.contains(text), "manca «{text}»:\n{out}");
     }
@@ -161,13 +105,13 @@ fn tftp_form_builds_the_operation_and_checks_the_port() {
     app.on_reply(Purpose::Tftp, Ok(tftp_json(false, 5060, false, None)));
     press(&mut app, KeyCode::Char('t'));
     assert!(press(&mut app, KeyCode::Enter).is_empty());
-    let out = screen(&app);
+    let out = draw(&app, 100, 40);
     assert!(out.contains(&TFTP_PORT_IS_SIP[..30]), "{out}");
     let mut app = platform_view();
     app.on_reply(Purpose::Tftp, Ok(tftp_json(false, 80, false, None)));
     press(&mut app, KeyCode::Char('t'));
     assert!(press(&mut app, KeyCode::Enter).is_empty());
-    let out = screen(&app);
+    let out = draw(&app, 100, 40);
     assert!(out.contains(&INVALID_TFTP_PORT[..30]), "{out}");
 }
 
@@ -214,7 +158,7 @@ fn tenant_settings_show_the_tftp_url_and_the_dhcp_guide_with_to_verify_rows() {
             true,
         )),
     );
-    let out = screen(&app);
+    let out = draw(&app, 100, 40);
     for text in [
         LAN_CARD_TITLE,
         "tftp://sip.example.org:6969/********/",
@@ -236,7 +180,7 @@ fn tenant_settings_without_tftp_or_guide_say_so() {
         Purpose::Phones(PhonesCall::Settings),
         Ok(tenant_settings(Value::Null, json!([]), false)),
     );
-    let out = screen(&app);
+    let out = draw(&app, 100, 40);
     for text in [TFTP_OFF_NOTE, DHCP_NO_GUIDE] {
         assert!(out.contains(text), "manca «{text}»:\n{out}");
     }

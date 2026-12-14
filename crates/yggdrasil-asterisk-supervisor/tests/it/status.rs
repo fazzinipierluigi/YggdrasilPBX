@@ -1,25 +1,9 @@
-use std::collections::BTreeSet;
-use std::sync::Mutex;
 use std::time::Duration;
 use yggdrasil_asterisk_supervisor::{
     AsteriskState, AsteriskStatus, BackoffConfig, SupervisorConfig, run, status_channel,
 };
 
 const WAIT: Duration = Duration::from_secs(10);
-
-fn free_port() -> u16 {
-    static HANDED_OUT: Mutex<BTreeSet<u16>> = Mutex::new(BTreeSet::new());
-    loop {
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
-        if HANDED_OUT.lock().unwrap().insert(port) {
-            return port;
-        }
-    }
-}
 
 fn test_config(data_dir: std::path::PathBuf) -> SupervisorConfig {
     SupervisorConfig {
@@ -28,7 +12,7 @@ fn test_config(data_dir: std::path::PathBuf) -> SupervisorConfig {
         download_url: "http://example.invalid/unused".to_string(),
         public_keys: vec![],
         version: "22.0.1".to_string(),
-        ari_port: free_port(),
+        ari_port: yggdrasil_testkit::free_port(),
         ari_username: "yggdrasil".to_string(),
         ari_password: "changeme".to_string(),
         health_check_interval: Duration::from_millis(100),

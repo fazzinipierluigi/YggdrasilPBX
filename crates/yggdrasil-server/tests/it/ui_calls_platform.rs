@@ -12,18 +12,14 @@
 //!   non viene approvato.
 
 use crate::common;
+use crate::common::ui::{add_tenant, platform_cookie, signed_cookie};
 
 use axum::http::{StatusCode, header};
-use axum::response::IntoResponse;
-use axum_extra::extract::cookie::{Cookie, SignedCookieJar};
 use tower::ServiceExt;
 use yggdrasil_acl::{GrantEntry, Level, Module, Role, assign_roles};
-use yggdrasil_auth::session::{
-    PLATFORM_SESSIONS_COLLECTION, TENANT_SESSIONS_COLLECTION, create_session,
-};
-use yggdrasil_db::{TenantDocument, TenantSlug, TenantStatus};
+use yggdrasil_auth::session::{TENANT_SESSIONS_COLLECTION, create_session};
+use yggdrasil_db::TenantSlug;
 use yggdrasil_server::auth::SESSION_COOKIE_NAME;
-use yggdrasil_server::platform_auth::PLATFORM_SESSION_COOKIE_NAME;
 use yggdrasil_server::services::extensions::{NewExtension, create_extension};
 use yggdrasil_server::services::platform_trunks;
 use yggdrasil_server::services::trunks::{NewTrunk, create_trunk};
@@ -72,24 +68,10 @@ async fn fixture() -> Fixture {
     let config = tempdir::Dir::new();
     let (calls_tx, calls_rx) = tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable);
     let state = AppState {
-        contacts_lookup: Default::default(),
-        mongo: std::sync::Arc::new(ctx),
-        key: common::test_cookie_key(),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
-        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
         active_calls: calls_rx,
-        ari: None,
-        hotdesk: Default::default(),
-        services: Default::default(),
-        security: Default::default(),
-        backup: Default::default(),
         asterisk_config_dir: config.0.clone(),
         asterisk_data_dir: config.0.clone(),
-        asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
-        sip_tls: Default::default(),
-        provisioning: Default::default(),
-        tftp: Default::default(),
+        ..AppState::for_tests(ctx)
     };
     for slug in ["acme", "beta", "acme-sud"] {
         add_tenant(&state, slug).await;
@@ -102,45 +84,10 @@ async fn fixture() -> Fixture {
     }
 }
 
-async fn add_tenant(state: &AppState, slug: &str) {
-    state
-        .mongo
-        .control()
-        .collection::<TenantDocument>("tenants")
-        .insert_one(TenantDocument {
-            slug: slug.to_string(),
-            display_name: slug.to_string(),
-            status: TenantStatus::Active,
-            created_at: mongodb::bson::DateTime::now(),
-        })
-        .await
-        .unwrap();
-    let db = state.mongo.tenant(&TenantSlug::parse(slug).unwrap());
-    yggdrasil_db::apply_pending(&db, &yggdrasil_telephony::TELEPHONY_MIGRATIONS)
-        .await
-        .unwrap();
-}
-
 fn tenant(state: &AppState, slug: &str) -> TenantContext {
     let slug = TenantSlug::parse(slug).unwrap();
     let db = state.mongo.tenant(&slug);
     TenantContext { slug, db }
-}
-
-fn signed_cookie(state: &AppState, name: &str, value: String) -> String {
-    let response = SignedCookieJar::new(state.key.clone())
-        .add(Cookie::new(name.to_string(), value))
-        .into_response();
-    response
-        .headers()
-        .get(header::SET_COOKIE)
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .split(';')
-        .next()
-        .unwrap()
-        .to_string()
 }
 
 /// Utente di `slug` con un ruolo che ha solo le grant indicate.
@@ -186,27 +133,6 @@ async fn user_of(
 
 async fn user_with(state: &AppState, username: &str, grants: Vec<(Module, Level)>) -> String {
     user_of(state, "acme", username, grants).await
-}
-
-async fn platform_cookie(state: &AppState) -> String {
-    let admin = yggdrasil_auth::platform_admin::create_platform_admin(
-        &state.mongo.control(),
-        "Amministratore",
-        "root",
-        None,
-        "password123",
-    )
-    .await
-    .unwrap();
-    let session = create_session(
-        &state.mongo.control(),
-        PLATFORM_SESSIONS_COLLECTION,
-        &admin.admin_id,
-        std::time::Duration::from_secs(3600),
-    )
-    .await
-    .unwrap();
-    signed_cookie(state, PLATFORM_SESSION_COOKIE_NAME, session.token)
 }
 
 struct Reply {

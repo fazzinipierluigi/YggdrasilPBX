@@ -4,18 +4,15 @@
 //! una sola volta e le reti interne nella sicurezza della piattaforma. Tutto
 //! a 80×24.
 
-use std::path::PathBuf;
-
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::Terminal;
-use ratatui::backend::TestBackend;
+use crossterm::event::KeyCode;
 use serde_json::Value;
 
+use crate::common::{env, press, screen};
 use yggdrasil_tui::ui::webhooks::{WebhookCall, WebhookDone};
 use yggdrasil_tui::ui::{
-    Action, App, ConnectOutcome, Env, Fetch, Overlay, Purpose, Section, security::SecurityTab,
+    Action, App, ConnectOutcome, Fetch, Overlay, Purpose, Section, security::SecurityTab,
 };
-use yggdrasil_tui::{ClientError, Identity, InitSystem, LogPaths, Op, Permissions, ServiceMode};
+use yggdrasil_tui::{ClientError, Identity, Op, Permissions, ServiceMode};
 use yggdrasil_ui::applications as app_texts;
 use yggdrasil_ui::server::{
     AccessLevel, ApplicationDetail, ApplicationRow, ApplicationsView, AttemptView,
@@ -27,43 +24,12 @@ use yggdrasil_ui::webhooks as texts;
 const SECRET: &str = "whsec_Zq8mWc4LkP2vN7xR1tB9yH3sD6fG0jK5aE8uQ2wZq8mWc4LkP2vN7xR1tB9y";
 const QUERY: &str = "token=querysegreta";
 
-fn env() -> Env {
-    Env {
-        is_root: true,
-        init: Some(InitSystem::Systemd),
-        logs: LogPaths {
-            yggdrasil: PathBuf::from("/var/log/yggdrasil/yggdrasil.log"),
-            asterisk: PathBuf::from("/var/log/yggdrasil/asterisk.log"),
-        },
-        openrc_logs: Vec::new(),
-        sudo_command: "sudo yggdrasil tui".to_string(),
-    }
-}
-
-fn screen(app: &App) -> String {
-    let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("terminale");
-    terminal.draw(|frame| app.render(frame)).expect("disegno");
-    let buffer = terminal.backend().buffer();
-    let mut out = String::new();
-    for y in 0..buffer.area.height {
-        for x in 0..buffer.area.width {
-            out.push_str(buffer[(x, y)].symbol());
-        }
-        out.push('\n');
-    }
-    out
-}
-
-fn press(app: &mut App, code: KeyCode) -> Vec<Action> {
-    app.handle_key(KeyEvent::new(code, KeyModifiers::NONE))
-}
-
 fn json<T: serde::Serialize>(value: &T) -> Value {
     serde_json::to_value(value).expect("json")
 }
 
 fn tenant(applications: AccessLevel) -> App {
-    let mut app = App::new(env());
+    let mut app = App::new(env(true));
     app.start();
     app.on_connect(ConnectOutcome::Connected(ServiceMode::Normal));
     app.on_login(Ok(Identity::Tenant {
@@ -680,7 +646,7 @@ fn errors_are_the_service_text() {
 // --- Reti interne nella sicurezza della piattaforma -------------------------
 
 fn platform() -> App {
-    let mut app = App::new(env());
+    let mut app = App::new(env(true));
     app.start();
     app.on_connect(ConnectOutcome::Connected(ServiceMode::Normal));
     app.on_login(Ok(Identity::Platform {

@@ -13,20 +13,16 @@
 //! - la piattaforma vede i tenant e la sezione utenti di ognuno.
 
 use crate::common;
+use crate::common::ui::{platform_cookie, signed_cookie};
 
 use axum::http::{StatusCode, header};
-use axum::response::IntoResponse;
-use axum_extra::extract::cookie::{Cookie, SignedCookieJar};
 use mongodb::bson::doc;
 use tower::ServiceExt;
 use yggdrasil_acl::{GrantEntry, Level, Module, Role, RoleAssignment, assign_roles};
-use yggdrasil_auth::session::{
-    PLATFORM_SESSIONS_COLLECTION, TENANT_SESSIONS_COLLECTION, create_session,
-};
+use yggdrasil_auth::session::{TENANT_SESSIONS_COLLECTION, create_session};
 use yggdrasil_auth::user::{USERS_COLLECTION, User};
 use yggdrasil_db::{TenantDocument, TenantSlug, TenantStatus};
 use yggdrasil_server::auth::{SESSION_COOKIE_NAME, password_change_route};
-use yggdrasil_server::platform_auth::PLATFORM_SESSION_COOKIE_NAME;
 use yggdrasil_server::ui_auth::{UI_PAGES, UI_SERVER_FNS, UiAccess};
 use yggdrasil_server::{AppState, ui};
 use yggdrasil_ui::server::is_manage_message;
@@ -43,26 +39,7 @@ async fn fixture() -> Fixture {
     let ctx = yggdrasil_db::MongoContext::connect(&mongo.uri)
         .await
         .unwrap();
-    let state = AppState {
-        contacts_lookup: Default::default(),
-        tftp: Default::default(),
-        mongo: std::sync::Arc::new(ctx),
-        key: common::test_cookie_key(),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
-        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
-        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
-        ari: None,
-        hotdesk: Default::default(),
-        services: Default::default(),
-        security: Default::default(),
-        backup: Default::default(),
-        asterisk_config_dir: std::env::temp_dir(),
-        asterisk_data_dir: std::env::temp_dir(),
-        asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
-        sip_tls: Default::default(),
-        provisioning: Default::default(),
-    };
+    let state = AppState::for_tests(ctx);
     for slug in ["acme", "beta"] {
         state
             .mongo
@@ -94,22 +71,6 @@ async fn fixture() -> Fixture {
 
 fn db(state: &AppState) -> mongodb::Database {
     state.mongo.tenant(&TenantSlug::parse("acme").unwrap())
-}
-
-fn signed_cookie(state: &AppState, name: &str, value: String) -> String {
-    let response = SignedCookieJar::new(state.key.clone())
-        .add(Cookie::new(name.to_string(), value))
-        .into_response();
-    response
-        .headers()
-        .get(header::SET_COOKIE)
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .split(';')
-        .next()
-        .unwrap()
-        .to_string()
 }
 
 struct Person {
@@ -173,27 +134,6 @@ async fn person(state: &AppState, username: &str, roles: &[&str]) -> Person {
         id: user.user_id,
         cookie: signed_cookie(state, SESSION_COOKIE_NAME, session.token),
     }
-}
-
-async fn platform_cookie(state: &AppState) -> String {
-    let admin = yggdrasil_auth::platform_admin::create_platform_admin(
-        &state.mongo.control(),
-        "Amministratore",
-        "root",
-        None,
-        "password123",
-    )
-    .await
-    .unwrap();
-    let session = create_session(
-        &state.mongo.control(),
-        PLATFORM_SESSIONS_COLLECTION,
-        &admin.admin_id,
-        std::time::Duration::from_secs(3600),
-    )
-    .await
-    .unwrap();
-    signed_cookie(state, PLATFORM_SESSION_COOKIE_NAME, session.token)
 }
 
 struct Reply {

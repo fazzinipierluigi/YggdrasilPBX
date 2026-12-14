@@ -120,6 +120,37 @@ pub struct AppState {
     pub tftp: std::sync::Arc<crate::tftp::TftpShared>,
 }
 
+#[cfg(any(test, feature = "test-fixtures"))]
+impl AppState {
+    /// Stato per i test: ogni parte condivisa nel suo valore di riposo
+    /// (nessun Asterisk, nessun ARI, cartelle temporanee, canali con il solo
+    /// ricevitore). I test sostituiscono i campi che servono con
+    /// `AppState { campo: x, ..AppState::for_tests(mongo) }`. `mongo` è un
+    /// `MongoContext` o un `Arc<MongoContext>` già condiviso.
+    pub fn for_tests(mongo: impl Into<std::sync::Arc<MongoContext>>) -> Self {
+        Self {
+            mongo: mongo.into(),
+            key: axum_extra::extract::cookie::Key::generate(),
+            shutdown: tokio_util::sync::CancellationToken::new(),
+            asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
+            asterisk_config_dir: std::env::temp_dir(),
+            asterisk_data_dir: std::env::temp_dir(),
+            asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
+            asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
+            active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
+            ari: None,
+            hotdesk: Default::default(),
+            services: Default::default(),
+            security: Default::default(),
+            backup: Default::default(),
+            provisioning: Default::default(),
+            sip_tls: Default::default(),
+            contacts_lookup: Default::default(),
+            tftp: Default::default(),
+        }
+    }
+}
+
 impl axum::extract::FromRef<AppState> for axum_extra::extract::cookie::Key {
     fn from_ref(state: &AppState) -> Self {
         state.key.clone()

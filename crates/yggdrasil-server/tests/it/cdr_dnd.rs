@@ -3,7 +3,7 @@
 //! `cdr/dnd/{scena}.jsonl`) il record del collettore. Il passo `dnd` vale
 //! solo per le chiamate dirette all'interno: i membri dei ring group e gli
 //! operatori delle code in non disturbare non lasciano passi.
-//! MongoDB con testcontainers.
+//! MongoDB di test (pool o container).
 
 use crate::common;
 

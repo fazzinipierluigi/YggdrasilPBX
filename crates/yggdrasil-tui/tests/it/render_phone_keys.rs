@@ -5,16 +5,13 @@
 //! formato dell'ora e suoneria, conferma della cancellazione di un modello
 //! dei tasti. Tutto a 100×30, con i testi di `yggdrasil_ui::phones`.
 
-use std::path::PathBuf;
-
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::Terminal;
-use ratatui::backend::TestBackend;
+use crossterm::event::KeyCode;
 use serde_json::{Value, json};
 
+use crate::common::{draw, env, press, type_text};
 use yggdrasil_tui::ui::phones::PhonesCall;
-use yggdrasil_tui::ui::{Action, App, ConnectOutcome, Env, Overlay, Purpose};
-use yggdrasil_tui::{Identity, InitSystem, LogPaths, Op, Permissions, ServiceMode};
+use yggdrasil_tui::ui::{Action, App, ConnectOutcome, Overlay, Purpose};
+use yggdrasil_tui::{Identity, Op, Permissions, ServiceMode};
 use yggdrasil_ui::phones::{
     DECT_NO_KEYS, EFFECTIVE_KEYS_LABEL, INVALID_SPEED_DIAL, KEY_KIND_LABEL, KEY_LABEL_LABEL,
     KEY_LINE_LABEL, KEY_NUMBER_LABEL, KEY_SERVICE_LABEL, KEYS_CUSTOM, KEYS_SAVED,
@@ -26,45 +23,8 @@ use yggdrasil_ui::server::{
     AccessLevel, ExtraLineRow, KeyRow, KeysForm, OverridesForm, PhoneForm, ProvisioningForm,
 };
 
-fn env() -> Env {
-    Env {
-        is_root: true,
-        init: Some(InitSystem::Systemd),
-        logs: LogPaths {
-            yggdrasil: PathBuf::from("/var/log/yggdrasil/yggdrasil.log"),
-            asterisk: PathBuf::from("/var/log/yggdrasil/asterisk.log"),
-        },
-        openrc_logs: Vec::new(),
-        sudo_command: "sudo yggdrasil tui".to_string(),
-    }
-}
-
-fn screen(app: &App) -> String {
-    let mut terminal = Terminal::new(TestBackend::new(100, 30)).expect("terminale");
-    terminal.draw(|frame| app.render(frame)).expect("disegno");
-    let buffer = terminal.backend().buffer();
-    let mut out = String::new();
-    for y in 0..buffer.area.height {
-        for x in 0..buffer.area.width {
-            out.push_str(buffer[(x, y)].symbol());
-        }
-        out.push('\n');
-    }
-    out
-}
-
-fn press(app: &mut App, code: KeyCode) -> Vec<Action> {
-    app.handle_key(KeyEvent::new(code, KeyModifiers::NONE))
-}
-
-fn type_text(app: &mut App, text: &str) {
-    for c in text.chars() {
-        press(app, KeyCode::Char(c));
-    }
-}
-
 fn tenant() -> App {
-    let mut app = App::new(env());
+    let mut app = App::new(env(true));
     app.start();
     app.on_connect(ConnectOutcome::Connected(ServiceMode::Normal));
     app.on_login(Ok(Identity::Tenant {
@@ -210,7 +170,7 @@ fn detail_shows_lines_settings_source_and_key_warnings() {
             json!([{"line": 2, "extension": "104"}]),
         ),
     );
-    let out = screen(&app);
+    let out = draw(&app, 100, 30);
     let orphan = key_warning_text(
         "tasto_orfano",
         Some(0),
@@ -231,9 +191,9 @@ fn detail_shows_lines_settings_source_and_key_warnings() {
     // Una base DECT non ha tasti: la vista lo dice e non chiede nulla.
     assert!(press(&mut app, KeyCode::Char('t')).is_empty());
     assert!(
-        screen(&app).contains(&DECT_NO_KEYS[..40]),
+        draw(&app, 100, 30).contains(&DECT_NO_KEYS[..40]),
         "{}",
-        screen(&app)
+        draw(&app, 100, 30)
     );
 }
 
@@ -241,7 +201,7 @@ fn detail_shows_lines_settings_source_and_key_warnings() {
 fn keys_view_lists_saved_and_effective_keys_with_the_warnings() {
     let mut app = tenant();
     open_keys(&mut app, keys_json());
-    let out = screen(&app);
+    let out = draw(&app, 100, 30);
     let orphan = key_warning_text(
         "tasto_orfano",
         Some(0),
@@ -264,7 +224,11 @@ fn keys_view_lists_saved_and_effective_keys_with_the_warnings() {
     }
     // Esc torna al dettaglio del telefono.
     press(&mut app, KeyCode::Esc);
-    assert!(screen(&app).contains("Indirizzo MAC"), "{}", screen(&app));
+    assert!(
+        draw(&app, 100, 30).contains("Indirizzo MAC"),
+        "{}",
+        draw(&app, 100, 30)
+    );
 }
 
 #[test]
@@ -274,7 +238,7 @@ fn key_form_follows_the_kind_validates_and_rereads_before_saving() {
     // Modifica del secondo tasto: tipo, valore e etichetta.
     press(&mut app, KeyCode::Down);
     assert!(press(&mut app, KeyCode::Char('m')).is_empty());
-    let out = screen(&app);
+    let out = draw(&app, 100, 30);
     for text in [
         &position_label(0, 2),
         KEY_KIND_LABEL,
@@ -285,13 +249,13 @@ fn key_form_follows_the_kind_validates_and_rereads_before_saving() {
     }
     // Il valore segue il tipo: «Chiamata rapida» chiede il numero.
     press(&mut app, KeyCode::Left);
-    let out = screen(&app);
+    let out = draw(&app, 100, 30);
     assert!(out.contains(KEY_NUMBER_LABEL), "{out}");
     assert!(!out.contains("‹ Segreteria (*97) ›"), "{out}");
     press(&mut app, KeyCode::Down);
     type_text(&mut app, "12a");
     assert!(press(&mut app, KeyCode::Enter).is_empty());
-    assert!(screen(&app).contains(&INVALID_SPEED_DIAL[..30]));
+    assert!(draw(&app, 100, 30).contains(&INVALID_SPEED_DIAL[..30]));
     press(&mut app, KeyCode::Backspace);
     // Si salva dopo aver riletto il server: un tasto aggiunto intanto resta.
     let actions = press(&mut app, KeyCode::Enter);
@@ -327,7 +291,7 @@ fn key_form_follows_the_kind_validates_and_rereads_before_saving() {
         }]
     );
     app.on_reply(Purpose::Submit, Ok(Value::Null));
-    assert!(screen(&app).contains(&format!("✓ {KEYS_SAVED}")));
+    assert!(draw(&app, 100, 30).contains(&format!("✓ {KEYS_SAVED}")));
 }
 
 #[test]
@@ -346,7 +310,7 @@ fn new_line_key_needs_a_position_that_accepts_it() {
     );
     press(&mut app, KeyCode::Char('n'));
     // Posizione 1 (la prima libera) e tipo «Linea»: ammesso.
-    let out = screen(&app);
+    let out = draw(&app, 100, 30);
     assert!(out.contains(KEY_LINE_LABEL), "{out}");
     // Posizione 5 su un GRP2614 (linee solo da 1 a 4): rifiutato.
     for _ in 0..4 {
@@ -354,9 +318,9 @@ fn new_line_key_needs_a_position_that_accepts_it() {
     }
     assert!(press(&mut app, KeyCode::Enter).is_empty());
     assert!(
-        screen(&app).contains(&yggdrasil_ui::phones::KEY_LINE_NOT_ALLOWED[..30]),
+        draw(&app, 100, 30).contains(&yggdrasil_ui::phones::KEY_LINE_NOT_ALLOWED[..30]),
         "{}",
-        screen(&app)
+        draw(&app, 100, 30)
     );
 }
 
@@ -426,7 +390,7 @@ fn w70b_form_has_the_handset_lines_and_keeps_what_it_does_not_show() {
             json!([{"line": 2, "extension": "104"}]),
         ),
     );
-    let out = screen(&app);
+    let out = draw(&app, 100, 30);
     for text in [&line_label(true, 2), "104", &line_label(true, 3)] {
         assert!(out.contains(text), "manca «{text}»:\n{out}");
     }
@@ -483,7 +447,7 @@ fn settings_show_and_save_timezone_time_format_and_ringtone() {
     open_phones(&mut app, json!([]));
     press(&mut app, KeyCode::Char('3'));
     call(&mut app, PhonesCall::Settings, settings_json());
-    let out = screen(&app);
+    let out = draw(&app, 100, 30);
     for text in [
         TIMEZONE_LABEL,
         TIME_FORMAT_LABEL,
@@ -538,7 +502,7 @@ fn templates_tab_lists_the_desk_models_and_asks_before_deleting() {
         PhonesCall::Templates,
         json!([{"vendor": "yealink", "model": "T54W", "keys": 3, "phones": 2}]),
     );
-    let out = screen(&app);
+    let out = draw(&app, 100, 30);
     assert!(out.contains(TAB_TEMPLATES), "{out}");
     assert!(out.contains("Yealink T54W"), "{out}");
     assert!(
@@ -555,7 +519,7 @@ fn templates_tab_lists_the_desk_models_and_asks_before_deleting() {
     assert!(app.overlays.is_empty());
     press(&mut app, KeyCode::Down);
     press(&mut app, KeyCode::Char('x'));
-    let out = screen(&app);
+    let out = draw(&app, 100, 30);
     assert!(
         out.contains(&delete_template_question("T54W")[..40]),
         "{out}"
@@ -575,7 +539,7 @@ fn templates_tab_lists_the_desk_models_and_asks_before_deleting() {
         unreachable!()
     };
     app.on_reply(*purpose, Ok(Value::Null));
-    assert!(screen(&app).contains(&format!("✓ {TEMPLATE_DELETED}")));
+    assert!(draw(&app, 100, 30).contains(&format!("✓ {TEMPLATE_DELETED}")));
 
     // Invio apre il modello dei tasti e lo legge dal server.
     let actions = press(&mut app, KeyCode::Enter);
@@ -615,7 +579,7 @@ fn server_key_errors_are_shown_with_their_positions() {
         ))),
     );
     assert!(matches!(app.overlays.last(), Some(Overlay::Form(_))));
-    let out = screen(&app);
+    let out = draw(&app, 100, 30);
     let first = format!("{}: {}", position_label(0, 1), &KEY_EXTENSION_MISSING[..20]);
     assert!(out.contains(&first), "manca «{first}»:\n{out}");
     assert!(!out.contains(&format!("✓ {KEYS_SAVED}")), "{out}");
@@ -642,7 +606,7 @@ fn server_key_errors_are_shown_with_their_positions() {
             "keys", &message,
         ))),
     );
-    let out = screen(&app);
+    let out = draw(&app, 100, 30);
     assert!(out.contains(&first), "manca «{first}»:\n{out}");
 }
 
@@ -659,7 +623,7 @@ fn new_key_before_the_keys_arrive_says_it_is_reading() {
     press(&mut app, KeyCode::Enter);
     assert!(press(&mut app, KeyCode::Char('n')).is_empty());
     assert!(app.overlays.is_empty());
-    let out = screen(&app);
+    let out = draw(&app, 100, 30);
     assert!(out.contains(READING), "{out}");
     // Non solo la riga «Lettura in corso…» della vista: anche l'avviso.
     assert!(out.matches(READING).count() >= 2, "{out}");
@@ -692,7 +656,7 @@ fn copy_from_template_shows_the_keys_not_copied() {
     let mut copied = keys_json();
     copied["skipped"] = json!([{"module": 1, "index": 3, "message": KEY_POSITION_MISSING}]);
     assert!(call(&mut app, PhonesCall::CopyTemplate, copied).is_empty());
-    let out = screen(&app);
+    let out = draw(&app, 100, 30);
     assert!(
         out.contains(&format!(
             "✓ {KEYS_NOT_COPIED} ({}",
@@ -709,7 +673,7 @@ fn copy_from_template_shows_the_keys_not_copied() {
     open_keys(&mut app, inherit);
     press(&mut app, KeyCode::Char('p'));
     call(&mut app, PhonesCall::CopyTemplate, keys_json());
-    let out = screen(&app);
+    let out = draw(&app, 100, 30);
     assert!(out.contains(&format!("✓ {KEYS_SAVED}")), "{out}");
     assert!(!out.contains(KEYS_NOT_COPIED), "{out}");
 }
@@ -732,7 +696,7 @@ fn directory_key_is_shown_and_saved_without_a_value() {
         "warnings": []
     });
     open_keys(&mut app, keys.clone());
-    let out = screen(&app);
+    let out = draw(&app, 100, 30);
     assert!(out.contains(&position_label(0, 3)), "{out}");
     assert!(out.contains(KEY_DIRECTORY), "{out}");
     assert!(out.contains(EFFECTIVE_KEYS_LABEL), "{out}");

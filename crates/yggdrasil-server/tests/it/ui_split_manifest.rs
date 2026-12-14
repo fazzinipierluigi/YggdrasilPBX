@@ -25,26 +25,7 @@ async fn pages_render_whatever_the_working_directory_contains() {
     let mongo = yggdrasil_db::MongoContext::connect("mongodb://127.0.0.1:1/")
         .await
         .unwrap();
-    let state = yggdrasil_server::AppState {
-        contacts_lookup: Default::default(),
-        mongo: std::sync::Arc::new(mongo),
-        key: axum_extra::extract::cookie::Key::generate(),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
-        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
-        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
-        ari: None,
-        hotdesk: Default::default(),
-        services: Default::default(),
-        security: Default::default(),
-        backup: Default::default(),
-        asterisk_config_dir: std::env::temp_dir(),
-        asterisk_data_dir: std::env::temp_dir(),
-        asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
-        sip_tls: Default::default(),
-        provisioning: Default::default(),
-        tftp: Default::default(),
-    };
+    let state = yggdrasil_server::AppState::for_tests(mongo);
     let router = yggdrasil_server::ui::router(state);
     // Pagina pubblica: la guardia non tocca MongoDB.
     let response = router

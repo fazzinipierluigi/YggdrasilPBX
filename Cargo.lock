@@ -7770,6 +7770,7 @@ dependencies = [
  "tokio-tungstenite",
  "tracing",
  "tracing-subscriber",
+ "yggdrasil-testkit",
 ]
 
 [[package]]
@@ -7958,6 +7959,7 @@ dependencies = [
  "tokio",
  "yggdrasil-ari",
  "yggdrasil-asterisk-supervisor",
+ "yggdrasil-testkit",
  "yggdrasil-updater",
  "zipsign-api",
 ]
@@ -7975,6 +7977,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.20",
  "tokio",
+ "yggdrasil-testkit",
  "yggdrasil-ui",
 ]
 
@@ -8000,6 +8003,7 @@ dependencies = [
  "tw_merge",
  "wasm-bindgen",
  "web-sys",
+ "yggdrasil-testkit",
  "yggdrasil-ui",
 ]
 
@@ -8015,6 +8019,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.20",
  "tokio",
+ "yggdrasil-testkit",
  "zipsign-api",
 ]
 

@@ -5,13 +5,13 @@
 //! esiste solo nel router di prova. Con MongoDB: sotto `flock`.
 
 use crate::common;
+use crate::common::ui::add_tenant_with_status;
 
 use axum::Router;
 use axum::http::{Request, StatusCode, header};
 use axum::response::IntoResponse;
 use axum_extra::extract::cookie::{Cookie, SignedCookieJar};
 use serde_json::Value;
-use std::sync::Arc;
 use tower::ServiceExt;
 use yggdrasil_acl::{GrantEntry, Level, Module, Role, assign_roles};
 use yggdrasil_db::{TenantDocument, TenantSlug, TenantStatus};
@@ -20,45 +20,11 @@ use yggdrasil_server::api_v1::ApiError;
 use yggdrasil_server::services::ServiceError;
 
 async fn state(mongo: &common::TestMongo) -> AppState {
-    AppState {
-        contacts_lookup: Default::default(),
-        tftp: Default::default(),
-        mongo: Arc::new(
-            yggdrasil_db::MongoContext::connect(&mongo.uri)
-                .await
-                .unwrap(),
-        ),
-        key: common::test_cookie_key(),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        asterisk_reload: Arc::new(tokio::sync::Notify::new()),
-        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
-        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
-        ari: None,
-        hotdesk: Default::default(),
-        services: Default::default(),
-        security: Default::default(),
-        backup: Default::default(),
-        asterisk_config_dir: std::env::temp_dir(),
-        asterisk_data_dir: std::env::temp_dir(),
-        asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
-        sip_tls: Default::default(),
-        provisioning: Default::default(),
-    }
-}
-
-async fn add_tenant(state: &AppState, slug: &str, status: TenantStatus) {
-    state
-        .mongo
-        .control()
-        .collection::<TenantDocument>("tenants")
-        .insert_one(TenantDocument {
-            slug: slug.to_string(),
-            display_name: slug.to_string(),
-            status,
-            created_at: mongodb::bson::DateTime::now(),
-        })
-        .await
-        .unwrap();
+    AppState::for_tests(
+        yggdrasil_db::MongoContext::connect(&mongo.uri)
+            .await
+            .unwrap(),
+    )
 }
 
 /// Utente di `acme` con un ruolo che dà `Users: Elenco` (o nessun ruolo).
@@ -167,7 +133,7 @@ fn code(body: &Value) -> &str {
 async fn ready() -> (common::TestMongo, AppState, String) {
     let mongo = common::start().await;
     let state = state(&mongo).await;
-    add_tenant(&state, "acme", TenantStatus::Active).await;
+    add_tenant_with_status(&state, "acme", TenantStatus::Active).await;
     let user = add_user(&state, "mrossi", true).await;
     let cookie = session_cookie(&state, &user).await;
     (mongo, state, cookie)
@@ -190,7 +156,7 @@ async fn no_cookie_401_body() {
 async fn legacy_cookie_401_on_v1() {
     let mongo = common::start().await;
     let state = state(&mongo).await;
-    add_tenant(&state, "acme", TenantStatus::Active).await;
+    add_tenant_with_status(&state, "acme", TenantStatus::Active).await;
     let user = add_user(&state, "mrossi", true).await;
     let slug = TenantSlug::parse("acme").unwrap();
     let session = yggdrasil_auth::session::create_session(
@@ -265,7 +231,7 @@ async fn tenant_header_match_ok() {
 async fn forbidden_body() {
     let mongo = common::start().await;
     let state = state(&mongo).await;
-    add_tenant(&state, "acme", TenantStatus::Active).await;
+    add_tenant_with_status(&state, "acme", TenantStatus::Active).await;
     let user = add_user(&state, "senza-ruoli", false).await;
     let cookie = session_cookie(&state, &user).await;
     let (status, body) = send(&state, "GET", "/api/v1/_probe", Some(&cookie), &[]).await;
@@ -695,7 +661,7 @@ async fn service_error_mapping() {
 async fn cookie_session_is_session_caller() {
     let mongo = common::start().await;
     let state = state(&mongo).await;
-    add_tenant(&state, "acme", TenantStatus::Active).await;
+    add_tenant_with_status(&state, "acme", TenantStatus::Active).await;
     let user = add_user(&state, "mrossi", true).await;
     let cookie = session_cookie(&state, &user).await;
     let (status, body) = send(&state, "GET", "/api/v1/_probe", Some(&cookie), &[]).await;

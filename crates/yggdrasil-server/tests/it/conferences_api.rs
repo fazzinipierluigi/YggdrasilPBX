@@ -71,24 +71,11 @@ async fn fixture() -> Fixture {
     std::fs::create_dir_all(&config_dir).unwrap();
     let (calls, active_calls) = tokio::sync::watch::channel(ActiveCalls::Unavailable);
     let state = AppState {
-        contacts_lookup: Default::default(),
-        mongo: Arc::new(ctx),
-        key: common::test_cookie_key(),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        asterisk_reload: Arc::new(tokio::sync::Notify::new()),
-        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
         active_calls,
-        ari: None,
         hotdesk: HotDesk::new(None),
-        services: Default::default(),
-        security: Default::default(),
-        backup: Default::default(),
         asterisk_config_dir: config_dir,
         asterisk_data_dir: dir.path().to_path_buf(),
-        asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
-        sip_tls: Default::default(),
-        provisioning: Default::default(),
-        tftp: Default::default(),
+        ..AppState::for_tests(ctx)
     };
     let tenant = add_tenant(&state, "acme").await;
     Fixture {

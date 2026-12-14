@@ -2,17 +2,13 @@
 //! con `TestBackend`: i test guidano `App` con tasti e risposte, senza
 //! socket, e leggono il buffer.
 
-use std::path::PathBuf;
-
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::Terminal;
-use ratatui::backend::TestBackend;
 use serde_json::{Value, json};
 
-use yggdrasil_tui::ui::{Action, App, ConnectOutcome, Env, Fetch, Overlay, Purpose, Section};
+use crate::common::{env, open, press, screen, to_json, type_text};
+use yggdrasil_tui::ui::{Action, App, ConnectOutcome, Fetch, Overlay, Purpose, Section};
 use yggdrasil_tui::{
-    ClientError, Identity, InitSystem, LogPaths, ManageError, Op, Permissions, RecordTarget,
-    ServiceMode,
+    ClientError, Identity, ManageError, Op, Permissions, RecordTarget, ServiceMode,
 };
 use yggdrasil_ui::server::{
     AccessLevel, CallsAvailability, DUPLICATE_EXTENSION, DestinationOption, DestinationType,
@@ -27,50 +23,13 @@ use yggdrasil_ui::server::{
 
 // --- Ambiente ---------------------------------------------------------------
 
-fn env() -> Env {
-    Env {
-        is_root: false,
-        init: Some(InitSystem::Systemd),
-        logs: LogPaths {
-            yggdrasil: PathBuf::from("/var/log/yggdrasil/yggdrasil.log"),
-            asterisk: PathBuf::from("/var/log/yggdrasil/asterisk.log"),
-        },
-        openrc_logs: Vec::new(),
-        sudo_command: "sudo yggdrasil tui".to_string(),
-    }
-}
-
-fn screen(app: &App) -> String {
-    let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("terminale");
-    terminal.draw(|frame| app.render(frame)).expect("disegno");
-    let buffer = terminal.backend().buffer();
-    let mut out = String::new();
-    for y in 0..buffer.area.height {
-        for x in 0..buffer.area.width {
-            out.push_str(buffer[(x, y)].symbol());
-        }
-        out.push('\n');
-    }
-    out
-}
-
 /// Ultima riga dello schermo: i tasti della sezione.
 fn key_bar(app: &App) -> String {
     screen(app).lines().last().unwrap_or_default().to_string()
 }
 
-fn press(app: &mut App, code: KeyCode) -> Vec<Action> {
-    app.handle_key(KeyEvent::new(code, KeyModifiers::NONE))
-}
-
-fn type_text(app: &mut App, text: &str) {
-    for c in text.chars() {
-        press(app, KeyCode::Char(c));
-    }
-}
-
 fn tenant(permissions: Permissions) -> App {
-    let mut app = App::new(env());
+    let mut app = App::new(env(false));
     app.start();
     app.on_connect(ConnectOutcome::Connected(ServiceMode::Normal));
     app.on_login(Ok(Identity::Tenant {
@@ -86,21 +45,6 @@ fn writer() -> App {
     tenant(Permissions::all(AccessLevel::Scrittura))
 }
 
-/// Apre la voce `label` del menu e porta il fuoco sul contenuto.
-fn open(app: &mut App, label: &str) -> Vec<Action> {
-    let index = app
-        .menu_labels()
-        .iter()
-        .position(|l| *l == label)
-        .expect("voce nel menu");
-    for _ in 0..index {
-        press(app, KeyCode::Down);
-    }
-    let actions = press(app, KeyCode::Enter);
-    press(app, KeyCode::Tab);
-    actions
-}
-
 fn call(section: Section, fetch: Fetch, op: Op) -> Action {
     Action::Call {
         purpose: Purpose::Manage(section, fetch),
@@ -110,10 +54,6 @@ fn call(section: Section, fetch: Fetch, op: Op) -> Action {
 
 fn reply(app: &mut App, section: Section, fetch: Fetch, value: Value) -> Vec<Action> {
     app.on_reply(Purpose::Manage(section, fetch), Ok(value))
-}
-
-fn to_json<T: serde::Serialize>(value: &T) -> Value {
-    serde_json::to_value(value).expect("json")
 }
 
 /// L'unica azione deve essere l'invio del modulo: la sua operazione.

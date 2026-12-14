@@ -2,9 +2,10 @@
 //! `/_prov/{token}/dir/{mac}/{name}` e `<mac>-directory.xml` di Poly, passi
 //! di `decide`, intestazioni, `ETag` e 304, riservatezza dei personali,
 //! limiti, REST delle impostazioni, dettaglio del telefono e `/me`.
-//! MongoDB con testcontainers.
+//! MongoDB di test (pool o container).
 
 use crate::common;
+use crate::common::ui::add_tenant_db;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -19,12 +20,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tower::ServiceExt;
 use yggdrasil_acl::{GrantEntry, Level, Module, Role, assign_roles};
-use yggdrasil_db::{TenantSlug, apply_pending};
+use yggdrasil_db::TenantSlug;
 use yggdrasil_server::provisioning::{plain_app, rebuild_index};
 use yggdrasil_server::security::{EventRow, FirewallSnapshot};
 use yggdrasil_server::services::audit;
 use yggdrasil_server::{AppState, ClientAddr, ClientScheme};
-use yggdrasil_telephony::TELEPHONY_MIGRATIONS;
 use yggdrasil_telephony::contacts::rules::{search_text, sort_key, stored_numbers};
 use yggdrasil_telephony::contacts::{
     CONTACTS_COLLECTION, Contact, ContactFields, ContactNumber, ContactStore, NumberType,
@@ -72,46 +72,12 @@ struct Env {
 
 async fn state_on(uri: &str) -> AppState {
     AppState {
-        contacts_lookup: Default::default(),
-        mongo: Arc::new(yggdrasil_db::MongoContext::connect(uri).await.unwrap()),
-        key: common::test_cookie_key(),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        asterisk_reload: Arc::new(tokio::sync::Notify::new()),
-        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
-        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
-        ari: None,
-        hotdesk: Default::default(),
-        services: Default::default(),
-        security: Default::default(),
-        backup: Default::default(),
-        sip_tls: Default::default(),
         provisioning: yggdrasil_server::provisioning::ProvisioningShared {
             render_binary: Some(std::path::PathBuf::from(env!("CARGO_BIN_EXE_yggdrasil"))),
             ..Default::default()
         },
-        asterisk_config_dir: std::env::temp_dir(),
-        asterisk_data_dir: std::env::temp_dir(),
-        asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
-        tftp: Default::default(),
+        ..AppState::for_tests(yggdrasil_db::MongoContext::connect(uri).await.unwrap())
     }
-}
-
-async fn add_tenant(state: &AppState, slug: &str) -> Database {
-    state
-        .mongo
-        .control()
-        .collection::<Document>("tenants")
-        .insert_one(doc! {
-            "_id": slug,
-            "display_name": slug,
-            "status": "active",
-            "created_at": DateTime::now(),
-        })
-        .await
-        .unwrap();
-    let db = state.mongo.tenant(&TenantSlug::parse(slug).unwrap());
-    apply_pending(&db, &TELEPHONY_MIGRATIONS).await.unwrap();
-    db
 }
 
 fn phone(mac: &str, vendor: Vendor, model: &str, extension: &str) -> PhoneInput {
@@ -249,8 +215,8 @@ async fn directory_on(db: &Database) {
 async fn env() -> Env {
     let mongo = common::start().await;
     let state = state_on(&mongo.uri).await;
-    let acme = add_tenant(&state, "acme").await;
-    let beta = add_tenant(&state, "beta").await;
+    let acme = add_tenant_db(&state, "acme").await;
+    let beta = add_tenant_db(&state, "beta").await;
     for (number, name) in [
         ("161", "Paolo Diretti"),
         ("162", "Anna Bianchi"),

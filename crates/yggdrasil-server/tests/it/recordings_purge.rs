@@ -1,5 +1,5 @@
 //! Metadati e conservazione delle registrazioni (Fase 2, pezzo 6, Task 4):
-//! una cartella finta su `tempdir` e MongoDB con testcontainers.
+//! una cartella finta su `tempdir` e MongoDB di test (pool o container).
 
 use crate::common;
 

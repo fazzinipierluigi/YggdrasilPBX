@@ -4,59 +4,23 @@
 //! rotte, code e interni (con i valori attuali in ogni salvataggio),
 //! tasto della sala e avviso dell'audio mancante. Nessun audio.
 
-use std::path::PathBuf;
-
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::Terminal;
-use ratatui::backend::TestBackend;
+use crossterm::event::KeyCode;
 use serde_json::{Value, json};
 
-use yggdrasil_tui::ui::{
-    Action, App, CdrFetch, ConnectOutcome, Env, Fetch, Overlay, Purpose, Section,
-};
+use crate::common::{env, open, ops, press, screen, to_json};
+use yggdrasil_tui::ui::{Action, App, CdrFetch, ConnectOutcome, Fetch, Overlay, Purpose, Section};
 use yggdrasil_tui::{
-    Identity, InitSystem, LogPaths, Op, Permissions, RecordOptions, RecordOptionsView,
-    RecordTarget, RecordingRow, RecordingsOverview, ServiceMode,
+    Identity, Op, Permissions, RecordOptions, RecordOptionsView, RecordTarget, RecordingRow,
+    RecordingsOverview, ServiceMode,
 };
 use yggdrasil_ui::server::{
     AccessLevel, CallsAvailability, ExtensionDetail, ExtensionList, ExtensionRow, QueueRow,
     RegistrationState, Strategy,
 };
 
-fn env() -> Env {
-    Env {
-        is_root: false,
-        init: Some(InitSystem::Systemd),
-        logs: LogPaths {
-            yggdrasil: PathBuf::from("/var/log/yggdrasil/yggdrasil.log"),
-            asterisk: PathBuf::from("/var/log/yggdrasil/asterisk.log"),
-        },
-        openrc_logs: Vec::new(),
-        sudo_command: "sudo yggdrasil tui".to_string(),
-    }
-}
-
-fn screen(app: &App) -> String {
-    let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("terminale");
-    terminal.draw(|frame| app.render(frame)).expect("disegno");
-    let buffer = terminal.backend().buffer();
-    let mut out = String::new();
-    for y in 0..buffer.area.height {
-        for x in 0..buffer.area.width {
-            out.push_str(buffer[(x, y)].symbol());
-        }
-        out.push('\n');
-    }
-    out
-}
-
-fn press(app: &mut App, code: KeyCode) -> Vec<Action> {
-    app.handle_key(KeyEvent::new(code, KeyModifiers::NONE))
-}
-
 fn tenant(mut permissions: Permissions, recordings: AccessLevel) -> App {
     permissions.call_recordings = recordings;
-    let mut app = App::new(env());
+    let mut app = App::new(env(false));
     app.start();
     app.on_connect(ConnectOutcome::Connected(ServiceMode::Normal));
     app.on_login(Ok(Identity::Tenant {
@@ -68,35 +32,8 @@ fn tenant(mut permissions: Permissions, recordings: AccessLevel) -> App {
     app
 }
 
-fn open(app: &mut App, label: &str) {
-    let index = app
-        .menu_labels()
-        .iter()
-        .position(|l| *l == label)
-        .expect("voce nel menu");
-    for _ in 0..index {
-        press(app, KeyCode::Down);
-    }
-    press(app, KeyCode::Enter);
-    press(app, KeyCode::Tab);
-}
-
 fn reply(app: &mut App, section: Section, fetch: Fetch, value: Value) -> Vec<Action> {
     app.on_reply(Purpose::Manage(section, fetch), Ok(value))
-}
-
-fn to_json<T: serde::Serialize>(value: &T) -> Value {
-    serde_json::to_value(value).expect("json")
-}
-
-fn ops(actions: &[Action]) -> Vec<Op> {
-    actions
-        .iter()
-        .filter_map(|action| match action {
-            Action::Call { op, .. } => Some(op.clone()),
-            _ => None,
-        })
-        .collect()
 }
 
 fn submitted(actions: &[Action]) -> Op {

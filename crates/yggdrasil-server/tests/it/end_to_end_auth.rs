@@ -62,26 +62,7 @@ async fn oneshot(
 #[tokio::test]
 async fn full_wizard_then_login_then_authorized_request() {
     let mongo = common::start().await;
-    let state = AppState {
-        contacts_lookup: Default::default(),
-        mongo: std::sync::Arc::new(mongo.ctx),
-        key: common::test_cookie_key(),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
-        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
-        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
-        ari: None,
-        hotdesk: Default::default(),
-        services: Default::default(),
-        security: Default::default(),
-        backup: Default::default(),
-        asterisk_config_dir: std::env::temp_dir(),
-        asterisk_data_dir: std::env::temp_dir(),
-        asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
-        sip_tls: Default::default(),
-        provisioning: Default::default(),
-        tftp: Default::default(),
-    };
+    let state = AppState::for_tests(mongo.ctx);
     let router = full_router(state.clone());
 
     let step1 = axum::http::Request::builder()
@@ -165,14 +146,6 @@ async fn full_wizard_then_login_then_authorized_request() {
     );
 }
 
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
 fn write_setup_config(http_port: u16) -> (tempfile::TempPath, tempfile::TempDir) {
     let log_dir = tempfile::TempDir::new().unwrap();
     let log_path = log_dir.path().join("yggdrasil.log");
@@ -212,8 +185,8 @@ async fn setup_mode_never_reaches_asterisk_ari_port() {
     // (qui usata per simulare la porta ARI) deve restare bindabile per
     // tutta la durata del test.
     let mongo = common::start().await;
-    let http_port = free_port();
-    let simulated_ari_port = free_port();
+    let http_port = yggdrasil_testkit::free_port();
+    let simulated_ari_port = yggdrasil_testkit::free_port();
     let (config_path, _log_dir) = write_setup_config(http_port);
     let session_key = random_base64_session_key();
 

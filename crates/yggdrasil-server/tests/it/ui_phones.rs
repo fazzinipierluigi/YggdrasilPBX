@@ -19,19 +19,15 @@
 //!   telefono (Fase 3, pezzo 3).
 
 use crate::common;
+use crate::common::ui::{add_tenant, platform_cookie, signed_cookie};
 
 use axum::http::{StatusCode, header};
-use axum::response::IntoResponse;
-use axum_extra::extract::cookie::{Cookie, SignedCookieJar};
 use std::net::IpAddr;
 use tower::ServiceExt;
 use yggdrasil_acl::{GrantEntry, Level, Module, Role, assign_roles};
-use yggdrasil_auth::session::{
-    PLATFORM_SESSIONS_COLLECTION, TENANT_SESSIONS_COLLECTION, create_session,
-};
-use yggdrasil_db::{TenantDocument, TenantSlug, TenantStatus};
+use yggdrasil_auth::session::{TENANT_SESSIONS_COLLECTION, create_session};
+use yggdrasil_db::TenantSlug;
 use yggdrasil_server::auth::SESSION_COOKIE_NAME;
-use yggdrasil_server::platform_auth::PLATFORM_SESSION_COOKIE_NAME;
 use yggdrasil_server::services::extensions::{NewExtension, create_extension};
 use yggdrasil_server::{AppState, ClientAddr, TenantContext, ui};
 use yggdrasil_telephony::provisioning::{self as prov, Mac};
@@ -65,28 +61,14 @@ async fn fixture() -> Fixture {
         .unwrap();
     let config = tempfile::tempdir().unwrap();
     let state = AppState {
-        contacts_lookup: Default::default(),
-        mongo: std::sync::Arc::new(ctx),
-        key: common::test_cookie_key(),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
-        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
-        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
-        ari: None,
-        hotdesk: Default::default(),
-        services: Default::default(),
-        security: Default::default(),
-        backup: Default::default(),
         asterisk_config_dir: config.path().to_path_buf(),
         asterisk_data_dir: config.path().to_path_buf(),
-        asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
-        tftp: Default::default(),
         // Il processo figlio dei template è il binario vero.
-        sip_tls: Default::default(),
         provisioning: yggdrasil_server::provisioning::ProvisioningShared {
             render_binary: Some(std::path::PathBuf::from(env!("CARGO_BIN_EXE_yggdrasil"))),
             ..Default::default()
         },
+        ..AppState::for_tests(ctx)
     };
     let router = ui::router(state.clone()).layer(axum::middleware::from_fn(
         |mut request: axum::extract::Request, next: axum::middleware::Next| async move {
@@ -110,62 +92,6 @@ async fn fixture() -> Fixture {
         router,
         platform,
     }
-}
-
-fn signed_cookie(state: &AppState, name: &str, value: String) -> String {
-    let response = SignedCookieJar::new(state.key.clone())
-        .add(Cookie::new(name.to_string(), value))
-        .into_response();
-    response
-        .headers()
-        .get(header::SET_COOKIE)
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .split(';')
-        .next()
-        .unwrap()
-        .to_string()
-}
-
-async fn platform_cookie(state: &AppState) -> String {
-    let admin = yggdrasil_auth::platform_admin::create_platform_admin(
-        &state.mongo.control(),
-        "Amministratore",
-        "root",
-        None,
-        "password123",
-    )
-    .await
-    .unwrap();
-    let session = create_session(
-        &state.mongo.control(),
-        PLATFORM_SESSIONS_COLLECTION,
-        &admin.admin_id,
-        std::time::Duration::from_secs(3600),
-    )
-    .await
-    .unwrap();
-    signed_cookie(state, PLATFORM_SESSION_COOKIE_NAME, session.token)
-}
-
-async fn add_tenant(state: &AppState, slug: &str) {
-    state
-        .mongo
-        .control()
-        .collection::<TenantDocument>("tenants")
-        .insert_one(TenantDocument {
-            slug: slug.to_string(),
-            display_name: slug.to_string(),
-            status: TenantStatus::Active,
-            created_at: mongodb::bson::DateTime::now(),
-        })
-        .await
-        .unwrap();
-    let db = state.mongo.tenant(&TenantSlug::parse(slug).unwrap());
-    yggdrasil_db::apply_pending(&db, &yggdrasil_telephony::TELEPHONY_MIGRATIONS)
-        .await
-        .unwrap();
 }
 
 fn context(state: &AppState) -> TenantContext {

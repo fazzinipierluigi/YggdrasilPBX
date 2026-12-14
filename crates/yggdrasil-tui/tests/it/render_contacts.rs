@@ -2,15 +2,12 @@
 //! con i numeri, importazione con anteprima ed errori per riga, impostazioni
 //! con la prova di un numero. I testi sono quelli di `yggdrasil_ui::contacts`.
 
-use std::path::PathBuf;
-
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::Terminal;
-use ratatui::backend::TestBackend;
-use serde_json::{Value, json};
+use serde_json::json;
 
-use yggdrasil_tui::ui::{Action, App, ConnectOutcome, Env, Overlay, Purpose};
-use yggdrasil_tui::{Identity, InitSystem, LogPaths, Op, Permissions, ServiceMode};
+use crate::common::{draw, env, open, press, to_json, type_text};
+use yggdrasil_tui::ui::{Action, App, ConnectOutcome, Overlay, Purpose};
+use yggdrasil_tui::{Identity, Op, Permissions, ServiceMode};
 use yggdrasil_ui::contacts::{self as text, CallerNameMode, ImportMode, NumberType};
 use yggdrasil_ui::server::{
     AccessLevel, ContactDetail, ContactForm, ContactRow, ContactSettingsView, ContactsView,
@@ -18,49 +15,12 @@ use yggdrasil_ui::server::{
     SavedContact,
 };
 
-fn env() -> Env {
-    Env {
-        is_root: false,
-        init: Some(InitSystem::Systemd),
-        logs: LogPaths {
-            yggdrasil: PathBuf::from("/var/log/yggdrasil/yggdrasil.log"),
-            asterisk: PathBuf::from("/var/log/yggdrasil/asterisk.log"),
-        },
-        openrc_logs: Vec::new(),
-        sudo_command: "sudo yggdrasil tui".to_string(),
-    }
-}
-
-fn screen(app: &App) -> String {
-    let mut terminal = Terminal::new(TestBackend::new(100, 30)).expect("terminale");
-    terminal.draw(|frame| app.render(frame)).expect("disegno");
-    let buffer = terminal.backend().buffer();
-    let mut out = String::new();
-    for y in 0..buffer.area.height {
-        for x in 0..buffer.area.width {
-            out.push_str(buffer[(x, y)].symbol());
-        }
-        out.push('\n');
-    }
-    out
-}
-
-fn press(app: &mut App, code: KeyCode) -> Vec<Action> {
-    app.handle_key(KeyEvent::new(code, KeyModifiers::NONE))
-}
-
-fn type_text(app: &mut App, value: &str) {
-    for c in value.chars() {
-        press(app, KeyCode::Char(c));
-    }
-}
-
 fn tenant(contacts: AccessLevel) -> App {
     let permissions = Permissions {
         contacts,
         ..Permissions::default()
     };
-    let mut app = App::new(env());
+    let mut app = App::new(env(false));
     app.start();
     app.on_connect(ConnectOutcome::Connected(ServiceMode::Normal));
     app.on_login(Ok(Identity::Tenant {
@@ -70,22 +30,6 @@ fn tenant(contacts: AccessLevel) -> App {
         permissions,
     }));
     app
-}
-
-/// Apre la sezione con il fuoco sul contenuto; restituisce le azioni
-/// d'apertura (la prima lettura dell'elenco).
-fn open(app: &mut App) -> Vec<Action> {
-    let index = app
-        .menu_labels()
-        .iter()
-        .position(|l| *l == text::PAGE_TITLE)
-        .expect("voce Rubrica nel menu");
-    for _ in 0..index {
-        press(app, KeyCode::Down);
-    }
-    let actions = press(app, KeyCode::Enter);
-    press(app, KeyCode::Tab);
-    actions
 }
 
 fn calls(actions: &[Action]) -> Vec<(Purpose, Op)> {
@@ -103,10 +47,6 @@ fn only(actions: &[Action]) -> (Purpose, Op) {
         [call] => call.clone(),
         other => panic!("attesa una sola chiamata, ottenute {other:?}"),
     }
-}
-
-fn to_json<T: serde::Serialize>(value: &T) -> Value {
-    serde_json::to_value(value).expect("json")
 }
 
 fn number(kind: NumberType, value: &str) -> NumberView {
@@ -165,7 +105,7 @@ fn two_contacts() -> ContactsView {
 
 /// Apre la sezione e risponde alla prima lettura dell'elenco.
 fn open_list(app: &mut App, list: &ContactsView) {
-    let actions = open(app);
+    let actions = open(app, text::PAGE_TITLE);
     let (purpose, op) = only(&actions);
     assert_eq!(
         op,
@@ -181,7 +121,7 @@ fn open_list(app: &mut App, list: &ContactsView) {
 fn list_shows_names_companies_and_numbers() {
     let mut app = tenant(AccessLevel::Scrittura);
     open_list(&mut app, &two_contacts());
-    let out = screen(&app);
+    let out = draw(&app, 100, 30);
     for expected in [
         text::PAGE_TITLE,
         text::COLUMN_NAME,
@@ -206,7 +146,7 @@ fn list_shows_names_companies_and_numbers() {
 fn empty_book_and_empty_search_say_different_things() {
     let mut app = tenant(AccessLevel::Scrittura);
     open_list(&mut app, &view(Vec::new(), true));
-    let out = screen(&app);
+    let out = draw(&app, 100, 30);
     assert!(out.contains(text::NO_CONTACTS), "{out}");
     assert!(!out.contains(text::NO_RESULTS), "{out}");
 
@@ -222,7 +162,7 @@ fn empty_book_and_empty_search_say_different_things() {
         }
     );
     app.on_reply(purpose, Ok(to_json(&view(Vec::new(), true))));
-    let out = screen(&app);
+    let out = draw(&app, 100, 30);
     assert!(out.contains(text::NO_RESULTS), "{out}");
     assert!(out.contains(text::SEARCH_LABEL), "{out}");
     assert!(out.contains("zzz"), "{out}");
@@ -245,7 +185,7 @@ fn search_with_results_keeps_the_query_and_pages() {
     let mut list = two_contacts();
     list.total = 120;
     open_list(&mut app, &list);
-    let out = screen(&app);
+    let out = draw(&app, 100, 30);
     assert!(out.contains("1-50 di 120"), "{out}");
     assert!(out.contains("120 contatti"), "{out}");
     // Pagina successiva: stessa ricerca, pagina 1.
@@ -260,7 +200,11 @@ fn search_with_results_keeps_the_query_and_pages() {
     let mut next = list.clone();
     next.page = 1;
     app.on_reply(purpose, Ok(to_json(&next)));
-    assert!(screen(&app).contains("51-100 di 120"), "{}", screen(&app));
+    assert!(
+        draw(&app, 100, 30).contains("51-100 di 120"),
+        "{}",
+        draw(&app, 100, 30)
+    );
 }
 
 #[test]
@@ -268,7 +212,7 @@ fn contact_form_has_the_numbers_and_sends_the_json_payload() {
     let mut app = tenant(AccessLevel::Scrittura);
     open_list(&mut app, &two_contacts());
     assert!(press(&mut app, KeyCode::Char('n')).is_empty());
-    let out = screen(&app);
+    let out = draw(&app, 100, 30);
     for expected in [
         text::NEW_CONTACT,
         text::FIRST_NAME,
@@ -309,7 +253,7 @@ fn contact_form_has_the_numbers_and_sends_the_json_payload() {
     // Il servizio rifiuta il nome: l'errore sta accanto al campo.
     let error = yggdrasil_ui::server::ManageError::at("first_name", text::NAME_REQUIRED);
     app.on_reply(purpose, Err(yggdrasil_tui::ClientError::Manage(error)));
-    assert!(screen(&app).contains(text::NAME_REQUIRED));
+    assert!(draw(&app, 100, 30).contains(text::NAME_REQUIRED));
     // Con l'errore risolto il salvataggio riuscito chiude il form e avvisa;
     // i numeri già in rubrica altrove si dicono.
     let saved = SavedContact {
@@ -321,7 +265,7 @@ fn contact_form_has_the_numbers_and_sends_the_json_payload() {
     };
     let (purpose, _) = only(&press(&mut app, KeyCode::Enter));
     let actions = app.on_reply(purpose, Ok(to_json(&saved)));
-    let out = screen(&app);
+    let out = draw(&app, 100, 30);
     assert!(out.contains(text::CONTACT_SAVED), "{out}");
     assert!(out.contains("Mario Rossi"), "{out}");
     assert!(out.contains("Alcuni numeri"), "{out}");
@@ -350,7 +294,7 @@ fn editing_loads_the_contact_and_sends_its_id() {
         updated_unix: 1_700_000_100,
     };
     app.on_reply(purpose, Ok(to_json(&detail)));
-    let out = screen(&app);
+    let out = draw(&app, 100, 30);
     assert!(out.contains(text::EDIT_CONTACT), "{out}");
     assert!(out.contains("mario@example.com"), "{out}");
     assert!(out.contains("+39 06 1234567"), "{out}");
@@ -375,7 +319,7 @@ fn read_only_users_cannot_write_and_elenco_sees_no_details() {
             assert!(press(&mut app, KeyCode::Char(key)).is_empty());
         }
         assert!(app.overlays.is_empty());
-        let out = screen(&app);
+        let out = draw(&app, 100, 30);
         assert!(!out.contains(text::NEW_CONTACT), "{out}");
         assert!(!out.contains(text::DELETE_SELECTED), "{out}");
         // Le impostazioni si leggono con `Lettura`, non con `Elenco`.
@@ -394,7 +338,7 @@ fn delete_asks_for_confirmation_with_the_marked_contacts() {
     // Uno solo (quello scelto): `ContactDelete`.
     assert!(press(&mut app, KeyCode::Char('d')).is_empty());
     assert!(matches!(app.overlays.last(), Some(Overlay::Confirm(_))));
-    let out = screen(&app);
+    let out = draw(&app, 100, 30);
     assert!(out.contains("Mario Rossi"), "{out}");
     assert!(out.contains("I contatti si tolgono"), "{out}");
     let sent = press(&mut app, KeyCode::Enter);
@@ -405,7 +349,7 @@ fn delete_asks_for_confirmation_with_the_marked_contacts() {
     press(&mut app, KeyCode::Down);
     press(&mut app, KeyCode::Char(' '));
     assert!(press(&mut app, KeyCode::Char('d')).is_empty());
-    let out = screen(&app);
+    let out = draw(&app, 100, 30);
     assert!(out.contains(&text::delete_selected_question(2)), "{out}");
     let sent = press(&mut app, KeyCode::Enter);
     assert_eq!(
@@ -438,7 +382,7 @@ fn import_preview_lists_the_row_errors_and_writes_nothing() {
     let mut app = tenant(AccessLevel::Scrittura);
     open_list(&mut app, &two_contacts());
     assert!(press(&mut app, KeyCode::Char('i')).is_empty());
-    let out = screen(&app);
+    let out = draw(&app, 100, 30);
     for expected in [
         text::IMPORT_CARD,
         text::EXPORT_CARD,
@@ -450,7 +394,7 @@ fn import_preview_lists_the_row_errors_and_writes_nothing() {
     }
     // Senza nome del file: nulla parte, l'errore sta sul campo.
     assert!(press(&mut app, KeyCode::Enter).is_empty());
-    assert!(screen(&app).contains(text::NO_FILE));
+    assert!(draw(&app, 100, 30).contains(text::NO_FILE));
 
     type_text(&mut app, "rubrica.csv");
     let (purpose, op) = only(&press(&mut app, KeyCode::Enter));
@@ -463,7 +407,7 @@ fn import_preview_lists_the_row_errors_and_writes_nothing() {
         }
     );
     app.on_reply(purpose, Ok(to_json(&error_summary(3, 4))));
-    let out = screen(&app);
+    let out = draw(&app, 100, 30);
     for expected in [
         text::PREVIEW_ERRORS,
         text::ERRORS_TITLE,
@@ -500,7 +444,7 @@ fn clean_preview_then_import_and_replace_confirmation() {
         }
     );
     app.on_reply(purpose, Ok(to_json(&error_summary(0, 0))));
-    let out = screen(&app);
+    let out = draw(&app, 100, 30);
     assert!(out.contains(text::PREVIEW_DONE), "{out}");
     assert!(
         out.contains(&text::report_text(7, 3, 2)),
@@ -511,7 +455,7 @@ fn clean_preview_then_import_and_replace_confirmation() {
     // «Sostituisci» chiede conferma prima di scrivere.
     assert!(press(&mut app, KeyCode::Enter).is_empty());
     assert!(matches!(app.overlays.last(), Some(Overlay::Confirm(_))));
-    let out = screen(&app);
+    let out = draw(&app, 100, 30);
     assert!(out.contains(text::REPLACE_CONFIRM), "{out}");
     let (purpose, op) = only(&press(&mut app, KeyCode::Enter));
     assert_eq!(
@@ -525,7 +469,7 @@ fn clean_preview_then_import_and_replace_confirmation() {
     let mut done = error_summary(0, 0);
     done.warnings.clear();
     app.on_reply(purpose, Ok(to_json(&done)));
-    let out = screen(&app);
+    let out = draw(&app, 100, 30);
     assert!(out.contains(text::IMPORT_DONE), "{out}");
 }
 
@@ -539,7 +483,7 @@ fn export_uses_the_current_search_and_shows_the_full_path() {
     app.on_reply(purpose, Ok(to_json(&two_contacts())));
     press(&mut app, KeyCode::Char('i'));
     // Con `Lettura` l'esportazione c'è, l'importazione no.
-    let out = screen(&app);
+    let out = draw(&app, 100, 30);
     assert!(out.contains(text::EXPORT_CARD), "{out}");
     assert!(!out.contains(text::IMPORT_FILE), "{out}");
     // Il file va nella cartella delle esportazioni, non in quella
@@ -562,7 +506,7 @@ fn export_uses_the_current_search_and_shows_the_full_path() {
         Ok(json!({"file": "rubrica-20261207-120000.csv", "path": path})),
     );
     // La schermata mostra il percorso completo del file scritto.
-    let out = screen(&app);
+    let out = draw(&app, 100, 30);
     assert!(out.contains(&path), "{out}");
 }
 
@@ -587,7 +531,7 @@ fn settings_show_the_lookup_state_and_try_a_number() {
     let (purpose, op) = only(&press(&mut app, KeyCode::Char('s')));
     assert_eq!(op, Op::ContactsSettingsGet);
     app.on_reply(purpose, Ok(to_json(&settings(true))));
-    let out = screen(&app);
+    let out = draw(&app, 100, 30);
     for expected in [
         text::CALLER_NAME_LABEL,
         text::caller_name_label(CallerNameMode::SeManca).0,
@@ -608,7 +552,7 @@ fn settings_show_the_lookup_state_and_try_a_number() {
     open_list(&mut down, &two_contacts());
     let (purpose, _) = only(&press(&mut down, KeyCode::Char('s')));
     down.on_reply(purpose, Ok(to_json(&settings(false))));
-    let out = screen(&down);
+    let out = draw(&down, 100, 30);
     assert!(out.contains(text::LOOKUP_INACTIVE), "{out}");
     assert!(out.contains(text::LOOKUP_INACTIVE_HINT), "{out}");
 
@@ -622,7 +566,7 @@ fn settings_show_the_lookup_state_and_try_a_number() {
         }
     );
     app.on_reply(purpose, Ok(to_json(&settings(true))));
-    assert!(screen(&app).contains(text::SETTINGS_SAVED));
+    assert!(draw(&app, 100, 30).contains(text::SETTINGS_SAVED));
 
     // Prova un numero: il campo sotto il modo, Invio lì cerca.
     press(&mut app, KeyCode::Tab);
@@ -643,7 +587,7 @@ fn settings_show_the_lookup_state_and_try_a_number() {
         name: Some("Mario Rossi".into()),
     };
     app.on_reply(purpose, Ok(to_json(&outcome)));
-    let out = screen(&app);
+    let out = draw(&app, 100, 30);
     for expected in [
         text::LOOKUP_TEST_MATCH,
         "Mario Rossi",
@@ -661,7 +605,7 @@ fn settings_show_the_lookup_state_and_try_a_number() {
     };
     let (purpose, _) = only(&press(&mut app, KeyCode::Enter));
     app.on_reply(purpose, Ok(to_json(&none)));
-    assert!(screen(&app).contains(text::LOOKUP_TEST_NONE));
+    assert!(draw(&app, 100, 30).contains(text::LOOKUP_TEST_NONE));
 }
 
 #[test]

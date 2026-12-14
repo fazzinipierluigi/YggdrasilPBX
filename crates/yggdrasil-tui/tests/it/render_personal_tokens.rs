@@ -3,17 +3,14 @@
 //! personali» dell'amministratore (elenco con filtri, dettaglio, revoca).
 //! Tutto a 80×24.
 
-use std::path::PathBuf;
-
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::Terminal;
-use ratatui::backend::TestBackend;
+use crossterm::event::KeyCode;
 use serde_json::Value;
 
+use crate::common::{env, open, press, screen, to_json, type_text};
 use yggdrasil_tui::ui::{
-    Action, App, ConnectOutcome, Env, Fetch, FieldKind, Overlay, Purpose, Section, Submit,
+    Action, App, ConnectOutcome, Fetch, FieldKind, Overlay, Purpose, Section, Submit,
 };
-use yggdrasil_tui::{Identity, InitSystem, LogPaths, Op, Permissions, ServiceMode};
+use yggdrasil_tui::{Identity, Op, Permissions, ServiceMode};
 use yggdrasil_ui::personal_tokens as texts;
 use yggdrasil_ui::server::{
     AccessLevel, CreatedPersonalTokenView, MyTokensPage, PersonalTokenDetailView, PersonalTokenRow,
@@ -22,45 +19,8 @@ use yggdrasil_ui::server::{
 
 const VALUE: &str = "yggp_acme_0123456789abcdef_Zq8mWc4LkP2vN7xR1tB9yH3sD6fG0jK5aE8uQ2wZq8m";
 
-fn env() -> Env {
-    Env {
-        is_root: false,
-        init: Some(InitSystem::Systemd),
-        logs: LogPaths {
-            yggdrasil: PathBuf::from("/var/log/yggdrasil/yggdrasil.log"),
-            asterisk: PathBuf::from("/var/log/yggdrasil/asterisk.log"),
-        },
-        openrc_logs: Vec::new(),
-        sudo_command: "sudo yggdrasil tui".to_string(),
-    }
-}
-
-fn screen(app: &App) -> String {
-    let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("terminale");
-    terminal.draw(|frame| app.render(frame)).expect("disegno");
-    let buffer = terminal.backend().buffer();
-    let mut out = String::new();
-    for y in 0..buffer.area.height {
-        for x in 0..buffer.area.width {
-            out.push_str(buffer[(x, y)].symbol());
-        }
-        out.push('\n');
-    }
-    out
-}
-
-fn press(app: &mut App, code: KeyCode) -> Vec<Action> {
-    app.handle_key(KeyEvent::new(code, KeyModifiers::NONE))
-}
-
-fn type_text(app: &mut App, text: &str) {
-    for c in text.chars() {
-        press(app, KeyCode::Char(c));
-    }
-}
-
 fn tenant(permissions: Permissions) -> App {
-    let mut app = App::new(env());
+    let mut app = App::new(env(false));
     app.start();
     app.on_connect(ConnectOutcome::Connected(ServiceMode::Normal));
     app.on_login(Ok(Identity::Tenant {
@@ -70,24 +30,6 @@ fn tenant(permissions: Permissions) -> App {
         permissions,
     }));
     app
-}
-
-fn open(app: &mut App, label: &str) -> Vec<Action> {
-    let index = app
-        .menu_labels()
-        .iter()
-        .position(|l| *l == label)
-        .expect("voce nel menu");
-    for _ in 0..index {
-        press(app, KeyCode::Down);
-    }
-    let actions = press(app, KeyCode::Enter);
-    press(app, KeyCode::Tab);
-    actions
-}
-
-fn to_json<T: serde::Serialize>(value: &T) -> Value {
-    serde_json::to_value(value).expect("json")
 }
 
 fn row(id: &str, label: &str, status: &str, can_revoke: bool) -> PersonalTokenRow {
@@ -186,7 +128,7 @@ fn menu_has_token_sections() {
     assert!(!others.menu_labels().contains(&texts::PAGE_TITLE_ADMIN));
     assert!(others.menu_labels().contains(&texts::PAGE_TITLE_MINE));
     // Password temporanea: solo il cambio.
-    let mut temporary = App::new(env());
+    let mut temporary = App::new(env(false));
     temporary.start();
     temporary.on_connect(ConnectOutcome::Connected(ServiceMode::Normal));
     temporary.on_login(Ok(Identity::Tenant {
@@ -197,7 +139,7 @@ fn menu_has_token_sections() {
     }));
     assert_eq!(temporary.menu_labels(), vec!["Cambia password"]);
     // La piattaforma non ha token personali.
-    let mut platform = App::new(env());
+    let mut platform = App::new(env(false));
     platform.start();
     platform.on_connect(ConnectOutcome::Connected(ServiceMode::Normal));
     platform.on_login(Ok(Identity::Platform {

@@ -3,60 +3,26 @@
 //! `Presence: Scrittura` (ignorati senza), colonna «DND» nell'elenco con
 //! `Presence: Elenco`, mai per una postazione.
 
-use std::path::PathBuf;
-
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::Terminal;
-use ratatui::backend::TestBackend;
+use crossterm::event::KeyCode;
 use serde_json::{Value, json};
 
-use yggdrasil_tui::ui::{Action, App, ConnectOutcome, Env, Fetch, Overlay, Purpose, Section};
-use yggdrasil_tui::{Identity, InitSystem, LogPaths, Op, ServiceMode};
+use crate::common::{draw, env, open, ops, press};
+use yggdrasil_tui::ui::{Action, App, ConnectOutcome, Fetch, Overlay, Purpose, Section};
+use yggdrasil_tui::{Identity, Op, ServiceMode};
 use yggdrasil_ui::server::{AccessLevel, Permissions};
-
-fn env() -> Env {
-    Env {
-        is_root: false,
-        init: Some(InitSystem::Systemd),
-        logs: LogPaths {
-            yggdrasil: PathBuf::from("/var/log/yggdrasil/yggdrasil.log"),
-            asterisk: PathBuf::from("/var/log/yggdrasil/asterisk.log"),
-        },
-        openrc_logs: Vec::new(),
-        sudo_command: "sudo yggdrasil tui".to_string(),
-    }
-}
-
-fn screen(app: &App) -> String {
-    let mut terminal = Terminal::new(TestBackend::new(100, 40)).expect("terminale");
-    terminal.draw(|frame| app.render(frame)).expect("disegno");
-    let buffer = terminal.backend().buffer();
-    let mut out = String::new();
-    for y in 0..buffer.area.height {
-        for x in 0..buffer.area.width {
-            out.push_str(buffer[(x, y)].symbol());
-        }
-        out.push('\n');
-    }
-    out
-}
 
 /// Il dettaglio intero, scorrendo fino in fondo.
 fn whole(app: &mut App) -> String {
     let mut out = String::new();
     for _ in 0..30 {
-        out.push_str(&screen(app));
+        out.push_str(&draw(app, 100, 40));
         press(app, KeyCode::Down);
     }
     out
 }
 
-fn press(app: &mut App, code: KeyCode) -> Vec<Action> {
-    app.handle_key(KeyEvent::new(code, KeyModifiers::NONE))
-}
-
 fn tenant(permissions: Permissions) -> App {
-    let mut app = App::new(env());
+    let mut app = App::new(env(false));
     app.start();
     app.on_connect(ConnectOutcome::Connected(ServiceMode::Normal));
     app.on_login(Ok(Identity::Tenant {
@@ -77,32 +43,8 @@ fn with_presence(presence: AccessLevel) -> Permissions {
     }
 }
 
-fn open(app: &mut App, label: &str) -> Vec<Action> {
-    let index = app
-        .menu_labels()
-        .iter()
-        .position(|l| *l == label)
-        .expect("voce nel menu");
-    for _ in 0..index {
-        press(app, KeyCode::Down);
-    }
-    let actions = press(app, KeyCode::Enter);
-    press(app, KeyCode::Tab);
-    actions
-}
-
 fn reply(app: &mut App, fetch: Fetch, value: Value) -> Vec<Action> {
     app.on_reply(Purpose::Manage(Section::Extensions, fetch), Ok(value))
-}
-
-fn ops(actions: &[Action]) -> Vec<Op> {
-    actions
-        .iter()
-        .filter_map(|action| match action {
-            Action::Call { op, .. } => Some(op.clone()),
-            _ => None,
-        })
-        .collect()
 }
 
 fn list() -> Value {
@@ -180,12 +122,16 @@ fn extensions_presence_keys_need_scrittura() {
         assert!(press(&mut app, code).is_empty(), "{code:?}");
         assert!(app.overlays.is_empty(), "{code:?}");
     }
-    assert!(!screen(&app).contains("non disturbare"), "{}", screen(&app));
+    assert!(
+        !draw(&app, 100, 40).contains("non disturbare"),
+        "{}",
+        draw(&app, 100, 40)
+    );
 
     // Con `Scrittura` (anche senza `Extensions: Scrittura`).
     let mut app = tenant(with_presence(AccessLevel::Scrittura));
     open_detail(&mut app, false, Some(presence(false)));
-    let bar = screen(&app);
+    let bar = draw(&app, 100, 40);
     assert!(bar.contains("d non disturbare"), "{bar}");
     assert!(bar.contains("p stato"), "{bar}");
     let actions = press(&mut app, KeyCode::Char('d'));
@@ -267,7 +213,7 @@ fn extensions_dnd_column_with_elenco() {
             {"extension": "102", "dnd": true, "status": "away"}
         ]),
     );
-    let out = screen(&app);
+    let out = draw(&app, 100, 40);
     assert!(out.contains("DND"), "{out}");
     let row = out
         .lines()
@@ -288,5 +234,5 @@ fn extensions_dnd_column_with_elenco() {
     let asked = ops(&open(&mut app, "Interni"));
     assert!(!asked.contains(&Op::PresenceList), "{asked:?}");
     reply(&mut app, Fetch::List, list());
-    assert!(!screen(&app).contains("DND"));
+    assert!(!draw(&app, 100, 40).contains("DND"));
 }

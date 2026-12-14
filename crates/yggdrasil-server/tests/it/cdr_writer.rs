@@ -1,5 +1,5 @@
 //! Scrittore del registro chiamate (`cdr::writer`): dagli eventi ARI della
-//! fixture ai record nel database del tenant. MongoDB con testcontainers.
+//! fixture ai record nel database del tenant. MongoDB di test (pool o container).
 
 use crate::common;
 

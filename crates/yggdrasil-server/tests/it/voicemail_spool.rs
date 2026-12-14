@@ -3,6 +3,7 @@
 //! temporanea (stesso layout e stessi file di Asterisk 22.11).
 
 use crate::common;
+use crate::common::ui::login_session_cookie;
 
 use axum::Router;
 use axum::http::StatusCode;
@@ -314,38 +315,6 @@ async fn setup_tenant_with_user_role(
         .unwrap();
 }
 
-async fn login_session_cookie(state: &AppState, tenant_slug: &str, user_id: &str) -> String {
-    let slug = TenantSlug::parse(tenant_slug).unwrap();
-    let tenant_db = state.mongo.tenant(&slug);
-    common::ensure_user(&tenant_db, user_id).await;
-    let session = yggdrasil_auth::session::create_session(
-        &tenant_db,
-        yggdrasil_auth::session::TENANT_SESSIONS_COLLECTION,
-        user_id,
-        std::time::Duration::from_secs(3600),
-    )
-    .await
-    .unwrap();
-    let jar = axum_extra::extract::cookie::SignedCookieJar::new(state.key.clone()).add(
-        axum_extra::extract::cookie::Cookie::new(
-            yggdrasil_server::auth::SESSION_COOKIE_NAME,
-            yggdrasil_auth::session::session_cookie_value(&slug, &session.token),
-        ),
-    );
-    use axum::response::IntoResponse;
-    let response = jar.into_response();
-    response
-        .headers()
-        .get(axum::http::header::SET_COOKIE)
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .split(';')
-        .next()
-        .unwrap()
-        .to_string()
-}
-
 fn test_router(state: AppState) -> Router {
     yggdrasil_server::api_v1::router(state)
 }
@@ -355,24 +324,9 @@ async fn deleting_the_extension_archives_the_box() {
     let mongo = common::start().await;
     let tmp = tempfile::tempdir().unwrap();
     let state = AppState {
-        contacts_lookup: Default::default(),
-        mongo: std::sync::Arc::new(mongo.ctx),
-        key: common::test_cookie_key(),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
-        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
-        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
-        ari: None,
-        hotdesk: Default::default(),
-        services: Default::default(),
-        security: Default::default(),
-        backup: Default::default(),
         asterisk_config_dir: tmp.path().to_path_buf(),
         asterisk_data_dir: tmp.path().to_path_buf(),
-        asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
-        sip_tls: Default::default(),
-        provisioning: Default::default(),
-        tftp: Default::default(),
+        ..AppState::for_tests(mongo.ctx)
     };
     setup_tenant_with_user_role(
         &state,

@@ -5,19 +5,13 @@
 //! calcolati dalla guardia.
 
 use crate::common;
+use crate::common::ui::{add_tenant_with_status, platform_cookie, user_with};
 
 use axum::http::{StatusCode, header};
-use axum::response::IntoResponse;
-use axum_extra::extract::cookie::{Cookie, SignedCookieJar};
 use tower::ServiceExt;
-use yggdrasil_acl::{GrantEntry, Level, Module, Role, assign_roles};
-use yggdrasil_auth::session::{
-    PLATFORM_SESSIONS_COLLECTION, TENANT_SESSIONS_COLLECTION, create_session,
-};
-use yggdrasil_db::{TenantDocument, TenantSlug, TenantStatus};
+use yggdrasil_acl::{Level, Module};
+use yggdrasil_db::TenantStatus;
 use yggdrasil_server::AppState;
-use yggdrasil_server::auth::SESSION_COOKIE_NAME;
-use yggdrasil_server::platform_auth::PLATFORM_SESSION_COOKIE_NAME;
 use yggdrasil_server::ui;
 use yggdrasil_server::ui_auth::{UI_PAGES, UiAccess};
 
@@ -26,116 +20,8 @@ async fn state() -> (common::TestMongo, AppState) {
     let ctx = yggdrasil_db::MongoContext::connect(&mongo.uri)
         .await
         .unwrap();
-    let state = AppState {
-        contacts_lookup: Default::default(),
-        mongo: std::sync::Arc::new(ctx),
-        key: common::test_cookie_key(),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
-        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
-        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
-        ari: None,
-        hotdesk: Default::default(),
-        services: Default::default(),
-        security: Default::default(),
-        backup: Default::default(),
-        asterisk_config_dir: std::env::temp_dir(),
-        asterisk_data_dir: std::env::temp_dir(),
-        asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
-        sip_tls: Default::default(),
-        provisioning: Default::default(),
-        tftp: Default::default(),
-    };
+    let state = AppState::for_tests(ctx);
     (mongo, state)
-}
-
-async fn add_tenant(state: &AppState, slug: &str) {
-    state
-        .mongo
-        .control()
-        .collection::<TenantDocument>("tenants")
-        .insert_one(TenantDocument {
-            slug: slug.to_string(),
-            display_name: slug.to_string(),
-            status: TenantStatus::Active,
-            created_at: mongodb::bson::DateTime::now(),
-        })
-        .await
-        .unwrap();
-}
-
-/// Ruolo `role` con le grant indicate e un utente che ha solo quel ruolo;
-/// restituisce il cookie di sessione dell'utente.
-async fn user_with(state: &AppState, username: &str, grants: Vec<(Module, Level)>) -> String {
-    let slug = TenantSlug::parse("acme").unwrap();
-    let db = state.mongo.tenant(&slug);
-    let role = format!("ruolo-{username}");
-    db.collection::<Role>("roles")
-        .insert_one(Role {
-            slug: role.clone(),
-            name: role.clone(),
-            description: None,
-            priority: 10,
-            is_system: false,
-            grants: grants
-                .into_iter()
-                .map(|(module, level)| GrantEntry { module, level })
-                .collect(),
-        })
-        .await
-        .unwrap();
-    let user = yggdrasil_auth::user::create_user(&db, username, username, None, "password123")
-        .await
-        .unwrap();
-    assign_roles(&state.mongo, &slug, &user.user_id, vec![role])
-        .await
-        .unwrap();
-    let session = create_session(
-        &db,
-        TENANT_SESSIONS_COLLECTION,
-        &user.user_id,
-        std::time::Duration::from_secs(3600),
-    )
-    .await
-    .unwrap();
-    signed_cookie(state, SESSION_COOKIE_NAME, session.token)
-}
-
-async fn platform_cookie(state: &AppState) -> String {
-    let admin = yggdrasil_auth::platform_admin::create_platform_admin(
-        &state.mongo.control(),
-        "Amministratore",
-        "root",
-        None,
-        "password123",
-    )
-    .await
-    .unwrap();
-    let session = create_session(
-        &state.mongo.control(),
-        PLATFORM_SESSIONS_COLLECTION,
-        &admin.admin_id,
-        std::time::Duration::from_secs(3600),
-    )
-    .await
-    .unwrap();
-    signed_cookie(state, PLATFORM_SESSION_COOKIE_NAME, session.token)
-}
-
-fn signed_cookie(state: &AppState, name: &str, value: String) -> String {
-    let response = SignedCookieJar::new(state.key.clone())
-        .add(Cookie::new(name.to_string(), value))
-        .into_response();
-    response
-        .headers()
-        .get(header::SET_COOKIE)
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .split(';')
-        .next()
-        .unwrap()
-        .to_string()
 }
 
 async fn get(router: &axum::Router, uri: &str, cookie: Option<&str>) -> axum::response::Response {
@@ -339,7 +225,7 @@ fn management_pages_are_declared_with_their_permission() {
 #[tokio::test]
 async fn tenant_management_pages_answer_as_declared() {
     let (_mongo, state) = state().await;
-    add_tenant(&state, "acme").await;
+    add_tenant_with_status(&state, "acme", TenantStatus::Active).await;
     let router = ui::router(state.clone());
 
     for (index, (uri, _, module, level, title)) in TENANT_PAGES.iter().enumerate() {
@@ -372,7 +258,7 @@ async fn tenant_management_pages_answer_as_declared() {
 #[tokio::test]
 async fn platform_management_pages_require_the_platform_session() {
     let (_mongo, state) = state().await;
-    add_tenant(&state, "acme").await;
+    add_tenant_with_status(&state, "acme", TenantStatus::Active).await;
     let router = ui::router(state.clone());
     let tenant = user_with(&state, "admin", vec![(Module::Trunks, Level::Scrittura)]).await;
     let platform = platform_cookie(&state).await;
@@ -401,7 +287,7 @@ async fn platform_management_pages_require_the_platform_session() {
 #[tokio::test]
 async fn navigation_shows_only_the_entries_the_user_can_open() {
     let (_mongo, state) = state().await;
-    add_tenant(&state, "acme").await;
+    add_tenant_with_status(&state, "acme", TenantStatus::Active).await;
     let router = ui::router(state.clone());
 
     let limited = user_with(

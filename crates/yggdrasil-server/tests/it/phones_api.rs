@@ -1,7 +1,7 @@
 //! Servizio dei telefoni e REST del provisioning (Fase 3, pezzo 1, Task 8):
 //! codici, permessi, avvisi, anteprima mascherata, impostazioni del tenant e
 //! di piattaforma, rotazione del token, telefoni sconosciuti e audit.
-//! MongoDB con testcontainers: una suite alla volta, sotto `flock`.
+//! MongoDB di test (pool o container): una suite alla volta, sotto `flock`.
 
 use crate::common;
 
@@ -12,7 +12,6 @@ use mongodb::Database;
 use mongodb::bson::{DateTime, Document, doc};
 use serde_json::{Value, json};
 use std::net::IpAddr;
-use std::sync::Arc;
 use tower::ServiceExt;
 use yggdrasil_acl::{GrantEntry, Level, Module, PermissionDeclaration, Role, assign_roles};
 use yggdrasil_db::{TenantSlug, apply_pending};
@@ -61,32 +60,18 @@ async fn fixture() -> Fx {
     let mongo = common::start().await;
     let dir = tempfile::tempdir().unwrap();
     let state = AppState {
-        contacts_lookup: Default::default(),
-        mongo: Arc::new(
-            yggdrasil_db::MongoContext::connect(&mongo.uri)
-                .await
-                .unwrap(),
-        ),
-        key: common::test_cookie_key(),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        asterisk_reload: Arc::new(tokio::sync::Notify::new()),
-        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
-        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
-        ari: None,
-        hotdesk: Default::default(),
-        services: Default::default(),
-        security: Default::default(),
-        backup: Default::default(),
         // Il figlio del rendering è il binario vero, non quello dei test.
-        sip_tls: Default::default(),
         provisioning: yggdrasil_server::provisioning::ProvisioningShared {
             render_binary: Some(std::path::PathBuf::from(env!("CARGO_BIN_EXE_yggdrasil"))),
             ..Default::default()
         },
         asterisk_config_dir: dir.path().to_path_buf(),
         asterisk_data_dir: dir.path().to_path_buf(),
-        asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
-        tftp: Default::default(),
+        ..AppState::for_tests(
+            yggdrasil_db::MongoContext::connect(&mongo.uri)
+                .await
+                .unwrap(),
+        )
     };
     state
         .mongo
