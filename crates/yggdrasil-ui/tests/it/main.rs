@@ -20,6 +20,7 @@ mod security_page;
 mod security_text;
 mod ssr;
 mod trunks_routes_pages;
+mod webphone_page;
 
 /// File di `tests/` compilati come binari separati (`[[test]]` in Cargo.toml).
 const SEPARATE_BINARIES: &[&str] = &[];

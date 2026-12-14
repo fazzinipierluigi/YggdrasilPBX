@@ -654,7 +654,9 @@ impl WebPhone {
         }
     }
 
-    fn notify(self, text: &str) {
+    /// Una notifica (`sonner`) da mostrare: la barra del telefono la rende
+    /// in ogni pagina del tenant.
+    pub fn notify(self, text: &str) {
         self.notice.update(|notice| {
             *notice = Some((
                 notice.as_ref().map_or(0, |(n, _)| n.wrapping_add(1)),

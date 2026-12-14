@@ -59,6 +59,7 @@ pub mod users;
 pub mod voicemail;
 pub mod voicemail_box;
 pub mod webhooks;
+pub mod webphone;
 
 use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
 use crate::layout::{AppShell, PathViewMenuState, platform_nav, tenant_nav_groups};
@@ -75,6 +76,39 @@ pub fn path_param(name: &str) -> String {
         .read_untracked()
         .get(name)
         .unwrap_or_default()
+}
+
+/// Avvia gli script dei componenti di rust-ui sotto `root` creati dal
+/// client (i menu delle righe della segreteria di «Il mio telefono», il
+/// `Select` «Microfono» del telefono nel browser): una copia di ciascuno,
+/// inserita e tolta subito, li esegue una volta. Gli script si proteggono da
+/// un secondo avvio (`data-initialized`), quindi una copia in più non fa
+/// danni.
+pub(crate) fn arm_scripts(root: &web_sys::Element) {
+    let Some(document) = web_sys::window().and_then(|window| window.document()) else {
+        return;
+    };
+    let Some(body) = document.body() else {
+        return;
+    };
+    let Ok(scripts) = root.query_selector_all("script:not([data-cti-armed])") else {
+        return;
+    };
+    for index in 0..scripts.length() {
+        let Some(node) = scripts.item(index) else {
+            continue;
+        };
+        let code = node.text_content().unwrap_or_default();
+        if let Ok(element) = wasm_bindgen::JsCast::dyn_into::<web_sys::Element>(node) {
+            let _ = element.set_attribute("data-cti-armed", "");
+        }
+        if let Ok(copy) = document.create_element("script") {
+            copy.set_text_content(Some(&code));
+            if body.append_child(&copy).is_ok() {
+                copy.remove();
+            }
+        }
+    }
 }
 
 /// Guscio delle pagine del tenant del percorso: navigazione filtrata per i
@@ -96,7 +130,7 @@ pub fn TenantShell(children: Children) -> impl IntoView {
         provide_context(state);
     }
     // Il telefono nel browser vive nel guscio del tenant (spec 12 §15.1),
-    // solo per chi può usare la Web CTI; nessun markup qui.
+    // solo per chi può usare la Web CTI, con la sua barra (§16.3).
     if permissions.web_cti >= AccessLevel::Scrittura {
         crate::webphone::provide_web_phone(tenant.clone());
     }
@@ -105,6 +139,7 @@ pub fn TenantShell(children: Children) -> impl IntoView {
     view! {
         <AppShell nav=nav scope=scope logout=logout path_view=path_view password_href=password_href>
             {children()}
+            <webphone::PhoneBar />
         </AppShell>
     }
 }
