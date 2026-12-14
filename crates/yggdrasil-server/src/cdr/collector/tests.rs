@@ -205,7 +205,7 @@ mod flows {
                     s.kind.as_str(),
                     s.subject.as_str(),
                     s.subject_external,
-                    s.outcome.as_deref(),
+                    s.outcome_text(),
                     s.duration_ms,
                     s.detail.as_deref(),
                 )
@@ -788,7 +788,7 @@ mod flows {
                 (
                     s.kind.as_str(),
                     s.subject.as_str(),
-                    s.outcome.as_deref(),
+                    s.outcome_text(),
                     s.detail.as_deref(),
                 )
             })
@@ -1023,7 +1023,7 @@ mod flows {
         assert_eq!(snapshot.outcome, OutcomeKind::Answered);
         let ring = snapshot.steps.iter().find(|s| s.kind == "ring").unwrap();
         assert_eq!(ring.subject, "101");
-        assert_eq!(ring.outcome.as_deref(), Some("risposto"));
+        assert_eq!(ring.outcome_text(), Some("risposto"));
         // Lo stesso flusso, dopo il `peek`, chiude la chiamata come senza.
         let mut calls = feed(&mut collector, &all[split..]);
         assert!(collector.shutdown().is_empty());
@@ -1534,7 +1534,7 @@ mod flows {
                     s.kind.as_str(),
                     s.subject.as_str(),
                     s.subject_external,
-                    s.outcome.as_deref(),
+                    s.outcome_text(),
                     s.detail.as_deref(),
                 )
             })
@@ -2903,7 +2903,7 @@ mod flows {
             .iter()
             .find(|s| s.subject_external && s.kind == "ring")
             .unwrap();
-        assert_eq!(ring.outcome.as_deref(), Some("risposto"));
+        assert_eq!(ring.outcome_text(), Some("risposto"));
     }
 
     /// Un nome che il dialplan non può scrivere arriva vuoto: la coda resta
@@ -2918,7 +2918,7 @@ mod flows {
         let timeout = REAL_QUEUE_TIMEOUT.replace("\"name\":\"Assistenza\"", "\"name\":\"\"");
         let call = one(&timeout);
         let leave = step_named(&call, "queue_leave");
-        assert_eq!(leave.outcome.as_deref(), Some("tempo massimo"));
+        assert_eq!(leave.outcome_text(), Some("tempo massimo"));
         assert_eq!(leave.detail.as_deref(), Some("riaggancio"));
     }
 
@@ -3066,7 +3066,7 @@ mod flows {
         assert_eq!(call.answered_by.as_deref(), Some("102"));
         assert!(call.incomplete);
         assert_eq!(
-            step_named(&call, "queue_leave").outcome.as_deref(),
+            step_named(&call, "queue_leave").outcome_text(),
             Some("risposta")
         );
         assert!(
@@ -3368,7 +3368,7 @@ mod call_service_tests {
             .steps
             .iter()
             .filter(|s| s.kind == "ring")
-            .map(|s| (s.subject.as_str(), s.outcome.as_deref()))
+            .map(|s| (s.subject.as_str(), s.outcome_text()))
             .collect();
         assert_eq!(
             rings,
@@ -3501,7 +3501,7 @@ mod call_service_tests {
         let dnd = step(&done[0], "dnd");
         assert_eq!(dnd.subject, "101");
         assert!(!dnd.subject_external);
-        assert_eq!(dnd.outcome.as_deref(), Some("Success"));
+        assert_eq!(dnd.outcome_text(), Some("Success"));
         assert_eq!(dnd.at_ms, TEN + 10);
     }
 
@@ -4288,7 +4288,7 @@ mod command_tests {
             destroyed(5002, &phone),
         ]);
         assert_eq!(path(&call), [("ring", "102"), ("hangup", "chiamante")]);
-        assert_eq!(call.steps[0].outcome.as_deref(), Some("risposto"));
+        assert_eq!(call.steps[0].outcome_text(), Some("risposto"));
         assert_eq!(call.answered_by.as_deref(), Some("102"));
         assert_eq!(call.outcome, OutcomeKind::Answered);
         assert!(
@@ -4311,7 +4311,7 @@ mod command_tests {
                 ("hangup", "chiamante")
             ]
         );
-        assert_eq!(call.steps[0].outcome.as_deref(), Some("risposto"));
+        assert_eq!(call.steps[0].outcome_text(), Some("risposto"));
         assert!(!call.steps[0].subject_external);
         assert_eq!(call.answered_by.as_deref(), Some("101"));
         assert_eq!(call.caller_number, "100");

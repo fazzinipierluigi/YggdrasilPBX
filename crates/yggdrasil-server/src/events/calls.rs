@@ -28,7 +28,7 @@ use yggdrasil_telephony::config_gen::{
     MARKER_API_HOLD, MARKER_API_RESUME, MARKER_API_TRANSFER, STEP_EVENT,
 };
 
-use crate::cdr::collector::{Collector, CompletedCall};
+use crate::cdr::collector::{Collector, CompletedCall, StepKind};
 
 /// Tipo di segnale; `step` è l'indice del passo nel `steps` dell'istantanea.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,7 +68,7 @@ pub struct CallSignal {
 #[derive(Debug, Default)]
 struct Seen {
     /// Passi `ring` e `transfer` già segnalati: `(kind, at_ms, subject)`.
-    steps: HashSet<(String, i64, String)>,
+    steps: HashSet<(StepKind, i64, String)>,
     answered: bool,
     /// Parti in attesa (identificatore dell'endpoint o `party` del
     /// marcatore): `Resumed` solo per queste, `Held` una volta.
@@ -393,10 +393,10 @@ impl CallTracker {
             }
         };
         for (index, step) in call.steps.iter().enumerate() {
-            if step.kind != "ring" && step.kind != "transfer" {
+            if step.kind != StepKind::Ring && step.kind != StepKind::Transfer {
                 continue;
             }
-            let identity = (step.kind.clone(), step.at_ms, step.subject.clone());
+            let identity = (step.kind, step.at_ms, step.subject.clone());
             if !seen.steps.insert(identity) {
                 continue;
             }
@@ -405,7 +405,7 @@ impl CallTracker {
                 at_ms: step.at_ms,
                 call: call.clone(),
             };
-            if step.kind == "ring" {
+            if step.kind == StepKind::Ring {
                 batch
                     .ringing
                     .push(signal(SignalKind::Ringing { step: index }));

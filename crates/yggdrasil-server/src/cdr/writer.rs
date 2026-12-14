@@ -30,7 +30,7 @@ use yggdrasil_telephony::cdr::store::insert_record;
 use yggdrasil_telephony::contacts::{ContactStore, caller_label, lookup_keys};
 use yggdrasil_telephony::context_names;
 
-use super::collector::{Collector, CompletedCall, RawStep};
+use super::collector::{Collector, CompletedCall, RawStep, StepKind, StepOutcome};
 use super::numbers::{TenantNumbers, push_unique};
 use crate::events::pipeline::SharedCallEvent;
 use crate::recordings::{RecordingPaths, store_call_recordings};
@@ -441,7 +441,7 @@ fn to_step(
     queues: &HashMap<&str, &str>,
 ) -> Step {
     let is_extension = names.contains_key(step.subject.as_str());
-    let external = if step.kind == "transfer" {
+    let external = if step.kind == StepKind::Transfer {
         !is_extension && is_numeric(&step.subject)
     } else {
         step.subject_external
@@ -460,26 +460,26 @@ fn to_step(
             .get(step.subject.as_str())
             .map(|name| name.to_string())
     };
-    let name = match step.kind.as_str() {
-        "queue_enter" | "queue_leave" => step.name.clone().or_else(queue_name),
+    let name = match step.kind {
+        StepKind::QueueEnter | StepKind::QueueLeave => step.name.clone().or_else(queue_name),
         _ => step.name.clone(),
     };
-    let subject = if step.kind == "hop_limit" && step.detail.as_deref() == Some("queue") {
+    let subject = if step.kind == StepKind::HopLimit && step.detail.as_deref() == Some("queue") {
         queue_name().unwrap_or_else(|| step.subject.clone())
     } else {
         step.subject.clone()
     };
     Step {
         offset_ms: step.at_ms - started_ms,
-        kind: step.kind.clone(),
+        kind: step.kind.as_str().to_string(),
         subject,
         subject_kind,
-        outcome: step.outcome.clone(),
+        outcome: step.outcome.as_ref().map(StepOutcome::to_text),
         duration_ms: step.duration_ms,
         detail: step
             .detail
             .as_deref()
-            .map(|detail| named_destination(&step.kind, detail, queues)),
+            .map(|detail| named_destination(step.kind, detail, queues)),
         from: step.from.clone(),
         name,
     }
@@ -488,11 +488,13 @@ fn to_step(
 /// Nei passaggi delle applicazioni la destinazione `coda 600` si legge con
 /// il nome della coda; una coda sparita resta con il numero. Gli orari
 /// mantengono il formato di prima.
-fn named_destination(kind: &str, detail: &str, queues: &HashMap<&str, &str>) -> String {
-    if matches!(kind, "ivr" | "ring_group" | "queue_leave" | "follow_me")
-        && let Some(name) = detail
-            .strip_prefix("coda ")
-            .and_then(|number| queues.get(number))
+fn named_destination(kind: StepKind, detail: &str, queues: &HashMap<&str, &str>) -> String {
+    if matches!(
+        kind,
+        StepKind::Ivr | StepKind::RingGroup | StepKind::QueueLeave | StepKind::FollowMe
+    ) && let Some(name) = detail
+        .strip_prefix("coda ")
+        .and_then(|number| queues.get(number))
     {
         return format!("coda {name}");
     }
@@ -510,7 +512,7 @@ mod tests {
     fn raw(kind: &str, detail: &str) -> RawStep {
         RawStep {
             at_ms: 5,
-            kind: kind.to_string(),
+            kind: StepKind::from_text(kind).unwrap(),
             subject: "menu".to_string(),
             subject_external: false,
             outcome: None,

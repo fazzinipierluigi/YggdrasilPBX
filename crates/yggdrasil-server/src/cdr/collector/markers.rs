@@ -1,7 +1,10 @@
 //! Gestori dei marcatori delle applicazioni di chiamata: IVR, ring group,
 //! uscita dalla coda e follow-me.
 
-use super::{OpenCall, RawStep, app_step, bounded, is_external_leg, marker_destination, non_empty};
+use super::{
+    OpenCall, RawStep, StepKind, StepOutcome, app_step, bounded, is_external_leg,
+    marker_destination, non_empty,
+};
 
 impl OpenCall {
     /// Marcatore `ivr`: l'ingresso apre il passaggio, scelta o uscita lo
@@ -19,17 +22,17 @@ impl OpenCall {
         };
         let outcome = match get("result").as_str() {
             "enter" => {
-                self.push_step(app_step(at_ms, "ivr", ivr));
+                self.push_step(app_step(at_ms, StepKind::Ivr, ivr));
                 return;
             }
-            "choice" => format!("premuto {}", key()),
-            "direct" => format!("composto {}", key()),
-            "no_input" => "nessuna scelta".to_string(),
-            "invalid" => "opzione non valida".to_string(),
+            "choice" => StepOutcome::IvrPressed(key()),
+            "direct" => StepOutcome::IvrDialed(key()),
+            "no_input" => StepOutcome::IvrNoChoice,
+            "invalid" => StepOutcome::IvrInvalid,
             _ => return,
         };
         let destination = marker_destination(get);
-        self.settle_app_step(at_ms, "ivr", ivr, outcome, destination);
+        self.settle_app_step(at_ms, StepKind::Ivr, ivr, outcome, destination);
     }
 
     /// Marcatore `ring_group`. `answered` arriva dal canale che risponde: un
@@ -45,7 +48,7 @@ impl OpenCall {
             return;
         }
         match get("result").as_str() {
-            "enter" => self.push_step(app_step(at_ms, "ring_group", group)),
+            "enter" => self.push_step(app_step(at_ms, StepKind::RingGroup, group)),
             "answered" => {
                 let member = bounded(&get("member"));
                 if member.is_empty() {
@@ -59,9 +62,9 @@ impl OpenCall {
                 };
                 self.settle_app_step(
                     at_ms,
-                    "ring_group",
+                    StepKind::RingGroup,
                     group,
-                    "risposto".to_string(),
+                    StepOutcome::Answered,
                     Some(who),
                 );
             }
@@ -69,9 +72,9 @@ impl OpenCall {
                 let destination = marker_destination(get);
                 self.settle_app_step(
                     at_ms,
-                    "ring_group",
+                    StepKind::RingGroup,
                     group,
-                    "nessuna risposta".to_string(),
+                    StepOutcome::NoAnswer,
                     destination,
                 );
             }
@@ -89,9 +92,9 @@ impl OpenCall {
     ) {
         let number = bounded(&get("queue"));
         let reason = match get("reason").as_str() {
-            "timeout" => "tempo massimo",
-            "full" => "coda piena",
-            "no_agents" => "nessun operatore",
+            "timeout" => StepOutcome::QueueTimeout,
+            "full" => StepOutcome::QueueFull,
+            "no_agents" => StepOutcome::NoAgents,
             _ => return,
         };
         if number.is_empty() {
@@ -100,21 +103,21 @@ impl OpenCall {
         self.caller_left_queue(channel, at_ms);
         let destination = marker_destination(get);
         let leave = self.steps.iter_mut().rev().find(|s| {
-            s.kind == "queue_leave"
+            s.kind == StepKind::QueueLeave
                 && s.subject == number
                 && s.detail.is_none()
-                && s.outcome.as_deref() == Some("persa")
+                && s.outcome == Some(StepOutcome::Lost)
         });
         match leave {
             Some(leave) => {
-                leave.outcome = Some(reason.to_string());
+                leave.outcome = Some(reason);
                 leave.detail = destination;
             }
             None => self.push_step(RawStep {
-                outcome: Some(reason.to_string()),
+                outcome: Some(reason),
                 detail: destination,
                 name: non_empty(bounded(&get("name"))),
-                ..app_step(at_ms, "queue_leave", number)
+                ..app_step(at_ms, StepKind::QueueLeave, number)
             }),
         }
     }
@@ -133,7 +136,7 @@ impl OpenCall {
             return;
         }
         match get("result").as_str() {
-            "enter" => self.push_step(app_step(at_ms, "follow_me", extension)),
+            "enter" => self.push_step(app_step(at_ms, StepKind::FollowMe, extension)),
             "step" => {
                 let Ok(position) = get("step").parse::<u16>() else {
                     return;
@@ -141,7 +144,7 @@ impl OpenCall {
                 self.push_step(RawStep {
                     detail: marker_destination(get),
                     name: Some(format!("passo {position}")),
-                    ..app_step(at_ms, "follow_me", extension)
+                    ..app_step(at_ms, StepKind::FollowMe, extension)
                 });
             }
             "answered" => {
@@ -150,12 +153,12 @@ impl OpenCall {
                 };
                 let label = (position > 0).then(|| format!("passo {position}"));
                 if let Some(open) = self.steps.iter_mut().rev().find(|s| {
-                    s.kind == "follow_me"
+                    s.kind == StepKind::FollowMe
                         && s.subject == extension
                         && s.outcome.is_none()
                         && s.name == label
                 }) {
-                    open.outcome = Some("risposto".to_string());
+                    open.outcome = Some(StepOutcome::Answered);
                 }
                 if is_external_leg(channel) {
                     self.external_answered(at_ms, channel);
@@ -163,12 +166,10 @@ impl OpenCall {
                 }
             }
             "no_answer" => {
-                if let Some(open) =
-                    self.steps.iter_mut().rev().find(|s| {
-                        s.kind == "follow_me" && s.subject == extension && s.name.is_none()
-                    })
-                {
-                    open.outcome = Some("nessuna risposta".to_string());
+                if let Some(open) = self.steps.iter_mut().rev().find(|s| {
+                    s.kind == StepKind::FollowMe && s.subject == extension && s.name.is_none()
+                }) {
+                    open.outcome = Some(StepOutcome::NoAnswer);
                 }
             }
             _ => {}

@@ -130,6 +130,9 @@ use crate::call_services::parking::PARK_BRIDGE_PREFIX;
 
 mod markers;
 mod names;
+mod step;
+
+pub use step::{StepKind, StepOutcome};
 
 use names::{
     c2c_extension, dialed_extension, filter_did, gosub_origin_arg, identifier, is_app_leg,
@@ -140,12 +143,6 @@ use names::{
 
 /// Nome dei `UserEvent` scritti nel dialplan generato.
 const MARKER_EVENT: &str = "YggStep";
-
-/// Esito del passaggio `voicemail` con il messaggio salvato.
-pub const VOICEMAIL_LEFT: &str = "messaggio lasciato";
-/// Esito del passaggio `voicemail` senza messaggio (riaggancio prima del
-/// bip o errore della casella).
-pub const VOICEMAIL_NOT_LEFT: &str = "nessun messaggio";
 
 /// `detail` del passaggio `ring` verso il cellulare di un interno.
 const MOBILE_DETAIL: &str = "cellulare";
@@ -176,15 +173,6 @@ const KEPT_RINGS: usize = 16;
 const NO_STEP: usize = usize::MAX;
 /// Prefissi dei context delle gambe dei comandi (`{prefisso}{interno}`).
 const COMMAND_APPS: [&str; 3] = ["sys_cmd_", "sys_cmdtr_", "sys_cmdas_"];
-/// Esito del passo `transfer` di un trasferimento dall'API: quello che
-/// Asterisk dà a un trasferimento riuscito dal telefono.
-const API_TRANSFER_RESULT: &str = "Success";
-/// Esito del passo `dnd` (interno chiamato in non disturbare): il controllo
-/// del dialplan è riuscito, la chiamata prosegue verso l'uscita.
-const DND_RESULT: &str = "Success";
-/// Esito del passo `click_to_call` quando l'interno non ha mai squillato
-/// (numero senza strada: la gamba d'anello chiude prima del `Dial`).
-const C2C_NOT_STARTED: &str = "non riuscito";
 
 /// Dati grezzi di un canale della chiamata.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -209,13 +197,13 @@ pub struct ChannelInfo {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RawStep {
     pub at_ms: i64,
-    pub kind: String,
+    pub kind: StepKind,
     pub subject: String,
     /// `subject` è un numero esterno (da censurare). Per i trasferimenti è
     /// una stima del collettore: chi conosce gli interni del tenant la
     /// corregge.
     pub subject_external: bool,
-    pub outcome: Option<String>,
+    pub outcome: Option<StepOutcome>,
     pub duration_ms: Option<i64>,
     pub detail: Option<String>,
     /// Solo per `transfer`: l'interno (senza slug) che ha trasferito.
@@ -323,7 +311,7 @@ struct TrunkAttempt {
 struct FailedAttempt {
     at_ms: i64,
     trunk: String,
-    outcome: &'static str,
+    outcome: StepOutcome,
     /// Canale e passaggi del tentativo, se il `Dial` c'è stato (un trunk
     /// pieno non viene chiamato).
     peer: Option<String>,
@@ -831,10 +819,10 @@ impl Collector {
                     let external = !call.is_extension_like(&exten);
                     call.push_step(RawStep {
                         at_ms,
-                        kind: "transfer".to_string(),
+                        kind: StepKind::Transfer,
                         subject: exten,
                         subject_external: external,
-                        outcome: non_empty(result),
+                        outcome: non_empty(result).map(StepOutcome::Asterisk),
                         duration_ms: None,
                         detail: Some("cieco".to_string()),
                         from: Some(identifier(&endpoint_of(&channel.name)).to_string()),
@@ -1040,7 +1028,7 @@ impl Collector {
             }
             call.push_step(RawStep {
                 at_ms,
-                kind: "ring".to_string(),
+                kind: StepKind::Ring,
                 subject,
                 subject_external: external,
                 outcome: None,
@@ -1154,7 +1142,7 @@ impl Collector {
                     logged,
                     RawStep {
                         detail: who,
-                        ..queue_leave(queue, at_ms, "risposta")
+                        ..queue_leave(queue, at_ms, StepOutcome::QueueAnswered)
                     },
                 );
             }
@@ -1239,10 +1227,10 @@ impl Collector {
         };
         call.push_step(RawStep {
             at_ms,
-            kind: "transfer".to_string(),
+            kind: StepKind::Transfer,
             subject,
             subject_external: external,
-            outcome: non_empty(result),
+            outcome: non_empty(result).map(StepOutcome::Asterisk),
             duration_ms: None,
             detail: Some("con consultazione".to_string()),
             from: Some(identifier(&endpoint_of(&first_leg.name)).to_string()),
@@ -1374,7 +1362,7 @@ impl Collector {
         call.push_step(RawStep {
             from: non_empty(identifier(&endpoint_of(&from.name)).to_string()),
             name: non_empty(lot),
-            ..app_step(at_ms, "retrieved", slot)
+            ..app_step(at_ms, StepKind::Retrieved, slot)
         });
     }
 
@@ -1420,7 +1408,7 @@ impl Collector {
             // solo avrebbe aperto la sua chiamata con un `inbound_trunk`.
             let mut index = HashMap::new();
             for (old, step) in other.steps.into_iter().enumerate() {
-                if step.kind != "inbound_trunk" {
+                if step.kind != StepKind::InboundTrunk {
                     let at = call.steps.len();
                     if call.try_push_step(step) {
                         index.insert(old, at);
@@ -1591,7 +1579,7 @@ impl OpenCall {
             // marcatore della rotta.
             self.push_step(RawStep {
                 at_ms: self.started_ms,
-                kind: "inbound_trunk".to_string(),
+                kind: StepKind::InboundTrunk,
                 subject: trunk.clone(),
                 subject_external: false,
                 outcome: None,
@@ -1639,11 +1627,11 @@ impl OpenCall {
         let kind = match kind.as_str() {
             "parked" => {
                 self.parked = Some((lot.clone(), slot.clone()));
-                "parked"
+                StepKind::Parked
             }
             "timeout" => {
                 self.parked = None;
-                "park_timeout"
+                StepKind::ParkTimeout
             }
             _ => return,
         };
@@ -1674,7 +1662,7 @@ impl OpenCall {
                     .flatten()
             })
             .unwrap_or_default();
-        self.push_step(app_step(at_ms, "paging", group));
+        self.push_step(app_step(at_ms, StepKind::Paging, group));
     }
 
     /// Marcatore `YggStep` del dialplan. I tipi sconosciuti (di versioni
@@ -1687,9 +1675,9 @@ impl OpenCall {
         named: bool,
         get: impl Fn(&str) -> String,
     ) {
-        let step = |kind: &str, subject: String| RawStep {
+        let step = |kind: StepKind, subject: String| RawStep {
             at_ms,
-            kind: kind.to_string(),
+            kind,
             subject,
             subject_external: false,
             outcome: None,
@@ -1723,7 +1711,7 @@ impl OpenCall {
             "sound" => {
                 let sound = bounded(&get("sound"));
                 if !sound.is_empty() {
-                    self.push_step(step("sound", sound));
+                    self.push_step(step(StepKind::Sound, sound));
                 }
             }
             "external" if get("status") == "refused" => {
@@ -1732,7 +1720,7 @@ impl OpenCall {
                     self.push_step(RawStep {
                         subject_external: true,
                         detail: non_empty(bounded(&get("class"))),
-                        ..step("external_refused", number)
+                        ..step(StepKind::ExternalRefused, number)
                     });
                 }
             }
@@ -1743,7 +1731,7 @@ impl OpenCall {
                 }
                 self.close_voicemail(at_ms, None);
                 let index = self.next_step_index();
-                if self.try_push_step(step("voicemail", mailbox)) {
+                if self.try_push_step(step(StepKind::Voicemail, mailbox)) {
                     self.voicemail = Some((index, at_ms));
                 }
             }
@@ -1757,12 +1745,12 @@ impl OpenCall {
             "voicemail_access" => {
                 // Casella vuota: `*98` o l'accesso da una rotta, la sceglie
                 // chi chiama.
-                self.push_step(step("voicemail_access", bounded(&get("mailbox"))));
+                self.push_step(step(StepKind::VoicemailAccess, bounded(&get("mailbox"))));
             }
             "conference" => {
                 let room = bounded(&get("room"));
                 if !room.is_empty() {
-                    self.push_step(step("conference", room));
+                    self.push_step(step(StepKind::Conference, room));
                 }
             }
             "recording" => self.recording_marker(at_ms, &get),
@@ -1785,15 +1773,15 @@ impl OpenCall {
                 if !extension.is_empty() {
                     self.dnd = true;
                     self.push_step(RawStep {
-                        outcome: Some(DND_RESULT.to_string()),
-                        ..step(MARKER_DND, extension)
+                        outcome: Some(StepOutcome::Success),
+                        ..step(StepKind::Dnd, extension)
                     });
                 }
             }
             "screened" => {
                 let extension = bounded(&get("extension"));
                 if !extension.is_empty() {
-                    self.push_step(step("screened", extension));
+                    self.push_step(step(StepKind::Screened, extension));
                 }
             }
             "passed_by_secretary" => {
@@ -1801,7 +1789,7 @@ impl OpenCall {
                 if !extension.is_empty() {
                     self.push_step(RawStep {
                         from: non_empty(bounded(&get("secretary"))),
-                        ..step("passed_by_secretary", extension)
+                        ..step(StepKind::PassedBySecretary, extension)
                     });
                 }
             }
@@ -1812,7 +1800,7 @@ impl OpenCall {
                 if !element.is_empty() {
                     self.push_step(RawStep {
                         detail: non_empty(bounded(&get("element"))),
-                        ..step("hop_limit", element)
+                        ..step(StepKind::HopLimit, element)
                     });
                 }
             }
@@ -1838,14 +1826,14 @@ impl OpenCall {
                 self.desk_user = Some(user.clone());
                 self.push_step(RawStep {
                     detail: Some(user),
-                    ..step("hotdesk", desk)
+                    ..step(StepKind::Hotdesk, desk)
                 });
             }
             "inbound_route" => {
                 let route = get("route");
                 self.inbound_entry(at_ms, get("trunk"), get("did"));
                 self.inbound_route = Some(route.clone());
-                self.push_step(step("inbound_route", route));
+                self.push_step(step(StepKind::InboundRoute, route));
             }
             "trunk_full" => {
                 // Trunk al limite di canali: il dialplan rifiuta la chiamata
@@ -1853,16 +1841,20 @@ impl OpenCall {
                 let trunk = get("trunk");
                 self.inbound_entry(at_ms, trunk.clone(), get("did"));
                 self.refused_busy = true;
-                self.push_step(step("trunk_full", trunk));
+                self.push_step(step(StepKind::TrunkFull, trunk));
             }
             "schedule" => {
                 // Una regola oraria della rotta in entrata (`schedule` vuoto:
                 // «altrimenti»): corrisponde o no, e dove manda.
                 let matched = get("matched") == "1";
                 self.push_step(RawStep {
-                    outcome: Some(if matched { "sì" } else { "no" }.to_string()),
+                    outcome: Some(if matched {
+                        StepOutcome::ScheduleMatched
+                    } else {
+                        StepOutcome::ScheduleNotMatched
+                    }),
                     detail: non_empty(destination_label(&get("destination"), &get("number"))),
-                    ..step("schedule", get("schedule"))
+                    ..step(StepKind::Schedule, get("schedule"))
                 });
             }
             "outbound_route" => {
@@ -1870,7 +1862,7 @@ impl OpenCall {
                 // del percorso, non cambia la direzione della chiamata.
                 self.outbound |= !self.transferred;
                 self.routed_out = true;
-                self.push_step(step("outbound_route", get("route")));
+                self.push_step(step(StepKind::OutboundRoute, get("route")));
                 // Con più trunk il marcatore non ha il trunk: lo dicono i
                 // tentativi (vedi `trunk_dial`).
                 // Vale per la gamba di questa rotta: una gamba successiva
@@ -1878,7 +1870,7 @@ impl OpenCall {
                 let trunk = get("trunk");
                 self.trunk_from_attempts = trunk.is_empty();
                 if !trunk.is_empty() {
-                    self.push_step(step("outbound_trunk", trunk));
+                    self.push_step(step(StepKind::OutboundTrunk, trunk));
                 }
             }
             "trunk_try" => {
@@ -1891,7 +1883,7 @@ impl OpenCall {
                 self.queue_entered = true;
                 let logged = self.try_push_step(RawStep {
                     name: queue_name.clone(),
-                    ..step("queue_enter", number.clone())
+                    ..step(StepKind::QueueEnter, number.clone())
                 });
                 self.queue = Some(OpenQueue {
                     number,
@@ -1941,7 +1933,7 @@ impl OpenCall {
                 },
             );
             if shared.is_none() {
-                self.push_step(app_step(at_ms, "click_to_call", subject));
+                self.push_step(app_step(at_ms, StepKind::ClickToCall, subject));
             }
             return;
         }
@@ -2007,10 +1999,10 @@ impl OpenCall {
         let external = !self.is_extension_like(&subject);
         self.push_step(RawStep {
             subject_external: external,
-            outcome: Some(API_TRANSFER_RESULT.to_string()),
+            outcome: Some(StepOutcome::Success),
             detail: Some(detail.to_string()),
             from: Some(from),
-            ..app_step(at_ms, "transfer", subject)
+            ..app_step(at_ms, StepKind::Transfer, subject)
         });
     }
 
@@ -2048,7 +2040,7 @@ impl OpenCall {
             name: Some(origin),
             ..RawStep {
                 at_ms,
-                kind: "recording".to_string(),
+                kind: StepKind::Recording,
                 subject,
                 subject_external: false,
                 outcome: None,
@@ -2070,11 +2062,10 @@ impl OpenCall {
             step.duration_ms = Some((at_ms - started_ms).max(0));
             step.outcome = left.map(|left| {
                 if left {
-                    VOICEMAIL_LEFT
+                    StepOutcome::VoicemailLeft
                 } else {
-                    VOICEMAIL_NOT_LEFT
+                    StepOutcome::VoicemailNotLeft
                 }
-                .to_string()
             });
         }
     }
@@ -2206,7 +2197,7 @@ impl OpenCall {
     }
 
     /// Ultimo passaggio `kind` di `subject` ancora senza esito.
-    fn open_app_step(&mut self, kind: &str, subject: &str) -> Option<&mut RawStep> {
+    fn open_app_step(&mut self, kind: StepKind, subject: &str) -> Option<&mut RawStep> {
         self.steps
             .iter_mut()
             .rev()
@@ -2218,9 +2209,9 @@ impl OpenCall {
     fn settle_app_step(
         &mut self,
         at_ms: i64,
-        kind: &str,
+        kind: StepKind,
         subject: String,
-        outcome: String,
+        outcome: StepOutcome,
         detail: Option<String>,
     ) {
         if let Some(open) = self.open_app_step(kind, &subject) {
@@ -2230,7 +2221,7 @@ impl OpenCall {
         }
         self.push_step(RawStep {
             at_ms,
-            kind: kind.to_string(),
+            kind,
             subject,
             subject_external: false,
             outcome: Some(outcome),
@@ -2247,7 +2238,11 @@ impl OpenCall {
         if !did.is_empty() {
             self.did = Some(did.clone());
         }
-        match self.steps.iter_mut().find(|s| s.kind == "inbound_trunk") {
+        match self
+            .steps
+            .iter_mut()
+            .find(|s| s.kind == StepKind::InboundTrunk)
+        {
             Some(entry) => {
                 if !did.is_empty() {
                     entry.detail = Some(did);
@@ -2255,7 +2250,7 @@ impl OpenCall {
             }
             None => self.push_step(RawStep {
                 at_ms,
-                kind: "inbound_trunk".to_string(),
+                kind: StepKind::InboundTrunk,
                 subject: trunk,
                 subject_external: false,
                 outcome: None,
@@ -2277,9 +2272,9 @@ impl OpenCall {
             .parse::<u8>()
             .is_ok_and(|cause| REFUSED_NUMBER_CAUSES.contains(&cause));
         let outcome = match status {
-            "FULL" => "pieno",
-            "CONGESTION" => "congestionato",
-            "CHANUNAVAIL" if !refused => "non disponibile",
+            "FULL" => StepOutcome::TrunkFull,
+            "CONGESTION" => StepOutcome::TrunkCongested,
+            "CHANUNAVAIL" if !refused => StepOutcome::TrunkUnavailable,
             _ => return,
         };
         self.next_attempt(&trunk);
@@ -2328,7 +2323,7 @@ impl OpenCall {
             steps.push(self.next_step_index());
             self.push_step(RawStep {
                 at_ms,
-                kind: "outbound_trunk".to_string(),
+                kind: StepKind::OutboundTrunk,
                 subject: trunk.to_string(),
                 subject_external: false,
                 outcome: None,
@@ -2387,7 +2382,7 @@ impl OpenCall {
         self.ring_order.push(first_leg);
         self.push_step(RawStep {
             at_ms,
-            kind: "ring".to_string(),
+            kind: StepKind::Ring,
             subject,
             subject_external: true,
             outcome: None,
@@ -2423,16 +2418,16 @@ impl OpenCall {
             }
         }
         let outcome = if statuses.contains(&"ANSWER") {
-            "risposto"
+            StepOutcome::Answered
         } else if statuses.iter().any(|s| matches!(*s, "NOANSWER" | "CANCEL")) {
-            "nessuna risposta"
+            StepOutcome::NoAnswer
         } else if !statuses.is_empty() && statuses.iter().all(|s| *s == "BUSY") {
-            "occupato"
+            StepOutcome::Busy
         } else {
-            "non raggiungibile"
+            StepOutcome::Unreachable
         };
         if let Some(step) = self.steps.get_mut(step) {
-            step.outcome = Some(outcome.to_string());
+            step.outcome = Some(outcome);
             step.duration_ms = Some(at_ms - step.at_ms);
         }
     }
@@ -2444,7 +2439,7 @@ impl OpenCall {
             && let Some(queue) = self.queue.take()
         {
             let logged = queue.logged;
-            self.push_queue_leave(logged, queue_leave(queue, at_ms, "persa"));
+            self.push_queue_leave(logged, queue_leave(queue, at_ms, StepOutcome::Lost));
         }
     }
 
@@ -2545,8 +2540,8 @@ impl OpenCall {
         {
             let started_ms = self.started_ms;
             self.push_step(RawStep {
-                outcome: Some(C2C_NOT_STARTED.to_string()),
-                ..app_step(started_ms, "click_to_call", extension)
+                outcome: Some(StepOutcome::NotStarted),
+                ..app_step(started_ms, StepKind::ClickToCall, extension)
             });
         }
         if !self.dropped_steps.is_empty() {
@@ -2567,7 +2562,7 @@ impl OpenCall {
         };
         if !interrupted && let Some(queue) = self.queue.take() {
             let logged = queue.logged;
-            self.push_queue_leave(logged, queue_leave(queue, ended_ms, "persa"));
+            self.push_queue_leave(logged, queue_leave(queue, ended_ms, StepOutcome::Lost));
         }
         // Chiusura: chi e con quale causa.
         let closing = self.closer().map(|closer| {
@@ -2590,7 +2585,7 @@ impl OpenCall {
         if let Some((at, is_caller, cause)) = &closing {
             self.steps.push(RawStep {
                 at_ms: *at,
-                kind: "hangup".to_string(),
+                kind: StepKind::Hangup,
                 subject: if *is_caller { "chiamante" } else { "chiamato" }.to_string(),
                 subject_external: false,
                 outcome: None,
@@ -2679,7 +2674,7 @@ impl OpenCall {
         // di `A`).
         let click_to_call = self.click_to_call.take();
         let c2c_external = click_to_call.as_ref().is_some_and(|extension| {
-            let rings = || self.steps.iter().filter(|s| s.kind == "ring");
+            let rings = || self.steps.iter().filter(|s| s.kind == StepKind::Ring);
             let to = self.c2c_to.as_deref().unwrap_or_default();
             let extension_like =
                 to.len() == extension.len() && to.chars().all(|c| c.is_ascii_digit());
@@ -2701,7 +2696,7 @@ impl OpenCall {
                 .then(|| {
                     self.steps
                         .iter()
-                        .find(|s| s.kind == "ring" && s.subject_external)
+                        .find(|s| s.kind == StepKind::Ring && s.subject_external)
                         .map(|s| s.subject.clone())
                 })
                 .flatten();
@@ -2720,7 +2715,7 @@ impl OpenCall {
             let sent = self
                 .steps
                 .iter()
-                .find(|s| s.kind == "ring" && s.subject_external)
+                .find(|s| s.kind == StepKind::Ring && s.subject_external)
                 .map(|s| s.subject.clone());
             (sent.unwrap_or(first_exten), String::new())
         } else {
@@ -2818,10 +2813,10 @@ fn late_channel(event: &AriCallEvent) -> Option<&str> {
 fn failed_step(failed: FailedAttempt, next: Option<String>) -> RawStep {
     RawStep {
         at_ms: failed.at_ms,
-        kind: "trunk_try".to_string(),
+        kind: StepKind::TrunkTry,
         subject: failed.trunk,
         subject_external: false,
-        outcome: Some(failed.outcome.to_string()),
+        outcome: Some(failed.outcome),
         duration_ms: None,
         detail: next,
         from: None,
@@ -2830,10 +2825,10 @@ fn failed_step(failed: FailedAttempt, next: Option<String>) -> RawStep {
 }
 
 /// Passaggio di un'applicazione appena aperto, senza esito.
-fn app_step(at_ms: i64, kind: &str, subject: String) -> RawStep {
+fn app_step(at_ms: i64, kind: StepKind, subject: String) -> RawStep {
     RawStep {
         at_ms,
-        kind: kind.to_string(),
+        kind,
         subject,
         subject_external: false,
         outcome: None,
@@ -2889,13 +2884,13 @@ fn destination_label(kind: &str, number: &str) -> String {
     format!("{kind} {number}").trim().to_string()
 }
 
-fn queue_leave(queue: OpenQueue, at_ms: i64, outcome: &str) -> RawStep {
+fn queue_leave(queue: OpenQueue, at_ms: i64, outcome: StepOutcome) -> RawStep {
     RawStep {
         at_ms,
-        kind: "queue_leave".to_string(),
+        kind: StepKind::QueueLeave,
         subject: queue.number,
         subject_external: false,
-        outcome: Some(outcome.to_string()),
+        outcome: Some(outcome),
         duration_ms: Some(at_ms - queue.entered_ms),
         detail: None,
         from: None,

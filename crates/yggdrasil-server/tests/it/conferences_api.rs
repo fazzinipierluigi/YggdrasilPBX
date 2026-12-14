@@ -21,7 +21,7 @@ use yggdrasil_acl::{GrantEntry, Level, Module, Role, assign_roles};
 use yggdrasil_ari::{ActiveCall, ActiveCalls, AriCallEvent, AriChannel, CallEvent};
 use yggdrasil_db::{TenantDocument, TenantSlug, TenantStatus, apply_pending};
 use yggdrasil_server::call_services::{ServicesAri, ServicesContext, run_services};
-use yggdrasil_server::cdr::collector::Collector;
+use yggdrasil_server::cdr::collector::{Collector, StepOutcome};
 use yggdrasil_server::services::astdb::HotDesk;
 use yggdrasil_server::{AppState, TenantContext};
 use yggdrasil_telephony::TELEPHONY_MIGRATIONS;
@@ -800,10 +800,10 @@ fn rows(events: Vec<CallEvent>) -> Vec<CdrStepRow> {
         .iter()
         .map(|step| CdrStepRow {
             offset_ms: step.at_ms - start,
-            kind: step.kind.clone(),
+            kind: step.kind.as_str().to_string(),
             subject: step.subject.clone(),
             external: step.subject_external,
-            outcome: step.outcome.clone(),
+            outcome: step.outcome.as_ref().map(StepOutcome::to_text),
             duration_ms: step.duration_ms,
             detail: step.detail.clone(),
             from: step.from.clone(),
