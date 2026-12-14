@@ -14,7 +14,7 @@
 //! interrotte e tutto lo svuotamento (invii compresi) sta entro
 //! [`DRAIN_TIMEOUT`].
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
@@ -25,17 +25,12 @@ use tokio::task::{JoinHandle, JoinSet};
 use tracing::{debug, error};
 use yggdrasil_ari::{CallEvent, tenant_of};
 use yggdrasil_db::{MongoContext, TenantSlug, list_tenant_slugs};
-use yggdrasil_telephony::cdr::number::{NormalizedNumber, normalize};
 use yggdrasil_telephony::cdr::record::{CdrRecord, Direction, Party, PartyKind, Step};
 use yggdrasil_telephony::cdr::store::insert_record;
 use yggdrasil_telephony::contacts::{ContactStore, caller_label, lookup_keys};
-use yggdrasil_telephony::extension::list_extensions;
-use yggdrasil_telephony::queue::list_queues;
-use yggdrasil_telephony::route::{list_inbound_routes, list_outbound_routes};
-use yggdrasil_telephony::settings::get_settings;
-use yggdrasil_telephony::trunk::list_trunks;
 
 use super::collector::{Collector, CompletedCall, RawStep};
+use super::numbers::{TenantNumbers, push_unique};
 use crate::recordings::{RecordingPaths, store_call_recordings};
 
 /// Capienza della coda fra collettore e scrittore.
@@ -270,15 +265,7 @@ pub async fn to_record(
     };
     let slug = TenantSlug::parse(&slug_text).ok()?;
     let db = mongo.tenant(&slug);
-    let read = tokio::try_join!(
-        list_extensions(&db),
-        get_settings(&db),
-        list_queues(&db),
-        list_inbound_routes(&db),
-        list_outbound_routes(&db),
-        list_trunks(&db),
-    );
-    let Ok((extensions, settings, queues, inbound_routes, outbound_routes, trunks)) = read else {
+    let Ok(numbers) = TenantNumbers::load(&db).await else {
         error!(
             tenant = slug.as_str(),
             linkedid = call.linkedid,
@@ -286,103 +273,33 @@ pub async fn to_record(
         );
         return None;
     };
-    let names: HashMap<&str, &str> = extensions
+    let names: HashMap<&str, &str> = numbers
+        .names
         .iter()
-        .map(|e| (e.number.as_str(), e.display_name.as_str()))
+        .map(|(number, name)| (number.as_str(), name.as_str()))
         .collect();
-    let queue_names: HashMap<&str, &str> = queues
+    let queue_names: HashMap<&str, &str> = numbers
+        .queue_names
         .iter()
-        .map(|q| (q.number.as_str(), q.display_name.as_str()))
+        .map(|(number, name)| (number.as_str(), name.as_str()))
         .collect();
-    let country = settings.default_country.as_str();
-
-    // Numeri propri del tenant: code, DID delle rotte in entrata, CallerID
-    // di rotte, trunk e interni; confrontati anche in forma E.164.
-    let own: Vec<&str> = queues
-        .iter()
-        .map(|q| q.number.as_str())
-        .chain(
-            inbound_routes
-                .iter()
-                .map(|r| r.did.as_str())
-                .filter(|did| *did != "any"),
-        )
-        .chain(
-            outbound_routes
-                .iter()
-                .filter_map(|r| r.caller_id.as_deref()),
-        )
-        .chain(trunks.iter().filter_map(|t| t.caller_id.as_deref()))
-        .chain(
-            extensions
-                .iter()
-                .filter_map(|e| e.outbound_caller_id.as_deref()),
-        )
-        .collect();
-    let mut tenant_numbers: HashSet<String> = HashSet::new();
-    for number in own {
-        tenant_numbers.insert(number.to_string());
-        if let Some(e164) = normalize(number, country).e164 {
-            tenant_numbers.insert(e164);
-        }
-    }
-    let is_tenant_number = |number: &str| {
-        tenant_numbers.contains(number)
-            || normalize(number, country)
-                .e164
-                .is_some_and(|e164| tenant_numbers.contains(&e164))
-    };
-
-    let non_empty = |text: &str| (!text.is_empty()).then(|| text.to_string());
-    let external = |number: &str, name: &str| {
-        let normalized = normalize(number, country);
-        party_external(normalized, non_empty(name))
-    };
-    let extension = |number: &str| Party {
-        kind: PartyKind::Extension,
-        number: number.to_string(),
-        name: names.get(number).map(|name| name.to_string()),
-        e164: None,
-        country: None,
-        contact: None,
-    };
-    let tenant_number = |number: &str, name: &str| Party {
-        kind: PartyKind::TenantNumber,
-        number: number.to_string(),
-        name: non_empty(name),
-        e164: None,
-        country: None,
-        contact: None,
-    };
-    // Natura di una parte dagli interni veri del tenant, non dalla
-    // direzione (stimata male per le chiamate viste solo dall'istantanea):
-    // un numero fuori dagli interni non è mai un interno; un numero che non
-    // è del tenant è esterno.
-    let classify = |number: &str, name: &str| {
-        if names.contains_key(number) {
-            extension(number)
-        } else if is_tenant_number(number) {
-            tenant_number(number, name)
-        } else {
-            external(number, name)
-        }
-    };
+    let country = numbers.country.as_str();
 
     let (mut caller, mut callee) = match call.direction {
         // Il chiamante arriva dal trunk: sempre esterno. Il chiamato è il
         // DID su cui il provider ha chiamato il trunk del tenant.
         Direction::Inbound => (
-            external(&call.caller_number, &call.caller_name),
-            tenant_number(&call.callee_number, &call.callee_name),
+            numbers.external(&call.caller_number, &call.caller_name),
+            numbers.tenant_number(&call.callee_number, &call.callee_name),
         ),
         // Il chiamato è il numero mandato al trunk: sempre esterno.
         Direction::Outbound => (
-            classify(&call.caller_number, &call.caller_name),
-            external(&call.callee_number, &call.callee_name),
+            numbers.classify(&call.caller_number, &call.caller_name),
+            numbers.external(&call.callee_number, &call.callee_name),
         ),
         Direction::Internal => (
-            classify(&call.caller_number, &call.caller_name),
-            classify(&call.callee_number, &call.callee_name),
+            numbers.classify(&call.caller_number, &call.caller_name),
+            numbers.classify(&call.callee_number, &call.callee_name),
         ),
     };
 
@@ -501,23 +418,6 @@ async fn with_contact(
             tenant = slug,
             linkedid, "registro chiamate: rubrica non letta, resta il nome del canale"
         ),
-    }
-}
-
-fn party_external(number: NormalizedNumber, name: Option<String>) -> Party {
-    Party {
-        kind: PartyKind::External,
-        number: number.raw,
-        name,
-        e164: number.e164,
-        country: number.country,
-        contact: None,
-    }
-}
-
-fn push_unique(list: &mut Vec<String>, value: &str) {
-    if !value.is_empty() && !list.iter().any(|existing| existing == value) {
-        list.push(value.to_string());
     }
 }
 

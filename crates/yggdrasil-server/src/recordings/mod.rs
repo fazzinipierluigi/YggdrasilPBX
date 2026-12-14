@@ -16,13 +16,13 @@ pub mod purge;
 pub use purge::{PurgeReport, check_present, purge_spools, purge_tenant, run_recording_purge};
 
 use crate::cdr::collector::RawRecording;
+use crate::cdr::numbers::{TenantNumbers, push_unique};
 use mongodb::Database;
 use mongodb::bson::DateTime;
 use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Component, Path, PathBuf};
-use yggdrasil_telephony::cdr::number::normalize;
-use yggdrasil_telephony::cdr::record::{CdrRecord, Step};
+use yggdrasil_telephony::cdr::record::{CdrRecord, PartyKind, Step};
 use yggdrasil_telephony::queue::list_queues;
 use yggdrasil_telephony::recording::{
     RecordingMeta, RecordingOrigin, insert_recording, recording_dir,
@@ -220,12 +220,6 @@ pub enum RoomStore {
     NotSaved { file: String },
 }
 
-fn push_unique(list: &mut Vec<String>, value: &str) {
-    if !value.is_empty() && !list.iter().any(|existing| existing == value) {
-        list.push(value.to_string());
-    }
-}
-
 /// Divide i numeri dei partecipanti di una sala con le regole del registro
 /// chiamate (`cdr::writer`): gli interni veri del tenant vanno negli interni
 /// (la ricerca per interno è permessa a chi non vede i numeri, quindi solo
@@ -238,59 +232,21 @@ async fn classify_parties(db: &Database, numbers: &[String]) -> (Vec<String>, Ve
     if numbers.is_empty() {
         return (extensions, search_numbers);
     }
-    let read = tokio::try_join!(
-        yggdrasil_telephony::extension::list_extensions(db),
-        yggdrasil_telephony::settings::get_settings(db),
-        list_queues(db),
-        yggdrasil_telephony::route::list_inbound_routes(db),
-        yggdrasil_telephony::route::list_outbound_routes(db),
-        yggdrasil_telephony::trunk::list_trunks(db),
-    );
-    let Ok((tenant_extensions, settings, queues, inbound, outbound, trunks)) = read else {
+    let Ok(tenant) = TenantNumbers::load(db).await else {
         tracing::warn!("registrazioni: dati del tenant non letti; sala senza parti");
         return (extensions, search_numbers);
     };
-    let country = settings.default_country.as_str();
-    let mut own: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let own_numbers = queues
-        .iter()
-        .map(|q| q.number.as_str())
-        .chain(
-            inbound
-                .iter()
-                .map(|r| r.did.as_str())
-                .filter(|did| *did != "any"),
-        )
-        .chain(outbound.iter().filter_map(|r| r.caller_id.as_deref()))
-        .chain(trunks.iter().filter_map(|t| t.caller_id.as_deref()))
-        .chain(
-            tenant_extensions
-                .iter()
-                .filter_map(|e| e.outbound_caller_id.as_deref()),
-        );
-    for number in own_numbers {
-        own.insert(number.to_string());
-        if let Some(e164) = normalize(number, country).e164 {
-            own.insert(e164);
-        }
-    }
     for number in numbers {
-        if tenant_extensions.iter().any(|e| e.number == *number) {
-            push_unique(&mut extensions, number);
-            continue;
-        }
-        let normalized = normalize(number, country);
-        let is_own = own.contains(number.as_str())
-            || normalized
-                .e164
-                .as_ref()
-                .is_some_and(|e164| own.contains(e164));
-        if is_own {
-            continue;
-        }
-        push_unique(&mut search_numbers, &normalized.raw);
-        if let Some(e164) = &normalized.e164 {
-            push_unique(&mut search_numbers, e164);
+        let party = tenant.classify(number, "");
+        match party.kind {
+            PartyKind::Extension => push_unique(&mut extensions, number),
+            PartyKind::TenantNumber => {}
+            PartyKind::External => {
+                push_unique(&mut search_numbers, &party.number);
+                if let Some(e164) = &party.e164 {
+                    push_unique(&mut search_numbers, e164);
+                }
+            }
         }
     }
     (extensions, search_numbers)
