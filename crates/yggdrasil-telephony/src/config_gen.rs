@@ -371,7 +371,7 @@ use crate::contacts::{CallerNameMode, ContactStore, load_contacts_settings};
 use crate::error::TelephonyError;
 use crate::extension::{
     EXTENSIONS_COLLECTION, Extension, MAX_DEVICES_RANGE, MOBILE_DELAY_RANGE, MobileMode,
-    is_numeric_number, list_extensions,
+    is_numeric_number, list_extensions, web_active, web_allowed,
 };
 use crate::ivr::{Ivr, list_ivrs};
 use crate::page_group::{PageGroup, list_page_groups};
@@ -407,6 +407,7 @@ use jiff::tz::TimeZone;
 use jiff::{Span, Timestamp};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use yggdrasil_ari::web_endpoint;
 use yggdrasil_db::{MongoContext, TenantSlug};
 
 /// Scrive `contents` in `path` in modo atomico: scrive un file temporaneo
@@ -725,7 +726,10 @@ pub async fn approved_trunk_hosts(mongo: &MongoContext) -> Result<Vec<String>, T
 /// - `ip`: trunk per IP (`identify_by = ip` e una sezione `identify`).
 ///
 /// Nessun endpoint `anonymous`: una richiesta non identificata riceve
-/// 401/403 e non entra in nessun context. Trasporti UDP e TCP.
+/// 401/403 e non entra in nessun context. Trasporti UDP e TCP, più `ws` per
+/// il telefono nel browser (spec 12 §9.2): usa il server HTTP di Asterisk
+/// (`http.conf`, solo loopback, percorso `/ws`) e `bind` non apre porte; il
+/// TLS lo fa `yggdrasil`.
 fn pjsip_header() -> String {
     "[global]\n\
      type = global\n\
@@ -737,7 +741,11 @@ fn pjsip_header() -> String {
      [transport-tcp]\n\
      type = transport\n\
      protocol = tcp\n\
-     bind = 0.0.0.0:5060\n\n"
+     bind = 0.0.0.0:5060\n\n\
+     [transport-ws]\n\
+     type = transport\n\
+     protocol = ws\n\
+     bind = 127.0.0.1\n\n"
         .to_string()
 }
 
@@ -888,6 +896,90 @@ fn pjsip_extension(
         password = extension.sip_password,
     ));
     out
+}
+
+/// Variabile di canale con il browser dell'interno: vuota o, se è
+/// registrato, `&PJSIP/{slug}-{numero}.web` ([`web_dial_steps`]).
+const WEB_VAR: &str = "YGG_WEB";
+
+/// Riferimento a [`WEB_VAR`] nelle destinazioni del `Dial`, subito dopo la
+/// parte del telefono.
+const WEB_DIAL: &str = "${YGG_WEB}";
+
+/// Passo che riempie [`WEB_VAR`] con il browser dell'interno **solo se è
+/// registrato** (spec 12 §9.4): un browser spento non scrive avvisi nel log
+/// e non cambia l'esito del `Dial`. Va **prima** di `contacts_steps` e
+/// `desk_steps`, perché `desk_steps` salta all'etichetta `dial` della riga
+/// del `Dial` (Ruling P14 del pezzo 12a).
+fn web_dial_steps(slug: &str, number: &str) -> String {
+    let web = web_endpoint(slug, number);
+    format!("Set({WEB_VAR}=${{IF($[${{LEN(${{PJSIP_AOR({web},contact)}})}} > 0]?&PJSIP/{web}:)}})")
+}
+
+/// Sezioni endpoint, auth e aor del telefono nel browser dell'interno
+/// (spec 12 §9.3), dopo quelle del telefono. Solo per un interno con
+/// `ExtensionPlan::web`.
+///
+/// ACL solo loopback: il dispositivo si registra e chiama solo attraverso il
+/// proxy di `yggdrasil` (le «Reti ammesse» valgono lì, sull'IP del browser).
+/// Nessun `mailboxes`, `subscribe_context`, `transport`, `media_encryption`
+/// (`webrtc = yes` accende DTLS-SRTP) né guardia `secure_context`: il
+/// canale arriva in `ws` da loopback e la cifratura la garantiscono HTTPS e
+/// DTLS. Nessun `TRANSFER_CONTEXT`: il browser non manda `REFER`.
+/// `YGG_CALLER` fa vedere l'interno, non l'endpoint, alle regole «chi
+/// chiama», ai codici di servizio e ai controlli. La password sta solo nella
+/// sezione auth.
+fn pjsip_web_device(
+    slug: &str,
+    plan: &ExtensionPlan<'_>,
+    password: &str,
+    recording_vars: &str,
+) -> String {
+    let extension = plan.extension;
+    let qualified = web_endpoint(slug, &extension.number);
+    // L'avviso su un CallerID non valido l'ha già scritto il telefono.
+    let out_cid = extension
+        .outbound_caller_id
+        .as_deref()
+        .filter(|caller_id| validate_caller_id(caller_id).is_ok())
+        .map(|caller_id| format!("set_var = YGG_OUT_CID={caller_id}\n"))
+        .unwrap_or_default();
+    format!(
+        "[{qualified}]\n\
+         type = endpoint\n\
+         context = {context}\n\
+         disallow = all\n\
+         allow = alaw,ulaw\n\
+         webrtc = yes\n\
+         direct_media = no\n\
+         rtp_timeout = 30\n\
+         rtp_timeout_hold = 600\n\
+         identify_by = username\n\
+         {callerid}\
+         set_var = YGG_CALLER={number}\n\
+         {out_cid}\
+         {recording_vars}\
+         {acl}\
+         auth = {qualified}\n\
+         aors = {qualified}\n\n\
+         [{qualified}]\n\
+         type = auth\n\
+         auth_type = userpass\n\
+         username = {qualified}\n\
+         password = {password}\n\n\
+         [{qualified}]\n\
+         type = aor\n\
+         max_contacts = 1\n\
+         remove_existing = yes\n\
+         minimum_expiration = 60\n\
+         maximum_expiration = 300\n\
+         default_expiration = 120\n\
+         qualify_frequency = 0\n\n",
+        context = plan.outgoing,
+        callerid = extension_callerid(extension),
+        number = extension.number,
+        acl = format_args!("{DENY_ALL}permit = 127.0.0.1/32\npermit = ::1/128\n"),
+    )
 }
 
 /// Host come compare in un URI SIP: un IPv6 va fra parentesi quadre.
@@ -1964,10 +2056,16 @@ impl InboundTargets<'_> {
             DestinationKind::Extension if self.extended.contains(number) => {
                 Some(vec![format!("Goto(tenant-{slug}-sys_internal,{number},1)")])
             }
-            DestinationKind::Extension => self
-                .extension_numbers
-                .contains(number)
-                .then(|| vec![dial_step(slug, &format!("PJSIP/{slug}-{number}"), "", "")]),
+            DestinationKind::Extension => self.extension_numbers.contains(number).then(|| {
+                if self.apps.web_numbers.contains(number) {
+                    vec![
+                        web_dial_steps(slug, number),
+                        dial_step(slug, &format!("PJSIP/{slug}-{number}{WEB_DIAL}"), "", ""),
+                    ]
+                } else {
+                    vec![dial_step(slug, &format!("PJSIP/{slug}-{number}"), "", "")]
+                }
+            }),
             DestinationKind::Queue => self
                 .queue_numbers
                 .contains(number)
@@ -2207,6 +2305,10 @@ struct ExtensionPlan<'a> {
     mobile: Option<(&'a str, MobileMode)>,
     /// Cifratura dell'endpoint, con il TLS della piattaforma già considerato.
     security: EndpointSecurity,
+    /// Telefono nel browser: acceso, con le regole di `web_allowed` e una
+    /// password valida (`web_active`), su un numero che è un identificatore.
+    /// Ha l'endpoint `{slug}-{numero}.web` e squilla insieme al telefono.
+    web: bool,
 }
 
 /// Rotte in uscita generate per il tenant, in ordine di priorità, e
@@ -2264,7 +2366,16 @@ fn plan_extension<'a>(
         pin_hash: None,
         mobile: None,
         security: EndpointSecurity::of(extension.encryption, tls_on),
+        web: false,
     };
+    plan.web = web_active(extension) && validate_identifier(number).is_ok();
+    if extension.webrtc.is_some() && web_allowed(extension) && !plan.web {
+        // Mai la password: un valore letto da MongoDB che non passa i
+        // controlli lascia l'interno senza browser.
+        tracing::warn!(
+            "tenant {slug}: l'interno {number} ha un telefono nel browser con una password non valida; nessun dispositivo .web"
+        );
+    }
     if MAX_DEVICES_RANGE.contains(&extension.max_devices) {
         plan.max_contacts = extension.max_devices;
     } else {
@@ -2499,7 +2610,8 @@ fn internal_numbers<'a>(extensions: &'a [Extension], queues: &'a [Queue]) -> Has
 /// `hint` dell'interno nel context interno, per il BLF dei telefoni (Fase 3,
 /// pezzo 2, Task 1, vincolo 1): gli endpoint lo trovano con
 /// `subscribe_context`. Come in `agent_context`, l'interno che può occupare
-/// una postazione unisce il device della postazione; un numero che non è un
+/// una postazione unisce il device della postazione, e con il browser acceso
+/// anche `PJSIP/{slug}-{numero}.web` (spec 12 §9.5); un numero che non è un
 /// identificatore non ha hint.
 fn extension_hint(slug: &str, plan: &ExtensionPlan<'_>, has_desks: bool) -> String {
     let number = plan.extension.number.as_str();
@@ -2511,7 +2623,12 @@ fn extension_hint(slug: &str, plan: &ExtensionPlan<'_>, has_desks: bool) -> Stri
     } else {
         String::new()
     };
-    format!("exten => {number},hint,PJSIP/{slug}-{number}{device}\n")
+    let web = if plan.web {
+        format!("&PJSIP/{}", web_endpoint(slug, number))
+    } else {
+        String::new()
+    };
+    format!("exten => {number},hint,PJSIP/{slug}-{number}{web}{device}\n")
 }
 
 /// `exten` di un interno nel context interno. Senza cellulare né postazione
@@ -2572,6 +2689,8 @@ fn extension_exten(
         .mobile
         .map(|(target, _)| format!("&Local/{target}@tenant-{slug}-mob_{number}"))
         .unwrap_or_default();
+    // Il browser registrato squilla insieme al telefono (spec 12 §9.4).
+    let web = if plan.web { WEB_DIAL } else { "" };
     let desk = has_desks && plan.can_occupy;
     let contacts = plan.max_contacts > 1;
     let check: Vec<String> = filter
@@ -2589,16 +2708,24 @@ fn extension_exten(
         exten_block(number, &steps)
     };
     if !desk && !contacts {
-        if !check.is_empty() || !voicemail.is_empty() || !recording.is_empty() {
+        if !check.is_empty() || !voicemail.is_empty() || !recording.is_empty() || plan.web {
             let mut steps = check;
             steps.extend_from_slice(recording);
-            steps.push(dial(&format!("PJSIP/{slug}-{number}{mobile}")));
+            if plan.web {
+                steps.push(web_dial_steps(slug, number));
+            }
+            steps.push(dial(&format!("PJSIP/{slug}-{number}{web}{mobile}")));
             steps.extend_from_slice(voicemail);
             return block(steps);
         }
         return block(vec![dial(&format!("PJSIP/{slug}-{number}{mobile}"))]);
     }
     let mut steps = check;
+    // Prima di `contacts_steps` e `desk_steps`: questo salta all'etichetta
+    // `dial` e un passo messo dopo non girerebbe (Ruling P14).
+    if plan.web {
+        steps.push(web_dial_steps(slug, number));
+    }
     if contacts {
         steps.extend(contacts_steps(slug, number));
     } else {
@@ -2606,12 +2733,15 @@ fn extension_exten(
     }
     steps.extend_from_slice(recording);
     if !desk {
-        steps.push(dial(&format!("${{YGG_DIAL}}{mobile}")));
+        steps.push(dial(&format!("${{YGG_DIAL}}{web}{mobile}")));
         steps.extend_from_slice(voicemail);
         return block(steps);
     }
     steps.extend(desk_steps(slug, number));
-    steps.push(format!("(dial){}", dial(&format!("${{YGG_DIAL}}{mobile}"))));
+    steps.push(format!(
+        "(dial){}",
+        dial(&format!("${{YGG_DIAL}}{web}{mobile}"))
+    ));
     steps.extend_from_slice(voicemail);
     block(steps)
 }
@@ -4164,12 +4294,19 @@ pub async fn generate_config_with_ca_root(
             .filter(|plan| has_desks && plan.can_occupy)
             .map(|plan| plan.extension.number.as_str())
             .collect();
+        // Interni con il telefono nel browser: squilla insieme al telefono.
+        let web_numbers: HashSet<&str> = plans
+            .iter()
+            .filter(|plan| plan.web)
+            .map(|plan| plan.extension.number.as_str())
+            .collect();
         let apps = apps::AppTargets::new(
             slug_str,
             tenant.language,
             &extension_numbers,
             &multi_contact,
             &desk_occupants,
+            &web_numbers,
             &dnd_numbers,
             &queue_numbers,
             &tenant.queues,
@@ -4216,6 +4353,16 @@ pub async fn generate_config_with_ca_root(
                 &recording.endpoint_vars(plan.extension),
                 plan.security,
             ));
+            if plan.web
+                && let Some(device) = &plan.extension.webrtc
+            {
+                pjsip.push_str(&pjsip_web_device(
+                    slug_str,
+                    plan,
+                    &device.password,
+                    &recording.endpoint_vars(plan.extension),
+                ));
+            }
             let recording_steps = recording.extension_steps(plan.extension);
             let number = plan.extension.number.as_str();
             let dnd_exit = dnd_numbers

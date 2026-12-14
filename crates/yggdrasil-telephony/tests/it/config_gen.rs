@@ -1505,6 +1505,7 @@ async fn raw_documents_with_invalid_values_never_reach_the_config() {
                 "global",
                 "transport-udp",
                 "transport-tcp",
+                "transport-ws",
                 "acme-100",
                 "acme-prov",
                 "acme-badcid"
