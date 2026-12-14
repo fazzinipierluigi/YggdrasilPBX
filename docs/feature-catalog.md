@@ -68,7 +68,7 @@ legata a una fase specifica del prompt di kickoff.
 | Voicemail: caselle per interno, notifica email, PIN, saluti multipli | Voicemail con notifica email e inoltro messaggi | `[F2]` Casella voicemail per interno, audio in storage locale/MongoDB GridFS, notifica via mail |
 | Voicemail Reports / Voicemail Notify (moduli commerciali PBXact) | — | `[F2]` Report di utilizzo voicemail incluso nel CDR/reportistica (§5) |
 | Conference Rooms / Conference Pro: stanze di conferenza, PIN, moderatore | Audioconferencing: partecipanti interni/esterni | `[F2]` Entità "sala conferenza" con PIN, ruoli moderatore/partecipante |
-| Video Call (su versioni con WebRTC) | Video Call: H263/H264/VP8, integrazione WebRTC | `[F2]` Supporto WebRTC per estensioni via PJSIP/Asterisk, video opzionale nelle conferenze |
+| Video Call (su versioni con WebRTC) | Video Call: H263/H264/VP8, integrazione WebRTC | `[F2]` Supporto WebRTC per estensioni via PJSIP/Asterisk, video opzionale nelle conferenze (**WebRTC fatto in Fase 4, solo audio**: telefono nel browser dal pannello, pezzi 12a e 12b; il video resta fuori) |
 
 ## 5. CDR e reportistica chiamate
 

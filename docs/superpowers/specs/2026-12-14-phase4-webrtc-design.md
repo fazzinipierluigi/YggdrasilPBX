@@ -717,6 +717,14 @@ https://registry.npmjs.org/jssip/latest`), fissata con lo SHA-256 del tarball.
   importazioni dinamiche, e li elenca con il motivo per cui non si caricano (come
   `EXTERNAL_HOSTS` di Scalar).
 
+Nota (2026-12-14, pezzo 12b, PF10 e Ruling 1 del piano): la versione è **3.10.10**, bundle
+`dist/jssip.min.js` del tag git `3.10.10` di `versatica/JsSIP` scaricato da
+`raw.githubusercontent.com` con SHA-256 fissato, **non** l'ultima 3.x dal tarball npm: nessun
+tarball npm da 3.9.4 a 3.14.2 ha un bundle per il browser e il 3.12.0 ne ha uno che dichiara 3.11.1.
+Il §14.2 ammette un altro bundle se quello atteso manca e il fine del §14.1 (bundle pronto, niente
+Node né bundler) vale più della lettera «npm». Costo: non è l'ultima 3.x e la fonte non è npm; un
+aggiornamento chiede un bundle costruito da noi. Lo script `vendor-jssip.sh` scarica dal tag.
+
 ### 14.3 Strato nostro: `webphone.js`
 
 File scritto da noi (licenza del progetto), unico punto che tocca JsSIP e le API WebRTC. Espone
@@ -752,6 +760,12 @@ handle.stop()
 - Il codice non legge cookie, non chiama server function, non scrive in `localStorage`: tutto ciò
   che sa arriva da `config`.
 
+Nota (2026-12-14, pezzo 12b, Ruling 3 del piano): il contratto di `webphone.js` è più largo del
+§14.3: `contactUri`, `user` e `audioContext` nella config, eventi `ringer` e `media`, `leader` e
+`channel`, nuovi tentativi del `REGISTER` (10 × 3 s). Il controllo «browser non adatto» passa al
+WASM e `supported()` non c'è; si fa prima di caricare gli script (§14.4). Il contratto è verificato
+da `packaging/dev/webphone-check.mjs`.
+
 ### 14.4 Binding e caricamento
 
 - Il WASM carica i due script **solo all'attivazione** (o all'avvio automatico, §15.2): crea
@@ -783,6 +797,14 @@ Il telefono vive nel **layout del tenant**, non nella pagina (Ruling 20): un con
 chiamata continua quando l'utente cambia pagina del pannello. Si accende solo da «Il mio telefono»
 (serve un clic per microfono e audio). Una ricarica della pagina (F5) chiude la connessione: il
 telefono si riaccende da solo (§15.2).
+
+Nota (2026-12-14, pezzo 12b, PF9 e Ruling 2 del piano): il telefono vive in **una scheda** (lock
+Web Locks `ygg-webphone:{tenant}:{user_id}`); le altre schede del pannello lo mostrano in specchio
+con `BroadcastChannel`. Con il telefono in squillo o in chiamata i collegamenti interni si aprono in
+una nuova scheda e F5 chiede conferma; un cambio di pagina senza chiamata ricarica e riaccende il
+telefono da solo (ogni cambio riapre il SIP: una voce `webrtc.connect` e un'apertura del tetto di 10
+al minuto). È l'attuazione di questa sezione e del §34.2 punto 3: `AppShell` usa `rel="external"` e
+ogni pagina ricarica, quindi la chiamata nella stessa scheda non è possibile.
 
 ### 15.2 Attivazione
 
@@ -931,6 +953,10 @@ Mai la password, mai il realm, mai l'indirizzo di Asterisk. `NotSecure` e `Netwo
 regole dei punti 7 e 9 di §11.2 applicate alla richiesta della server function. In
 `UI_SERVER_FNS` con la sonda `ui_server_fn_access`.
 
+Nota (2026-12-14, pezzo 12b, Ruling 4 del piano): `WebPhoneSetup` ha un campo in più rispetto al
+§17.2, `user_id`, nella vista di `ui_webrtc_config`. Il WASM non conosce l'id dell'utente
+(`CurrentUser` ha solo il nome) e la chiave del lock (§15.2) lo usa; non è un segreto.
+
 ## 18. RBAC
 
 **Nessun modulo nuovo** (Ruling 23): `WebCti: Scrittura` apre il telefono nel browser come apre la
@@ -982,6 +1008,10 @@ In `yggdrasil-ui/src/webphone.rs` (12b) e nelle risposte del proxy (12a):
 | esito `failed` | «La chiamata non è partita: riprova fra poco.» |
 | audio non avviato | «Il collegamento audio non è riuscito: la rete fra il browser e il centralino potrebbe essere bloccata.» |
 | v1 e pannello, 422 `webrtc` | «Una postazione condivisa o un interno con lettere non può avere il telefono nel browser.» |
+
+Nota (2026-12-14, pezzo 12b, Ruling 12 del piano): testo nuovo «Il telefono nel browser è attivo
+in un'altra finestra.» per le schede in specchio del Ruling 2. L'elenco chiuso non copre lo specchio
+e il §28 ammette testi brevi in italiano non elencati.
 
 ## 21. Sicurezza
 
@@ -1410,6 +1440,12 @@ proprio, `cargo clean` fra i task oltre la soglia, caselle del piano spuntate a 
 5. Nessuna password SIP nel browser (server function, frame, memoria dello strato JS).
 6. f4n casi 15-17 verdi; giri completi verdi; suite verde; `cargo fmt` e `clippy` puliti; documenti
    di §27 (12b); prova visiva fatta o lasciata all'utente con l'elenco di §26.
+
+Nota (2026-12-14, pezzo 12b, PF9): il punto 3 si legge come attuazione del Ruling 2 del piano:
+la chiamata non cade al cambio di pagina perché la nuova pagina si apre in **un'altra scheda**
+(telefono in specchio) e F5 chiede conferma; senza chiamata il telefono si riaccende da solo dopo
+il cambio di pagina. Il pannello naviga ricaricando le pagine (`rel="external"`), quindi il §15.1
+alla lettera non si può fare senza un routing nel client.
 
 ## 35. Scelte prese in autonomia
 

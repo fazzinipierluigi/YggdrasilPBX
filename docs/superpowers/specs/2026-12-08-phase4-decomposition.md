@@ -413,6 +413,12 @@ configurazione di Asterisk, riconoscimento del dispositivo in eventi, chiamate e
 WebSocket, sezione f4n casi 1-14); **12b da fare** (libreria SIP nel browser, client, interfaccia,
 prova visiva). Dettagli nel JOURNAL del 2026-12-14, «Fase 4, pezzo 12a».
 
+Nota (2026-12-14): **12b chiuso** sul branch `feat/phase4-webrtc-b` e con esso il **pezzo 12**: JsSIP
+3.10.10 (dal tag git, non da npm) vendorizzata e servita da `/webphone/`, strato `webphone.js`, contesto
+`WebPhone`, `Card` «Telefono nel browser» e barra del telefono, una scheda attiva per utente con le
+altre in specchio, f4n casi 15-17; prova visiva nel browser lasciata all'utente. Dettagli nel JOURNAL
+del 2026-12-14, «Fase 4, pezzo 12b». Chiusa la scomposizione dei pezzi 1-12 della Fase 4.
+
 ## Ordine e grafo delle dipendenze
 
 ```
