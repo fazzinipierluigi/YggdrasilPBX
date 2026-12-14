@@ -40,7 +40,7 @@ axum-extra = { workspace = true }
 base64 = { workspace = true }
 utoipa = { workspace = true }
 # Già nel Cargo.lock tramite axum: qui per il tipo `Layer` della guardia di rotta v1.
-tower = "0.5.3"
+tower = { workspace = true }
 serde_json = { workspace = true }
 uuid = { workspace = true }
 inventory = { workspace = true }
@@ -53,7 +53,7 @@ leptos_axum = { workspace = true }
 # Euid del servizio per il controllo delle credenziali del peer del canale
 # locale della TUI; stessa versione già nel Cargo.lock (`cargo tree -i rustix`).
 # `fs`: `flock` del lucchetto dei backup e `statvfs` per lo spazio libero.
-rustix = { version = "1.1.5", features = ["process", "fs"] }
+rustix = { workspace = true, features = ["process", "fs"] }
 # `interpolate-folder-path`: percorso del sito relativo al crate;
 # `debug-embed`: anche le build di debug e i test usano gli asset incorporati;
 # `include-exclude`: esclusione dei file non serviti; `deterministic-timestamps`:
@@ -88,7 +88,7 @@ reqwest = { workspace = true, features = ["json"] }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 yggdrasil-testkit = { workspace = true }
-tower = { version = "0.5.3", features = ["util"] }
+tower = { workspace = true, features = ["util"] }
 
 [[test]]
 name = "it"

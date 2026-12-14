@@ -8,8 +8,8 @@ publish.workspace = true
 autotests = false
 
 [dependencies]
-yggdrasil-updater = { path = "../yggdrasil-updater" }
-yggdrasil-ari = { path = "../yggdrasil-ari" }
+yggdrasil-updater = { workspace = true }
+yggdrasil-ari = { workspace = true }
 zipsign-api = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["process", "time", "signal", "rt-multi-thread", "macros", "fs", "io-util"] }
