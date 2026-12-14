@@ -23,7 +23,8 @@
 //!   trasferisce con i context del §6.2 (numero identificatore di sole
 //!   cifre, non postazione, endpoint non chiuso), l'interno degli altri
 //!   comandi esistente nel tenant.
-//! - **Esito**: coda assente o risposta oltre [`REPLY_TIMEOUT`] → 503
+//! - **Esito**: coda assente o risposta oltre
+//!   [`REPLY_TIMEOUT`](crate::calls::REPLY_TIMEOUT) → 503
 //!   `call_control_unavailable`; `id` non registrato → 409
 //!   `call_not_controllable` se l'istantanea degli eventi del tenant lo
 //!   conosce, altrimenti 404; gli altri rifiuti con i `code` della spec
@@ -43,7 +44,7 @@ use super::page::{Page, PageRequest};
 use crate::api_v1::V1Caller;
 use crate::calls::{
     CallControlLink, CallHandle, CallOrigin, CallRegistry, Command, CommandError, ControlMessage,
-    ControlRequest, ControlState, OriginateRequest, REPLY_TIMEOUT, REQUEST_TTL, TransferMode,
+    ControlRequest, ControlState, OriginateRequest, REQUEST_TTL, TransferMode, reply_within,
 };
 use crate::tenant::{AppState, TenantContext};
 use axum::http::StatusCode;
@@ -552,19 +553,6 @@ async fn record(
         tracing::warn!(
             "audit del tenant non scritto ({action}, chiamata {id}, attore {actor}): {error:?}"
         );
-    }
-}
-
-/// Aspetta la risposta della sessione al più [`REPLY_TIMEOUT`]. Oltre,
-/// `Err(None)`: il ricevitore resta a chi chiama per la risposta tardiva.
-async fn reply_within<T>(
-    reply: &mut oneshot::Receiver<Result<T, CommandError>>,
-) -> Result<T, Option<CommandError>> {
-    match tokio::time::timeout(REPLY_TIMEOUT, reply).await {
-        Ok(Ok(Ok(value))) => Ok(value),
-        Ok(Ok(Err(error))) => Err(Some(error)),
-        Ok(Err(_)) => Err(Some(CommandError::Unavailable)),
-        Err(_) => Err(None),
     }
 }
 
