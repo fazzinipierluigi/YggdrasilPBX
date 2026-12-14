@@ -425,6 +425,7 @@ fn read_users_open_the_detail_but_cannot_edit() {
             sip_server: None,
             sip_port: 5060,
             devices: Default::default(),
+            webrtc: false,
         }))),
     );
     let out = screen(&app);
@@ -1487,6 +1488,7 @@ fn late_detail_reply_of_another_item_is_dropped() {
             sip_server: None,
             sip_port: 5060,
             devices: Default::default(),
+            webrtc: false,
         }))
     };
     // La risposta tardiva per 100 non riempie né chiude il dettaglio di 101.
@@ -1641,6 +1643,7 @@ fn form_errors_without_a_field_go_on_top() {
             sip_server: None,
             sip_port: 5060,
             devices: Default::default(),
+            webrtc: false,
         })),
     );
     reply(
@@ -2140,6 +2143,7 @@ mod classes_devices {
             sip_server: None,
             sip_port: 5060,
             devices,
+            webrtc: false,
         }))
     }
 
@@ -2765,6 +2769,7 @@ mod classes_devices {
                     hot_desk: "false".into(),
                     can_record_sounds: "false".to_string(),
                     allowed_networks: Some(String::new()),
+                    webrtc: Some(false),
                 })
             }
         );

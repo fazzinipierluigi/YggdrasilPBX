@@ -636,21 +636,93 @@ pub async fn delete_extension(db: &Database, number: &str) -> Result<bool, Telep
 }
 
 /// Sostituisce la password SIP dell'interno con una nuova, generata come in
-/// creazione; username, nome e CallerID restano invariati. Restituisce
-/// l'interno aggiornato (con la nuova password, da mostrare una sola volta).
-/// `NotFound` se l'interno non esiste.
+/// creazione; username, nome e CallerID restano invariati. Con il telefono
+/// nel browser acceso rigenera anche la sua password (spec 12 §8.3).
+/// Restituisce l'interno aggiornato (con la nuova password, da mostrare una
+/// sola volta). `NotFound` se l'interno non esiste.
 pub async fn regenerate_sip_password(
     db: &Database,
     number: &str,
 ) -> Result<Extension, TelephonyError> {
-    db.collection::<Extension>(EXTENSIONS_COLLECTION)
+    let mut extension = db
+        .collection::<Extension>(EXTENSIONS_COLLECTION)
         .find_one_and_update(
             doc! { "_id": number },
             doc! { "$set": { "sip_password": generate_sip_password() } },
         )
         .return_document(ReturnDocument::After)
         .await?
-        .ok_or_else(|| TelephonyError::NotFound(format!("l'interno '{number}' non esiste")))
+        .ok_or_else(|| TelephonyError::NotFound(format!("l'interno '{number}' non esiste")))?;
+    if let Some(password) = rotate_web_password(db, number).await? {
+        extension.webrtc = Some(WebRtcDevice { password });
+    }
+    Ok(extension)
+}
+
+/// Accende (`true`) o spegne il telefono nel browser dell'interno (spec 12
+/// §8.1-§8.3). All'accensione la password è nuova ([`generate_web_password`]);
+/// un interno già acceso resta com'è; allo spegnimento il campo sparisce.
+/// Restituisce `None` se l'interno non esiste, altrimenti se il campo è
+/// cambiato. Accendere un interno che non lo può avere ([`web_allowed`]) è
+/// `InvalidValue` con [`WEBRTC_NOT_ALLOWED`]: il filtro della scrittura
+/// ripete la regola, così una postazione arrivata nel frattempo non resta
+/// accesa.
+pub async fn set_webrtc(
+    db: &Database,
+    number: &str,
+    enabled: bool,
+) -> Result<Option<bool>, TelephonyError> {
+    let extensions = db.collection::<Extension>(EXTENSIONS_COLLECTION);
+    if !enabled {
+        let result = extensions
+            .update_one(doc! { "_id": number }, doc! { "$unset": { "webrtc": "" } })
+            .await?;
+        return Ok((result.matched_count > 0).then_some(result.modified_count > 0));
+    }
+    if !is_numeric_number(number) {
+        return Err(TelephonyError::InvalidValue(WEBRTC_NOT_ALLOWED.to_string()));
+    }
+    let device = mongodb::bson::to_bson(&WebRtcDevice {
+        password: generate_web_password(),
+    })
+    .map_err(|error| TelephonyError::InvalidValue(error.to_string()))?;
+    let result = extensions
+        .update_one(
+            doc! {
+                "_id": number,
+                "webrtc": { "$exists": false },
+                "hot_desk": { "$ne": true },
+            },
+            doc! { "$set": { "webrtc": device } },
+        )
+        .await?;
+    if result.matched_count > 0 {
+        return Ok(Some(true));
+    }
+    match find_extension(db, number).await? {
+        None => Ok(None),
+        Some(current) if current.webrtc.is_some() && web_allowed(&current) => Ok(Some(false)),
+        Some(_) => Err(TelephonyError::InvalidValue(WEBRTC_NOT_ALLOWED.to_string())),
+    }
+}
+
+/// Nuova password del telefono nel browser dell'interno, se è acceso (spec
+/// 12 §8.3: cambio del legame utente-interno, «Rigenera password SIP»).
+/// Restituisce la password nuova, `None` se il campo è spento o l'interno
+/// non esiste.
+pub async fn rotate_web_password(
+    db: &Database,
+    number: &str,
+) -> Result<Option<String>, TelephonyError> {
+    let password = generate_web_password();
+    let result = db
+        .collection::<Extension>(EXTENSIONS_COLLECTION)
+        .update_one(
+            doc! { "_id": number, "webrtc": { "$exists": true } },
+            doc! { "$set": { "webrtc.password": &password } },
+        )
+        .await?;
+    Ok((result.matched_count > 0).then_some(password))
 }
 
 /// Aggiorna classe di servizio, dispositivi, cellulare e postazione

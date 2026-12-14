@@ -111,6 +111,10 @@ pub struct ExtensionDetail {
     /// Utente collegato all'interno (Fase 3, pezzo 7): solo i campi minimi.
     #[serde(default)]
     pub user: Option<LinkedUserView>,
+    /// Telefono nel browser acceso (Fase 4, pezzo 12a, spec 12 §8.4): mai la
+    /// sua password.
+    #[serde(default)]
+    pub webrtc: bool,
 }
 
 /// L'utente collegato a un interno: mai email, ruoli o password.
@@ -235,6 +239,10 @@ pub struct ExtensionSettingsInput {
     /// `nessuna`, `preferita` o `obbligatoria`; vuoto: resta la salvata.
     #[serde(default)]
     pub encryption: String,
+    /// Telefono nel browser (spec 12 §8.4): `None` resta com'è (lo `Switch`
+    /// disattivato non manda il campo), altrimenti acceso o spento.
+    #[serde(default)]
+    pub webrtc: Option<bool>,
 }
 
 /// Credenziali SIP di un interno appena creato o con la password appena
@@ -392,10 +400,11 @@ pub async fn extension_form_options(tenant: String) -> Result<ExtensionChoices, 
 }
 
 /// Salva tutto il modulo della pagina dell'interno: nome, CallerID, classe
-/// di servizio, dispositivi, cellulare, postazione condivisa e reti
+/// di servizio, dispositivi, cellulare, postazione condivisa, reti
 /// ammesse (`allowed_networks`, una per riga, solo con
 /// `allowed_networks_set=true`: senza lascia il valore salvato, vuota svuota
-/// la lista). Accesso
+/// la lista) e telefono nel browser (`webrtc`, `true` o `false`; assente
+/// resta com'è). Accesso
 /// dichiarato: `Extensions: Scrittura`.
 #[allow(clippy::too_many_arguments)]
 #[server(prefix = "/api", endpoint = "extension_save")]
@@ -414,10 +423,19 @@ pub async fn extension_save(
     #[server(default)] allowed_networks: String,
     #[server(default)] allowed_networks_set: String,
     #[server(default)] encryption: String,
+    #[server(default)] webrtc: String,
 ) -> Result<(), ManageError> {
     // Un campo vuoto di un modulo arriva come assente: `allowed_networks_set`
     // dice se il modulo mandava il campo (vuoto: toglie le reti).
     let allowed_networks = (allowed_networks_set == "true").then_some(allowed_networks);
+    let webrtc = match webrtc.as_str() {
+        "" => None,
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => {
+            return Err(ManageError::at("webrtc", super::manage::INVALID_WEBRTC));
+        }
+    };
     (super::manage::manage_backend()?.extension_save)(
         tenant,
         ExtensionSettingsInput {
@@ -433,6 +451,7 @@ pub async fn extension_save(
             can_record_sounds,
             allowed_networks,
             encryption,
+            webrtc,
         },
     )
     .await

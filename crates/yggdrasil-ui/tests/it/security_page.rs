@@ -337,6 +337,7 @@ fn detail(networks: Vec<String>) -> ExtensionDetail {
             allowed_networks: networks,
             ..ExtensionDevices::default()
         },
+        webrtc: false,
     }
 }
 

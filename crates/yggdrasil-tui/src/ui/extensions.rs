@@ -25,9 +25,9 @@ use yggdrasil_ui::extensions::{
 use yggdrasil_ui::pages::extensions::{
     ALLOWED_NETWORKS_HINT, CALLER_ID_HINT, CAN_RECORD_DESCRIPTION, CAN_RECORD_LABEL, CLASS_HINT,
     DELETE_DESCRIPTION, DEVICES_HINT, HOT_DESK_DESCRIPTION, MOBILE_HINT, NAME_HINT,
-    NOBODY_MAY_ENTER, NUMBER_HINT, PIN_HINT, PIN_INTRO, REGENERATE_DESCRIPTION, delete_warning,
-    desk_device_value, desk_login_options, mobile_mode_label, mobile_warning, registered_label,
-    visible_extensions,
+    NOBODY_MAY_ENTER, NUMBER_HINT, PIN_HINT, PIN_INTRO, REGENERATE_DESCRIPTION, WEBRTC_DESCRIPTION,
+    WEBRTC_LABEL, delete_warning, desk_device_value, desk_login_options, mobile_mode_label,
+    mobile_warning, registered_label, visible_extensions, web_allowed,
 };
 use yggdrasil_ui::pages::manage::{REGISTRATION_UNAVAILABLE, Sort};
 use yggdrasil_ui::security::{
@@ -37,8 +37,8 @@ use yggdrasil_ui::security::{
 use yggdrasil_ui::server::{
     AccessLevel, CallsAvailability, ExtensionChoices, ExtensionDetail, ExtensionDevices,
     ExtensionInput, ExtensionList, ExtensionRow, ExtensionSettingsInput, ExtensionUsage,
-    LinkableUserView, LinkedUserView, MOBILE_TOGETHER, ManageError, NOT_FOUND, Permissions, Pin,
-    PresenceView, SipCredentials,
+    INVALID_WEBRTC, LinkableUserView, LinkedUserView, MOBILE_TOGETHER, ManageError, NOT_FOUND,
+    Permissions, Pin, PresenceView, SipCredentials,
 };
 
 use crate::protocol::{Op, RecordTarget};
@@ -353,6 +353,7 @@ impl Kind for Extensions {
             ));
         }
         fields.extend(devices_fields(devices, &choices.classes));
+        fields.push(webrtc_field(&detail));
         let mut overlay = form_overlay(
             intro,
             Form::new(&format!("Modifica interno {}", row.number), fields),
@@ -683,6 +684,28 @@ fn devices_fields(devices: &ExtensionDevices, classes: &[String]) -> Vec<Field> 
     ]
 }
 
+/// Casella «Telefono nel browser» (spec 12 §8.4, §22): stesse regole del
+/// pannello. Per una postazione o un numero con lettere il suggerimento dice
+/// perché non si può accendere; la scelta la rifiuta il servizio (422 sul
+/// campo, mostrato come gli altri).
+fn webrtc_field(detail: &ExtensionDetail) -> Field {
+    let hint = if web_allowed(&detail.number, detail.devices.hot_desk) {
+        WEBRTC_DESCRIPTION
+    } else {
+        INVALID_WEBRTC
+    };
+    Field::select(
+        "webrtc",
+        WEBRTC_LABEL,
+        vec![
+            ("false".to_string(), "No".to_string()),
+            ("true".to_string(), "Sì".to_string()),
+        ],
+    )
+    .with_value(if detail.webrtc { "true" } else { "false" })
+    .hint(hint)
+}
+
 /// Modulo del PIN: un campo mostrato come `•`, vuoto.
 /// «Nome (utente)», o il solo nome utente se manca il nome visualizzato.
 fn user_label(display_name: &str, username: &str) -> String {
@@ -875,6 +898,8 @@ fn settings_input(number: &str, form: &Form) -> Result<ExtensionSettingsInput, M
         can_record_sounds: form.value("can_record_sounds").to_string(),
         allowed_networks: Some(networks.join("\n")),
         encryption: form.value("encryption").to_string(),
+        // Senza la casella il browser resta com'è.
+        webrtc: form.field("webrtc").map(|field| field.value == "true"),
     })
 }
 
@@ -930,4 +955,73 @@ pub fn render_credentials(frame: &mut Frame, credentials: &SipCredentials) {
     let area = centered(frame.area(), 72, 18);
     let inner = popup(frame, area, "Credenziali SIP");
     frame.render_widget(wrapped(lines), inner);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use yggdrasil_ui::pages::extensions::{WEBRTC_DESCRIPTION, WEBRTC_LABEL};
+    use yggdrasil_ui::server::{INVALID_WEBRTC, RegistrationState};
+
+    fn detail(number: &str, hot_desk: bool, webrtc: bool) -> ExtensionDetail {
+        ExtensionDetail {
+            user: None,
+            encryption: "nessuna".into(),
+            number: number.into(),
+            display_name: format!("Interno {number}"),
+            sip_username: format!("acme-{number}"),
+            outbound_caller_id: None,
+            registration: RegistrationState::Registered,
+            active_calls: None,
+            calls: CallsAvailability::Hidden,
+            sip_server: None,
+            sip_port: 5060,
+            devices: ExtensionDevices {
+                hot_desk,
+                ..ExtensionDevices::default()
+            },
+            webrtc,
+        }
+    }
+
+    /// Modulo con i dispositivi e la casella, come lo apre la sezione.
+    fn form(detail: &ExtensionDetail) -> Form {
+        let mut fields = devices_fields(&detail.devices, &[]);
+        fields.push(webrtc_field(detail));
+        Form::new("Modifica", fields)
+    }
+
+    #[test]
+    fn webrtc_checkbox_round_trip() {
+        // Acceso: la casella parte da «Sì» e torna come `Some(true)`.
+        let on = detail("166", false, true);
+        let mut form = form(&on);
+        let field = form.field("webrtc").expect("casella");
+        assert_eq!(field.label, WEBRTC_LABEL);
+        assert_eq!(field.current_hint(), Some(WEBRTC_DESCRIPTION));
+        assert_eq!(form.value("webrtc"), "true");
+        let input = settings_input("166", &form).unwrap();
+        assert_eq!(input.webrtc, Some(true));
+        // Spenta nel modulo: `Some(false)`.
+        form.field_mut("webrtc").unwrap().value = "false".into();
+        assert_eq!(settings_input("166", &form).unwrap().webrtc, Some(false));
+        // Spento all'apertura: «No».
+        let off = form_off();
+        assert_eq!(off.value("webrtc"), "false");
+        assert_eq!(settings_input("166", &off).unwrap().webrtc, Some(false));
+        // Postazione o lettere: stesse regole del pannello, il motivo nel
+        // suggerimento; la scelta la rifiuta il servizio (422 sul campo).
+        for blocked in [detail("200", true, false), detail("2a", false, false)] {
+            let form = self::form(&blocked);
+            let field = form.field("webrtc").expect("casella");
+            assert_eq!(field.current_hint(), Some(INVALID_WEBRTC));
+        }
+        // Senza la casella (risposta di prima) il campo non viaggia.
+        let without = Form::new("Modifica", devices_fields(&on.devices, &[]));
+        assert_eq!(settings_input("166", &without).unwrap().webrtc, None);
+    }
+
+    fn form_off() -> Form {
+        form(&detail("166", false, false))
+    }
 }

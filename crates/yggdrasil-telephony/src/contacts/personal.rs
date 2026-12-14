@@ -228,13 +228,18 @@ pub async fn link_user(
         .map_err(TelephonyError::from)?
         .ok_or(LinkError::UnknownExtension)?;
     let Some(user_id) = user_id else {
-        extensions
+        let result = extensions
             .update_one(
                 doc! { "_id": extension },
                 doc! { "$unset": { "user_id": "", "user_linked_at": "" } },
             )
             .await
             .map_err(TelephonyError::from)?;
+        // Un legame tolto davvero cambia il titolare: la credenziale del
+        // telefono nel browser si rigenera (spec 12 §8.3).
+        if result.modified_count > 0 {
+            crate::extension::rotate_web_password(db, extension).await?;
+        }
         return Ok(());
     };
     if existing.get_bool("hot_desk").unwrap_or(false) {
@@ -297,7 +302,14 @@ pub async fn link_user(
                 Err(LinkError::ExtensionTaken)
             }
         }
-        Ok(_) => Ok(()),
+        Ok(_) => {
+            // Utente nuovo sull'interno: credenziale del browser nuova (spec
+            // 12 §8.3); rifare lo stesso legame la lascia com'è.
+            if !already_linked {
+                crate::extension::rotate_web_password(db, extension).await?;
+            }
+            Ok(())
+        }
         Err(error) if is_duplicate_key_error(&error) => {
             let other = extensions
                 .find_one(doc! { "user_id": user_id })
@@ -351,6 +363,7 @@ async fn purge_one(db: &Database, user_id: &str) -> Result<(u64, u64), Telephony
     db.collection::<Document>(PERSONAL_SETTINGS_COLLECTION)
         .delete_one(doc! { "_id": user_id })
         .await?;
+    let linked = distinct_strings(db, EXTENSIONS, "_id", doc! { "user_id": user_id }).await?;
     let links = db
         .collection::<Document>(EXTENSIONS)
         .update_many(
@@ -359,6 +372,11 @@ async fn purge_one(db: &Database, user_id: &str) -> Result<(u64, u64), Telephony
         )
         .await?
         .modified_count;
+    // Legame tolto: la credenziale del telefono nel browser si rigenera
+    // (spec 12 §8.3).
+    for number in &linked {
+        crate::extension::rotate_web_password(db, number).await?;
+    }
     Ok((contacts, links))
 }
 

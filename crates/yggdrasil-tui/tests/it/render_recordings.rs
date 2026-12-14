@@ -474,6 +474,7 @@ fn record_options_for_extensions_and_routes() {
             sip_server: None,
             sip_port: 5060,
             devices: Default::default(),
+            webrtc: false,
         })),
     );
     reply(

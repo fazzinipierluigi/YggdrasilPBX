@@ -204,6 +204,7 @@ pub fn extension_get(tenant: String, number: String) -> ManageFuture<Option<Exte
             sip_port: SIP_PORT,
             devices,
             encryption: encryption_name(extension.encryption),
+            webrtc: extension.webrtc,
         }))
     })
 }
@@ -470,12 +471,28 @@ pub fn extension_save(tenant: String, input: ExtensionSettingsInput) -> ManageFu
         }
         let options = options_from_form(&input)?;
         let encryption = encryption_from_form(&input.encryption)?;
-        // La cifratura si controlla prima di scrivere: un 422 non lascia
-        // le altre modifiche a metà.
+        // La cifratura e il telefono nel browser (sullo stato del modulo:
+        // postazione e browser insieme sono 422 su `webrtc`) si controllano
+        // prima di scrivere: un 422 non lascia le altre modifiche a metà.
         service::check_encryption_change(&state, &context, &input.number, encryption)
             .await
             .map_err(|error| fail(error, Entity::Extension))?;
-        // Due scritture e una sola rigenerazione alla fine. Il CallerID è
+        service::check_webrtc_change(
+            &context,
+            &input.number,
+            Some(options.hot_desk),
+            input.webrtc,
+        )
+        .await
+        .map_err(|error| fail(error, Entity::Extension))?;
+        // Il browser si spegne prima delle opzioni (la postazione che arriva
+        // con lo spegnimento passa) e si accende dopo.
+        if input.webrtc == Some(false) {
+            service::apply_webrtc(&state, &context, &input.number, false)
+                .await
+                .map_err(|error| fail(error, Entity::Extension))?;
+        }
+        // Le scritture e una sola rigenerazione alla fine. Il CallerID è
         // già controllato: fra le due resta solo un errore di MongoDB.
         service::apply_options(&state, &context, &input.number, options)
             .await
@@ -490,6 +507,11 @@ pub fn extension_save(tenant: String, input: ExtensionSettingsInput) -> ManageFu
         )
         .await
         .map_err(|error| fail(error, Entity::Extension))?;
+        if input.webrtc == Some(true) {
+            service::apply_webrtc(&state, &context, &input.number, true)
+                .await
+                .map_err(|error| fail(error, Entity::Extension))?;
+        }
         // `set_encryption` scrive la cifratura e rigenera; senza cifratura
         // si rigenera e basta.
         if encryption.is_some() {

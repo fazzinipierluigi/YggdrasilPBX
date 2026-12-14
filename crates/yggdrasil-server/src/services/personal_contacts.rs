@@ -541,7 +541,8 @@ pub async fn import_csv(
 /// (attore `sistema`, id dell'utente e numero di contatti). Gira
 /// all'avvio, dopo le migrazioni, e di notte prima della rigenerazione:
 /// entrambe rigenerano subito dopo, quindi un legame tolto qui arriva alla
-/// configurazione senza una rigenerazione a parte. Un tenant che fallisce è
+/// configurazione senza una rigenerazione a parte (password del telefono nel
+/// browser compresa). Un tenant che fallisce è
 /// solo un avviso nel log e non ferma gli altri. Restituisce i legami tolti.
 pub async fn purge_orphans_all(state: &AppState) -> u64 {
     use futures::TryStreamExt;
@@ -576,6 +577,12 @@ pub async fn purge_orphans_all(state: &AppState) -> u64 {
         match purge_orphans(&db).await {
             Ok(report) => {
                 links += report.links_removed;
+                // Legami tolti: titolari cambiati e credenziali del telefono
+                // nel browser rigenerate (spec 12 §8.3, Ruling P5 del pezzo
+                // 12a).
+                if report.links_removed > 0 {
+                    state.services.events().credentials_changed(slug.as_str());
+                }
                 for (user_id, contacts) in &report.users {
                     if let Err(error) = audit::record(
                         &db,

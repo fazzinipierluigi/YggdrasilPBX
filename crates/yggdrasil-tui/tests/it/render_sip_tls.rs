@@ -489,6 +489,7 @@ fn the_extension_detail_shows_the_encryption() {
             calls: yggdrasil_ui::server::CallsAvailability::Hidden,
             devices: ExtensionDevices::default(),
             encryption: "preferita".into(),
+            webrtc: false,
         }))),
     );
     let out = screen(&app);
