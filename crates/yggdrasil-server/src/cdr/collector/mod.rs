@@ -682,16 +682,16 @@ impl Collector {
     fn event(&mut self, at_ms: i64, event: &AriCallEvent) -> Vec<CompletedCall> {
         match event {
             AriCallEvent::ChannelCreated(channel) => {
-                let key = self.call_key(&channel, at_ms, true, None);
+                let key = self.call_key(channel, at_ms, true, None);
                 self.touch(&key, at_ms);
             }
             AriCallEvent::ChannelStateChange(channel)
             | AriCallEvent::ChannelLeftBridge { channel, .. } => {
-                let key = self.call_key(&channel, at_ms, false, None);
+                let key = self.call_key(channel, at_ms, false, None);
                 self.touch(&key, at_ms);
             }
             AriCallEvent::ChannelEnteredBridge { bridge_id, channel } => {
-                let key = self.call_key(&channel, at_ms, false, None);
+                let key = self.call_key(channel, at_ms, false, None);
                 self.touch(&key, at_ms);
                 if bridge_id.starts_with(PARK_BRIDGE_PREFIX) {
                     self.park_bridge_entered(at_ms, bridge_id.clone(), channel, key);
@@ -699,11 +699,11 @@ impl Collector {
                     && caller == channel.id
                     && let Some(call) = self.calls.get_mut(&key)
                 {
-                    call.paging_started(at_ms, &channel);
+                    call.paging_started(at_ms, channel);
                 }
             }
             AriCallEvent::ChannelHangupRequest { channel, cause } => {
-                let key = self.call_key(&channel, at_ms, false, None);
+                let key = self.call_key(channel, at_ms, false, None);
                 self.touch(&key, at_ms);
                 self.hangup_seq += 1;
                 let seq = self.hangup_seq;
@@ -727,13 +727,13 @@ impl Collector {
                 peer,
                 dialstring,
                 dialstatus,
-            } => self.dial(at_ms, caller.as_ref(), &peer, &dialstring, &dialstatus),
+            } => self.dial(at_ms, caller.as_ref(), peer, dialstring, dialstatus),
             AriCallEvent::ChannelUserevent {
                 channel,
                 eventname,
                 userevent,
             } => {
-                let key = self.call_key(&channel, at_ms, false, None);
+                let key = self.call_key(channel, at_ms, false, None);
                 self.touch(&key, at_ms);
                 if eventname == MARKER_EVENT
                     && let Some(call) = self.calls.get_mut(&key)
@@ -751,7 +751,7 @@ impl Collector {
                 // Solo `QUEUESTATUS` e il passaggio del parcheggio interessano:
                 // nessuna chiamata nuova per le altre variabili.
                 if variable == "QUEUESTATUS" {
-                    let key = self.call_key(&channel, at_ms, false, None);
+                    let key = self.call_key(channel, at_ms, false, None);
                     self.touch(&key, at_ms);
                     if let Some(call) = self.calls.get_mut(&key) {
                         call.caller_left_queue(&channel.id, at_ms);
@@ -768,7 +768,7 @@ impl Collector {
                             call.origins.insert(channel.id.clone(), value.clone());
                         }
                     }
-                } else if let Some(arg) = gosub_origin_arg(&variable)
+                } else if let Some(arg) = gosub_origin_arg(variable)
                     && channel
                         .dialplan
                         .as_ref()
@@ -788,10 +788,10 @@ impl Collector {
                         }
                     }
                 } else if variable == PARK_STEP_VAR {
-                    let key = self.call_key(&channel, at_ms, false, None);
+                    let key = self.call_key(channel, at_ms, false, None);
                     self.touch(&key, at_ms);
                     if let Some(call) = self.calls.get_mut(&key) {
-                        call.park_step(at_ms, &value);
+                        call.park_step(at_ms, value);
                     }
                 } else if variable.trim_start_matches('_') == C2C_TO_VAR
                     && is_c2c_ring_leg(&channel.name)
@@ -801,7 +801,7 @@ impl Collector {
                     if let Some(key) = self.channel_call.get(&channel.id).cloned()
                         && let Some(call) = self.calls.get_mut(&key)
                     {
-                        let to: String = bounded(&value)
+                        let to: String = bounded(value)
                             .chars()
                             .filter(|c| c.is_ascii_digit() || matches!(c, '*' | '#' | '+'))
                             .collect();
@@ -818,12 +818,12 @@ impl Collector {
                 result,
                 ..
             } => {
-                let key = self.call_key(&channel, at_ms, false, None);
+                let key = self.call_key(channel, at_ms, false, None);
                 self.touch(&key, at_ms);
                 if let Some(call) = self.calls.get_mut(&key) {
                     call.transferers.insert(channel.id.clone());
                     call.transferred = true;
-                    let external = !call.is_extension_like(&exten);
+                    let external = !call.is_extension_like(exten);
                     call.push_step(RawStep {
                         at_ms,
                         kind: StepKind::Transfer,
@@ -845,8 +845,8 @@ impl Collector {
                 result,
             } => self.attended_transfer(
                 at_ms,
-                &transferer_first_leg,
-                &transferer_second_leg,
+                transferer_first_leg,
+                transferer_second_leg,
                 transferee.as_ref(),
                 transfer_target.as_ref(),
                 result.clone(),
