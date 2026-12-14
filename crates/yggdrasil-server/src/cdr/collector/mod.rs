@@ -113,6 +113,7 @@
 //!
 //! I log riportano solo id dei canali e `linkedid`: mai numeri né nomi.
 
+use std::borrow::Borrow;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use yggdrasil_ari::{
@@ -549,12 +550,17 @@ impl Collector {
 
     /// Applica un messaggio del flusso ARI; restituisce le chiamate che ha
     /// concluso.
-    pub fn apply(&mut self, event: CallEvent) -> Vec<CompletedCall> {
-        match event {
-            CallEvent::Connected { mut channels } => {
+    /// L'evento si legge per riferimento (`&CallEvent`, `Arc<CallEvent>` o
+    /// `CallEvent`): nessuna copia dell'evento intero.
+    pub fn apply(&mut self, event: impl Borrow<CallEvent>) -> Vec<CompletedCall> {
+        match event.borrow() {
+            CallEvent::Connected { channels } => {
                 // I canali di `ygg-astdb` (accesso ad AstDB) non sono chiamate.
-                channels.retain(|channel| !yggdrasil_ari::is_astdb_channel(&channel.name));
-                self.connected(channels)
+                let channels: Vec<&AriChannel> = channels
+                    .iter()
+                    .filter(|channel| !yggdrasil_ari::is_astdb_channel(&channel.name))
+                    .collect();
+                self.connected(&channels)
             }
             CallEvent::Disconnected => {
                 for (_, call) in self.calls.iter_mut() {
@@ -567,11 +573,12 @@ impl Collector {
                 Vec::new()
             }
             CallEvent::Event { at_ms, event } => {
-                if touches_astdb(&event) {
+                let at_ms = *at_ms;
+                if touches_astdb(event) {
                     return Vec::new();
                 }
                 self.last_ms = self.last_ms.max(at_ms);
-                if let Some(channel) = late_channel(&event)
+                if let Some(channel) = late_channel(event)
                     && self.closed_set.contains(channel)
                 {
                     tracing::debug!(channel, "evento tardivo di una chiamata chiusa: ignorato");
@@ -624,7 +631,7 @@ impl Collector {
         Some(completed)
     }
 
-    fn connected(&mut self, channels: Vec<AriChannel>) -> Vec<CompletedCall> {
+    fn connected(&mut self, channels: &[&AriChannel]) -> Vec<CompletedCall> {
         let present: HashSet<&str> = channels.iter().map(|c| c.id.as_str()).collect();
         let mut vanished = Vec::new();
         for (key, call) in self.calls.iter_mut() {
@@ -650,7 +657,7 @@ impl Collector {
         let mut unknown: Vec<(i64, &AriChannel)> = channels
             .iter()
             .filter(|channel| !self.channel_call.contains_key(&channel.id))
-            .map(|channel| {
+            .map(|&channel| {
                 let at_ms = parse_ari_time_ms(&channel.creationtime).unwrap_or(self.last_ms);
                 (at_ms, channel)
             })
@@ -672,7 +679,7 @@ impl Collector {
         done
     }
 
-    fn event(&mut self, at_ms: i64, event: AriCallEvent) -> Vec<CompletedCall> {
+    fn event(&mut self, at_ms: i64, event: &AriCallEvent) -> Vec<CompletedCall> {
         match event {
             AriCallEvent::ChannelCreated(channel) => {
                 let key = self.call_key(&channel, at_ms, true, None);
@@ -687,7 +694,7 @@ impl Collector {
                 let key = self.call_key(&channel, at_ms, false, None);
                 self.touch(&key, at_ms);
                 if bridge_id.starts_with(PARK_BRIDGE_PREFIX) {
-                    self.park_bridge_entered(at_ms, bridge_id, &channel, key);
+                    self.park_bridge_entered(at_ms, bridge_id.clone(), channel, key);
                 } else if let Some(caller) = bridge_id.strip_prefix(PAGE_BRIDGE_PREFIX)
                     && caller == channel.id
                     && let Some(call) = self.calls.get_mut(&key)
@@ -704,7 +711,7 @@ impl Collector {
                     if let Some(state) = call.channel_mut(&channel.id)
                         && state.hangup_request.is_none()
                     {
-                        state.hangup_request = Some((at_ms, cause));
+                        state.hangup_request = Some((at_ms, *cause));
                         state.hangup_seq = seq;
                     }
                     call.caller_left_queue(&channel.id, at_ms);
@@ -714,7 +721,7 @@ impl Collector {
                 channel,
                 cause,
                 cause_txt,
-            } => return self.destroyed(at_ms, &channel, cause, cause_txt),
+            } => return self.destroyed(at_ms, channel, *cause, cause_txt.clone()),
             AriCallEvent::Dial {
                 caller,
                 peer,
@@ -758,7 +765,7 @@ impl Collector {
                         if value.is_empty() {
                             call.origins.remove(&channel.id);
                         } else {
-                            call.origins.insert(channel.id.clone(), value);
+                            call.origins.insert(channel.id.clone(), value.clone());
                         }
                     }
                 } else if let Some(arg) = gosub_origin_arg(&variable)
@@ -775,9 +782,9 @@ impl Collector {
                     {
                         let origin = call.gosub_origins.entry(channel.id.clone()).or_default();
                         if arg == 4 {
-                            *origin = (value, String::new());
+                            *origin = (value.clone(), String::new());
                         } else {
-                            origin.1 = value;
+                            origin.1 = value.clone();
                         }
                     }
                 } else if variable == PARK_STEP_VAR {
@@ -820,9 +827,9 @@ impl Collector {
                     call.push_step(RawStep {
                         at_ms,
                         kind: StepKind::Transfer,
-                        subject: exten,
+                        subject: exten.clone(),
                         subject_external: external,
-                        outcome: non_empty(result).map(StepOutcome::Asterisk),
+                        outcome: non_empty(result.clone()).map(StepOutcome::Asterisk),
                         duration_ms: None,
                         detail: Some("cieco".to_string()),
                         from: Some(identifier(&endpoint_of(&channel.name)).to_string()),
@@ -842,7 +849,7 @@ impl Collector {
                 &transferer_second_leg,
                 transferee.as_ref(),
                 transfer_target.as_ref(),
-                result,
+                result.clone(),
             ),
             // Attesa e stato degli endpoint servono agli eventi in tempo
             // reale, non allo storico.

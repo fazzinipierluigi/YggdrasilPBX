@@ -100,7 +100,7 @@ async fn run_with<E: SharedCallEvent, P, F>(
             }
             received = events.recv() => {
                 let Some(event) = received else { break };
-                for call in collector.apply(event.into_event()) {
+                for call in collector.apply(event.event()) {
                     if let Err(mpsc::error::SendError(call)) = calls_tx.send(call).await {
                         error!("registro chiamate: scrittore terminato in modo inatteso, riavviato");
                         (calls_tx, writer) = spawn_writer(process.clone());
@@ -114,7 +114,7 @@ async fn run_with<E: SharedCallEvent, P, F>(
     let flush = async {
         // Eventi già in coda quando arriva lo spegnimento.
         while let Ok(event) = events.try_recv() {
-            for call in collector.apply(event.into_event()) {
+            for call in collector.apply(event.event()) {
                 let _ = calls_tx.send(call).await;
             }
         }

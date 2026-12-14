@@ -21,6 +21,7 @@
 //! `transfer` del marcatore `api_transfer` dà `Transferred`, con consultazione
 //! se `mode` è `attended`.
 
+use std::borrow::Borrow;
 use std::collections::{HashMap, HashSet};
 
 use yggdrasil_ari::{AriCallEvent, AriChannel, CallEvent, device_of, endpoint_of, identifier_of};
@@ -257,11 +258,11 @@ impl CallTracker {
     /// Applica un evento; restituisce i segnali che produce, nell'ordine
     /// `Started`, `Ringing`, `Answered`, `Transferred`, `Held`/`Resumed`,
     /// `Ended`.
-    pub fn apply(&mut self, event: CallEvent) -> Vec<CallSignal> {
-        let ids: Vec<String> = channel_ids(&event)
-            .into_iter()
-            .map(str::to_string)
-            .collect();
+    /// L'evento si legge per riferimento (`&CallEvent`, `Arc<CallEvent>` o
+    /// `CallEvent`): nessuna copia dell'evento intero.
+    pub fn apply(&mut self, event: impl Borrow<CallEvent>) -> Vec<CallSignal> {
+        let event = event.borrow();
+        let ids: Vec<String> = channel_ids(event).into_iter().map(str::to_string).collect();
         let before: HashSet<String> = ids
             .iter()
             .filter_map(|id| self.collector.call_of_channel(id))
@@ -273,8 +274,8 @@ impl CallTracker {
                 event: AriCallEvent::BridgeAttendedTransfer { .. },
                 ..
             }
-        ) || api_attended(&event);
-        let hold = hold_of(&event);
+        ) || api_attended(event);
+        let hold = hold_of(event);
 
         let completed = self.collector.apply(event);
         let mut batch = Batch::default();

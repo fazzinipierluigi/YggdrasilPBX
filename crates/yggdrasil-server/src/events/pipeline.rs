@@ -39,17 +39,14 @@ pub const RESOLVE_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Evento delle chiamate come lo riceve un consumatore della diramazione:
 /// condiviso (`Arc<CallEvent>`, in servizio: la diramazione clona solo il
-/// puntatore) o proprio (`CallEvent`, comodo nelle prove). Chi lo legge
-/// soltanto usa [`event`](SharedCallEvent::event); chi lo consuma
-/// [`into_event`](SharedCallEvent::into_event), che copia l'evento solo se
-/// un altro consumatore lo tiene ancora.
+/// puntatore) o proprio (`CallEvent`, comodo nelle prove). Ogni
+/// consumatore lo legge per riferimento ([`event`](SharedCallEvent::event)),
+/// senza copiarlo.
 pub trait SharedCallEvent: Send + Sync + 'static {
     /// Una copia per un'uscita della diramazione.
     fn share(event: &Arc<CallEvent>) -> Self;
     /// L'evento, per riferimento.
     fn event(&self) -> &CallEvent;
-    /// L'evento di proprietà.
-    fn into_event(self) -> CallEvent;
 }
 
 impl SharedCallEvent for Arc<CallEvent> {
@@ -60,10 +57,6 @@ impl SharedCallEvent for Arc<CallEvent> {
     fn event(&self) -> &CallEvent {
         self
     }
-
-    fn into_event(self) -> CallEvent {
-        Arc::unwrap_or_clone(self)
-    }
 }
 
 impl SharedCallEvent for CallEvent {
@@ -72,10 +65,6 @@ impl SharedCallEvent for CallEvent {
     }
 
     fn event(&self) -> &CallEvent {
-        self
-    }
-
-    fn into_event(self) -> CallEvent {
         self
     }
 }
@@ -143,11 +132,18 @@ pub async fn run_call_events_with<E: SharedCallEvent, R, F>(
         let event = tokio::select! {
             () = &mut shutdown => break,
             received = events.recv() => match received {
-                Some(event) => event.into_event(),
+                Some(event) => event,
                 None => break,
             },
         };
-        let process = handle(&bus, &mut tracker, &mut open, event, &resolver, timeout);
+        let process = handle(
+            &bus,
+            &mut tracker,
+            &mut open,
+            event.event(),
+            &resolver,
+            timeout,
+        );
         tokio::select! {
             () = &mut shutdown => break,
             () = process => {}
@@ -159,14 +155,14 @@ async fn handle<R, F>(
     bus: &EventBus,
     tracker: &mut CallTracker,
     open: &mut HashMap<String, String>,
-    event: CallEvent,
+    event: &CallEvent,
     resolver: &R,
     timeout: Duration,
 ) where
     R: Fn(CallSignal) -> F,
     F: Future<Output = Option<ResolvedCall>>,
 {
-    let available = match &event {
+    let available = match event {
         CallEvent::Connected { .. } => Some(true),
         CallEvent::Disconnected => Some(false),
         CallEvent::Event { .. } => None,
