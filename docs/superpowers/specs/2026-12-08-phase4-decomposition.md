@@ -387,6 +387,27 @@ Softphone nel browser: SIP su WebSocket sicuro che passa dall'HTTPS di `yggdrasi
 origine e stesso certificato del pannello) verso Asterisk, media DTLS-SRTP, interno WebRTC accanto
 al telefono fisico (stesso numero, più dispositivi). Chiamate in entrata e in uscita dalla Web CTI.
 
+Nota (2026-12-14): spec `docs/superpowers/specs/2026-12-14-phase4-webrtc-design.md`, pezzo **diviso**
+in **12a** «WebRTC lato centralino» (7 task, branch `feat/phase4-webrtc-a`) e **12b** «Telefono nel
+browser» (5 task, branch `feat/phase4-webrtc-b`, dopo il merge di 12a), una spec sola e due piani; 0
+rotte v1 nuove, 1 rotta interna (`GET /{tenant}/cti/sip`), 1 server function (`ui_webrtc_config`),
+sezione f4n (casi 1-14 da 12a, 15-17 da 12b). Scelte da sapere: dispositivo come endpoint separato
+`{slug}-{n}.web` (`webrtc = yes`, ACL solo loopback, G.711, certificato DTLS autogenerato) acceso
+dall'amministratore con il campo nuovo `webrtc` dell'interno (v1, pannello, TUI; niente postazioni né
+numeri con lettere), che squilla ovunque squilla il telefono (chiamata diretta, ring group, code,
+follow-me; non il paging) e chiama con le regole dell'interno (`YGG_CALLER`); funzione unica
+`device_of` per tutti i parser di canali ed endpoint; `extension.state.devices { phone, browser }` con
+`registered = phone || browser`; proxy SIP in `yggdrasil` verso il `ws` di Asterisk in loopback, con
+i controlli del §10.2 del pezzo 11 (stessi codici e ordine, poi sottoprotocollo `sip`, TLS o
+loopback, interno acceso, «Reti ammesse»), regole sui messaggi (solo `REGISTER`, `INVITE`, `ACK`,
+`BYE`, `CANCEL`, identità del proprio dispositivo, destinazioni come il click-to-call) e **firma del
+digest nel proxy**: il browser non riceve mai la password; una connessione attiva per utente con
+presa in carico (4409); chiusure 4401/4403/4410; audit `webrtc.connect` e `webrtc.refused`; JsSIP
+(MIT) vendorizzata con `vendor-jssip.sh` e servita da `/webphone/`, telefono nel layout del tenant con
+una barra resa dal server, attesa e trasferimento con i comandi del pezzo 5; nessun STUN/TURN (backlog
+per il centralino dietro NAT); nessun modulo RBAC nuovo (seed 14), nessuna ADR. Media non provati in
+container: restano alla prova visiva dell'utente (§26 della spec).
+
 ## Ordine e grafo delle dipendenze
 
 ```
