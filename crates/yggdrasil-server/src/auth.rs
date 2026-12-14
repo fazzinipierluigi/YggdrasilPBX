@@ -115,6 +115,9 @@ pub async fn authenticate_tenant_user(
 #[derive(Debug, Clone)]
 pub struct TenantPrincipal {
     pub user_id: String,
+    /// Nome utente, già letto con l'utente: chi mostra o registra chi è
+    /// non deve rileggerlo.
+    pub username: String,
     pub roles: Vec<Role>,
     pub elevated: bool,
     /// Sessione limitata: l'utente deve cambiare la password e può solo
@@ -171,6 +174,7 @@ pub async fn tenant_principal(
         })?;
     Ok(Some(TenantPrincipal {
         user_id: session.subject_id,
+        username: user.username,
         roles,
         elevated,
         must_change_password: user.must_change_password,

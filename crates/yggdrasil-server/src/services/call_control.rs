@@ -1125,6 +1125,7 @@ pub(crate) mod tests {
         V1Caller::Session {
             principal: crate::auth::TenantPrincipal {
                 user_id: "u1".to_string(),
+                username: "u1".to_string(),
                 roles: Vec::new(),
                 elevated,
                 must_change_password: false,

@@ -27,7 +27,6 @@ use yggdrasil_acl::{
 };
 use yggdrasil_auth::platform_admin::{PLATFORM_ADMINS_COLLECTION, PlatformAdmin};
 use yggdrasil_auth::session::{PLATFORM_SESSIONS_COLLECTION, validate_session};
-use yggdrasil_auth::user::{USERS_COLLECTION, User};
 use yggdrasil_db::{TenantSlug, TenantStatus, get_tenant};
 use yggdrasil_ui::server::AccessLevel;
 
@@ -3285,18 +3284,10 @@ async fn authenticate_tenant(
     {
         return Err(UiAuthError::PasswordChangeRequired);
     }
-    let Some(user) = db
-        .collection::<User>(USERS_COLLECTION)
-        .find_one(doc! { "_id": &principal.user_id })
-        .await
-        .map_err(internal)?
-    else {
-        return Err(UiAuthError::Unauthenticated);
-    };
     Ok((
         TenantUser {
-            user_id: user.user_id,
-            username: user.username,
+            user_id: principal.user_id.clone(),
+            username: principal.username.clone(),
             tenant: slug,
         },
         principal,

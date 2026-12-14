@@ -130,6 +130,7 @@ mod tui_channel;
 mod ui_applications;
 mod ui_assets;
 mod ui_auth;
+mod ui_auth_reads;
 mod ui_backup;
 mod ui_call_apps;
 mod ui_call_services;
