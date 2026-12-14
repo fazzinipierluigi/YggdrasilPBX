@@ -194,7 +194,8 @@ if [ ! -f "$asterisk_tarball" ]; then
     missing=1
 fi
 for f in "$here/install.sh" "$here/render-install.sh" "$here/test/in-container-test.sh" "$dockerfile" \
-    "$here/test/sipp/Dockerfile" "$here/test/sipp/run.sh" "$repo/crates/yggdrasil-server/vendor/scalar/SHA256SUMS"; do
+    "$here/test/sipp/Dockerfile" "$here/test/sipp/run.sh" "$repo/crates/yggdrasil-server/vendor/scalar/SHA256SUMS" \
+    "$repo/crates/yggdrasil-ui/assets/webphone/SHA256SUMS"; do
     if [ ! -f "$f" ]; then
         echo "file mancante: $f" >&2
         missing=1
@@ -357,6 +358,9 @@ cp "$artifacts/$tarball_name" "$artifacts/$tool_name" "$asterisk_tarball" \
 # Per la sezione f4j: le somme SHA-256 dei file vendorizzati di Scalar, con
 # cui la sezione confronta il bundle servito da /api/v1/docs.
 cp "$repo/crates/yggdrasil-server/vendor/scalar/SHA256SUMS" "$work/artifacts/scalar-SHA256SUMS"
+# Per la sezione f4n (caso 15): le somme SHA-256 dei file vendorizzati di
+# JsSIP, con cui la sezione confronta il bundle servito da /webphone/.
+cp "$repo/crates/yggdrasil-ui/assets/webphone/SHA256SUMS" "$work/artifacts/webphone-SHA256SUMS"
 # Facoltativo, per la prova 16n (caso 8: backup con una migrazione inventata,
 # decifrato e ricifrato nel test): age e age-keygen 1.3 o più recenti, che
 # aprono le identità post-quantistiche dei backup. Si prendono da
