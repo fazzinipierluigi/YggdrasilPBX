@@ -23780,7 +23780,7 @@ else
     skip_section f4m
 fi
 if want f4n; then
-echo "== f4n. Telefono nel browser lato centralino: configurazione dell'interno, apertura rifiutata, registrazione, identità, chiamata in entrata e in uscita, non disturbare, ring group, presa in carico, rotazione della password, chiusure, riservatezza"
+echo "== f4n. Telefono nel browser: configurazione dell'interno, apertura rifiutata, registrazione, identità, chiamata in entrata e in uscita, non disturbare, ring group, presa in carico, rotazione della password, chiusure, riservatezza, file e configurazione del client, pagina «Il mio telefono»"
 # Spec del telefono nel browser (Fase 4, pezzo 12a), §25: gira dopo la f4m e
 # prima della 17; chiede solo la 16c (tenant acme, amministratore del tenant
 # mrossi, telefoni SIPp) e va lanciata con la f4a (E2E_SECTIONS=f4a,f4n) per la
@@ -23819,6 +23819,14 @@ echo "== f4n. Telefono nel browser lato centralino: configurazione dell'interno,
 #   aspettando il CANCEL del ring group solo allo scadere dei 15 s;
 # - caso 12: dopo lo spegnimento del campo webrtc la sezione .web sparisce
 #   col ricaricamento: l'endpoint è «offline» o già assente (404 di ARI).
+#
+# Pezzo 12b (strato JS e interfaccia nel browser), casi 15-17, prima della
+# pulizia del caso 14: 15 i file di /webphone/ (SHA-256 di
+# /artifacts/webphone-SHA256SUMS, nosniff, «solo fidate» da $PBX_IP); 16
+# ui_webrtc_config (Ok, NotEnabled, NoExtension, NotSecure da $PBX_IP, nessuna
+# password); 17 la pagina «Il mio telefono». Ogni caso prepara da sé il suo
+# stato: dopo il caso 12 f4n-mario è scollegato e il caso 16 lo ricollega ad
+# $f4n_ext_a. I casi stanno nel file prima del 14, che ripulisce.
 f4n_ext_a=215
 f4n_ext_b=216
 f4n_ext_c=217
@@ -24871,6 +24879,9 @@ f4n_restore() {
     if [ -n "${f4n_admin:-}" ]; then
         f4n_cleanup_old >/dev/null 2>&1 || true
     fi
+    if [ -n "${f4n_access_init:-}" ] && [ -n "${f4n_plat:-}" ]; then
+        v1 f4n-acc-ripristino PATCH /api/v1/platform/security/access "$f4n_plat" "$f4n_access_init" >/dev/null 2>&1 || true
+    fi
     rm -f /root/f4n-* /root/ui-f4n-*
     rm -rf "$f4n_tmp"
     return 0
@@ -25246,6 +25257,95 @@ check "i segreti assenti dai JSONL del client e dagli eventi v1 e dal log di que
     test "$(cat /root/f4n-sip-*.jsonl /root/f4n-ev.jsonl | grep -acF -f "$f4n_secrets" || true) $(f4n_leaks "$test_log")" = "0 0"
 check "i segreti assenti dal log del servizio e da quelli dell'init" f4n_logs_clean
 check "nessun «nonce=» nel log del servizio e in quelli dell'init" f4n_logs_nonce
+
+echo "-- 15. file del telefono nel browser: /webphone/jssip-3.10.10.min.js 200 text/javascript con nosniff e lo SHA-256 di SHA256SUMS, /webphone/webphone.js 200 con nosniff; con web_tenant solo_fidate da $PBX_IP /webphone/... 200 e /$tenant_slug/admin/me/phone 403; accesso riportato"
+f4n_jssip=jssip-3.10.10.min.js
+ui_status=$(ui_request f4n-wp-jssip -X GET "$ui_base/webphone/$f4n_jssip")
+echo "   | f4n-wp-jssip: $ui_status $(header_values f4n-wp-jssip content-type | tr -d '\r') $(header_values f4n-wp-jssip x-content-type-options | tr -d '\r')"
+check "GET /webphone/$f4n_jssip -> 200 text/javascript; charset=utf-8 con nosniff (stato $ui_status)" \
+    test "$ui_status|$(header_values f4n-wp-jssip content-type | tr -d '\r')|$(header_values f4n-wp-jssip x-content-type-options | tr -d '\r')" = "200|text/javascript; charset=utf-8|nosniff"
+f4n_sum=$(sha256sum /root/ui-f4n-wp-jssip.body | cut -d' ' -f1)
+f4n_sum_want=$(awk -v f="$f4n_jssip" '$2 == f { print $1 }' /artifacts/webphone-SHA256SUMS 2>/dev/null || true)
+echo "   | SHA-256 servito: ${f4n_sum:0:16}…, di SHA256SUMS: ${f4n_sum_want:0:16}…"
+check "lo SHA-256 della JsSIP servita è quello di SHA256SUMS (assets/webphone, copiato nel container)" \
+    test -n "$f4n_sum_want" -a "$f4n_sum" = "$f4n_sum_want"
+rm -f /root/ui-f4n-wp-jssip.body
+ui_status=$(ui_request f4n-wp-js -X GET "$ui_base/webphone/webphone.js")
+echo "   | f4n-wp-js: $ui_status $(header_values f4n-wp-js x-content-type-options | tr -d '\r')"
+check "GET /webphone/webphone.js -> 200 con nosniff (stato $ui_status)" \
+    test "$ui_status|$(header_values f4n-wp-js x-content-type-options | tr -d '\r')" = "200|nosniff"
+ui_request f4n-wp-piattaforma -X POST -H 'Content-Type: application/x-www-form-urlencoded' \
+    --data 'username=root&password=password123' "$ui_base/platform/login" >/dev/null
+f4n_plat=$(header_values f4n-wp-piattaforma set-cookie | sed -n 's/^\(ygg_platform_session=[^;]*\).*/\1/p' | head -n 1)
+check "login della piattaforma: cookie ygg_platform_session" test -n "$f4n_plat"
+printf '%s\n' "${f4n_plat#*=}" >>"$f4n_secrets"
+ui_status=$(v1 f4n-acc-iniziale GET /api/v1/platform/security/access "$f4n_plat")
+f4n_show acc-iniziale "$ui_status" || true
+f4n_access_init=$(f4n_get acc-iniziale 'json.dumps({k: d[k] for k in ("sip", "web_tenant", "web_platform", "provisioning")})')
+check "accesso iniziale letto (stato $ui_status: $f4n_access_init)" test "$ui_status" = "200" -a -n "$f4n_access_init"
+ui_status=$(v1 f4n-acc-fidate PATCH /api/v1/platform/security/access "$f4n_plat" '{"web_tenant":"solo_fidate"}')
+f4n_show acc-fidate "$ui_status" || true
+check "PATCH {\"web_tenant\":\"solo_fidate\"} da 127.0.0.1 -> 200 (stato $ui_status)" \
+    test "$ui_status $(f4n_get acc-fidate 'd["web_tenant"]')" = "200 solo_fidate"
+ui_status=$(ui_request f4n-wp-fw-js --interface "$PBX_IP" -X GET "$ui_base/webphone/webphone.js")
+echo "   | f4n-wp-fw-js da $PBX_IP: $ui_status"
+check "da $PBX_IP GET /webphone/webphone.js -> 200 (sempre raggiungibile, stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(ui_request f4n-wp-fw-phone --interface "$PBX_IP" -X GET -H "Cookie: $(cat /root/f4n-cookie-mario)" "$ui_base/$tenant_slug/admin/me/phone")
+echo "   | f4n-wp-fw-phone da $PBX_IP: $ui_status"
+check "da $PBX_IP GET /$tenant_slug/admin/me/phone -> 403 (web del tenant solo fidate, stato $ui_status)" test "$ui_status" = "403"
+ui_status=$(v1 f4n-acc-ripristino PATCH /api/v1/platform/security/access "$f4n_plat" "$f4n_access_init")
+f4n_show acc-ripristino "$ui_status" || true
+check "accesso riportato com'era -> 200 (stato $ui_status)" \
+    test "$ui_status $(f4n_get acc-ripristino 'json.dumps({k: d[k] for k in ("sip", "web_tenant", "web_platform", "provisioning")})')" = "200 $f4n_access_init"
+f4n_access_init=
+ui_status=$(ui_request f4n-wp-fw-dopo --interface "$PBX_IP" -X GET -H "Cookie: $(cat /root/f4n-cookie-mario)" "$ui_base/$tenant_slug/admin/me/phone")
+echo "   | f4n-wp-fw-dopo da $PBX_IP: $ui_status"
+check "da $PBX_IP /$tenant_slug/admin/me/phone non è più 403 (stato $ui_status)" test "$ui_status" != "403" -a "$ui_status" != "000"
+
+echo "-- 16. ui_webrtc_config: mario (legato ad $f4n_ext_a, browser acceso) -> Ok con ws_path /$tenant_slug/cti/sip, user $f4n_web_a, extension $f4n_ext_a, register_expires 120 e nessuna password di /root/f4n-pw-*; anna -> NotEnabled; luca -> NoExtension; mario da $PBX_IP -> NotSecure"
+f4n_t=$(date +%s)
+ui_status=$(f4n_api "$f4n_admin" rilega-a PUT "/api/v1/extensions/$f4n_ext_a/user" "{\"user_id\":\"$f4n_id_mario\"}")
+check "PUT /api/v1/extensions/$f4n_ext_a/user: f4n-mario legato di nuovo -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(f4n_api "$f4n_admin" rilega-webrtc PATCH "/api/v1/extensions/$f4n_ext_a" '{"webrtc":true}')
+check "PATCH /api/v1/extensions/$f4n_ext_a {webrtc: true} -> 200 con webrtc vero (stato $ui_status)" \
+    test "$ui_status $(f4n_get rilega-webrtc 'd["webrtc"]')" = "200 True"
+check "reload riuscito dopo il nuovo legame, entro 30 s" f4n_reload "$f4n_t"
+check "la password di $f4n_web_a in pjsip.conf è nuova (diversa da /root/f4n-pw-2) e di 32 caratteri alfanumerici (messa in /root/f4n-pw-3; non stampata)" \
+    wait_for 30 eval 'f4n_keep_password 3 && ! cmp -s /root/f4n-pw-2 /root/f4n-pw-3'
+f4n_cfg_ok='d["Ok"]["ws_path"] == "/'"$tenant_slug"'/cti/sip" and d["Ok"]["user"] == "'"$f4n_web_a"'" and str(d["Ok"]["extension"]) == "'"$f4n_ext_a"'" and d["Ok"]["register_expires"] == 120'
+f4n_status=$(f4n_fn mario ui_webrtc_config "")
+check "ui_webrtc_config di f4n-mario -> 200 (stato $f4n_status)" test "$f4n_status" = "200"
+check "la risposta è Ok con ws_path, user, extension e register_expires attesi" test "$(f4n_fn_get "$f4n_cfg_ok")" = "True"
+cp /root/ui-f4n-fn.body /root/ui-f4n-wp-config-mario.body
+check "nessuna password di /root/f4n-pw-1, -2 e -3 nella risposta di mario" \
+    test "$(grep -acF -f /root/f4n-pw-1 -f /root/f4n-pw-2 -f /root/f4n-pw-3 /root/ui-f4n-wp-config-mario.body || true)" = "0"
+check "nessun campo con «password» o «realm» nel nome nella risposta di mario" \
+    test "$(f4n_fn_get 'any(("password" in k or "realm" in k) for k in d["Ok"])')" = "False"
+f4n_status=$(f4n_fn anna ui_webrtc_config "")
+check "ui_webrtc_config di f4n-anna -> 200 Unavailable NotEnabled (stato $f4n_status)" \
+    test "$f4n_status $(f4n_fn_get 'd["Unavailable"]["reason"]')" = "200 NotEnabled"
+cp /root/ui-f4n-fn.body /root/ui-f4n-wp-config-anna.body
+f4n_status=$(f4n_fn luca ui_webrtc_config "")
+check "ui_webrtc_config di f4n-luca -> 200 Unavailable NoExtension (stato $f4n_status)" \
+    test "$f4n_status $(f4n_fn_get 'd["Unavailable"]["reason"]')" = "200 NoExtension"
+f4n_status=$(ui_request f4n-wp-config-nonsicuro --interface "$PBX_IP" -X POST -H "Cookie: $(cat /root/f4n-cookie-mario)" -H "Origin: $f4n_origin" \
+    -H 'Content-Type: application/x-www-form-urlencoded' --data "tenant=$tenant_slug" "$ui_base/api/ui_webrtc_config")
+f4n_show wp-config-nonsicuro "$f4n_status" || true
+check "ui_webrtc_config di f4n-mario da $PBX_IP -> 200 Unavailable NotSecure (stato $f4n_status)" \
+    test "$f4n_status $(f4n_get wp-config-nonsicuro 'd["Unavailable"]["reason"]')" = "200 NotSecure"
+check "nessuna password di /root/f4n-pw-* nelle risposte di anna, luca e da $PBX_IP" \
+    test "$(cat /root/ui-f4n-wp-config-anna.body /root/ui-f4n-fn.body /root/ui-f4n-wp-config-nonsicuro.body | grep -acF -f /root/f4n-pw-1 -f /root/f4n-pw-2 -f /root/f4n-pw-3 || true)" = "0"
+
+echo "-- 17. pagina «Il mio telefono»: GET /$tenant_slug/admin/me/phone di mario -> 200 con la Card «Telefono nel browser» (data-name=\"WebPhoneCard\"), «Attiva il telefono nel browser» e data-name=\"PhoneBar\"; nessun <audio e nessun /webphone/ nel markup"
+ui_status=$(ui_request f4n-wp-pagina -X GET -H "Cookie: $(cat /root/f4n-cookie-mario)" "$ui_base/$tenant_slug/admin/me/phone")
+echo "   | f4n-wp-pagina: $ui_status ($(wc -c </root/ui-f4n-wp-pagina.body) byte)"
+check "GET /$tenant_slug/admin/me/phone (f4n-mario) -> 200 (stato $ui_status)" test "$ui_status" = "200"
+# Il titolo da solo non basta: lo ha anche la barra del telefono, sempre nel markup.
+check "la pagina ha la Card «Telefono nel browser» (data-name=\"WebPhoneCard\")" grep -qF 'data-name="WebPhoneCard"' /root/ui-f4n-wp-pagina.body
+check "la pagina ha «Attiva il telefono nel browser»" grep -qF 'Attiva il telefono nel browser' /root/ui-f4n-wp-pagina.body
+check "la pagina ha la barra del telefono (data-name=\"PhoneBar\")" grep -qF 'data-name="PhoneBar"' /root/ui-f4n-wp-pagina.body
+check "nessun <audio nel markup" test "$(grep -c '<audio' /root/ui-f4n-wp-pagina.body || true)" = "0"
+check "nessun /webphone/ nel markup (gli script si caricano solo dal client, all'accensione)" test "$(grep -c '/webphone/' /root/ui-f4n-wp-pagina.body || true)" = "0"
 
 echo "-- 14. pulizia in ordine inverso: ring group, campo webrtc, legami, utenti, ruoli, telefoni fermati, interni, file f4n-*; una sezione rilanciata riparte pulita"
 f4n_t=$(date +%s)

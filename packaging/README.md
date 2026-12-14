@@ -2039,6 +2039,19 @@ utenti, i ruoli, il ring group, i campi `webrtc` e i file `/root/f4n-*` e `/var/
 stessa ragione della f4m: da sola, subito dopo il riavvio dell'install-test, il ricaricamento dopo
 gli interni può correre col riavvio. Anche la f4n non si rilancia di fila (id deduplicati).
 
+Il pezzo 12b ha aggiunto alla f4n i casi **15-17**, che stanno **prima della pulizia del caso 14**
+e preparano da sé il loro stato (numerazione fuori ordine nel file): il 15 prova `/webphone/`
+(JsSIP con `text/javascript; charset=utf-8`, `nosniff` e SHA-256 uguale a quello di
+`/artifacts/webphone-SHA256SUMS`, copia che `install-test.sh` fa da
+`crates/yggdrasil-ui/assets/webphone/SHA256SUMS` e che è fra i file obbligatori; `webphone.js`;
+con «solo fidate» da `$PBX_IP` gli asset si servono ma la pagina dà 403); il 16 prova
+`ui_webrtc_config` (`Ok` con `ws_path`, `user`, `extension`, `register_expires`; nessuna password di
+`/root/f4n-pw-*` né campo password o realm, con la password nuova diversa dalla precedente;
+`NotEnabled` per anna, `NoExtension` per luca, `NotSecure` da `$PBX_IP`); il 17 prova la pagina
+«Il mio telefono» di mario (`data-name="WebPhoneCard"` e `PhoneBar` nel markup, nessun `<audio`,
+nessun `/webphone/` nel markup). «Solo fidate» e `NotSecure` si provano da `$PBX_IP` perché il
+loopback è sempre fidato e sicuro.
+
 Dal pezzo 7a della Fase 4 la configurazione del tenant (interni, postazioni, trunk, rotte,
 classi, orari, impostazioni) si fa solo dalla v1. Le sezioni che la toccavano con la REST di
 prima (il preambolo, 16c-16v salvo la 16f, f4a-f4f, e le funzioni dell'intestazione come
@@ -2107,6 +2120,28 @@ uniti nello stato che i chiamanti leggono). Il conteggio dei `check` non cambia.
 convertita, non è provata: kernel 7.3.5 con i moduli del 7.3.8 (`nft_redir` non si carica); le
 rotte TLS e di sicurezza che usa girano comunque nella 16r, nella 16v e nella f4j. Da rifare
 dopo un riavvio sul kernel dei moduli installati.
+
+### Script di vendoring di JsSIP e controllo del contratto
+
+`packaging/dev/vendor-jssip.sh <versione> <sha256 del bundle>` aggiorna il telefono nel browser
+(`crates/yggdrasil-ui/assets/webphone/`, JsSIP 3.10.10 oggi). La **fonte è il tag git**
+`<versione>` di `versatica/JsSIP` (`raw.githubusercontent.com`, solo HTTPS, in una cartella
+temporanea vuota) e **non npm**: nessun tarball npm da 3.9.4 a 3.14.2 ha `dist/` con un bundle per
+il browser, il 3.12.0 ne ha uno che dichiara 3.11.1, e il tag 3.10.10 è l'ultimo con un UMD già
+costruito (nessun Node né bundler nella build). Lo script verifica lo SHA-256 del bundle **prima**
+di copiare, controlla nell'intestazione `JsSIP v<versione>` e `License: MIT` e in `package.json`
+nome, versione e licenza, non esegue nulla di quanto scarica, scrive `VERSION` e `SHA256SUMS` e
+alla fine elenca gli host del bundle che `EXTERNAL_HOSTS` non ha: ognuno va letto e spiegato lì (o
+il bundle respinto), e il test `jssip_vendored_files` deve restare verde. Un aggiornamento oltre la
+3.10.10 chiede un bundle costruito da noi.
+
+`node packaging/dev/webphone-check.mjs` verifica il contratto di `webphone.js` (config, eventi,
+DTMF RFC 2833, nuovi tentativi del `REGISTER`, `disconnect_releases_session`, nessun metodo
+vietato, nessuna password in `localStorage`, `JsSIP.debug.disable()` e nessun realm in console)
+con JsSIP, `getUserMedia`, Web Locks e `BroadcastChannel` finti; stampa `OK 11/11`. **Node serve
+solo in sviluppo**, a chi tocca `webphone.js` (come `ui-screenshots.mjs`), ed è fuori da `test.sh`:
+il target `wasm32` non c'è e l'audio si prova solo a mano (prova visiva nel JOURNAL). Anche
+`node --check crates/yggdrasil-ui/assets/webphone/webphone.js` va pulito.
 
 ### Script di vendoring di Scalar
 

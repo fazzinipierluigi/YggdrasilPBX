@@ -56,8 +56,10 @@ use yggdrasil_telephony::extension::{find_extension, is_numeric_number};
 use yggdrasil_telephony::sip_tls::Encryption;
 use yggdrasil_telephony::validation::validate_identifier;
 
-/// Lunghezza massima di `to` senza il `+` iniziale.
-pub const MAX_TARGET_DIGITS: usize = 32;
+/// Lunghezza massima di `to` senza il `+` iniziale e regola dei numeri
+/// componibili (`^\+?[0-9*#]{1,32}$`, spec §7.2): una sola definizione, in
+/// `yggdrasil_ui::cti`, usata anche dal browser (Ruling PF2 del pezzo 12b).
+pub use yggdrasil_ui::cti::{MAX_TARGET_DIGITS, valid_target};
 /// Click-to-call in corso di avvio per interno (spec §7.2).
 pub const PENDING_PER_EXTENSION: usize = 1;
 /// Click-to-call in corso di avvio per tenant (spec §7.2).
@@ -104,16 +106,6 @@ pub fn scope_of(caller: &V1Caller, needed: Level) -> Result<CallScope, ScopeDeni
             .ok_or(ScopeDenied::ExtensionRequired),
         V1Caller::Session { .. } | V1Caller::Application(_) => Ok(CallScope::All),
     }
-}
-
-/// `to` è un numero componibile: `^\+?[0-9*#]{1,32}$` (spec §7.2). È la
-/// prima difesa: il valore finisce in `Local/{to}@…`.
-pub fn valid_target(to: &str) -> bool {
-    let digits = to.strip_prefix('+').unwrap_or(to);
-    (1..=MAX_TARGET_DIGITS).contains(&digits.len())
-        && digits
-            .bytes()
-            .all(|b| b.is_ascii_digit() || b == b'*' || b == b'#')
 }
 
 /// Consultazione in corso, vista dalla v1.

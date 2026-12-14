@@ -8,6 +8,7 @@ use yggdrasil_ui::cti::{PHONE_LABEL, PHONE_NOT_REGISTERED, PHONE_REGISTERED};
 use yggdrasil_ui::pages::cti::CtiBody;
 use yggdrasil_ui::server::{
     CtiDevicesView, CtiExtensionView, CtiOverviewView, CtiPresenceView, CtiStateView,
+    WebPhoneConfigView, WebPhoneUnavailable,
 };
 
 fn overview(phone: bool, browser: bool) -> CtiOverviewView {
@@ -38,7 +39,10 @@ fn overview(phone: bool, browser: bool) -> CtiOverviewView {
 fn phone_row(view: CtiOverviewView) -> String {
     let _ = any_spawner::Executor::init_tokio();
     let html = yggdrasil_ui::render_ssr(move || {
-        view! { <CtiBody initial=view tenant="acme".to_string() /> }.to_html()
+        let phone = WebPhoneConfigView::Unavailable {
+            reason: WebPhoneUnavailable::NotEnabled,
+        };
+        view! { <CtiBody initial=view tenant="acme".to_string() phone=phone /> }.to_html()
     });
     // `<span …>Telefono<!>: </span>Registrato</p>` nella card dell'interno.
     let card = &html[html

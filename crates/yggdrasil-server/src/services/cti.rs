@@ -10,7 +10,7 @@
 //! nomi delle proprie chiamate, dei propri messaggi e del proprio storico
 //! sono sempre in chiaro (spec §9.4). Nei log solo slug, `user_id` e codici.
 
-use super::call_control::{self, CallScope, ControlledCallView, in_snapshot, valid_target};
+use super::call_control::{self, CallScope, ControlledCallView, in_snapshot};
 use super::page::{Page, PageRequest};
 use super::{ServiceError, cdr, contacts, personal_contacts, presence, voicemail};
 use crate::calls::ControlState;
@@ -255,24 +255,15 @@ pub struct CtiContacts {
 // Funzioni pure
 // ---------------------------------------------------------------------------
 
-/// Il numero digitato com'è dal telefono, ripulito (spec §11.2): `trim`,
-/// via spazi, `-`, `.`, `/`, `(` e `)`; il risultato deve essere
-/// componibile ([`valid_target`]), altrimenti `Invalid` su `to`. Nessuna
+/// Il numero digitato com'è dal telefono, ripulito (spec §11.2) con
+/// [`yggdrasil_ui::cti::dialable`], la stessa funzione del browser (spec 12
+/// §15.4); se il risultato non è componibile, `Invalid` su `to`. Nessuna
 /// traduzione di prefissi.
 pub fn dialable(raw: &str) -> Result<String, ServiceError> {
-    let cleaned: String = raw
-        .trim()
-        .chars()
-        .filter(|c| !c.is_whitespace() && !matches!(c, '-' | '.' | '/' | '(' | ')'))
-        .collect();
-    if valid_target(&cleaned) {
-        Ok(cleaned)
-    } else {
-        Err(ServiceError::Invalid {
-            field: "to",
-            message: yggdrasil_ui::cti::ERR_INVALID_NUMBER.to_string(),
-        })
-    }
+    yggdrasil_ui::cti::dialable(raw).ok_or_else(|| ServiceError::Invalid {
+        field: "to",
+        message: yggdrasil_ui::cti::ERR_INVALID_NUMBER.to_string(),
+    })
 }
 
 /// `id` di una chiamata o di un messaggio: `^[0-9A-Za-z._-]{1,64}$`. Un id
@@ -874,6 +865,38 @@ mod tests {
         assert!(invalid_to("   "));
         assert!(invalid_to("+"));
         assert!(invalid_to("06+12"));
+    }
+
+    /// Spec 12 §15.4: il browser pulisce i numeri con la stessa funzione
+    /// del server; le due strade concordano e il risultato è componibile.
+    #[test]
+    fn dialable_same_as_ui() {
+        let long = "1".repeat(32);
+        let too_long = "1".repeat(33);
+        for raw in [
+            " 06 1234-5678 ",
+            "06.12/34",
+            "(+39) 06 1234",
+            "+39 333 1234567",
+            "*76",
+            "*76#",
+            long.as_str(),
+            too_long.as_str(),
+            "12ab",
+            "",
+            "   ",
+            "+",
+            "06+12",
+        ] {
+            let server = dialable(raw).ok();
+            let ui = yggdrasil_ui::cti::dialable(raw);
+            assert_eq!(server, ui, "{raw:?}");
+            if let Some(number) = &ui {
+                assert!(call_control::valid_target(number), "{raw:?}");
+            } else {
+                assert!(invalid_to(raw), "{raw:?}");
+            }
+        }
     }
 
     #[test]

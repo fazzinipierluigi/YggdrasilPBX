@@ -89,6 +89,7 @@ async fn start(state: AppState) -> String {
         .route("/fonts/a.woff2", get(ok))
         .route("/app_components/sonner.js", get(ok))
         .route("/brand/logo.svg", get(ok))
+        .route("/webphone/jssip-3.10.10.min.js", get(ok))
         .layer(middleware::from_fn_with_state(state, http_firewall))
         .layer(middleware::from_fn_with_state(
             Arc::new(ClientInfoConfig {
@@ -379,4 +380,28 @@ async fn a_blocked_ip_is_refused_on_the_http_listener_too() {
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     assert_eq!(&body[..], NETWORK_FORBIDDEN.as_bytes());
+}
+
+/// Con «solo fidate» sul web del tenant i file del telefono nel browser
+/// restano raggiungibili da un IP non fidato (codice libero e strato nostro),
+/// le pagine del tenant no.
+#[tokio::test]
+async fn webphone_reachable_trusted_only() {
+    let state = lazy_state().await;
+    let mut settings = SecuritySettings {
+        networks: vec![network("192.0.2.0/24", Zone::Trusted)],
+        ..SecuritySettings::default()
+    };
+    settings.access.web_tenant = Access::TrustedOnly;
+    install(&state, &settings, &[]);
+    let base = start(state).await;
+
+    assert_eq!(
+        get_as(&base, "/webphone/jssip-3.10.10.min.js", "198.51.100.9")
+            .await
+            .0,
+        200
+    );
+    assert_eq!(get_as(&base, "/acme/login", "198.51.100.9").await.0, 403);
+    assert_eq!(get_as(&base, "/acme/login", "192.0.2.9").await.0, 200);
 }

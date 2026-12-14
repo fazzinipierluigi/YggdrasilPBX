@@ -21,6 +21,8 @@ pub const RESERVED_TENANT_SLUGS: &[&str] = &[
     "calls",
     "outbound-routes",
     "inbound-routes",
+    // Prefisso dei file statici di JsSIP e del telefono nel browser.
+    "webphone",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -156,8 +158,19 @@ mod tests {
                 "calls",
                 "outbound-routes",
                 "inbound-routes",
+                "webphone",
             ]
         );
+    }
+
+    /// `/webphone/` è un prefisso di file statici (spec 12b §14.5): nessun
+    /// tenant può chiamarsi così.
+    #[test]
+    fn webphone_is_reserved() {
+        assert!(matches!(
+            TenantSlug::parse("webphone"),
+            Err(DbError::ReservedSlug(_))
+        ));
     }
 
     #[test]

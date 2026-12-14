@@ -5352,7 +5352,195 @@ giro rifatto per intero è passato. Suite della workspace (`packaging/dev/test.s
 verdi (1 saltato). `cargo fmt --all --check` e `cargo clippy --workspace --all-targets -- -D warnings`
 puliti.
 
+Correzione dopo il `--all`: `ui_auth::tests::cti_server_fns_declared` contava 15 server function `ui.cti.*` e il percorso `/api/ui_cti_{azione}`; con `ui_webrtc_config` (voluta, percorso `/api/ui_webrtc_config`) sono 16; corretti il conteggio e l'eccezione del percorso, `ui_auth` 22/22 verdi.
+
 Esito e dubbi: **16s non provata** (kernel 7.3.5-arch1-1 dell'host e moduli 7.3.8: la prova di
 riavvio dell'Asterisk non è affidabile); `shellcheck` non è installato, quindi gli script nuovi sono
 controllati solo con `bash -n`. Prova visiva: nessuna (nessuna pagina usa il campo prima di 12b).
 Prossima azione: piano del pezzo 12b (Telefono nel browser).
+
+## 2026-12-14 — Fase 4, pezzo 12b: telefono nel browser (Task 1-5)
+
+Pezzo 12b della Fase 4 (spec `docs/superpowers/specs/2026-12-14-phase4-webrtc-design.md`, piano
+`docs/superpowers/plans/2026-12-14-phase4-webrtc-b.md`, nessuna ADR, seed 14 invariato, nessuna
+migrazione) completato sul branch `feat/phase4-webrtc-b`: JsSIP 3.10.10 vendorizzata e servita da
+`/webphone/` (`nosniff`), strato `webphone.js`, contesto `WebPhone` nel guscio del tenant e
+`ui_webrtc_config`, `Card` «Telefono nel browser» e barra del telefono, f4n casi 15-17. Con il 12a
+il pezzo 12 è chiuso. Cinque task, coppia parallela 3∥4 in due worktree, revisione finale (opus) e
+una tornata di correzioni (13 finding su 13 corretti), ri-revisione senza Critical né Important.
+
+Commit: Task 1 `031d50a` (JsSIP, `/webphone/`, testi); Task 2 `049efa5`, fix `1d30518` (strato JS,
+contesto, `ui_webrtc_config`); Task 4 `2fb4023` in B (f4n 15-17), unito `02b905b`; Task 3 `0f1855c`
+(pagina e barra); correzioni della revisione finale `0c2bee9`; Task 5 i documenti.
+
+Esito dei Dubbi (registro `docs/progress/tasks/2026-12-14-jssip.md`):
+- J1 (bundle): va, ma dal tag git 3.10.10 e non da npm (Ruling 1, PF10). J2 (codice di chiusura):
+  `ua.on('disconnected')` dà `code`. J3 (richieste spontanee): nessuna con la configurazione dei Valori.
+- J4 (telefono fra le pagine): chiuso dal Ruling 2 (nuova scheda e specchio, non la stessa scheda).
+- J5 (Firefox e permesso del microfono): chiuso da `autostart_rules` e dal Ruling 10; la prova in
+  Firefox è alla prova visiva.
+- J6 (`Select` «Microfono»): ripiego, creato nel client con `arm_scripts`; il `Popover` «Tastiera» è
+  reso dal server (PF6). Il clic sulle opzioni è alla prova visiva.
+
+Decisioni, «Ruling:» del ledger (`progress.md`):
+- Ruling: PF1-PF12 del preflight accettati come scritti (sotto) — appoggiati alla spec e al codice
+  attuale — costo: rifacimento locale nel task che li tocca.
+- Ruling: PF8 `REGISTER_RETRIES = 10` (30 s) al posto del 5 dei Valori — il ricaricamento di
+  Asterisk nella f4n arriva a 30 s — costo: 15 s di tentativi in più se Asterisk rifiuta davvero.
+- Ruling: J2/J3 del registro accettati senza rifarli — li esercitano il controllo node del Task 2 e
+  la f4n del Task 4 — costo: difetto scoperto due task dopo.
+- Ruling: Task 4 passi 3-4 (debian e alpine finali) nel giro completo del Task 5, in A dopo l'unione
+  di B e del Task 3 — il caso 17 dipende dal Task 3 — costo: un giro f4n in più se il 17 resta rosso.
+- Ruling: `place_call` è `Callback<String, Placed>` (Browser/Server/Refused) invece di
+  `Callback<String>` — serve a svuotare la composizione solo sulla strada del browser — costo: firma
+  da cambiare se un'origine ne ha bisogno diversa.
+- Ruling: `PhoneError::Failed` usa il testo `BROKEN` con «Riprova» — il §20 non ha testo per la
+  registrazione fallita — costo: testo da ritoccare.
+- Ruling: rifiuti di `place_call` (`ALREADY_IN_CALL`, `ERR_INVALID_NUMBER`) come toast sonner —
+  quattro origini uniformi — costo: basso.
+- Ruling: riga «Browser» sempre presente, «Non registrato» se `browser_enabled` è falso (§16.2) —
+  costo: nessuno.
+- Ruling: I-2 della revisione finale, opzione (a): un errore del microfono su «Rispondi» o «Chiama»
+  ferma lo strato, la chiamata in squillo è rifiutata e «Riprova» riparte — notifica coerente con il
+  bottone — costo: una chiamata persa con il microfono guasto (l'opzione (b) avrebbe lasciato un
+  testo «premi Riprova» senza il bottone).
+- Ruling: N-1 (`rt.calling` resta in specchio dopo un rifiuto del leader) e N-2 (`pagehide` manda
+  `Off` anche con la pagina nel bfcache) reali ma improbabili, al JOURNAL e alla prova visiva —
+  costo: notifica fuorviante rara; specchio che chiamano dal server dopo un «indietro».
+
+Ruling del piano (1-13) e del preflight (PF1-PF12):
+- Ruling 1: JsSIP **3.10.10** dal bundle `dist/jssip.min.js` del tag git, da `raw.githubusercontent.com`
+  con SHA-256 fissato (nessun tarball npm da 3.9.4 a 3.14.2 ha un bundle per il browser, il 3.12.0 ne
+  ha uno sbagliato) — costo: non è l'ultima 3.x e la fonte non è npm; un aggiornamento chiede un
+  bundle costruito da noi.
+- Ruling 2: il telefono vive in **una scheda** (lock `ygg-webphone:{tenant}:{user_id}`), le altre
+  lo mostrano in specchio con `BroadcastChannel`; in squillo o in chiamata i collegamenti interni si
+  aprono in una nuova scheda e F5 chiede conferma; un cambio di pagina senza chiamata ricarica e
+  riaccende — il pannello naviga ricaricando le pagine (`rel="external"`) — costo: ogni cambio di
+  pagina riapre il SIP (una voce `webrtc.connect` e un'apertura del tetto di 10 al minuto: oltre,
+  429 e nuovo tentativo); una scheda in più durante una chiamata; un testo nuovo.
+- Ruling 3: contratto di `webphone.js` allargato (`contactUri`, `user`, `audioContext`, eventi
+  `ringer` e `media`, `leader` e `channel`, nuovi tentativi del `REGISTER`); il controllo «browser non
+  adatto» passa al WASM e `supported()` non c'è — costo: contratto da tenere allineato fra JS e Rust,
+  verificato da `webphone-check.mjs`.
+- Ruling 4: `WebPhoneSetup.user_id` nella vista di `ui_webrtc_config` (non è un segreto) — costo: un
+  campo in più rispetto al §17.2.
+- Ruling 5: `dialable` passa a `yggdrasil_ui::cti` e il server la usa — costo: `services::cti::dialable`
+  è un involucro, con un test che le due strade concordino.
+- Ruling 6: «Il mio telefono» legge `ui_webrtc_config` con la pagina (SSR `Async`) e `CtiBody` riceve
+  `phone`; la barra la legge solo nel browser e solo con la chiave «on» — costo: una prop nuova in
+  `CtiBody` e nei test esistenti.
+- Ruling 7: verifica del contratto JS con node (`webphone-check.mjs`), solo sviluppo, fuori da
+  `test.sh` — costo: node richiesto a chi tocca `webphone.js`.
+- Ruling 8: i casi f4n 15-17 stanno prima della pulizia del caso 14 e preparano da sé il loro stato;
+  «solo fidate» e `NotSecure` da `$PBX_IP` — costo: numerazione dei casi fuori ordine nel file.
+- Ruling 9: `X-Content-Type-Options: nosniff` su ogni asset di `serve_asset` — costo: un'intestazione
+  in più su `/pkg/`, `/fonts/`, `/app_components/`, `/brand/`.
+- Ruling 10: avvio automatico con il permesso `granted` o con una query che fallisce, mai con
+  `denied` o `prompt` (J5) — costo: in Firefox, senza il permesso ricordato, la richiesta del
+  microfono a ogni pagina.
+- Ruling 11: coppia parallela 3∥4, nient'altro — costo: le prove della f4n aspettano il Task 3.
+- Ruling 12: testo nuovo «Il telefono nel browser è attivo in un'altra finestra.» per le schede
+  specchio — costo: una nota datata nel §20.
+- Ruling 13: valore di `localStorage` in JSON `{"on":true,"mic":…}` — costo: nessuno.
+- PF1: `Cti.dial` resta l'`Action` di `ui_cti_dial`; i quattro siti (composizione, `DialButton`,
+  segreteria) chiamano `place_call`, che instrada (la Verifica 6 dimenticava la segreteria, `pages/cti.rs`).
+- PF2: regola componibile in `yggdrasil_ui::cti` (`MAX_TARGET_DIGITS`, `valid_target`), riesportata da
+  `services::call_control`. PF3: `call_from` con `ClientAddr` e `ClientScheme` nei test di
+  `ui_webrtc_config` (`Ok` da loopback, `NotSecure`, `Network`). PF4: «conteggio di `UI_SERVER_FNS`»
+  letto come test `webrtc_config_declared` più il binario `declared_server_fns`. PF5: `keep_page` con
+  il `target`. PF6: `Popover` «Tastiera» sempre dal server, `Select` del microfono creato nel client e
+  armato con `arm_scripts`. PF7: casi 15-17 dopo il 13 e prima del 14. PF8: 10 tentativi da 3 s. PF9:
+  il Ruling 2 attua §15.1 e §34.2.3 (note datate nella spec). PF10: JsSIP dal tag git (nota nel §14).
+  PF11: `JsSIP.debug.disable()` prima dell'UA e nessun messaggio SIP in console. PF12: `SHA256SUMS`
+  di `webphone/` fra i file obbligatori di `install-test.sh`.
+- `webphone` è uno **slug riservato** (`yggdrasil-db/src/slug.rs`): `/webphone/` è un prefisso di file
+  statici, come `pkg` e `fonts`; un tenant con quello slug si scontrerebbe con la rotta.
+
+Scostamenti dalla spec (note datate nella spec): il telefono non resta nella stessa scheda al cambio
+di pagina (§15.1 e §34.2.3, PF9); JsSIP dal tag git e non dall'ultima 3.x di npm (§14.1, PF10);
+contratto di `webphone.js` allargato (§14.3, Ruling 3); `user_id` nella vista (§17.2, Ruling 4);
+testo nuovo per lo specchio (§20, Ruling 12).
+
+Revisione finale e correzioni (`0c2bee9`): I-1 (WebSocket chiuso in chiamata: sessione rilasciata,
+`ended failed` prima di `connecting`, caso `disconnect_releases_session`), I-2 (errore del microfono:
+opzione (a)), I-3 (`pagehide` del leader pubblica `Off`; in specchio «Chiamata avviata dal browser.»
+solo all'eco di `Outgoing`), I-4 (titolo della barra in `CardHeader`/`CardTitle`), M-1 (f4n 17 cerca
+`data-name="WebPhoneCard"`), M-2 (`activate` con motivo), M-3 (notifica solo se `call` parte) e i minor
+2, 4, 5, 6, 7, 8 dei task (4410 con `recheck` `Ok`, `route` pura, SSR della `Card` con `Unavailable`,
+body di anna nel caso 16, pw-3 diversa da pw-2, `nosniff` sul 304).
+
+Minor rimandati (non corretti):
+- M-4: `retrying`, `ringer_blocked` e `notice` non passano alle specchio: lì mancano «scollegato» e
+  l'esito delle chiamate partite dalla specchio (un `call()` rifiutato dal leader non dà esito).
+- N-1: in specchio `rt.calling` resta valorizzato dopo un rifiuto del leader (lo stato resta `Ready`):
+  una chiamata verso lo stesso numero partita da un'altra scheda mostra «Chiamata avviata dal browser.»
+  per una chiamata non chiesta. Correzione possibile: azzerare `calling` a ogni comando o con un timeout.
+- N-2: `pagehide` pubblica `Off` anche con `event.persisted` (bfcache): tornando dalla cache il telefono
+  è ancora acceso ma le specchio sono passate a `Off` e chiamano dal server. Improbabile (in Chromium il
+  Web Lock tenuto esclude dal bfcache); correzione possibile: ripubblicare lo stato su `pageshow`.
+- **Limite di I-3:** una scheda che si chiude senza `pagehide` (arresto o crash del browser) lascia le
+  specchio orfane su «Pronto» finché lo stato non cambia: i comandi vanno a nessuno.
+- **Effetto di I-2 (a):** con il microfono guasto lo strato si ferma, la chiamata in squillo si perde e il
+  telefono resta spento fino a «Riprova» (lock e chiave «on» restano).
+- T1: `&bundle[..512]` nel test (solo test, messaggio poco chiaro con un bundle troncato); rosso visto
+  solo per `yggdrasil-ui`; licenze delle dipendenze dichiarate per «versioni recenti» (le versioni
+  incluse nel bundle minificato non si ricavano).
+- T2: `halt()` durante lo squillo con `UA.stop()` rimandato di 2 s e `_reconnect` a 2 s (fragile, non
+  coperto dal finto node, va nella prova visiva); `webphone.rs` a oltre 2 000 righe, il modulo `browser`
+  da spostare in un file suo; dopo 10 `REGISTER` falliti il lock si rilascia con `on: true` e ogni
+  scheda rifà 30 s; con il 4401 manca `set_state(Off)` prima del login (la pagina naviga via).
+- T3: `CtiPage` legge overview e `webrtc_config` in serie e un `Err` toglie la pagina (stesso guard,
+  guasti correlati); `bump` duplica `WebPhone::notify`; tasti della tastiera non disattivati prima
+  dell'idratazione (il `Popover` è nascosto fuori da `InCall`); `MicSelect` incrementa `built` nel
+  render e lo script `Select` ritenta all'infinito se l'elemento sparisce.
+- T4: `f4n_restore` ripristina anche l'accesso di piattaforma (voluto, nessuna azione).
+
+**Prova visiva lasciata all'utente** (§26 con le modifiche del piano; demo locale
+`packaging/dev/run-demo.sh` su 127.0.0.1:8090, o `yggdrasil.local` in HTTPS, un interno con «Telefono
+nel browser» acceso e un telefono o un secondo browser per chiamare):
+1. `Card` «Telefono nel browser» in chiaro e in scuro: non disponibile (interno senza browser, senza
+   interno, pannello non in HTTPS), spento, collegamento, pronto; barra non sovrapposta alla navigazione
+   in scuro e su mobile.
+2. Attivazione: richiesta del microfono, `Spinner` e «Collegamento…», «Pronto» e toast «Telefono nel
+   browser attivo.»; spegnimento con toast; permesso negato o nessun microfono → `Alert` con «Riprova»;
+   `AudioContext` avviato dal clic di «Attiva» e suoneria muta fino al primo clic con il testo che lo dice.
+3. Entrata: suoneria udibile, telefono fisico e browser che squillano insieme, titolo della scheda,
+   «Rispondi» nella `Card` e sulla riga di «Chiamate in corso», «Rifiuta» (rosso) che lascia squillare il
+   telefono, audio **nei due versi con l'impronta DTLS in maiuscolo** (SDP), il telefono fisico che smette.
+4. In chiamata: durata, «Muto» (badge «Microfono spento», l'altro non sente), tastiera DTMF dal `Popover`
+   verso `*97` (la segreteria risponde ai tasti), «Attesa»/«Riprendi» e trasferimenti dalla riga,
+   «Riaggancia»; una chiamata di **oltre 30 minuti senza chiusura 1008**.
+5. Uscita dalla composizione, dalla rubrica, dallo storico e dalla segreteria («Chiamata avviata dal
+   browser.», composizione svuotata); numero occupato e inesistente con i testi giusti; «Chiama» durante
+   una chiamata («Sei già in chiamata nel browser: riaggancia prima.»).
+6. **Cambio di pagina durante una chiamata: «Apri Il mio telefono» e i collegamenti si aprono in una
+   nuova scheda con la barra in specchio e i comandi che funzionano**; chiamata in arrivo mentre si è su
+   un'altra pagina; **F5 con la conferma** (`beforeunload`) in squillo e in chiamata; **titolo della
+   scheda** durante lo squillo.
+7. Ricarica senza chiamata: il telefono si riaccende da solo; **prima registrazione subito dopo
+   l'accensione del campo** (nuovi tentativi del `REGISTER` per tutta la finestra del ricaricamento).
+8. **«Attiva» nella seconda scheda e «Usa questa finestra» senza rimpallo; chiusura della scheda che
+   tiene il telefono → un'altra lo prende**; il comando dato da una specchio (Chiama, Rispondi, Muto,
+   Riaggancia) arriva alla scheda che tiene il telefono.
+9. Server fermato e ripartito: `Alert` di riconnessione, poi «Pronto» senza ricaricare; logout da un'altra
+   scheda → login; **4409** (seconda finestra) anche durante lo squillo, con «Usa questa finestra»;
+   `halt()` in squillo: dopo un 4409 in squillo nessuna nuova connessione (`UA.stop()` rimandato di 2 s).
+10. Scelta del microfono con due dispositivi: il `Select` «Microfono» creato nel client si apre, risponde
+    ai clic e ricorda la scelta (J6); `Popover` «Tastiera» si apre in chiamata.
+11. **Firefox con il permesso del microfono non ricordato** (J5: la richiesta a ogni pagina), Chrome o Edge
+    almeno; Safari se disponibile; **bfcache** (indietro/avanti con il telefono acceso, N-2).
+12. Scheda Rete: nessuna richiesta a host esterni, gli script `/webphone/` caricati solo dopo
+    l'attivazione; **nessuna password nei frame del WebSocket `cti/sip` e in `localStorage`** (solo
+    `{"on":…,"mic":…}`).
+
+Prove: tarball ricostruito (`packaging/ui/build-site.sh`, poi `packaging/build-release.sh`); f4n casi
+15-17 (con le correzioni M-1, minor 6 e 7 e il caso 14 di pulizia dopo i nuovi casi) e giri completi con
+tutte le sezioni tranne la 16s: 6633 verifiche su debian-12 e 6634 su alpine-3.22 (f4n con i casi 15-17 verdi in entrambi; 0 FALLITO). Suite della workspace
+(`packaging/dev/test.sh --all`): 5078 test verdi (1 saltato); `node --check` di `webphone.js` pulito e
+`node packaging/dev/webphone-check.mjs` `OK 11/11`. `cargo fmt --all --check` e `cargo clippy --workspace --all-targets -- -D warnings` puliti.
+
+Esito e dubbi: **16s non provata** (kernel 7.3.5-arch1-1 dell'host, moduli installati 7.3.8-arch1-1:
+`nft_redir` non si carica e la prova di riavvio dell'Asterisk non è affidabile); `shellcheck` non è
+installato, gli script sono controllati solo con `bash -n`; 16i, 16l e f4f instabili sotto carico, già
+note. Prossima azione: **Fase 5, in attesa dell'utente**, e la prova visiva sopra.

@@ -328,3 +328,28 @@ fn sip_tls_routes_are_declared() {
         .expect("pagina di piattaforma «SIP cifrato» dichiarata");
     assert!(matches!(page.access, UiAccess::PlatformSession));
 }
+
+/// Spec 12 §17.2 (Ruling PF4 del 12b): `ui_webrtc_config` ha la voce in
+/// `UI_SERVER_FNS` con `WebCti: Scrittura`, l'operazione
+/// `ui.cti.webrtc_config` e la sua `PermissionDeclaration`. La sonda di
+/// `tests/ui_server_fn_access.rs` scorre la voce come ogni altra.
+#[test]
+fn webrtc_config_declared() {
+    let entry = UI_SERVER_FNS
+        .iter()
+        .find(|function| function.path == "/api/ui_webrtc_config")
+        .expect("voce di ui_webrtc_config in UI_SERVER_FNS");
+    assert_eq!(entry.operation, "ui.cti.webrtc_config");
+    assert_eq!(entry.probe_body, "tenant=acme");
+    let UiAccess::Tenant(required) = entry.access else {
+        panic!("ui_webrtc_config deve richiedere un permesso del tenant");
+    };
+    assert_eq!(required.module, yggdrasil_acl::Module::WebCti);
+    assert_eq!(required.level, yggdrasil_acl::Level::Scrittura);
+    let declaration = inventory::iter::<PermissionDeclaration>()
+        .find(|declaration| declaration.operation == "ui.cti.webrtc_config")
+        .expect("PermissionDeclaration di ui.cti.webrtc_config");
+    assert_eq!(declaration.module, yggdrasil_acl::Module::WebCti);
+    assert_eq!(declaration.level, yggdrasil_acl::Level::Scrittura);
+    assert_eq!(declaration.route, "POST /api/ui_webrtc_config");
+}

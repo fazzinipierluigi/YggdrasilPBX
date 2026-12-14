@@ -182,6 +182,49 @@ pub struct CtiVoicemailView {
     pub messages: Vec<CtiMessageView>,
 }
 
+/// Perché il telefono nel browser non c'è (spec 12 §17.2), nell'ordine dei
+/// controlli del server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WebPhoneUnavailable {
+    /// Nessun interno collegato all'utente.
+    NoExtension,
+    /// L'interno è una postazione condivisa.
+    Desk,
+    /// Il numero dell'interno non è di sole cifre.
+    NotNumeric,
+    /// Il campo `webrtc` dell'interno manca o non è valido.
+    NotEnabled,
+    /// La richiesta non arriva in HTTPS né dal loopback (§11.2 punto 7).
+    NotSecure,
+    /// L'IP del client non è nelle «Reti ammesse» (§11.2 punto 9).
+    Network,
+}
+
+/// Dati del telefono nel browser: mai la password del dispositivo, il realm
+/// o l'indirizzo di Asterisk (spec 12 §17.2, Ruling 4 del piano per
+/// `user_id`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebPhoneSetup {
+    /// `/{tenant}/cti/sip`, il proxy SIP su WebSocket.
+    pub ws_path: String,
+    /// Utente SIP del dispositivo, `{slug}-{n}.web`.
+    pub user: String,
+    /// Numero dell'interno.
+    pub extension: String,
+    pub display_name: String,
+    /// Durata della registrazione in secondi.
+    pub register_expires: u32,
+    /// Id dell'utente della sessione, per la chiave del browser (§15.2).
+    pub user_id: String,
+}
+
+/// Risposta di [`ui_webrtc_config`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WebPhoneConfigView {
+    Ok(WebPhoneSetup),
+    Unavailable { reason: WebPhoneUnavailable },
+}
+
 // ------------------------------------------------------------ backend ----
 
 #[cfg(feature = "ssr")]
@@ -223,6 +266,8 @@ mod backend {
         /// Tenant, id del messaggio e «ascoltato».
         pub ui_cti_voicemail_mark: fn(String, String, bool) -> ManageFuture<()>,
         pub ui_cti_voicemail_delete: fn(String, String) -> ManageFuture<()>,
+        /// Tenant: il telefono nel browser dell'interno (pezzo 12b).
+        pub ui_webrtc_config: fn(String) -> ManageFuture<WebPhoneConfigView>,
     }
 }
 
@@ -350,4 +395,11 @@ pub async fn ui_cti_voicemail_mark(
 #[server(prefix = "/api", endpoint = "ui_cti_voicemail_delete")]
 pub async fn ui_cti_voicemail_delete(tenant: String, id: String) -> Result<(), ManageError> {
     (backend()?.ui_cti_voicemail_delete)(tenant, id).await
+}
+
+/// Il telefono nel browser del proprio interno (spec 12 §17.2): i dati per
+/// collegarlo o il motivo per cui non c'è. Mai la password né il realm.
+#[server(prefix = "/api", endpoint = "ui_webrtc_config")]
+pub async fn ui_webrtc_config(tenant: String) -> Result<WebPhoneConfigView, ManageError> {
+    (backend()?.ui_webrtc_config)(tenant).await
 }

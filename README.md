@@ -1048,17 +1048,17 @@ le 9 rotte dei comandi sulle chiamate e `PATCH /api/v1/presence/{extension}` anc
 Chi ha trasferito una chiamata non ne è più parte e non può comandarla (campi `transferred_out` e
 `transferred_in` in `data.call`, «Eventi in tempo reale», sopra); chi la riceve ne diventa parte.
 
-**Cosa manca.** Il telefono nel browser lo prepara il centralino (sezione seguente), ma **fino al
-pezzo 12b nessuna pagina lo usa**: «Il mio telefono» chiama ancora con un clic facendo squillare
-prima il telefono fisico. Backlog nel JOURNAL del 2026-12-14: postazioni condivise, nome
-dell'interno entrato per trasferimento, storico di chi ha trasferito.
+**Telefono nel browser.** Con il campo `webrtc` acceso sull'interno, «Il mio telefono» può
+chiamare e rispondere dal browser (sezione seguente); con il browser spento «Chiama» fa come
+prima e squilla prima il telefono fisico. **Cosa manca.** Backlog nel JOURNAL del 2026-12-14:
+postazioni condivise, nome dell'interno entrato per trasferimento, storico di chi ha trasferito.
 
 ### Telefono nel browser
 
-Dalla Fase 4, pezzo 12a (spec `docs/superpowers/specs/2026-12-14-phase4-webrtc-design.md`, nessuna
-ADR) il centralino sa far telefonare un utente dal browser: Asterisk accetta un dispositivo
-WebRTC in più sullo **stesso numero** dell'interno e il server fa da proxy SIP su WebSocket. È il
-lato centralino: la libreria SIP nel browser e la pagina sono del pezzo 12b.
+Dalla Fase 4, pezzi 12a e 12b (spec `docs/superpowers/specs/2026-12-14-phase4-webrtc-design.md`,
+nessuna ADR) un utente può telefonare dal browser: Asterisk accetta un dispositivo WebRTC in più
+sullo **stesso numero** dell'interno, il server fa da proxy SIP su WebSocket e il pannello porta
+la libreria SIP (JsSIP) e l'interfaccia. Solo audio, nessun video.
 
 **Chi lo accende.** Chi ha `Extensions: Scrittura` mette `webrtc` a `true` sull'interno
 (`POST /api/v1/extensions`, `PATCH /api/v1/extensions/{numero}`; `Switch` «Telefono nel browser»
@@ -1104,6 +1104,51 @@ richiesti. Gli interni senza browser hanno lo stesso testo di prima.
 **Eventi.** `extension.state` ha un oggetto `devices` con `phone` e `browser` (booleani), e
 `registered` vale `devices.phone || devices.browser` («Eventi in tempo reale», sopra); la riga
 «Telefono» di «Il mio telefono» legge `devices.phone`.
+
+**Usarlo (pezzo 12b).** Dopo che l'amministratore ha acceso `webrtc` sull'interno:
+
+- **Attivazione.** Da «Il mio telefono», `Card` «Telefono nel browser», «Attiva il telefono nel
+  browser»: serve un clic (il browser chiede il microfono e permette l'audio). Se non è
+  disponibile la `Card` dice perché (non è attivo per l'interno, nessun interno, pannello non in
+  HTTPS, rete non ammessa). Il `Select` «Microfono» sceglie il dispositivo, il `Popover`
+  «Tastiera» manda i DTMF (RFC 2833: il proxy non lascia passare `INFO`).
+- **Avvio automatico.** La scelta resta nel browser (`localStorage`, solo «acceso» e il
+  microfono, mai una password) e il telefono si riaccende da solo a ogni pagina, se il permesso
+  del microfono è già concesso (o il browser non sa dirlo). Firefox, che può non ricordare il
+  permesso, lo richiede a ogni pagina. La suoneria resta muta fino al primo clic sulla pagina,
+  e la pagina lo dice.
+- **Una scheda attiva per utente.** Il telefono vive in una sola scheda (Web Locks); le altre
+  schede del pannello mostrano lo stesso stato **in specchio** (barra in basso a destra con
+  «Rispondi», «Rifiuta», muto, tastiera, «Riaggancia») e mandano i comandi a quella scheda.
+  «Il telefono nel browser è attivo in un'altra finestra.»: «Usa questa finestra» lo porta qui
+  senza rimpalli; se la scheda che lo tiene si chiude, un'altra lo prende. Fuori da una
+  chiamata, un cambio di pagina ricarica e il telefono si riaccende da solo; **con il telefono
+  in squillo o in chiamata** i collegamenti interni del pannello si aprono in **una nuova
+  scheda** (lì il telefono è in specchio) e **F5 chiede conferma**, perché il pannello naviga
+  ricaricando le pagine e una ricarica chiuderebbe chiamata e audio. Ogni cambio di pagina senza
+  chiamata riapre il SIP (una voce `webrtc.connect` e un'apertura del tetto di 10 al minuto).
+- **Chiamare.** «Chiama» dalla composizione, dai contatti, dallo storico e dalla segreteria usa
+  il browser quando è pronto e libero; con una chiamata in corso risponde «Sei già in chiamata nel
+  browser: riaggancia prima.». Con il telefono spento chiama come prima. Attesa, ripresa e
+  trasferimenti dalla riga di «Chiamate in corso» usano i comandi del pezzo 5.
+- **Sicurezza.** La password SIP non arriva mai al browser (il proxy firma la sfida digest); la
+  risposta di `ui_webrtc_config` non ha né password né realm; nessuna richiesta a host esterni;
+  `/webphone/` è servito dalla stessa origine con `X-Content-Type-Options: nosniff` e carica solo
+  dopo l'attivazione. `webphone` è uno **slug riservato** (non si può usare come tenant).
+- **Limiti.** Un solo dispositivo WebRTC per utente alla volta (4409 alla presa in carico); se la
+  scheda che tiene il telefono si chiude senza `pagehide` (arresto del browser) le altre restano
+  su «Pronto» finché non cambia lo stato; la prova su un browser vero (audio, microfono, schede)
+  è alla prova visiva nel JOURNAL del 2026-12-14, «Fase 4, pezzo 12b».
+
+**Licenze.** JsSIP **3.10.10** (MIT, `crates/yggdrasil-ui/assets/webphone/jssip-3.10.10.min.js`,
+testo in `LICENSE-jssip`, SHA-256 in `SHA256SUMS`) è il bundle UMD `dist/jssip.min.js` del tag git
+`3.10.10` di `versatica/JsSIP`: nessun tarball npm da 3.9.4 a 3.14.2 contiene un bundle per il
+browser valido, e il 3.10.10 è l'ultimo tag con un UMD già costruito (nessun Node né bundler nella
+build). Le dipendenze incluse nel bundle sono quelle dichiarate nel suo `package.json` (`debug`,
+`events`, `sdp-transform`, tutte MIT; i `@types/*` non finiscono nel bundle); le versioni esatte
+sono quelle del bundle del tag, non verificate una per una. Gli host che compaiono come testo nel
+bundle sono elencati con il motivo in `EXTERNAL_HOSTS` e nessuno viene aperto. Il repository non ha
+un file `NOTICE`: questa riga è l'elenco.
 
 ### Rotte interne del pannello
 
@@ -2211,6 +2256,9 @@ usato senza modifiche per decodificare WAV e MP3, distribuito con licenza
 della licenza, il codice sorgente di questi componenti si può ottenere da
 <https://github.com/pdeljanov/Symphonia> e dai pacchetti pubblicati su
 <https://crates.io/crates/symphonia/0.6.1>. Il resto di Yggdrasil resta sotto licenza MIT.
+
+Il pannello serve **JsSIP 3.10.10** (MIT, copyright Versatica) per il telefono nel browser; i
+dettagli e le dipendenze del bundle sono nella sezione «Telefono nel browser».
 
 Suoni di sistema e musica d'attesa nel tarball di Asterisk: CC BY-SA 3.0, autori e file di
 licenza in [`asterisk-build/README.md`](asterisk-build/README.md).

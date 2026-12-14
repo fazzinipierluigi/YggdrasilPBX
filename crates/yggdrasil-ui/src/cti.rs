@@ -492,6 +492,35 @@ pub fn rfc3339_at(unix: i64, offset: i64) -> String {
     )
 }
 
+// ------------------------------------------------ numeri componibili ----
+
+/// Lunghezza massima di un numero componibile senza il `+` iniziale.
+pub const MAX_TARGET_DIGITS: usize = 32;
+
+/// `to` è un numero componibile: `^\+?[0-9*#]{1,32}$` (spec del pezzo 5,
+/// §7.2). È la prima difesa: il valore finisce in `Local/{to}@…`. La usa
+/// anche il server (`services::call_control` la riesporta).
+pub fn valid_target(to: &str) -> bool {
+    let digits = to.strip_prefix('+').unwrap_or(to);
+    (1..=MAX_TARGET_DIGITS).contains(&digits.len())
+        && digits
+            .bytes()
+            .all(|b| b.is_ascii_digit() || b == b'*' || b == b'#')
+}
+
+/// Il numero digitato com'è, ripulito (spec del pezzo 11, §11.2): `trim`,
+/// via spazi, `-`, `.`, `/`, `(` e `)`; `None` se il risultato non è
+/// componibile ([`valid_target`]). Nessuna traduzione di prefissi. La stessa
+/// funzione nel browser (telefono nel browser, spec 12 §15.4) e nel server.
+pub fn dialable(raw: &str) -> Option<String> {
+    let cleaned: String = raw
+        .trim()
+        .chars()
+        .filter(|c| !c.is_whitespace() && !matches!(c, '-' | '.' | '/' | '(' | ')'))
+        .collect();
+    valid_target(&cleaned).then_some(cleaned)
+}
+
 /// Testo di una costante con `{}` riempito, nell'ordine, con `values`.
 pub fn fill(template: &str, values: &[&str]) -> String {
     values.iter().fold(template.to_string(), |text, value| {
@@ -727,5 +756,32 @@ mod tests {
         for text in spec {
             assert!(crate::server::is_manage_message(text), "{text}");
         }
+    }
+
+    /// Pulizia e regola del §11.2 del pezzo 11, la stessa del server
+    /// (`services::cti::dialable`, test `dialable_same_as_ui`).
+    #[test]
+    fn dialable_cases() {
+        for (raw, expected) in [
+            (" 06 1234-5678 ", Some("0612345678")),
+            ("06.12/34", Some("061234")),
+            ("(+39) 06 1234", Some("+39061234")),
+            ("+39 333 1234567", Some("+393331234567")),
+            ("*76", Some("*76")),
+            ("*76#", Some("*76#")),
+            ("12ab", None),
+            ("", None),
+            ("   ", None),
+            ("+", None),
+            ("06+12", None),
+        ] {
+            assert_eq!(dialable(raw).as_deref(), expected, "{raw:?}");
+        }
+        let max = "1".repeat(MAX_TARGET_DIGITS);
+        assert_eq!(dialable(&max), Some(max.clone()));
+        assert_eq!(dialable(&format!("+{max}")), Some(format!("+{max}")));
+        assert_eq!(dialable(&"1".repeat(33)), None);
+        assert!(valid_target("+39061234"));
+        assert!(!valid_target("06 12"));
     }
 }

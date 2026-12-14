@@ -15,6 +15,11 @@
 //! i dialoghi sono uno per pagina e si aprono col loro `DialogTrigger`
 //! nascosto; solo i menu delle righe della segreteria nascono nel client e
 //! i loro script si avviano con [`arm_scripts`].
+//!
+//! Pezzo 12b (spec 12 §16): la prima riga ha anche la `Card` «Telefono nel
+//! browser» ([`WebPhoneCard`]), letta con la pagina da `ui_webrtc_config`;
+//! «Il mio interno» ha la riga «Browser»; ogni «Chiama» passa da
+//! [`Cti::place_call`], che usa il telefono nel browser se è pronto.
 
 use crate::components::ui::alert::{Alert, AlertDescription};
 use crate::components::ui::alert_dialog::{
@@ -56,15 +61,17 @@ use crate::pages::manage::{
 use crate::pages::presence::PRESENCE_STATUSES;
 use crate::pages::sounds::ListenButton;
 use crate::pages::users::RowDialogKey;
-use crate::pages::{PageHeader, TenantShell, path_param};
+use crate::pages::webphone::WebPhoneCard;
+use crate::pages::{PageHeader, TenantShell, arm_scripts, path_param};
 use crate::server::{
     ACCESS_DENIED, CtiCallView, CtiContactRow, CtiContactsView, CtiHistoryRowView, CtiHistoryView,
     CtiMessageView, CtiOverviewView, CtiPresenceView, CtiVoicemailView, ManageError, OUTCOMES,
-    SESSION_MISSING, outcome_label, ui_cti_contacts, ui_cti_dial, ui_cti_hangup, ui_cti_history,
-    ui_cti_hold, ui_cti_overview, ui_cti_resume, ui_cti_set_dnd, ui_cti_set_status,
-    ui_cti_transfer, ui_cti_transfer_cancel, ui_cti_transfer_complete, ui_cti_voicemail,
-    ui_cti_voicemail_delete, ui_cti_voicemail_mark,
+    SESSION_MISSING, WebPhoneConfigView, outcome_label, ui_cti_contacts, ui_cti_dial,
+    ui_cti_hangup, ui_cti_history, ui_cti_hold, ui_cti_overview, ui_cti_resume, ui_cti_set_dnd,
+    ui_cti_set_status, ui_cti_transfer, ui_cti_transfer_cancel, ui_cti_transfer_complete,
+    ui_cti_voicemail, ui_cti_voicemail_delete, ui_cti_voicemail_mark, ui_webrtc_config,
 };
+use crate::webphone::{self as phone_texts, PhoneState, Route, route, use_web_phone};
 use icons::{EllipsisVertical, Phone};
 use leptos::leptos_dom::helpers::{
     IntervalHandle, TimeoutHandle, request_animation_frame, set_interval_with_handle,
@@ -146,38 +153,6 @@ fn open_dialog(key: &str) {
     }
 }
 
-/// Avvia gli script dei componenti di rust-ui sotto `root` creati dal
-/// client (i menu delle righe della segreteria): una copia di ciascuno,
-/// inserita e tolta subito, li esegue una volta. Gli script si proteggono da
-/// un secondo avvio (`data-initialized`), quindi una copia in più non fa
-/// danni.
-fn arm_scripts(root: &web_sys::Element) {
-    let Some(document) = web_sys::window().and_then(|window| window.document()) else {
-        return;
-    };
-    let Some(body) = document.body() else {
-        return;
-    };
-    let Ok(scripts) = root.query_selector_all("script:not([data-cti-armed])") else {
-        return;
-    };
-    for index in 0..scripts.length() {
-        let Some(node) = scripts.item(index) else {
-            continue;
-        };
-        let code = node.text_content().unwrap_or_default();
-        if let Ok(element) = wasm_bindgen::JsCast::dyn_into::<web_sys::Element>(node) {
-            let _ = element.set_attribute("data-cti-armed", "");
-        }
-        if let Ok(copy) = document.create_element("script") {
-            copy.set_text_content(Some(&code));
-            if body.append_child(&copy).is_ok() {
-                copy.remove();
-            }
-        }
-    }
-}
-
 // ------------------------------------------------------------ contesto ----
 
 /// Stato del collegamento in tempo reale (§10.6).
@@ -197,6 +172,28 @@ enum Link {
 /// stesso testo.
 type Notice = Option<(u32, String)>;
 
+/// Mostra `message` con sonner: il numero la rende nuova anche con lo
+/// stesso testo.
+fn bump(notice: RwSignal<Notice>, message: &str) {
+    notice.update(|notice| {
+        *notice = Some((
+            notice.as_ref().map_or(0, |(n, _)| n + 1),
+            message.to_string(),
+        ))
+    });
+}
+
+/// Dove è andata una chiamata chiesta con [`Cti::place_call`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Placed {
+    /// Dal telefono nel browser.
+    Browser,
+    /// Con `ui_cti_dial` (l'esito arriva da `Cti::dial`).
+    Server,
+    /// Rifiutata nel browser (già in chiamata, numero non componibile).
+    Refused,
+}
+
 /// Stato condiviso dalle sezioni della pagina.
 #[derive(Clone, Copy)]
 struct Cti {
@@ -208,8 +205,14 @@ struct Cti {
     now: Memo<Option<String>>,
     /// Rilettura della panoramica fra [`REFRESH_DELAY`].
     refresh: Callback<()>,
-    /// Click-to-call verso un numero già componibile.
+    /// Click-to-call del centralino (`ui_cti_dial`): `pending()` e
+    /// `value()` disattivano i bottoni e danno l'esito.
     dial: Action<String, Result<(), ManageError>>,
+    /// Ogni «Chiama» (composizione, contatti, storico, segreteria) passa da
+    /// qui (spec 12 §15.4, PF1): telefono nel browser pronto e libero →
+    /// chiamata dal browser; in squillo o in chiamata → rifiuto; altrimenti
+    /// [`Self::dial`].
+    place_call: Callback<String, Placed>,
     /// Cresce a ogni avviso `calls`: la segreteria si rilegge.
     voicemail_reload: RwSignal<u32>,
     hydrated: ReadSignal<bool>,
@@ -217,12 +220,7 @@ struct Cti {
 
 impl Cti {
     fn notify(self, message: &str) {
-        self.notice.update(|notice| {
-            *notice = Some((
-                notice.as_ref().map_or(0, |(n, _)| n + 1),
-                message.to_string(),
-            ))
-        });
+        bump(self.notice, message);
     }
 
     /// Un errore di sessione o di permesso cambia la pagina; `true` se lo
@@ -255,7 +253,17 @@ pub fn CtiPage() -> impl IntoView {
     let tenant = path_param("tenant");
     let data = {
         let tenant = tenant.clone();
-        Resource::new(|| (), move |_| ui_cti_overview(tenant.clone()))
+        Resource::new(
+            || (),
+            move |_| {
+                let tenant = tenant.clone();
+                async move {
+                    let overview = ui_cti_overview(tenant.clone()).await?;
+                    let phone = ui_webrtc_config(tenant).await?;
+                    Ok::<_, ManageError>((overview, phone))
+                }
+            },
+        )
     };
     view! {
         <TenantShell>
@@ -265,7 +273,9 @@ pub fn CtiPage() -> impl IntoView {
                         let tenant = tenant.clone();
                         Suspend::new(async move {
                             match data.await {
-                                Ok(view) => view! { <CtiBody initial=view tenant=tenant /> }.into_any(),
+                                Ok((view, phone)) => {
+                                    view! { <CtiBody initial=view tenant=tenant phone=phone /> }.into_any()
+                                }
                                 Err(error) => {
                                     view! {
                                         <PageHeader title=texts::PAGE_TITLE />
@@ -283,10 +293,15 @@ pub fn CtiPage() -> impl IntoView {
     .into_any()
 }
 
-/// Il corpo della pagina con i dati iniziali; avvia (nel browser) l'orologio,
-/// la rilettura e il client WebSocket.
+/// Il corpo della pagina con i dati iniziali e la risposta di
+/// `ui_webrtc_config` (`phone`); avvia (nel browser) l'orologio, la
+/// rilettura e il client WebSocket.
 #[component]
-pub fn CtiBody(initial: CtiOverviewView, tenant: String) -> impl IntoView {
+pub fn CtiBody(
+    initial: CtiOverviewView,
+    tenant: String,
+    phone: WebPhoneConfigView,
+) -> impl IntoView {
     let hydrated = use_hydrated();
     let shown_extension = initial.extension.as_ref().map(|ext| ext.number.clone());
     let overview = RwSignal::new(initial.clone());
@@ -313,6 +328,33 @@ pub fn CtiBody(initial: CtiOverviewView, tenant: String) -> impl IntoView {
         timer.set_value(handle.ok());
     });
     let dial = Action::new(move |to: &String| ui_cti_dial(tenant_value.get_value(), to.clone()));
+    let web_phone = use_web_phone();
+    let place_call = Callback::new(move |to: String| {
+        let way = web_phone.map_or(Route::Server, |web_phone| {
+            route(&web_phone.state.get_untracked(), &to)
+        });
+        match (way, web_phone) {
+            // Pronto e libero, anche in una scheda specchio. «Chiamata
+            // avviata dal browser.» la notifica il telefono quando la
+            // chiamata parte davvero.
+            (Route::Browser(number), Some(web_phone)) => {
+                web_phone.call(&number);
+                Placed::Browser
+            }
+            (Route::Busy, _) => {
+                bump(notice, phone_texts::ALREADY_IN_CALL);
+                Placed::Refused
+            }
+            (Route::Invalid, _) => {
+                bump(notice, texts::ERR_INVALID_NUMBER);
+                Placed::Refused
+            }
+            _ => {
+                dial.dispatch(to);
+                Placed::Server
+            }
+        }
+    });
     let cti = Cti {
         tenant: tenant_value,
         overview,
@@ -321,6 +363,7 @@ pub fn CtiBody(initial: CtiOverviewView, tenant: String) -> impl IntoView {
         now,
         refresh,
         dial,
+        place_call,
         voicemail_reload,
         hydrated,
     };
@@ -390,7 +433,7 @@ pub fn CtiBody(initial: CtiOverviewView, tenant: String) -> impl IntoView {
                 }
             }
         >
-            <CtiContent cti=cti with_extension=with_extension />
+            <CtiContent cti=cti with_extension=with_extension phone=phone.clone() />
         </Show>
     }
     .into_any()
@@ -398,12 +441,13 @@ pub fn CtiBody(initial: CtiOverviewView, tenant: String) -> impl IntoView {
 
 /// Le sezioni della pagina (§8.2) o, senza interno, lo stato vuoto (§8.9).
 #[component]
-fn CtiContent(cti: Cti, with_extension: bool) -> impl IntoView {
+fn CtiContent(cti: Cti, with_extension: bool, phone: WebPhoneConfigView) -> impl IntoView {
     if with_extension {
         view! {
-            <div class="grid w-full min-w-0 gap-3 lg:grid-cols-2">
+            <div class="grid w-full min-w-0 gap-3 lg:grid-cols-2 xl:grid-cols-3" data-name="CtiFirstRow">
                 <MyExtensionCard cti=cti />
                 <PresenceCard cti=cti />
+                <WebPhoneCard phone=phone />
             </div>
             <CallsCard cti=cti />
             <CtiTabs cti=cti />
@@ -847,6 +891,12 @@ fn MyExtensionCard(cti: Cti) -> impl IntoView {
             .state
             .as_ref()
             .is_some_and(|state| state.devices.phone);
+        // La riga «Browser» legge solo il telefono nel browser (spec 12
+        // §16.2).
+        let browser = overview
+            .state
+            .as_ref()
+            .is_some_and(|state| state.devices.browser);
         let desk = overview
             .state
             .as_ref()
@@ -872,6 +922,10 @@ fn MyExtensionCard(cti: Cti) -> impl IntoView {
             <p class="text-sm">
                 <span class="text-muted-foreground">{texts::PHONE_LABEL}": "</span>
                 {if registered { texts::PHONE_REGISTERED } else { texts::PHONE_NOT_REGISTERED }}
+            </p>
+            <p class="text-sm">
+                <span class="text-muted-foreground">{phone_texts::BROWSER_ROW}": "</span>
+                {if browser { texts::PHONE_REGISTERED } else { texts::PHONE_NOT_REGISTERED }}
             </p>
             {desk}
         }
@@ -1099,7 +1153,17 @@ fn CallsCard(cti: Cti) -> impl IntoView {
             return;
         }
         from_dial_box.set_value(true);
-        cti.dial.dispatch(to);
+        match cti.place_call.run(to) {
+            // Partita dal browser: la composizione si svuota come dopo
+            // `ui_cti_dial`.
+            Placed::Browser => {
+                from_dial_box.set_value(false);
+                number.set(String::new());
+                error.set(None);
+            }
+            Placed::Refused => from_dial_box.set_value(false),
+            Placed::Server => {}
+        }
     };
     let transfer_call = RwSignal::new(String::new());
     let busy = Signal::derive(move || command.pending().get() || transfer.pending().get());
@@ -1210,6 +1274,31 @@ fn CallRow(
             </Tooltip>
         }
     });
+    // «Rispondi» (spec 12 §16.4): la riga squilla in arrivo e il browser
+    // squilla con lo stesso numero dell'altra parte.
+    let web_phone = use_web_phone();
+    let ringing_from = (call.direction == "in" && call.state == "ringing")
+        .then(|| call.other.number.clone())
+        .flatten();
+    let answer = move || {
+        let web_phone = web_phone?;
+        let from = ringing_from.as_deref()?;
+        let matches = web_phone
+            .state
+            .with(|state| matches!(state, PhoneState::Incoming { number, .. } if number == from));
+        matches.then(|| {
+            view! {
+                <Button
+                    size=ButtonSize::Sm
+                    attr:r#type="button"
+                    attr:disabled=move || !cti.hydrated.get()
+                    on:click=move |_| web_phone.answer()
+                >
+                    {phone_texts::ANSWER}
+                </Button>
+            }
+        })
+    };
     let answered_at = call.answered_at.clone();
     let duration = move || {
         let now = cti.now.get();
@@ -1282,7 +1371,12 @@ fn CallRow(
                 </div>
             </TableCell>
             <TableCell class="p-2 font-mono tabular-nums">{duration}</TableCell>
-            <TableCell class="p-2">{actions}</TableCell>
+            <TableCell class="p-2">
+                <div class="flex flex-wrap items-center gap-1.5">
+                    {answer}
+                    {actions}
+                </div>
+            </TableCell>
         </TableRow>
     }
 }
@@ -1439,7 +1533,7 @@ fn DialButton(cti: Cti, #[prop(into)] label: String, number: String) -> impl Int
             attr:r#type="button"
             attr:disabled=move || !cti.hydrated.get() || cti.dial.pending().get()
             on:click=move |_| {
-                cti.dial.dispatch(number.clone());
+                cti.place_call.run(number.clone());
             }
         >
             <Phone />
@@ -2172,7 +2266,7 @@ fn MessageRow(
                                     view! {
                                         <DropdownMenuItem>
                                             <DropdownMenuAction on:click=move |_| {
-                                                cti.dial.dispatch(number.clone());
+                                                cti.place_call.run(number.clone());
                                             }>
                                                 <Phone />
                                                 {texts::CALL_BACK}

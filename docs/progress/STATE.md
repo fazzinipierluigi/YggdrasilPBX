@@ -1,13 +1,13 @@
 # STATE
 
-Aggiornato: 2026-12-14 (Fase 4 in corso: pezzo 12a — WebRTC lato centralino: campo `webrtc`
-dell'interno, endpoint PJSIP `{slug}-{n}.web`, `device_of` per i parser di canali ed endpoint,
-`extension.state.devices { phone, browser }`, proxy SIP su WebSocket `GET /{tenant}/cti/sip` con la
-firma del digest nel server — completato sul branch `feat/phase4-webrtc-a`; prova f4n (204
-verifiche) verde su debian-12 e alpine-3.22, giri completi verdi senza la 16s (6605 verifiche su
-debian-12 e 6606 su alpine-3.22), suite della workspace 5034 test verdi (1 saltato); merge in `develop` a
-cura del controllore; prossimo: piano del pezzo 12b (Telefono nel browser). Prima: pezzi 1-11 in
-`develop`; Fase 3 chiusa il 2026-12-08, Fase 2 chiusa dal 2026-12-04)
+Aggiornato: 2026-12-14 (Fase 4 in corso: pezzo 12b — telefono nel browser: JsSIP 3.10.10
+vendorizzata e servita da `/webphone/`, strato `webphone.js`, contesto `WebPhone` nel guscio del
+tenant, `Card` «Telefono nel browser» e barra del telefono, una scheda attiva per utente con le altre
+in specchio, f4n casi 15-17 — completato sul branch `feat/phase4-webrtc-b`; il **pezzo 12 è chiuso**;
+giri completi verdi senza la 16s (6633 verifiche su debian-12 e 6634 su alpine-3.22), suite della
+workspace 5078 test verdi (1 saltato); merge in `develop` a cura del controllore; **prossima azione: la prova visiva del
+telefono nel browser, dell'utente** (elenco sotto e nel JOURNAL), poi Fase 5 in attesa dell'utente.
+Prima: pezzi 1-12a in `develop`; Fase 3 chiusa il 2026-12-08, Fase 2 chiusa dal 2026-12-04)
 
 ## Fase corrente
 Fase 4 — API/WebSocket/Web CTI: **in corso** (scomposizione in
@@ -162,8 +162,47 @@ suite 5034 test. **Fino a 12b nessuna pagina usa il campo.** Backlog e avvertenz
 JOURNAL del 2026-12-14, «Fase 4, pezzo 12a» (ritentativo del client dopo un `REGISTER` fallito, DTMF
 RFC 2833 e timer spenti in JsSIP, `Contact` con l'utente `{slug}-{n}.web`, slug riservati). La 16s non
 è provata sul codice di 12a (kernel 7.3.5, moduli 7.3.8); `shellcheck` non è installato; la f4n va
-lanciata con la f4a (`f4a,f4n`) e non si rilancia di fila. **Prossima azione: piano del pezzo 12b
-(Telefono nel browser)**, poi esecuzione sul branch `feat/phase4-webrtc-b` da `develop`.
+lanciata con la f4a (`f4a,f4n`) e non si rilancia di fila.
+
+**Pezzo 12b (telefono nel browser, branch `feat/phase4-webrtc-b`, chiuso):** piano
+`docs/superpowers/plans/2026-12-14-phase4-webrtc-b.md`. JsSIP **3.10.10** dal tag git (non da npm:
+nessun tarball ha un bundle valido), vendorizzata con `packaging/dev/vendor-jssip.sh` e servita da
+`/webphone/` con `nosniff` su ogni asset; strato `webphone.js` (config, DTMF RFC 2833, nuovi tentativi
+del `REGISTER` per 30 s, mai una password nel browser); «Il mio telefono» con `Card` e barra del
+telefono; il telefono vive in **una scheda** (Web Locks) e le altre sono in specchio
+(`BroadcastChannel`); con squillo o chiamata i collegamenti si aprono in una nuova scheda e F5 chiede
+conferma. Nessuna ADR, nessuna migrazione, seed 14. `webphone` è uno slug riservato. Verifica del
+contratto JS con `node packaging/dev/webphone-check.mjs` (`OK 11/11`, solo sviluppo). Revisione finale
+e correzioni (`0c2bee9`) fatte. La 16s non è provata (kernel 7.3.5-arch1-1, moduli 7.3.8-arch1-1);
+`shellcheck` non è installato. Minor rimandati e limiti (M-4, N-1, N-2, scheda chiusa senza
+`pagehide`, microfono guasto) nel JOURNAL del 2026-12-14, «Fase 4, pezzo 12b».
+
+**Prossima azione dell'utente: la prova visiva** (§26 della spec, con le modifiche del piano; demo
+locale `packaging/dev/run-demo.sh` su 127.0.0.1:8090 o `yggdrasil.local` in HTTPS, un interno con
+«Telefono nel browser» acceso e un telefono o un secondo browser):
+1. `Card` in chiaro e scuro (non disponibile, spento, collegamento, pronto); barra non sovrapposta alla
+   navigazione, anche su mobile.
+2. Attivazione con richiesta del microfono; permesso negato o assente → «Riprova»; `AudioContext` e
+   suoneria muta fino al primo clic.
+3. Chiamata in entrata: suoneria, titolo della scheda, «Rispondi» nella `Card` e sulla riga, «Rifiuta»,
+   audio nei due versi con l'impronta in maiuscolo.
+4. In chiamata: muto, tastiera DTMF verso `*97`, attesa e trasferimenti, «Riaggancia», una chiamata di
+   oltre 30 minuti senza chiusura 1008.
+5. Chiamate in uscita da composizione, rubrica, storico e segreteria; occupato e inesistente;
+   «Chiama» durante una chiamata.
+6. **Cambio di pagina durante una chiamata → nuova scheda con la barra in specchio e comandi che
+   funzionano**; chiamata in arrivo su un'altra pagina; **F5 con conferma** (`beforeunload`).
+7. Ricarica senza chiamata: il telefono si riaccende; prima registrazione subito dopo l'accensione del
+   campo (nuovi tentativi).
+8. **«Attiva» nella seconda scheda e «Usa questa finestra» senza rimpallo; chiusura della scheda che
+   tiene il telefono → un'altra lo prende.**
+9. Server fermato e ripartito; logout da un'altra scheda; 4409 anche durante lo squillo e `halt()` in
+   squillo senza nuova connessione.
+10. `Select` «Microfono» con due dispositivi, `Popover` «Tastiera».
+11. Firefox con il permesso del microfono non ricordato (J5), Chrome o Edge, Safari se c'è; bfcache.
+12. Scheda Rete: nessuna richiesta a host esterni, nessuna password nei frame `cti/sip` e in
+    `localStorage`.
+
 Pezzo 6 (presenza e non
 disturbare: un solo non disturbare per interno, quello del centralino, con la chiave AstDB
 `ygg/{slug}/dnd/{n}` che fa fede, la spia `Custom:ygg-dnd-{slug}-{n}` scritta nello stesso passo
