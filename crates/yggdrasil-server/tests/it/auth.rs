@@ -91,26 +91,7 @@ async fn insert_active_tenant(state: &AppState, slug: &str) {
 #[tokio::test]
 async fn request_without_cookie_is_rejected() {
     let mongo = common::start().await;
-    let state = AppState {
-        contacts_lookup: Default::default(),
-        mongo: std::sync::Arc::new(mongo.ctx),
-        key: common::test_cookie_key(),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
-        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
-        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
-        ari: None,
-        hotdesk: Default::default(),
-        services: Default::default(),
-        security: Default::default(),
-        backup: Default::default(),
-        asterisk_config_dir: std::env::temp_dir(),
-        asterisk_data_dir: std::env::temp_dir(),
-        asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
-        sip_tls: Default::default(),
-        provisioning: Default::default(),
-        tftp: Default::default(),
-    };
+    let state = AppState::for_tests(mongo.ctx);
     insert_active_tenant(&state, "acme").await;
     let router = test_router(state);
 
@@ -133,26 +114,7 @@ async fn request_without_cookie_is_rejected() {
 #[tokio::test]
 async fn request_with_valid_session_cookie_is_authorized() {
     let mongo = common::start().await;
-    let state = AppState {
-        contacts_lookup: Default::default(),
-        mongo: std::sync::Arc::new(mongo.ctx),
-        key: common::test_cookie_key(),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
-        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
-        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
-        ari: None,
-        hotdesk: Default::default(),
-        services: Default::default(),
-        security: Default::default(),
-        backup: Default::default(),
-        asterisk_config_dir: std::env::temp_dir(),
-        asterisk_data_dir: std::env::temp_dir(),
-        asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
-        sip_tls: Default::default(),
-        provisioning: Default::default(),
-        tftp: Default::default(),
-    };
+    let state = AppState::for_tests(mongo.ctx);
     insert_active_tenant(&state, "acme").await;
     let tenant_db = state.mongo.tenant(&TenantSlug::parse("acme").unwrap());
     common::ensure_user(&tenant_db, "user-1").await;
@@ -186,26 +148,7 @@ async fn request_with_valid_session_cookie_is_authorized() {
 #[tokio::test]
 async fn request_with_tampered_cookie_is_rejected() {
     let mongo = common::start().await;
-    let state = AppState {
-        contacts_lookup: Default::default(),
-        mongo: std::sync::Arc::new(mongo.ctx),
-        key: common::test_cookie_key(),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
-        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
-        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
-        ari: None,
-        hotdesk: Default::default(),
-        services: Default::default(),
-        security: Default::default(),
-        backup: Default::default(),
-        asterisk_config_dir: std::env::temp_dir(),
-        asterisk_data_dir: std::env::temp_dir(),
-        asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
-        sip_tls: Default::default(),
-        provisioning: Default::default(),
-        tftp: Default::default(),
-    };
+    let state = AppState::for_tests(mongo.ctx);
     insert_active_tenant(&state, "acme").await;
     let router = test_router(state);
 
@@ -228,26 +171,7 @@ async fn request_with_tampered_cookie_is_rejected() {
 #[tokio::test]
 async fn request_with_expired_session_is_rejected() {
     let mongo = common::start().await;
-    let state = AppState {
-        contacts_lookup: Default::default(),
-        mongo: std::sync::Arc::new(mongo.ctx),
-        key: common::test_cookie_key(),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
-        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
-        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
-        ari: None,
-        hotdesk: Default::default(),
-        services: Default::default(),
-        security: Default::default(),
-        backup: Default::default(),
-        asterisk_config_dir: std::env::temp_dir(),
-        asterisk_data_dir: std::env::temp_dir(),
-        asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
-        sip_tls: Default::default(),
-        provisioning: Default::default(),
-        tftp: Default::default(),
-    };
+    let state = AppState::for_tests(mongo.ctx);
     insert_active_tenant(&state, "acme").await;
     let tenant_db = state.mongo.tenant(&TenantSlug::parse("acme").unwrap());
     common::ensure_user(&tenant_db, "user-1").await;
@@ -279,26 +203,7 @@ async fn request_with_expired_session_is_rejected() {
 #[tokio::test]
 async fn request_with_active_global_breakglass_grant_reports_elevated() {
     let mongo = common::start().await;
-    let state = AppState {
-        contacts_lookup: Default::default(),
-        mongo: std::sync::Arc::new(mongo.ctx),
-        key: common::test_cookie_key(),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
-        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
-        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
-        ari: None,
-        hotdesk: Default::default(),
-        services: Default::default(),
-        security: Default::default(),
-        backup: Default::default(),
-        asterisk_config_dir: std::env::temp_dir(),
-        asterisk_data_dir: std::env::temp_dir(),
-        asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
-        sip_tls: Default::default(),
-        provisioning: Default::default(),
-        tftp: Default::default(),
-    };
+    let state = AppState::for_tests(mongo.ctx);
     insert_active_tenant(&state, "acme").await;
     let tenant_db = state.mongo.tenant(&TenantSlug::parse("acme").unwrap());
     common::ensure_user(&tenant_db, "user-1").await;
@@ -347,26 +252,7 @@ async fn request_with_active_global_breakglass_grant_reports_elevated() {
 #[tokio::test]
 async fn request_without_any_breakglass_grant_reports_not_elevated() {
     let mongo = common::start().await;
-    let state = AppState {
-        contacts_lookup: Default::default(),
-        mongo: std::sync::Arc::new(mongo.ctx),
-        key: common::test_cookie_key(),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
-        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
-        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
-        ari: None,
-        hotdesk: Default::default(),
-        services: Default::default(),
-        security: Default::default(),
-        backup: Default::default(),
-        asterisk_config_dir: std::env::temp_dir(),
-        asterisk_data_dir: std::env::temp_dir(),
-        asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
-        sip_tls: Default::default(),
-        provisioning: Default::default(),
-        tftp: Default::default(),
-    };
+    let state = AppState::for_tests(mongo.ctx);
     insert_active_tenant(&state, "acme").await;
     let tenant_db = state.mongo.tenant(&TenantSlug::parse("acme").unwrap());
     common::ensure_user(&tenant_db, "user-1").await;
@@ -399,26 +285,7 @@ async fn request_without_any_breakglass_grant_reports_not_elevated() {
 #[tokio::test]
 async fn tenant_scoped_breakglass_grant_does_not_elevate_in_a_different_tenant() {
     let mongo = common::start().await;
-    let state = AppState {
-        contacts_lookup: Default::default(),
-        mongo: std::sync::Arc::new(mongo.ctx),
-        key: common::test_cookie_key(),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
-        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
-        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
-        ari: None,
-        hotdesk: Default::default(),
-        services: Default::default(),
-        security: Default::default(),
-        backup: Default::default(),
-        asterisk_config_dir: std::env::temp_dir(),
-        asterisk_data_dir: std::env::temp_dir(),
-        asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
-        sip_tls: Default::default(),
-        provisioning: Default::default(),
-        tftp: Default::default(),
-    };
+    let state = AppState::for_tests(mongo.ctx);
     insert_active_tenant(&state, "acme").await;
     insert_active_tenant(&state, "other").await;
     let other_db = state.mongo.tenant(&TenantSlug::parse("other").unwrap());
@@ -468,26 +335,7 @@ async fn tenant_scoped_breakglass_grant_does_not_elevate_in_a_different_tenant()
 #[tokio::test]
 async fn expired_breakglass_grant_does_not_elevate() {
     let mongo = common::start().await;
-    let state = AppState {
-        contacts_lookup: Default::default(),
-        mongo: std::sync::Arc::new(mongo.ctx),
-        key: common::test_cookie_key(),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
-        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
-        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
-        ari: None,
-        hotdesk: Default::default(),
-        services: Default::default(),
-        security: Default::default(),
-        backup: Default::default(),
-        asterisk_config_dir: std::env::temp_dir(),
-        asterisk_data_dir: std::env::temp_dir(),
-        asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
-        sip_tls: Default::default(),
-        provisioning: Default::default(),
-        tftp: Default::default(),
-    };
+    let state = AppState::for_tests(mongo.ctx);
     insert_active_tenant(&state, "acme").await;
     let tenant_db = state.mongo.tenant(&TenantSlug::parse("acme").unwrap());
     common::ensure_user(&tenant_db, "user-1").await;
@@ -540,26 +388,7 @@ async fn expired_breakglass_grant_does_not_elevate() {
 
 /// Stato dell'app sul MongoDB di test.
 fn app_state(ctx: yggdrasil_db::MongoContext) -> AppState {
-    AppState {
-        contacts_lookup: Default::default(),
-        mongo: std::sync::Arc::new(ctx),
-        key: common::test_cookie_key(),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
-        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
-        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
-        ari: None,
-        hotdesk: Default::default(),
-        services: Default::default(),
-        security: Default::default(),
-        backup: Default::default(),
-        asterisk_config_dir: std::env::temp_dir(),
-        asterisk_data_dir: std::env::temp_dir(),
-        asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
-        sip_tls: Default::default(),
-        provisioning: Default::default(),
-        tftp: Default::default(),
-    }
+    AppState::for_tests(ctx)
 }
 
 /// Tenant `acme` attivo con l'utente `mrossi` (i campi `set` sovrascritti

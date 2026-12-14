@@ -68,32 +68,17 @@ fn phone(mac: &str, vendor: Vendor, model: &str, extension: Option<&str>) -> Pho
 
 async fn state_on(uri: &str, transfers: usize) -> AppState {
     AppState {
-        mongo: Arc::new(yggdrasil_db::MongoContext::connect(uri).await.unwrap()),
-        key: axum_extra::extract::cookie::Key::generate(),
-        shutdown: CancellationToken::new(),
-        asterisk_reload: Arc::new(tokio::sync::Notify::new()),
-        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
-        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
-        ari: None,
-        hotdesk: Default::default(),
-        services: Default::default(),
-        security: Default::default(),
-        backup: Default::default(),
-        sip_tls: Default::default(),
         provisioning: yggdrasil_server::provisioning::ProvisioningShared {
             render_binary: Some(std::path::PathBuf::from(env!("CARGO_BIN_EXE_yggdrasil"))),
             ..Default::default()
         },
-        asterisk_config_dir: std::env::temp_dir(),
-        asterisk_data_dir: std::env::temp_dir(),
-        asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
-        contacts_lookup: Default::default(),
         tftp: Arc::new(TftpShared {
             bind_addr: "127.0.0.1".parse().unwrap(),
             retry: Duration::from_millis(200),
             transfers: Arc::new(tokio::sync::Semaphore::new(transfers)),
             ..TftpShared::default()
         }),
+        ..AppState::for_tests(yggdrasil_db::MongoContext::connect(uri).await.unwrap())
     }
 }
 

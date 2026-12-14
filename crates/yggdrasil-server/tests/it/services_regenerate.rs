@@ -41,24 +41,9 @@ async fn state(
     }));
     let client = mongodb::Client::with_options(options).unwrap();
     let state = AppState {
-        contacts_lookup: Default::default(),
-        mongo: Arc::new(yggdrasil_db::MongoContext::from_client(client)),
-        key: common::test_cookie_key(),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        asterisk_reload: Arc::new(tokio::sync::Notify::new()),
-        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
-        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
-        ari: None,
-        hotdesk: Default::default(),
-        services: Default::default(),
-        security: Default::default(),
-        backup: Default::default(),
         asterisk_config_dir: config_dir.to_path_buf(),
         asterisk_data_dir: config_dir.to_path_buf(),
-        asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
-        sip_tls: Default::default(),
-        provisioning: Default::default(),
-        tftp: Default::default(),
+        ..AppState::for_tests(yggdrasil_db::MongoContext::from_client(client))
     };
     (state, generations)
 }

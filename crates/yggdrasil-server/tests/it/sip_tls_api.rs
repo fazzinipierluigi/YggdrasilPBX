@@ -149,18 +149,7 @@ async fn fixture(pem: Option<&Pem>) -> Fixture {
     let (status_tx, status_rx) = yggdrasil_asterisk_supervisor::status_channel();
     status_tx.send_modify(|s| s.state = AsteriskState::Running);
     let state = AppState {
-        contacts_lookup: Default::default(),
-        mongo,
-        key: common::test_cookie_key(),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        asterisk_reload: Arc::new(tokio::sync::Notify::new()),
         asterisk_status: status_rx,
-        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
-        ari: None,
-        hotdesk: Default::default(),
-        services: Default::default(),
-        security: Default::default(),
-        backup: Default::default(),
         asterisk_config_dir: config_dir.clone(),
         asterisk_data_dir: data_dir,
         asterisk_control: control_tx,
@@ -169,8 +158,7 @@ async fn fixture(pem: Option<&Pem>) -> Fixture {
             restart_timeout: Duration::from_millis(300),
             ..SipTlsShared::new(source)
         }),
-        provisioning: Default::default(),
-        tftp: Default::default(),
+        ..AppState::for_tests(mongo)
     };
     yggdrasil_auth::platform_admin::create_platform_admin(
         &control,

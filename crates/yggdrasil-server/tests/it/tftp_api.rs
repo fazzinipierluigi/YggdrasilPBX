@@ -10,7 +10,6 @@ use axum::http::{Method, Request, StatusCode, header};
 use mongodb::bson::{DateTime, Document, doc};
 use serde_json::{Value, json};
 use std::net::IpAddr;
-use std::sync::Arc;
 use std::time::Duration;
 use tower::ServiceExt;
 use yggdrasil_db::TenantSlug;
@@ -49,28 +48,13 @@ async fn fixture() -> Fx {
     let mongo = common::start().await;
     let tmp = tempfile::tempdir().unwrap();
     let state = AppState {
-        mongo: Arc::new(
+        asterisk_config_dir: tmp.path().to_path_buf(),
+        asterisk_data_dir: tmp.path().to_path_buf(),
+        ..AppState::for_tests(
             yggdrasil_db::MongoContext::connect(&mongo.uri)
                 .await
                 .unwrap(),
-        ),
-        key: common::test_cookie_key(),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        asterisk_reload: Arc::new(tokio::sync::Notify::new()),
-        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
-        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
-        ari: None,
-        hotdesk: Default::default(),
-        services: Default::default(),
-        security: Default::default(),
-        backup: Default::default(),
-        sip_tls: Default::default(),
-        provisioning: Default::default(),
-        asterisk_config_dir: tmp.path().to_path_buf(),
-        asterisk_data_dir: tmp.path().to_path_buf(),
-        asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
-        tftp: Default::default(),
-        contacts_lookup: Default::default(),
+        )
     };
     state
         .mongo

@@ -25,26 +25,7 @@ async fn state() -> (common::TestMongo, AppState) {
     let ctx = yggdrasil_db::MongoContext::connect(&mongo.uri)
         .await
         .unwrap();
-    let state = AppState {
-        contacts_lookup: Default::default(),
-        mongo: std::sync::Arc::new(ctx),
-        key: common::test_cookie_key(),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
-        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
-        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
-        ari: None,
-        hotdesk: Default::default(),
-        services: Default::default(),
-        security: Default::default(),
-        backup: Default::default(),
-        asterisk_config_dir: std::env::temp_dir(),
-        asterisk_data_dir: std::env::temp_dir(),
-        asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
-        sip_tls: Default::default(),
-        provisioning: Default::default(),
-        tftp: Default::default(),
-    };
+    let state = AppState::for_tests(ctx);
     (mongo, state)
 }
 
@@ -437,26 +418,7 @@ async fn unreachable_mongodb_gives_the_themed_503() {
         yggdrasil_db::MongoContext::connect("mongodb://127.0.0.1:1/?serverSelectionTimeoutMS=300")
             .await
             .unwrap();
-    let state = AppState {
-        contacts_lookup: Default::default(),
-        mongo: std::sync::Arc::new(ctx),
-        key: common::test_cookie_key(),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
-        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
-        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
-        ari: None,
-        hotdesk: Default::default(),
-        services: Default::default(),
-        security: Default::default(),
-        backup: Default::default(),
-        asterisk_config_dir: std::env::temp_dir(),
-        asterisk_data_dir: std::env::temp_dir(),
-        asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
-        sip_tls: Default::default(),
-        provisioning: Default::default(),
-        tftp: Default::default(),
-    };
+    let state = AppState::for_tests(ctx);
     let tenant = signed_cookie(&state, SESSION_COOKIE_NAME, "token-qualsiasi".to_string());
     let platform = signed_cookie(
         &state,

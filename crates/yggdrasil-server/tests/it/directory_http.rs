@@ -72,27 +72,11 @@ struct Env {
 
 async fn state_on(uri: &str) -> AppState {
     AppState {
-        contacts_lookup: Default::default(),
-        mongo: Arc::new(yggdrasil_db::MongoContext::connect(uri).await.unwrap()),
-        key: common::test_cookie_key(),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        asterisk_reload: Arc::new(tokio::sync::Notify::new()),
-        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
-        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
-        ari: None,
-        hotdesk: Default::default(),
-        services: Default::default(),
-        security: Default::default(),
-        backup: Default::default(),
-        sip_tls: Default::default(),
         provisioning: yggdrasil_server::provisioning::ProvisioningShared {
             render_binary: Some(std::path::PathBuf::from(env!("CARGO_BIN_EXE_yggdrasil"))),
             ..Default::default()
         },
-        asterisk_config_dir: std::env::temp_dir(),
-        asterisk_data_dir: std::env::temp_dir(),
-        asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
-        tftp: Default::default(),
+        ..AppState::for_tests(yggdrasil_db::MongoContext::connect(uri).await.unwrap())
     }
 }
 

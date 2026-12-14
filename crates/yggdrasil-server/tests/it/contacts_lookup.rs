@@ -32,24 +32,9 @@ fn state_with(
     calls: watch::Receiver<ActiveCalls>,
 ) -> AppState {
     AppState {
-        contacts_lookup: Default::default(),
-        tftp: Default::default(),
-        mongo: Arc::new(mongo),
-        key: axum_extra::extract::cookie::Key::generate(),
-        shutdown: CancellationToken::new(),
-        asterisk_reload: Arc::new(tokio::sync::Notify::new()),
-        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
         active_calls: calls,
         ari,
-        hotdesk: Default::default(),
-        services: Default::default(),
-        security: Default::default(),
-        backup: Default::default(),
-        asterisk_config_dir: std::env::temp_dir(),
-        asterisk_data_dir: std::env::temp_dir(),
-        asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
-        sip_tls: Default::default(),
-        provisioning: Default::default(),
+        ..AppState::for_tests(mongo)
     }
 }
 

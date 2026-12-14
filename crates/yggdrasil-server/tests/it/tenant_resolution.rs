@@ -47,26 +47,7 @@ async fn resolves_tenant_from_path_segment() {
     })
     .await
     .unwrap();
-    let state = AppState {
-        contacts_lookup: Default::default(),
-        mongo: std::sync::Arc::new(mongo.ctx),
-        key: common::test_cookie_key(),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
-        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
-        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
-        ari: None,
-        hotdesk: Default::default(),
-        services: Default::default(),
-        security: Default::default(),
-        backup: Default::default(),
-        asterisk_config_dir: std::env::temp_dir(),
-        asterisk_data_dir: std::env::temp_dir(),
-        asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
-        sip_tls: Default::default(),
-        provisioning: Default::default(),
-        tftp: Default::default(),
-    };
+    let state = AppState::for_tests(mongo.ctx);
     let router = test_router(state);
 
     let response = send(router, "/acme/whoami").await;
@@ -90,26 +71,7 @@ async fn resolves_default_tenant_when_path_segment_absent() {
     })
     .await
     .unwrap();
-    let state = AppState {
-        contacts_lookup: Default::default(),
-        mongo: std::sync::Arc::new(mongo.ctx),
-        key: common::test_cookie_key(),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
-        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
-        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
-        ari: None,
-        hotdesk: Default::default(),
-        services: Default::default(),
-        security: Default::default(),
-        backup: Default::default(),
-        asterisk_config_dir: std::env::temp_dir(),
-        asterisk_data_dir: std::env::temp_dir(),
-        asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
-        sip_tls: Default::default(),
-        provisioning: Default::default(),
-        tftp: Default::default(),
-    };
+    let state = AppState::for_tests(mongo.ctx);
     let router = test_router(state);
 
     let response = send(router, "/whoami").await;
@@ -124,26 +86,7 @@ async fn resolves_default_tenant_when_path_segment_absent() {
 #[tokio::test]
 async fn unknown_tenant_slug_returns_404() {
     let mongo = common::start().await;
-    let state = AppState {
-        contacts_lookup: Default::default(),
-        mongo: std::sync::Arc::new(mongo.ctx),
-        key: common::test_cookie_key(),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
-        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
-        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
-        ari: None,
-        hotdesk: Default::default(),
-        services: Default::default(),
-        security: Default::default(),
-        backup: Default::default(),
-        asterisk_config_dir: std::env::temp_dir(),
-        asterisk_data_dir: std::env::temp_dir(),
-        asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
-        sip_tls: Default::default(),
-        provisioning: Default::default(),
-        tftp: Default::default(),
-    };
+    let state = AppState::for_tests(mongo.ctx);
     let router = test_router(state);
 
     let response = send(router, "/nonexistent/whoami").await;
@@ -163,26 +106,7 @@ async fn suspended_tenant_returns_403() {
     })
     .await
     .unwrap();
-    let state = AppState {
-        contacts_lookup: Default::default(),
-        mongo: std::sync::Arc::new(mongo.ctx),
-        key: common::test_cookie_key(),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
-        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
-        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
-        ari: None,
-        hotdesk: Default::default(),
-        services: Default::default(),
-        security: Default::default(),
-        backup: Default::default(),
-        asterisk_config_dir: std::env::temp_dir(),
-        asterisk_data_dir: std::env::temp_dir(),
-        asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
-        sip_tls: Default::default(),
-        provisioning: Default::default(),
-        tftp: Default::default(),
-    };
+    let state = AppState::for_tests(mongo.ctx);
     let router = test_router(state);
 
     let response = send(router, "/suspended/whoami").await;
@@ -202,26 +126,7 @@ async fn provisioning_tenant_returns_403() {
     })
     .await
     .unwrap();
-    let state = AppState {
-        contacts_lookup: Default::default(),
-        mongo: std::sync::Arc::new(mongo.ctx),
-        key: common::test_cookie_key(),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
-        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
-        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
-        ari: None,
-        hotdesk: Default::default(),
-        services: Default::default(),
-        security: Default::default(),
-        backup: Default::default(),
-        asterisk_config_dir: std::env::temp_dir(),
-        asterisk_data_dir: std::env::temp_dir(),
-        asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
-        sip_tls: Default::default(),
-        provisioning: Default::default(),
-        tftp: Default::default(),
-    };
+    let state = AppState::for_tests(mongo.ctx);
     let router = test_router(state);
 
     let response = send(router, "/mid-setup/whoami").await;
@@ -232,26 +137,7 @@ async fn provisioning_tenant_returns_403() {
 #[tokio::test]
 async fn no_active_tenants_at_all_returns_503_on_root_request() {
     let mongo = common::start().await;
-    let state = AppState {
-        contacts_lookup: Default::default(),
-        mongo: std::sync::Arc::new(mongo.ctx),
-        key: common::test_cookie_key(),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
-        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
-        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
-        ari: None,
-        hotdesk: Default::default(),
-        services: Default::default(),
-        security: Default::default(),
-        backup: Default::default(),
-        asterisk_config_dir: std::env::temp_dir(),
-        asterisk_data_dir: std::env::temp_dir(),
-        asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
-        sip_tls: Default::default(),
-        provisioning: Default::default(),
-        tftp: Default::default(),
-    };
+    let state = AppState::for_tests(mongo.ctx);
     let router = test_router(state);
 
     let response = send(router, "/whoami").await;
@@ -271,26 +157,7 @@ async fn same_routes_respond_both_prefixed_and_at_root() {
     })
     .await
     .unwrap();
-    let state = AppState {
-        contacts_lookup: Default::default(),
-        mongo: std::sync::Arc::new(mongo.ctx),
-        key: common::test_cookie_key(),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
-        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
-        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
-        ari: None,
-        hotdesk: Default::default(),
-        services: Default::default(),
-        security: Default::default(),
-        backup: Default::default(),
-        asterisk_config_dir: std::env::temp_dir(),
-        asterisk_data_dir: std::env::temp_dir(),
-        asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
-        sip_tls: Default::default(),
-        provisioning: Default::default(),
-        tftp: Default::default(),
-    };
+    let state = AppState::for_tests(mongo.ctx);
     let routes = Router::new().route("/whoami", get(echo_tenant_slug));
     let router = mount_with_tenant_prefix(routes)
         .layer(middleware::from_fn_with_state(

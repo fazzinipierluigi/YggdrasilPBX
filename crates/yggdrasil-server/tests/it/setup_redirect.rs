@@ -20,26 +20,7 @@ fn test_router(state: AppState) -> Router {
 #[tokio::test]
 async fn non_setup_route_is_redirected_to_setup() {
     let mongo = common::start().await;
-    let state = AppState {
-        contacts_lookup: Default::default(),
-        mongo: std::sync::Arc::new(mongo.ctx),
-        key: common::test_cookie_key(),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
-        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
-        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
-        ari: None,
-        hotdesk: Default::default(),
-        services: Default::default(),
-        security: Default::default(),
-        backup: Default::default(),
-        asterisk_config_dir: std::env::temp_dir(),
-        asterisk_data_dir: std::env::temp_dir(),
-        asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
-        sip_tls: Default::default(),
-        provisioning: Default::default(),
-        tftp: Default::default(),
-    };
+    let state = AppState::for_tests(mongo.ctx);
     let router = test_router(state);
 
     let request = axum::http::Request::builder()
@@ -61,26 +42,7 @@ async fn non_setup_route_is_redirected_to_setup() {
 #[tokio::test]
 async fn setup_lookalike_prefix_is_redirected_not_passed_through() {
     let mongo = common::start().await;
-    let state = AppState {
-        contacts_lookup: Default::default(),
-        mongo: std::sync::Arc::new(mongo.ctx),
-        key: common::test_cookie_key(),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
-        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
-        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
-        ari: None,
-        hotdesk: Default::default(),
-        services: Default::default(),
-        security: Default::default(),
-        backup: Default::default(),
-        asterisk_config_dir: std::env::temp_dir(),
-        asterisk_data_dir: std::env::temp_dir(),
-        asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
-        sip_tls: Default::default(),
-        provisioning: Default::default(),
-        tftp: Default::default(),
-    };
+    let state = AppState::for_tests(mongo.ctx);
     let router = test_router(state);
 
     let request = axum::http::Request::builder()
@@ -102,26 +64,7 @@ async fn setup_lookalike_prefix_is_redirected_not_passed_through() {
 #[tokio::test]
 async fn setup_route_itself_is_not_redirected() {
     let mongo = common::start().await;
-    let state = AppState {
-        contacts_lookup: Default::default(),
-        mongo: std::sync::Arc::new(mongo.ctx),
-        key: common::test_cookie_key(),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
-        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
-        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
-        ari: None,
-        hotdesk: Default::default(),
-        services: Default::default(),
-        security: Default::default(),
-        backup: Default::default(),
-        asterisk_config_dir: std::env::temp_dir(),
-        asterisk_data_dir: std::env::temp_dir(),
-        asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
-        sip_tls: Default::default(),
-        provisioning: Default::default(),
-        tftp: Default::default(),
-    };
+    let state = AppState::for_tests(mongo.ctx);
     let router = test_router(state);
 
     let request = axum::http::Request::builder()
@@ -136,26 +79,7 @@ async fn setup_route_itself_is_not_redirected() {
 #[tokio::test]
 async fn healthz_is_served_in_setup_mode_without_redirect() {
     let mongo = common::start().await;
-    let state = AppState {
-        contacts_lookup: Default::default(),
-        mongo: std::sync::Arc::new(mongo.ctx),
-        key: common::test_cookie_key(),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
-        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
-        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
-        ari: None,
-        hotdesk: Default::default(),
-        services: Default::default(),
-        security: Default::default(),
-        backup: Default::default(),
-        asterisk_config_dir: std::env::temp_dir(),
-        asterisk_data_dir: std::env::temp_dir(),
-        asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
-        sip_tls: Default::default(),
-        provisioning: Default::default(),
-        tftp: Default::default(),
-    };
+    let state = AppState::for_tests(mongo.ctx);
     let router = test_router(state);
 
     let request = axum::http::Request::builder()
@@ -170,26 +94,7 @@ async fn healthz_is_served_in_setup_mode_without_redirect() {
 #[tokio::test]
 async fn healthz_lookalike_is_still_redirected_in_setup_mode() {
     let mongo = common::start().await;
-    let state = AppState {
-        contacts_lookup: Default::default(),
-        mongo: std::sync::Arc::new(mongo.ctx),
-        key: common::test_cookie_key(),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
-        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
-        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
-        ari: None,
-        hotdesk: Default::default(),
-        services: Default::default(),
-        security: Default::default(),
-        backup: Default::default(),
-        asterisk_config_dir: std::env::temp_dir(),
-        asterisk_data_dir: std::env::temp_dir(),
-        asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
-        sip_tls: Default::default(),
-        provisioning: Default::default(),
-        tftp: Default::default(),
-    };
+    let state = AppState::for_tests(mongo.ctx);
     let router = test_router(state);
 
     let request = axum::http::Request::builder()

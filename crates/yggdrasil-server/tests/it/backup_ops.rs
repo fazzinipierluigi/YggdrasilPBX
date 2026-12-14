@@ -150,24 +150,10 @@ async fn env() -> Env {
 /// rigenerazione è quella vera.
 fn app_state(env: &Env) -> AppState {
     AppState {
-        contacts_lookup: Default::default(),
-        mongo: env.mongo.clone(),
-        key: common::test_cookie_key(),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        asterisk_reload: Arc::new(tokio::sync::Notify::new()),
-        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
-        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
-        ari: None,
         hotdesk: yggdrasil_server::services::astdb::HotDesk::new(None),
-        services: Default::default(),
-        security: Default::default(),
-        backup: Default::default(),
         asterisk_config_dir: env.config_dir.clone(),
         asterisk_data_dir: env.data_dir.clone(),
-        asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
-        sip_tls: Default::default(),
-        provisioning: Default::default(),
-        tftp: Default::default(),
+        ..AppState::for_tests(env.mongo.clone())
     }
 }
 

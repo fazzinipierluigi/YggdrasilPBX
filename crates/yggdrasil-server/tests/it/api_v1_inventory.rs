@@ -8,7 +8,6 @@ use crate::common;
 use axum::http::{Request, StatusCode};
 use serde_json::Value;
 use std::collections::BTreeSet;
-use std::sync::Arc;
 use tower::ServiceExt;
 use yggdrasil_acl::{PermissionDeclaration, PublicRoute, SelfRoute};
 use yggdrasil_server::AppState;
@@ -26,30 +25,11 @@ const NOT_IN_OPENAPI: &[&str] = &[
 #[tokio::test]
 async fn openapi_is_public_and_valid_3_1() {
     let mongo = common::start().await;
-    let state = AppState {
-        contacts_lookup: Default::default(),
-        tftp: Default::default(),
-        mongo: Arc::new(
-            yggdrasil_db::MongoContext::connect(&mongo.uri)
-                .await
-                .unwrap(),
-        ),
-        key: common::test_cookie_key(),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        asterisk_reload: Arc::new(tokio::sync::Notify::new()),
-        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
-        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
-        ari: None,
-        hotdesk: Default::default(),
-        services: Default::default(),
-        security: Default::default(),
-        backup: Default::default(),
-        asterisk_config_dir: std::env::temp_dir(),
-        asterisk_data_dir: std::env::temp_dir(),
-        asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
-        sip_tls: Default::default(),
-        provisioning: Default::default(),
-    };
+    let state = AppState::for_tests(
+        yggdrasil_db::MongoContext::connect(&mongo.uri)
+            .await
+            .unwrap(),
+    );
     // Dal router completo dell'applicazione, senza sessione.
     let response = yggdrasil_server::app_router(state)
         .layer(axum::middleware::from_fn(
@@ -263,30 +243,11 @@ fn server_fn_prefix_never_v1() {
 
 async fn state() -> (common::TestMongo, AppState) {
     let mongo = common::start().await;
-    let state = AppState {
-        contacts_lookup: Default::default(),
-        tftp: Default::default(),
-        mongo: Arc::new(
-            yggdrasil_db::MongoContext::connect(&mongo.uri)
-                .await
-                .unwrap(),
-        ),
-        key: common::test_cookie_key(),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        asterisk_reload: Arc::new(tokio::sync::Notify::new()),
-        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
-        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
-        ari: None,
-        hotdesk: Default::default(),
-        services: Default::default(),
-        security: Default::default(),
-        backup: Default::default(),
-        asterisk_config_dir: std::env::temp_dir(),
-        asterisk_data_dir: std::env::temp_dir(),
-        asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
-        sip_tls: Default::default(),
-        provisioning: Default::default(),
-    };
+    let state = AppState::for_tests(
+        yggdrasil_db::MongoContext::connect(&mongo.uri)
+            .await
+            .unwrap(),
+    );
     (mongo, state)
 }
 

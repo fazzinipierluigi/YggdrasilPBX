@@ -216,30 +216,16 @@ async fn state(
     astdb: Option<Arc<dyn AstDb>>,
 ) -> AppState {
     AppState {
-        contacts_lookup: Default::default(),
-        mongo: std::sync::Arc::new(
-            yggdrasil_db::MongoContext::connect(&mongo.uri)
-                .await
-                .unwrap(),
-        ),
-        key: common::test_cookie_key(),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
-        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
-        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
-        ari: None,
         // Età minima degli orfani azzerata: i test fanno riallineamenti
         // consecutivi; il valore vero è provato a parte.
         hotdesk: HotDesk::new(astdb).with_orphan_min_age(std::time::Duration::ZERO),
-        services: Default::default(),
-        security: Default::default(),
-        backup: Default::default(),
         asterisk_config_dir: config_dir.to_path_buf(),
         asterisk_data_dir: config_dir.to_path_buf(),
-        asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
-        sip_tls: Default::default(),
-        provisioning: Default::default(),
-        tftp: Default::default(),
+        ..AppState::for_tests(
+            yggdrasil_db::MongoContext::connect(&mongo.uri)
+                .await
+                .unwrap(),
+        )
     }
 }
 

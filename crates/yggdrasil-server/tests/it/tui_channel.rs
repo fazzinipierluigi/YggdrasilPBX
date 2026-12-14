@@ -151,24 +151,10 @@ fn state_with(
 ) -> (AppState, tokio::sync::watch::Receiver<AsteriskDesired>) {
     let (control_tx, control_rx) = yggdrasil_asterisk_supervisor::control_channel();
     let state = AppState {
-        contacts_lookup: Default::default(),
-        mongo: std::sync::Arc::new(mongo),
-        key: common::test_cookie_key(),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        asterisk_reload: std::sync::Arc::new(tokio::sync::Notify::new()),
-        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
-        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
-        ari: None,
-        hotdesk: Default::default(),
-        services: Default::default(),
-        security: Default::default(),
-        backup: Default::default(),
         asterisk_config_dir: config_dir.clone(),
         asterisk_data_dir: config_dir,
         asterisk_control: control_tx,
-        sip_tls: Default::default(),
-        provisioning: Default::default(),
-        tftp: Default::default(),
+        ..AppState::for_tests(mongo)
     };
     (state, control_rx)
 }

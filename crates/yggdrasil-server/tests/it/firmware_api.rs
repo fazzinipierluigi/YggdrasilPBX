@@ -80,28 +80,14 @@ async fn fixture() -> Fx {
         ..Default::default()
     };
     let state = AppState {
-        contacts_lookup: Default::default(),
-        mongo: Arc::new(
-            yggdrasil_db::MongoContext::connect(&mongo.uri)
-                .await
-                .unwrap(),
-        ),
-        key: common::test_cookie_key(),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        asterisk_reload: Arc::new(tokio::sync::Notify::new()),
-        asterisk_status: yggdrasil_asterisk_supervisor::status_channel().1,
-        active_calls: tokio::sync::watch::channel(yggdrasil_ari::ActiveCalls::Unavailable).1,
-        ari: None,
-        hotdesk: Default::default(),
-        services: Default::default(),
-        security: Default::default(),
-        backup: Default::default(),
-        sip_tls: Default::default(),
         provisioning,
         asterisk_config_dir: tmp.path().to_path_buf(),
         asterisk_data_dir: tmp.path().to_path_buf(),
-        asterisk_control: yggdrasil_asterisk_supervisor::control_channel().0,
-        tftp: Default::default(),
+        ..AppState::for_tests(
+            yggdrasil_db::MongoContext::connect(&mongo.uri)
+                .await
+                .unwrap(),
+        )
     };
     apply_pending(&state.mongo.control(), &FIRMWARE_MIGRATIONS)
         .await
