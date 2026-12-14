@@ -55,6 +55,8 @@ pub mod users;
 /// Testi e conversioni dei webhook delle applicazioni (Fase 4, pezzo 9),
 /// condivisi con la TUI.
 pub mod webhooks;
+/// Costanti e testi del telefono nel browser (Fase 4, pezzo 12b).
+pub mod webphone;
 /// Utilità rust-ui (`query`, richiesta da `use_pagination`) copiate dal
 /// registro: sorgente generato, come i componenti.
 #[rustfmt::skip]

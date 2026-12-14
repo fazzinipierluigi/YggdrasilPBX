@@ -1,0 +1,15 @@
+# Host che compaiono come `http(s)://<host>` in jssip-3.10.10.min.js di JsSIP
+# 3.10.10, con il motivo per cui il telefono nel browser non li carica (spec
+# 12b §14.2). Una riga per host: l'host, uno spazio, il motivo. Il test
+# `jssip_vendored_files` fallisce se il bundle porta un host che qui manca:
+# un aggiornamento si ferma lì finché qualcuno non scrive il motivo. Nessun
+# `import(` nel bundle (controllato dallo stesso test e dallo script).
+#
+# Limite dell'estrazione (test e script): vede solo `http://` e `https://` in
+# minuscolo seguiti da lettere, cifre, `.` e `-`. Non vede `wss://`, `ws://`,
+# gli URL senza schema né quelli composti a runtime. La difesa vera è che
+# `webphone.js` passa a JsSIP solo l'URL del nostro proxy (`/{tenant}/cti/sip`)
+# e che la CSP del pannello limita i collegamenti al sito.
+github.com testo nei metadati del bundle (contributori e repository nell'oggetto `package.json` incorporato), mai aperto
+inakibaz.me testo nei metadati del bundle (pagina personale di un autore nel campo contributori), mai aperto
+jssip.net testo nell'intestazione e nei metadati del bundle (sito del progetto), mai aperto

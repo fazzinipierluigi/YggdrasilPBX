@@ -7,6 +7,7 @@ use crate::proxy::ClientAddr;
 use crate::tenant::AppState;
 use crate::ui::{
     APP_COMPONENTS_PATH_PREFIX, BRAND_PATH_PREFIX, FONTS_PATH_PREFIX, PKG_PATH_PREFIX,
+    WEBPHONE_PATH_PREFIX,
 };
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
@@ -24,6 +25,7 @@ pub fn service_of(path: &str) -> Option<Service> {
             FONTS_PATH_PREFIX,
             APP_COMPONENTS_PATH_PREFIX,
             BRAND_PATH_PREFIX,
+            WEBPHONE_PATH_PREFIX,
         ]
         .iter()
         .any(|prefix| path.starts_with(prefix))
@@ -87,6 +89,15 @@ mod tests {
             "/app_components/sonner.js",
             "/brand/logo.svg",
         ] {
+            assert_eq!(service_of(path), None, "{path}");
+        }
+    }
+
+    /// I file di JsSIP e del telefono nel browser sono pubblici (spec 12b
+    /// §14.5).
+    #[test]
+    fn webphone_assets_are_never_limited() {
+        for path in ["/webphone/jssip-3.10.10.min.js", "/webphone/webphone.js"] {
             assert_eq!(service_of(path), None, "{path}");
         }
     }

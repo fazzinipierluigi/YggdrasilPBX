@@ -31,6 +31,9 @@ pub const FONTS_PATH_PREFIX: &str = "/fonts/";
 pub const APP_COMPONENTS_PATH_PREFIX: &str = "/app_components/";
 /// Prefisso del logo (da `crates/yggdrasil-ui/assets/brand`).
 pub const BRAND_PATH_PREFIX: &str = "/brand/";
+/// Prefisso di JsSIP vendorizzata e dello strato `webphone.js` (da
+/// `crates/yggdrasil-ui/assets/webphone`): file pubblici, sempre raggiungibili.
+pub const WEBPHONE_PATH_PREFIX: &str = "/webphone/";
 
 /// Pagine della UI servite da axum (non da Leptos) dietro la stessa guardia,
 /// ciascuna con la sua voce in `ui_auth::UI_PAGES`: `/` rimanda al login.
@@ -65,7 +68,7 @@ pub fn leptos_options() -> LeptosOptions {
 }
 
 /// Solo gli asset del sito (`/pkg/*`, `/fonts/*`, `/app_components/*`,
-/// `/brand/*`),
+/// `/brand/*`, `/webphone/*`),
 /// senza pagine: è quello che serve in modalità setup.
 pub fn assets_router() -> Router {
     Router::new()
@@ -73,6 +76,7 @@ pub fn assets_router() -> Router {
         .route("/fonts/{*path}", get(font_asset))
         .route("/app_components/{*path}", get(app_component_asset))
         .route("/brand/{*path}", get(brand_asset))
+        .route("/webphone/{*path}", get(webphone_asset))
 }
 
 /// Asset del sito più le pagine di [`yggdrasil_ui::App`], renderizzate da
@@ -237,6 +241,10 @@ async fn brand_asset(Path(path): Path<String>, headers: HeaderMap) -> Response {
     serve_asset(&format!("brand/{path}"), &headers)
 }
 
+async fn webphone_asset(Path(path): Path<String>, headers: HeaderMap) -> Response {
+    serve_asset(&format!("webphone/{path}"), &headers)
+}
+
 /// Risposta con il file incorporato `path`. I nomi non contengono un hash
 /// del contenuto, quindi niente cache a lungo termine: `no-cache` più un
 /// `ETag` (SHA-256 del file) e il 304 quando il browser ha già quella
@@ -249,6 +257,8 @@ fn serve_asset(path: &str, headers: &HeaderMap) -> Response {
     let cache_headers = [
         (header::ETAG, etag.clone()),
         (header::CACHE_CONTROL, "no-cache".to_string()),
+        // Il browser non indovina il tipo: uno script resta uno script.
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
     ];
     if if_none_match(headers, &etag) {
         return (StatusCode::NOT_MODIFIED, cache_headers).into_response();
