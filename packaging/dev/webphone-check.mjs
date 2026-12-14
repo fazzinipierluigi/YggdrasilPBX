@@ -4,8 +4,9 @@
 // Uso: node packaging/dev/webphone-check.mjs
 // Carica lo strato in un contesto `vm` con JsSIP, getUserMedia,
 // AudioContext, Web Locks, BroadcastChannel e orologio finti, e prova i
-// dieci casi del piano. Stampa «ok <caso>» o «FAIL <caso>: <motivo>» per
-// ogni caso, poi «OK n/10» (uscita 0) o «FAIL k/10» (uscita 1).
+// dieci casi del piano più quelli della revisione finale. Stampa «ok <caso>»
+// o «FAIL <caso>: <motivo>» per ogni caso, poi «OK n/n» (uscita 0) o
+// «FAIL k/n» (uscita 1).
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -594,6 +595,48 @@ const cases = {
     await flush();
     assert.equal(ua.stopped, false);
     assert.deepEqual(types(events, 'state').at(-1), { type: 'state', state: 'connecting', code: 1006 });
+  },
+
+  // Revisione finale, I-1: una chiusura di rete durante una chiamata la fa
+  // cadere (§15.6). La sessione si chiude e si rilascia, `ended` (`failed`)
+  // esce prima di `state: connecting`, e dopo il telefono accetta e fa
+  // chiamate di nuovo.
+  async disconnect_releases_session() {
+    for (const answered of [false, true]) {
+      const { handle, ua, events, log, clock } = await started();
+      const session = ua.incoming('101', 'Anna');
+      await flush();
+      if (answered) {
+        handle.answer();
+        await flush();
+        session.fire('accepted');
+      }
+      ua.fire('disconnected', { code: 1006 });
+      await flush();
+      const label = answered ? 'risposta' : 'squillo';
+      assert.ok(session.terminated, `${label}: sessione non chiusa`);
+      assert.equal(ua.stopped, false, `${label}: UA fermato`);
+      const ended = events.findIndex((event) => event.type === 'ended');
+      const connecting = events.findLastIndex(
+        (event) => event.type === 'state' && event.state === 'connecting',
+      );
+      assert.ok(ended >= 0, `${label}: nessun ended`);
+      assert.deepEqual(events[ended], { type: 'ended', cause: 'failed' }, label);
+      assert.ok(ended < connecting, `${label}: ended dopo connecting`);
+      assert.ok(
+        clock.intervals() === 0 && log.oscillators.every((node) => node.halted || answered),
+        `${label}: suoneria accesa`,
+      );
+      // Di nuovo registrato: una chiamata in entrata squilla, una in uscita parte.
+      ua.fire('registered');
+      const next = ua.incoming('102', '');
+      await flush();
+      assert.equal(next.terminated, undefined, `${label}: nuovo INVITE rifiutato`);
+      assert.equal(types(events, 'incoming').length, 2, `${label}: nessun nuovo incoming`);
+      next.fire('failed', { cause: 'Canceled' });
+      await flush();
+      assert.equal(handle.call('0612345'), true, `${label}: call() rifiutata`);
+    }
   },
 
   async end_causes() {

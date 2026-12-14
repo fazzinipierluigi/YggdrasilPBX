@@ -342,6 +342,17 @@
           halt(code);
           return;
         }
+        // Una chiamata cade con la connessione (§15.6): JsSIP non chiude la
+        // sessione confermata, e senza rilascio il telefono resterebbe
+        // occupato (486 e `call()` rifiutata) dopo la nuova registrazione.
+        if (session) {
+          var gone = session;
+          try { gone.terminate(); } catch (ignored) { /* già chiusa */ }
+          if (session === gone) {
+            release(gone);
+            emit({ type: "ended", cause: "failed" });
+          }
+        }
         ringStop();
         emit({ type: "state", state: "connecting", code: code });
       });

@@ -312,6 +312,32 @@ async fn assets_carry_nosniff() {
     );
 }
 
+/// `nosniff` anche sul 304 della rivalidazione (revisione finale del pezzo
+/// 12b, minor 8): il browser riusa la copia in cache con le intestazioni
+/// nuove.
+#[tokio::test]
+async fn not_modified_carries_nosniff() {
+    let router = ui::assets_router();
+    let response = get(router.clone(), "/webphone/webphone.js").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let etag = response
+        .headers()
+        .get(header::ETAG)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    let cached = get_with(router, "/webphone/webphone.js", "if-none-match", &etag).await;
+    assert_eq!(cached.status(), StatusCode::NOT_MODIFIED);
+    assert_eq!(
+        cached
+            .headers()
+            .get(header::X_CONTENT_TYPE_OPTIONS)
+            .unwrap(),
+        "nosniff"
+    );
+}
+
 /// Lo strato nostro `webphone.js` accanto a JsSIP: `Content-Type` da script,
 /// `nosniff`, corpo uguale al file del repository (spec 12 §14.5).
 #[tokio::test]

@@ -11,7 +11,10 @@ use yggdrasil_ui::server::{
     AccessLevel, CtiDevicesView, CtiExtensionView, CtiOverviewView, CtiPresenceView, CtiStateView,
     Permissions, WebPhoneConfigView, WebPhoneSetup, WebPhoneUnavailable,
 };
-use yggdrasil_ui::webphone::{ACTIVATE, BROWSER_ROW, CARD_DESCRIPTION, KEYPAD, unavailable_text};
+use yggdrasil_ui::webphone::{
+    ACTIVATE, BROWSER_ROW, CARD_DESCRIPTION, CARD_TITLE, KEYPAD, provide_web_phone,
+    unavailable_text,
+};
 
 const REASONS: [WebPhoneUnavailable; 6] = [
     WebPhoneUnavailable::NoExtension,
@@ -223,6 +226,37 @@ async fn phone_bar_ssr_hidden() {
     let class = &tag[tag.find("class=\"").expect("class") + 7..];
     let class = &class[..class.find('"').unwrap()];
     assert!(class.split_whitespace().any(|c| c == "hidden"), "{tag}");
+}
+
+/// Revisione finale, I-4: il titolo della barra è `CardHeader` con
+/// `CardTitle` di rust-ui, non un paragrafo fatto a mano.
+#[tokio::test]
+async fn phone_bar_title_is_card_title() {
+    let html = shell("/acme/", Permissions::all(AccessLevel::Scrittura));
+    let bar = element(&html, "PhoneBar");
+    let title = format!(">{CARD_TITLE}</h2>");
+    assert!(bar.contains(&title), "{bar}");
+    assert!(!bar.contains(&format!(">{CARD_TITLE}</p>")), "{bar}");
+}
+
+/// Revisione finale, minor 5: la `Card` nel guscio del tenant (contesto
+/// `WebPhone`), dove il motivo arriva con `set_config` → `Unavailable`.
+#[tokio::test]
+async fn card_in_shell_context_unavailable() {
+    for reason in REASONS {
+        let _ = any_spawner::Executor::init_tokio();
+        let html = yggdrasil_ui::render_ssr(move || {
+            provide_web_phone("acme".to_string());
+            view! { <WebPhoneCard phone=WebPhoneConfigView::Unavailable { reason } /> }.to_html()
+        });
+        let card = element(&html, "WebPhoneCard");
+        assert!(
+            has_text(card, unavailable_text(reason)),
+            "{reason:?}: {card}"
+        );
+        assert!(!card.contains(ACTIVATE), "{reason:?}: {card}");
+        assert!(!has_text(card, CARD_DESCRIPTION), "{reason:?}: {card}");
+    }
 }
 
 #[tokio::test]

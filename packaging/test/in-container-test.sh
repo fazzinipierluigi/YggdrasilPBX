@@ -25310,8 +25310,8 @@ ui_status=$(f4n_api "$f4n_admin" rilega-webrtc PATCH "/api/v1/extensions/$f4n_ex
 check "PATCH /api/v1/extensions/$f4n_ext_a {webrtc: true} -> 200 con webrtc vero (stato $ui_status)" \
     test "$ui_status $(f4n_get rilega-webrtc 'd["webrtc"]')" = "200 True"
 check "reload riuscito dopo il nuovo legame, entro 30 s" f4n_reload "$f4n_t"
-check "la password di $f4n_web_a in pjsip.conf è di 32 caratteri alfanumerici (messa in /root/f4n-pw-3; non stampata)" \
-    wait_for 30 eval 'f4n_keep_password 3'
+check "la password di $f4n_web_a in pjsip.conf è nuova (diversa da /root/f4n-pw-2) e di 32 caratteri alfanumerici (messa in /root/f4n-pw-3; non stampata)" \
+    wait_for 30 eval 'f4n_keep_password 3 && ! cmp -s /root/f4n-pw-2 /root/f4n-pw-3'
 f4n_cfg_ok='d["Ok"]["ws_path"] == "/'"$tenant_slug"'/cti/sip" and d["Ok"]["user"] == "'"$f4n_web_a"'" and str(d["Ok"]["extension"]) == "'"$f4n_ext_a"'" and d["Ok"]["register_expires"] == 120'
 f4n_status=$(f4n_fn mario ui_webrtc_config "")
 check "ui_webrtc_config di f4n-mario -> 200 (stato $f4n_status)" test "$f4n_status" = "200"
@@ -25324,6 +25324,7 @@ check "nessun campo con «password» o «realm» nel nome nella risposta di mari
 f4n_status=$(f4n_fn anna ui_webrtc_config "")
 check "ui_webrtc_config di f4n-anna -> 200 Unavailable NotEnabled (stato $f4n_status)" \
     test "$f4n_status $(f4n_fn_get 'd["Unavailable"]["reason"]')" = "200 NotEnabled"
+cp /root/ui-f4n-fn.body /root/ui-f4n-wp-config-anna.body
 f4n_status=$(f4n_fn luca ui_webrtc_config "")
 check "ui_webrtc_config di f4n-luca -> 200 Unavailable NoExtension (stato $f4n_status)" \
     test "$f4n_status $(f4n_fn_get 'd["Unavailable"]["reason"]')" = "200 NoExtension"
@@ -25333,13 +25334,14 @@ f4n_show wp-config-nonsicuro "$f4n_status" || true
 check "ui_webrtc_config di f4n-mario da $PBX_IP -> 200 Unavailable NotSecure (stato $f4n_status)" \
     test "$f4n_status $(f4n_get wp-config-nonsicuro 'd["Unavailable"]["reason"]')" = "200 NotSecure"
 check "nessuna password di /root/f4n-pw-* nelle risposte di anna, luca e da $PBX_IP" \
-    test "$(cat /root/ui-f4n-wp-config-nonsicuro.body /root/ui-f4n-fn.body | grep -acF -f /root/f4n-pw-1 -f /root/f4n-pw-2 -f /root/f4n-pw-3 || true)" = "0"
+    test "$(cat /root/ui-f4n-wp-config-anna.body /root/ui-f4n-fn.body /root/ui-f4n-wp-config-nonsicuro.body | grep -acF -f /root/f4n-pw-1 -f /root/f4n-pw-2 -f /root/f4n-pw-3 || true)" = "0"
 
-echo "-- 17. pagina «Il mio telefono»: GET /$tenant_slug/admin/me/phone di mario -> 200 con «Telefono nel browser», «Attiva il telefono nel browser» e data-name=\"PhoneBar\"; nessun <audio e nessun /webphone/ nel markup"
+echo "-- 17. pagina «Il mio telefono»: GET /$tenant_slug/admin/me/phone di mario -> 200 con la Card «Telefono nel browser» (data-name=\"WebPhoneCard\"), «Attiva il telefono nel browser» e data-name=\"PhoneBar\"; nessun <audio e nessun /webphone/ nel markup"
 ui_status=$(ui_request f4n-wp-pagina -X GET -H "Cookie: $(cat /root/f4n-cookie-mario)" "$ui_base/$tenant_slug/admin/me/phone")
 echo "   | f4n-wp-pagina: $ui_status ($(wc -c </root/ui-f4n-wp-pagina.body) byte)"
 check "GET /$tenant_slug/admin/me/phone (f4n-mario) -> 200 (stato $ui_status)" test "$ui_status" = "200"
-check "la pagina ha «Telefono nel browser»" grep -qF 'Telefono nel browser' /root/ui-f4n-wp-pagina.body
+# Il titolo da solo non basta: lo ha anche la barra del telefono, sempre nel markup.
+check "la pagina ha la Card «Telefono nel browser» (data-name=\"WebPhoneCard\")" grep -qF 'data-name="WebPhoneCard"' /root/ui-f4n-wp-pagina.body
 check "la pagina ha «Attiva il telefono nel browser»" grep -qF 'Attiva il telefono nel browser' /root/ui-f4n-wp-pagina.body
 check "la pagina ha la barra del telefono (data-name=\"PhoneBar\")" grep -qF 'data-name="PhoneBar"' /root/ui-f4n-wp-pagina.body
 check "nessun <audio nel markup" test "$(grep -c '<audio' /root/ui-f4n-wp-pagina.body || true)" = "0"

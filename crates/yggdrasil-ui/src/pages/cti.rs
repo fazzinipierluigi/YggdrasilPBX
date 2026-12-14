@@ -71,7 +71,7 @@ use crate::server::{
     ui_cti_set_status, ui_cti_transfer, ui_cti_transfer_cancel, ui_cti_transfer_complete,
     ui_cti_voicemail, ui_cti_voicemail_delete, ui_cti_voicemail_mark, ui_webrtc_config,
 };
-use crate::webphone::{self as phone_texts, PhoneState, use_web_phone};
+use crate::webphone::{self as phone_texts, PhoneState, Route, route, use_web_phone};
 use icons::{EllipsisVertical, Phone};
 use leptos::leptos_dom::helpers::{
     IntervalHandle, TimeoutHandle, request_animation_frame, set_interval_with_handle,
@@ -330,25 +330,30 @@ pub fn CtiBody(
     let dial = Action::new(move |to: &String| ui_cti_dial(tenant_value.get_value(), to.clone()));
     let web_phone = use_web_phone();
     let place_call = Callback::new(move |to: String| {
-        if let Some(web_phone) = web_phone {
-            let state = web_phone.state.get_untracked();
-            if state.busy() {
-                bump(notice, phone_texts::ALREADY_IN_CALL);
-                return Placed::Refused;
-            }
-            // Pronto e libero, anche in una scheda specchio.
-            if state == PhoneState::Ready {
-                let Some(number) = texts::dialable(&to) else {
-                    bump(notice, texts::ERR_INVALID_NUMBER);
-                    return Placed::Refused;
-                };
+        let way = web_phone.map_or(Route::Server, |web_phone| {
+            route(&web_phone.state.get_untracked(), &to)
+        });
+        match (way, web_phone) {
+            // Pronto e libero, anche in una scheda specchio. «Chiamata
+            // avviata dal browser.» la notifica il telefono quando la
+            // chiamata parte davvero.
+            (Route::Browser(number), Some(web_phone)) => {
                 web_phone.call(&number);
-                bump(notice, phone_texts::TOAST_CALL_STARTED);
-                return Placed::Browser;
+                Placed::Browser
+            }
+            (Route::Busy, _) => {
+                bump(notice, phone_texts::ALREADY_IN_CALL);
+                Placed::Refused
+            }
+            (Route::Invalid, _) => {
+                bump(notice, texts::ERR_INVALID_NUMBER);
+                Placed::Refused
+            }
+            _ => {
+                dial.dispatch(to);
+                Placed::Server
             }
         }
-        dial.dispatch(to);
-        Placed::Server
     });
     let cti = Cti {
         tenant: tenant_value,

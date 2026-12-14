@@ -505,6 +505,129 @@ pub(crate) fn fail_steps(code: Option<u16>) -> Vec<FailStep> {
     }
 }
 
+/// I passi dopo un evento `mic`. Negato o mancante (anche su «Rispondi» o
+/// «Chiama»): lo strato si ferma, così nessun `INVITE` squilla con la UI in
+/// errore, e l'errore va alle specchio. Lock e chiave «on» restano:
+/// «Riprova» riparte da questa scheda.
+pub(crate) fn mic_steps(state: MicState) -> Vec<FailStep> {
+    match state {
+        MicState::Granted => Vec::new(),
+        MicState::Denied | MicState::Missing => vec![FailStep::StopHandle, FailStep::Publish],
+    }
+}
+
+/// Dove va un «Chiama» della Web CTI (spec §15.4, PF1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Route {
+    /// Dal telefono nel browser, pronto e libero: il numero già pulito.
+    Browser(String),
+    /// Il browser squilla o è in chiamata: «Sei già in chiamata…».
+    Busy,
+    /// Telefono pronto ma numero non componibile.
+    Invalid,
+    /// `ui_cti_dial`: telefono nel browser spento o non pronto.
+    Server,
+}
+
+/// L'instradamento di un «Chiama» verso `to` con il telefono in `state`
+/// (anche in una scheda specchio).
+pub fn route(state: &PhoneState, to: &str) -> Route {
+    if state.busy() {
+        Route::Busy
+    } else if *state == PhoneState::Ready {
+        crate::cti::dialable(to).map_or(Route::Invalid, Route::Browser)
+    } else {
+        Route::Server
+    }
+}
+
+/// Una scheda specchio è tale finché il telefono è acceso altrove.
+fn mirrors(state: &PhoneState) -> bool {
+    !matches!(
+        state,
+        PhoneState::Off | PhoneState::Unavailable(_) | PhoneState::Unsupported
+    )
+}
+
+/// Il messaggio alle specchio quando la scheda si chiude (`pagehide`): solo
+/// dalla scheda con il telefono, che con la pagina si spegne.
+fn pagehide_message(leader: bool) -> Option<ChannelMessage> {
+    leader.then_some(ChannelMessage::State {
+        state: PhoneState::Off,
+    })
+}
+
+/// Una specchio che ha chiesto una chiamata, all'arrivo di uno stato.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Echo {
+    /// La chiamata è partita: «Chiamata avviata dal browser.».
+    Started,
+    /// Ancora nessuna risposta.
+    Wait,
+    /// Non partirà più: nessuna notifica.
+    Gone,
+}
+
+fn call_echo(number: &str, state: &PhoneState) -> Echo {
+    match state {
+        PhoneState::Outgoing { number: out } if out == number => Echo::Started,
+        PhoneState::Ready => Echo::Wait,
+        _ => Echo::Gone,
+    }
+}
+
+/// La risposta di `ui_webrtc_config` letta dal browser.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ConfigAnswer {
+    Setup,
+    Unavailable(WebPhoneUnavailable),
+    /// Sessione scaduta: al login.
+    Login,
+    /// Accesso alla Web CTI tolto.
+    Denied,
+    /// Un altro errore (rete, server).
+    Failed,
+}
+
+pub(crate) fn config_answer(
+    result: &Result<WebPhoneConfigView, crate::server::ManageError>,
+) -> ConfigAnswer {
+    match result {
+        Ok(WebPhoneConfigView::Ok(_)) => ConfigAnswer::Setup,
+        Ok(WebPhoneConfigView::Unavailable { reason }) => ConfigAnswer::Unavailable(*reason),
+        Err(error) if error.message == crate::server::SESSION_MISSING => ConfigAnswer::Login,
+        Err(error) if error.message == crate::server::ACCESS_DENIED => ConfigAnswer::Denied,
+        Err(_) => ConfigAnswer::Failed,
+    }
+}
+
+/// Lo stato dopo un «Attiva» senza i dati del telefono: il motivo, mai lo
+/// spento muto.
+pub(crate) fn activate_miss(answer: &ConfigAnswer) -> PhoneState {
+    match answer {
+        ConfigAnswer::Unavailable(reason) => PhoneState::Unavailable(*reason),
+        ConfigAnswer::Denied => PhoneState::Error(PhoneError::Forbidden),
+        ConfigAnswer::Login => PhoneState::Off,
+        ConfigAnswer::Setup | ConfigAnswer::Failed => PhoneState::Error(PhoneError::Failed),
+    }
+}
+
+/// Lo stato finale dopo la rilettura prima di un nuovo tentativo o dopo un
+/// 4410 (`gone`); `None`: il telefono resta com'è. Dopo un 4410 senza un
+/// motivo nuovo l'errore generico, non il segnaposto del 4410.
+pub(crate) fn recheck_state(answer: &ConfigAnswer, gone: bool) -> Option<PhoneState> {
+    match answer {
+        ConfigAnswer::Login => Some(PhoneState::Off),
+        ConfigAnswer::Denied => Some(PhoneState::Error(PhoneError::Forbidden)),
+        ConfigAnswer::Unavailable(reason) => {
+            Some(PhoneState::Error(PhoneError::DeviceGone(*reason)))
+        }
+        ConfigAnswer::Setup | ConfigAnswer::Failed => {
+            gone.then_some(PhoneState::Error(PhoneError::Failed))
+        }
+    }
+}
+
 // ---------------------------------------------------------- contesto ----
 
 /// Il telefono nel browser della pagina (spec §15.1): nel contesto del
@@ -711,7 +834,7 @@ pub fn use_web_phone() -> Option<WebPhone> {
 /// richiamare Rust.
 mod browser {
     use super::*;
-    use crate::server::{ACCESS_DENIED, SESSION_MISSING, ui_webrtc_config};
+    use crate::server::ui_webrtc_config;
     use js_sys::{Array, Function, Reflect};
     use std::cell::RefCell;
     use wasm_bindgen::JsCast;
@@ -744,6 +867,9 @@ mod browser {
         audio: Option<JsValue>,
         /// Titolo della scheda prima dello squillo.
         title: Option<String>,
+        /// Numero chiesto da questa scheda specchio: «Chiamata avviata dal
+        /// browser.» all'eco di `Outgoing`.
+        calling: Option<String>,
         /// Richiamate vive per tutta la pagina.
         closures: Vec<Closure<dyn FnMut(JsValue)>>,
     }
@@ -996,7 +1122,7 @@ mod browser {
             return;
         }
         leptos::task::spawn_local(async move {
-            let Some(setup) = fetch_setup(phone).await else {
+            let Ok(setup) = fetch_setup(phone).await else {
                 return;
             };
             let key = storage_key(&tenant, &setup.user_id);
@@ -1021,23 +1147,24 @@ mod browser {
     }
 
     /// I dati del telefono: quelli già letti dalla pagina o una lettura
-    /// nuova di `ui_webrtc_config`.
-    async fn fetch_setup(phone: WebPhone) -> Option<WebPhoneSetup> {
+    /// nuova di `ui_webrtc_config`; senza, la risposta (con la sessione
+    /// scaduta la pagina va già al login).
+    async fn fetch_setup(phone: WebPhone) -> Result<WebPhoneSetup, ConfigAnswer> {
         if let Some(setup) = phone.setup() {
-            return Some(setup);
+            return Ok(setup);
         }
-        match ui_webrtc_config(phone.tenant.get_value()).await {
-            Ok(view) => {
-                phone.set_config(view);
-                phone.setup()
-            }
-            Err(error) => {
-                if error.message == SESSION_MISSING {
-                    go(&format!("/{}/login", phone.tenant.get_value()));
-                }
-                None
-            }
+        let result = ui_webrtc_config(phone.tenant.get_value()).await;
+        if let Ok(view) = &result {
+            phone.set_config(view.clone());
         }
+        if let Some(setup) = phone.setup() {
+            return Ok(setup);
+        }
+        let answer = config_answer(&result);
+        if answer == ConfigAnswer::Login {
+            go(&format!("/{}/login", phone.tenant.get_value()));
+        }
+        Err(answer)
     }
 
     /// Permesso del microfono (Permissions API); `Unknown` se la query
@@ -1089,11 +1216,14 @@ mod browser {
         phone.retrying.set(false);
         set_state(phone, PhoneState::Connecting);
         leptos::task::spawn_local(async move {
-            let Some(setup) = fetch_setup(phone).await else {
-                if phone.state.get_untracked() == PhoneState::Connecting {
-                    set_state(phone, PhoneState::Off);
+            let setup = match fetch_setup(phone).await {
+                Ok(setup) => setup,
+                Err(answer) => {
+                    if phone.state.get_untracked() == PhoneState::Connecting {
+                        set_state(phone, activate_miss(&answer));
+                    }
+                    return;
                 }
-                return;
             };
             let key = storage_key(&phone.tenant.get_value(), &setup.user_id);
             with(|rt| rt.key = Some(key.clone()));
@@ -1250,13 +1380,23 @@ mod browser {
                 state: phone.state.get_untracked(),
             }),
             ChannelMessage::State { state } if !leader => {
-                phone.mirror.set(!matches!(
-                    state,
-                    PhoneState::Off | PhoneState::Unavailable(_) | PhoneState::Unsupported
-                ));
+                phone.mirror.set(mirrors(&state));
+                if let Some(number) = with(|rt| rt.calling.clone()) {
+                    match call_echo(&number, &state) {
+                        Echo::Started => {
+                            with(|rt| rt.calling = None);
+                            phone.notify(TOAST_CALL_STARTED);
+                        }
+                        Echo::Gone => with(|rt| rt.calling = None),
+                        Echo::Wait => {}
+                    }
+                }
                 set_state(phone, state);
             }
-            ChannelMessage::Command { command, arg } if leader => run(phone, command, arg),
+            ChannelMessage::Command { command, arg } if leader => {
+                // L'avvio lo notifica la specchio che l'ha chiesto.
+                let _ = run(phone, command, arg);
+            }
             _ => {}
         }
     }
@@ -1368,9 +1508,16 @@ mod browser {
             PhoneEvent::Ringer { state } => {
                 phone.ringer_blocked.set(*state == RingerState::Blocked);
             }
-            PhoneEvent::Mic {
-                state: MicState::Granted,
-            } => refresh_devices(phone),
+            PhoneEvent::Mic { state } => {
+                let steps = mic_steps(*state);
+                if steps.is_empty() {
+                    refresh_devices(phone);
+                } else {
+                    phone.retrying.set(false);
+                    apply_steps(phone, &steps, after);
+                    return;
+                }
+            }
             _ => {}
         }
         set_state(phone, after);
@@ -1380,7 +1527,13 @@ mod browser {
     /// fermato JsSIP. Nessun nuovo tentativo automatico. I passi e il loro
     /// ordine vengono da [`fail_steps`].
     fn failed(phone: WebPhone, code: Option<u16>, state: PhoneState) {
-        for step in fail_steps(code) {
+        apply_steps(phone, &fail_steps(code), state);
+    }
+
+    /// I passi di [`fail_steps`] o [`mic_steps`], nell'ordine, con `state`
+    /// come stato da pubblicare.
+    fn apply_steps(phone: WebPhone, steps: &[FailStep], state: PhoneState) {
+        for step in steps {
             match step {
                 FailStep::StopHandle => {
                     if let Some(handle) = with(|rt| rt.handle.take()) {
@@ -1408,21 +1561,14 @@ mod browser {
     fn recheck(phone: WebPhone, gone: bool) {
         let tenant = phone.tenant.get_value();
         leptos::task::spawn_local(async move {
-            match ui_webrtc_config(tenant.clone()).await {
-                Err(error) if error.message == SESSION_MISSING => {
-                    shutdown(phone, PhoneState::Off);
+            let answer = config_answer(&ui_webrtc_config(tenant.clone()).await);
+            // Dopo un 4410 senza un motivo nuovo (`Ok` o un errore) l'errore
+            // generico al posto del segnaposto, e il lock rilasciato.
+            if let Some(state) = recheck_state(&answer, gone) {
+                shutdown(phone, state);
+                if answer == ConfigAnswer::Login {
                     go(&format!("/{tenant}/login"));
                 }
-                Err(error) if error.message == ACCESS_DENIED => {
-                    shutdown(phone, PhoneState::Error(PhoneError::Forbidden));
-                }
-                Ok(WebPhoneConfigView::Unavailable { reason }) => {
-                    shutdown(phone, PhoneState::Error(PhoneError::DeviceGone(reason)));
-                }
-                // 4410 senza un motivo nuovo: lo stato del 4410 e il lock
-                // rilasciato, come sopra.
-                _ if gone => shutdown(phone, phone.state.get_untracked()),
-                _ => {}
             }
         });
     }
@@ -1512,10 +1658,16 @@ mod browser {
         });
         let (leader, has_channel) = with(|rt| (rt.leader, rt.channel.is_some()));
         if leader {
-            run(phone, command, arg);
+            if run(phone, command, arg) {
+                phone.notify(TOAST_CALL_STARTED);
+            }
         } else if phone.mirror.get_untracked() && has_channel {
-            if command == Command::SetMic {
-                remember_mic(phone, arg.clone());
+            match command {
+                Command::SetMic => remember_mic(phone, arg.clone()),
+                // La notifica all'eco dello stato: nessuno ascolta, nessuna
+                // notifica.
+                Command::Call => with(|rt| rt.calling = arg.clone()),
+                _ => {}
             }
             post(&ChannelMessage::Command { command, arg });
         } else {
@@ -1535,13 +1687,15 @@ mod browser {
         }
     }
 
-    fn run(phone: WebPhone, command: Command, arg: Option<String>) {
+    /// Esegue `command` con lo strato di questa scheda; `true` solo per una
+    /// chiamata partita.
+    fn run(phone: WebPhone, command: Command, arg: Option<String>) -> bool {
         if command == Command::Stop {
             shutdown(phone, PhoneState::Off);
-            return;
+            return false;
         }
         let Some(handle) = with(|rt| rt.handle.clone()) else {
-            return;
+            return false;
         };
         let state = phone.state.get_untracked();
         match command {
@@ -1557,16 +1711,19 @@ mod browser {
             }
             Command::Call => {
                 let Some(to) = arg.filter(|_| state == PhoneState::Ready) else {
-                    return;
+                    return false;
                 };
-                set_state(phone, PhoneState::Outgoing { number: to.clone() });
+                // Gli eventi dello strato arrivano sempre dopo il ritorno di
+                // `call`: `Outgoing` li precede comunque.
                 let started = call(&handle, "call", &[JsValue::from_str(&to)])
                     .and_then(|started| started.as_bool())
                     == Some(true);
-                if !started {
-                    set_state(phone, PhoneState::Ready);
+                if started {
+                    set_state(phone, PhoneState::Outgoing { number: to });
+                } else {
                     phone.notify(ENDED_FAILED);
                 }
+                return started;
             }
             Command::Dtmf => {
                 if let Some(tone) = arg {
@@ -1602,6 +1759,7 @@ mod browser {
             }
             Command::Stop => {}
         }
+        false
     }
 
     // --------------------------------------------------- ascoltatori ----
@@ -1660,9 +1818,25 @@ mod browser {
                 on_unload.as_ref().unchecked_ref::<JsValue>().clone(),
             ],
         );
+        // La scheda con il telefono si chiude: le specchio non restano a
+        // comandare un telefono che non c'è più.
+        let on_hide = Closure::<dyn FnMut(JsValue)>::new(|_: JsValue| {
+            if let Some(message) = pagehide_message(with(|rt| rt.leader)) {
+                post(&message);
+            }
+        });
+        let _ = call(
+            &global,
+            "addEventListener",
+            &[
+                JsValue::from_str("pagehide"),
+                on_hide.as_ref().unchecked_ref::<JsValue>().clone(),
+            ],
+        );
         with(|rt| {
             rt.closures.push(on_click);
             rt.closures.push(on_unload);
+            rt.closures.push(on_hide);
         });
     }
 
@@ -2188,6 +2362,199 @@ mod tests {
             if let Some(release) = steps.iter().position(|step| *step == ReleaseLock) {
                 assert!(publish < Some(release), "{code:?}: lock rilasciato prima");
             }
+        }
+    }
+
+    /// Revisione finale, I-2: un microfono negato o mancante su «Rispondi» o
+    /// «Chiama» ferma lo strato (nessun nuovo `INVITE` squilla senza
+    /// comandi) e pubblica l'errore; il lock resta, così «Riprova» riparte
+    /// da `start_phone`.
+    #[test]
+    fn mic_error_stops_handle_keeps_lock() {
+        use FailStep::*;
+        for mic in [MicState::Denied, MicState::Missing] {
+            assert_eq!(mic_steps(mic), [StopHandle, Publish], "{mic:?}");
+        }
+        assert_eq!(mic_steps(MicState::Granted), []);
+        // L'errore esce anche da una chiamata aperta.
+        let incoming = PhoneState::Incoming {
+            number: "101".to_string(),
+            name: String::new(),
+        };
+        let outgoing = PhoneState::Outgoing {
+            number: "0612345".to_string(),
+        };
+        for state in [&incoming, &outgoing, &PhoneState::Ready] {
+            assert_eq!(
+                reduce(state, &event(r#"{"type":"mic","state":"missing"}"#)),
+                PhoneState::Error(PhoneError::MicMissing),
+                "{state:?}"
+            );
+        }
+    }
+
+    /// Revisione finale, minor 4 e M-3: la regola del §15.4 e di PF1 per
+    /// ogni «Chiama» della Web CTI.
+    #[test]
+    fn route_rule() {
+        let ready = PhoneState::Ready;
+        assert_eq!(
+            route(&ready, " 06 123-45 "),
+            Route::Browser("0612345".to_string())
+        );
+        assert_eq!(
+            route(&ready, "+39 333"),
+            Route::Browser("+39333".to_string())
+        );
+        assert_eq!(route(&ready, "abc"), Route::Invalid);
+        for busy in [
+            PhoneState::Incoming {
+                number: "101".to_string(),
+                name: String::new(),
+            },
+            PhoneState::Outgoing {
+                number: "101".to_string(),
+            },
+            PhoneState::InCall {
+                number: "101".to_string(),
+                name: String::new(),
+                answered_at_ms: 0.0,
+                muted: false,
+            },
+        ] {
+            assert_eq!(route(&busy, "0612345"), Route::Busy, "{busy:?}");
+            assert_eq!(route(&busy, "abc"), Route::Busy, "{busy:?}");
+        }
+        for other in [
+            PhoneState::Off,
+            PhoneState::Connecting,
+            PhoneState::Unsupported,
+            PhoneState::Unavailable(WebPhoneUnavailable::NotEnabled),
+            PhoneState::Error(PhoneError::MicDenied),
+        ] {
+            assert_eq!(route(&other, "0612345"), Route::Server, "{other:?}");
+            assert_eq!(route(&other, "abc"), Route::Server, "{other:?}");
+        }
+    }
+
+    /// Revisione finale, I-3: la scheda con il telefono che si chiude manda
+    /// `Off` alle specchio, che smettono di esserlo; una specchio notifica
+    /// «Chiamata avviata dal browser.» solo all'eco di `Outgoing`.
+    #[test]
+    fn mirror_pagehide_and_call_echo() {
+        assert_eq!(
+            pagehide_message(true),
+            Some(ChannelMessage::State {
+                state: PhoneState::Off
+            })
+        );
+        assert_eq!(pagehide_message(false), None);
+        for state in [
+            PhoneState::Off,
+            PhoneState::Unsupported,
+            PhoneState::Unavailable(WebPhoneUnavailable::Network),
+        ] {
+            assert!(!mirrors(&state), "{state:?}");
+        }
+        for state in [
+            PhoneState::Ready,
+            PhoneState::Connecting,
+            PhoneState::Error(PhoneError::Replaced),
+        ] {
+            assert!(mirrors(&state), "{state:?}");
+        }
+        let outgoing = |number: &str| PhoneState::Outgoing {
+            number: number.to_string(),
+        };
+        assert_eq!(call_echo("0612345", &outgoing("0612345")), Echo::Started);
+        assert_eq!(call_echo("0612345", &PhoneState::Ready), Echo::Wait);
+        for state in [
+            outgoing("999"),
+            PhoneState::Off,
+            PhoneState::Connecting,
+            PhoneState::Incoming {
+                number: "101".to_string(),
+                name: String::new(),
+            },
+            PhoneState::Error(PhoneError::Broken),
+        ] {
+            assert_eq!(call_echo("0612345", &state), Echo::Gone, "{state:?}");
+        }
+    }
+
+    /// Revisione finale, M-2 e minor 2: la risposta di `ui_webrtc_config`
+    /// all'accensione e alla rilettura dopo una chiusura.
+    #[test]
+    fn config_answer_states() {
+        use crate::server::{ACCESS_DENIED, ManageError, SESSION_MISSING, WebPhoneSetup};
+        let setup = WebPhoneConfigView::Ok(WebPhoneSetup {
+            ws_path: "/acme/cti/sip".to_string(),
+            user: "acme-166.web".to_string(),
+            extension: "166".to_string(),
+            display_name: "Mario".to_string(),
+            register_expires: 120,
+            user_id: "u1".to_string(),
+        });
+        let network = WebPhoneUnavailable::Network;
+        let answers = [
+            (Ok(setup), ConfigAnswer::Setup),
+            (
+                Ok(WebPhoneConfigView::Unavailable { reason: network }),
+                ConfigAnswer::Unavailable(network),
+            ),
+            (
+                Err(ManageError::general(SESSION_MISSING)),
+                ConfigAnswer::Login,
+            ),
+            (
+                Err(ManageError::general(ACCESS_DENIED)),
+                ConfigAnswer::Denied,
+            ),
+            (
+                Err(ManageError::general("errore di rete")),
+                ConfigAnswer::Failed,
+            ),
+        ];
+        for (result, expected) in &answers {
+            assert_eq!(config_answer(result), *expected, "{result:?}");
+        }
+        // «Attiva» senza dati: il motivo, mai «Attiva» di nuovo senza testo.
+        for (answer, expected) in [
+            (
+                ConfigAnswer::Unavailable(network),
+                PhoneState::Unavailable(network),
+            ),
+            (
+                ConfigAnswer::Denied,
+                PhoneState::Error(PhoneError::Forbidden),
+            ),
+            (ConfigAnswer::Login, PhoneState::Off),
+            (ConfigAnswer::Failed, PhoneState::Error(PhoneError::Failed)),
+        ] {
+            assert_eq!(activate_miss(&answer), expected, "{answer:?}");
+        }
+        // Rilettura: dopo un 4410 (`gone`) mai il segnaposto `NotEnabled`.
+        for gone in [false, true] {
+            assert_eq!(
+                recheck_state(&ConfigAnswer::Login, gone),
+                Some(PhoneState::Off)
+            );
+            assert_eq!(
+                recheck_state(&ConfigAnswer::Denied, gone),
+                Some(PhoneState::Error(PhoneError::Forbidden))
+            );
+            assert_eq!(
+                recheck_state(&ConfigAnswer::Unavailable(network), gone),
+                Some(PhoneState::Error(PhoneError::DeviceGone(network)))
+            );
+        }
+        for answer in [ConfigAnswer::Setup, ConfigAnswer::Failed] {
+            assert_eq!(recheck_state(&answer, false), None, "{answer:?}");
+            assert_eq!(
+                recheck_state(&answer, true),
+                Some(PhoneState::Error(PhoneError::Failed)),
+                "{answer:?}"
+            );
         }
     }
 

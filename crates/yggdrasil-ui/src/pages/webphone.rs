@@ -14,7 +14,7 @@
 use crate::components::ui::alert::{Alert, AlertDescription};
 use crate::components::ui::badge::{Badge, BadgeVariant};
 use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
-use crate::components::ui::card::{Card, CardContent, CardSize};
+use crate::components::ui::card::{Card, CardContent, CardHeader, CardSize, CardTitle};
 use crate::components::ui::field::{Field, FieldLabel};
 use crate::components::ui::popover::{Popover, PopoverAlign, PopoverContent, PopoverTrigger};
 use crate::components::ui::select::{
@@ -616,8 +616,12 @@ pub fn PhoneBar() -> impl IntoView {
     view! {
         <div class=class data-name="PhoneBar">
             <Card size=CardSize::Sm class="shadow-lg">
+                <CardHeader>
+                    <CardTitle class="text-xs font-normal text-muted-foreground">
+                        {texts::CARD_TITLE}
+                    </CardTitle>
+                </CardHeader>
                 <CardContent class="flex flex-col gap-3">
-                    <p class="text-xs text-muted-foreground">{texts::CARD_TITLE}</p>
                     {main}
                     <CallControls phone=Some(phone) state=state hydrated=hydrated />
                     <a href=href rel="external" class=link_button_class(ButtonVariant::Ghost)>
