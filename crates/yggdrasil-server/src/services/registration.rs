@@ -37,6 +37,9 @@ pub enum RegistrationStates {
 
 /// Stati degli endpoint `{tenant}-{identificatore}` (regola di
 /// [`yggdrasil_ari::tenant_of`]: slug uguale al tenant, mai un prefisso).
+/// Il browser di un interno resta sotto il suo identificatore (`166.web`):
+/// le pagine cercano il numero, cioè la registrazione del telefono, che il
+/// browser non deve coprire (pezzo 12a, Task 4).
 pub async fn states(state: &AppState, tenant: &str) -> RegistrationStates {
     let Some(ari) = &state.ari else {
         return RegistrationStates::Unavailable;

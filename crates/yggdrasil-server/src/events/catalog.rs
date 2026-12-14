@@ -56,7 +56,7 @@ pub const CATALOG: [EventType; 9] = [
         name: "extension.state",
         module: Module::Extensions,
         level: Level::Elenco,
-        description: "Cambia la registrazione, l'attività, il non disturbare o la postazione di un interno.",
+        description: "Cambia la registrazione (telefono o browser), l'attività, il non disturbare o la postazione di un interno.",
     },
     EventType {
         name: "presence.changed",

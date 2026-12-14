@@ -95,6 +95,16 @@ pub enum ExtensionStatus {
     Busy,
 }
 
+/// Dispositivi registrati di un interno (spec 12 §10.2).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, ToSchema)]
+pub struct ExtensionDevices {
+    /// Il telefono dell'interno (endpoint `{slug}-{n}`) o la postazione
+    /// condivisa che occupa è `online` per Asterisk.
+    pub phone: bool,
+    /// Il telefono nel browser (endpoint `{slug}-{n}.web`) è `online`.
+    pub browser: bool,
+}
+
 /// `data` di `extension.state`.
 #[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
 pub struct ExtensionStateData {
@@ -102,8 +112,11 @@ pub struct ExtensionStateData {
     pub extension: String,
     /// Nome visualizzato dell'interno.
     pub name: String,
-    /// L'endpoint dell'interno è `online` per Asterisk.
+    /// Almeno un dispositivo dell'interno è `online` per Asterisk:
+    /// `devices.phone || devices.browser`.
     pub registered: bool,
+    /// Quali dispositivi sono registrati.
+    pub devices: ExtensionDevices,
     pub status: ExtensionStatus,
     /// Un canale dell'interno squilla (anche mentre è occupato).
     pub ringing: bool,
@@ -227,6 +240,10 @@ mod tests {
             extension: "101".to_string(),
             name: "Anna".to_string(),
             registered: true,
+            devices: ExtensionDevices {
+                phone: true,
+                browser: false,
+            },
             status: ExtensionStatus::Busy,
             ringing: true,
             dnd: true,
@@ -245,6 +262,7 @@ mod tests {
                 "id": "18c-1", "type": "extension.state", "at": "2026-12-10T09:15:00Z",
                 "tenant": "acme",
                 "data": {"extension": "101", "name": "Anna", "registered": true,
+                    "devices": {"phone": true, "browser": false},
                     "status": "busy", "ringing": true, "dnd": true, "desk": "190"}
             })
         );

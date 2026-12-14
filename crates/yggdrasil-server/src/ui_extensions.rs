@@ -95,7 +95,8 @@ impl LiveState {
 
 /// Canali attivi per identificatore degli endpoint del tenant (stessa
 /// regola di `yggdrasil_ari::endpoint_identifier`: slug uguale al tenant);
-/// `None` se ARI non è disponibile.
+/// i canali del browser di un interno contano per l'interno
+/// (`yggdrasil_ari::device_of`). `None` se ARI non è disponibile.
 fn calls_by_identifier(state: &AppState, tenant: &str) -> Option<HashMap<String, u32>> {
     let yggdrasil_ari::ActiveCalls::Known(calls) = state.active_calls.borrow().clone() else {
         return None;
@@ -103,7 +104,8 @@ fn calls_by_identifier(state: &AppState, tenant: &str) -> Option<HashMap<String,
     let mut counts = HashMap::new();
     for call in &calls {
         if let Some(identifier) = yggdrasil_ari::endpoint_identifier(&call.endpoint, tenant) {
-            *counts.entry(identifier.to_string()).or_insert(0) += 1;
+            let (number, _) = yggdrasil_ari::device_of(identifier);
+            *counts.entry(number.to_string()).or_insert(0) += 1;
         }
     }
     Some(counts)

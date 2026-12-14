@@ -24,7 +24,9 @@ use yggdrasil_acl::Level;
 use yggdrasil_telephony::cdr::record::{CdrRecord, Direction, OutcomeKind, Party};
 use yggdrasil_telephony::cdr::store::CdrFilter;
 use yggdrasil_telephony::contacts::Contact;
-use yggdrasil_telephony::extension::{EXTENSIONS_COLLECTION, find_extension};
+use yggdrasil_telephony::extension::{
+    EXTENSIONS_COLLECTION, WebRtcDevice, find_extension, web_device_active,
+};
 use yggdrasil_telephony::provisioning::directory::store::load_directory_settings;
 use yggdrasil_telephony::voicemail as voicemail_domain;
 
@@ -50,6 +52,19 @@ pub struct OwnExtension {
     /// Quando l'interno è stato legato all'utente: lo storico personale parte
     /// da qui.
     pub linked_at: Option<DateTime>,
+    /// Postazione condivisa (spec 12 §8.2: niente browser).
+    pub hot_desk: bool,
+    /// Il telefono nel browser com'è in MongoDB; `None` se manca o non si
+    /// legge. Vale solo con [`OwnExtension::browser_enabled`].
+    pub webrtc: Option<WebRtcDevice>,
+}
+
+impl OwnExtension {
+    /// Il telefono nel browser è acceso e utilizzabile: la regola di
+    /// `web_active` (spec 12 §9.3) sui campi proiettati.
+    pub fn browser_enabled(&self) -> bool {
+        web_device_active(&self.number, self.hot_desk, self.webrtc.as_ref())
+    }
 }
 
 /// Verso di una chiamata rispetto al proprio interno.
@@ -113,6 +128,9 @@ pub struct CtiOverview {
     pub calls: Vec<CtiCall>,
     /// Messaggi nuovi in segreteria; 0 senza casella.
     pub voicemail_new: u32,
+    /// Il telefono nel browser dell'interno legato è acceso e utilizzabile
+    /// ([`OwnExtension::browser_enabled`]); `false` senza interno.
+    pub browser_enabled: bool,
 }
 
 /// Argomento di un avviso `changed` del WebSocket (§10.3).
@@ -473,7 +491,12 @@ pub async fn own_extension(
         .db
         .collection::<Document>(EXTENSIONS_COLLECTION)
         .find_one(doc! { "user_id": user_id })
-        .projection(doc! { "display_name": 1, "user_linked_at": 1 })
+        .projection(doc! {
+            "display_name": 1,
+            "user_linked_at": 1,
+            "hot_desk": 1,
+            "webrtc": 1,
+        })
         .await
         .map_err(ServiceError::internal)?;
     Ok(found.map(|found| OwnExtension {
@@ -483,6 +506,11 @@ pub async fn own_extension(
             .unwrap_or_default()
             .to_string(),
         linked_at: found.get_datetime("user_linked_at").ok().copied(),
+        hot_desk: found.get_bool("hot_desk").unwrap_or(false),
+        webrtc: found
+            .get_document("webrtc")
+            .ok()
+            .and_then(|device| mongodb::bson::from_document(device.clone()).ok()),
     }))
 }
 
@@ -526,6 +554,7 @@ pub async fn overview(
             presence: None,
             calls: Vec::new(),
             voicemail_new: 0,
+            browser_enabled: false,
         });
     };
     let own = extension.number.as_str();
@@ -544,6 +573,7 @@ pub async fn overview(
         presence: Some(presence),
         calls: own_calls(state, ctx, own).await?,
         voicemail_new: new_messages(state, ctx, own).await?,
+        browser_enabled: extension.browser_enabled(),
         extension: Some(extension),
     })
 }

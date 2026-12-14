@@ -9,7 +9,7 @@
 
 use serde_json::Value;
 use tracing::error;
-use yggdrasil_ari::endpoint_identifier;
+use yggdrasil_ari::{device_of, endpoint_identifier};
 use yggdrasil_db::MongoContext;
 use yggdrasil_telephony::cdr::record::{CdrRecord, Direction, PartyKind, Step};
 use yggdrasil_telephony::extension::list_extensions;
@@ -192,6 +192,15 @@ fn json_value(value: &impl serde::Serialize, tenant: &str, linkedid: &str) -> Op
     }
 }
 
+/// Numero dell'interno della parte di un `Held`/`Resumed`: l'endpoint del
+/// canale (`acme-166` o il browser `acme-166.web` → `166`) se è del tenant,
+/// altrimenti il numero del marcatore del server.
+fn held_number<'a>(endpoint: &'a str, slug: &str) -> Option<&'a str> {
+    endpoint_identifier(endpoint, slug)
+        .map(|identifier| device_of(identifier).0)
+        .or_else(|| is_party_number(endpoint).then_some(endpoint))
+}
+
 /// Risolve un segnale nell'evento del suo tenant. `None` se la chiamata non
 /// è di un tenant noto o se il database del tenant non si legge (errore nel
 /// log con slug e `linkedid`).
@@ -219,8 +228,7 @@ pub async fn resolve(
     // Il marcatore del server porta il solo numero: lo slug è quello del
     // record.
     if let SignalKind::Held { endpoint } | SignalKind::Resumed { endpoint } = &kind
-        && let Some(number) = endpoint_identifier(endpoint, slug.as_str())
-            .or_else(|| is_party_number(endpoint).then_some(endpoint.as_str()))
+        && let Some(number) = held_number(endpoint, slug.as_str())
     {
         let Ok(extensions) = list_extensions(&db).await else {
             error!(
@@ -305,6 +313,15 @@ mod tests {
             from: from.map(str::to_string),
             name: None,
         }
+    }
+
+    /// La parte in attesa dal browser è l'interno, come dal telefono.
+    #[test]
+    fn held_party_browser_number() {
+        assert_eq!(held_number("acme-166", "acme"), Some("166"));
+        assert_eq!(held_number("acme-166.web", "acme"), Some("166"));
+        assert_eq!(held_number("166", "acme"), Some("166"));
+        assert_eq!(held_number("beta-166.web", "acme"), None);
     }
 
     #[test]

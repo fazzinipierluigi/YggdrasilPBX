@@ -23,7 +23,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use yggdrasil_ari::{AriCallEvent, AriChannel, CallEvent};
+use yggdrasil_ari::{AriCallEvent, AriChannel, CallEvent, device_of, endpoint_of, identifier_of};
 use yggdrasil_telephony::config_gen::{
     MARKER_API_HOLD, MARKER_API_RESUME, MARKER_API_TRANSFER, STEP_EVENT,
 };
@@ -110,16 +110,6 @@ impl Batch {
     }
 }
 
-/// Endpoint di un canale: `PJSIP/acme-100-00000001` → `acme-100`.
-fn endpoint_of(channel_name: &str) -> String {
-    let rest = channel_name
-        .split_once('/')
-        .map_or(channel_name, |(_, rest)| rest);
-    rest.rsplit_once('-')
-        .map_or(rest, |(endpoint, _)| endpoint)
-        .to_string()
-}
-
 /// Attesa o ripresa di un evento: dal canale (`ChannelHold`,
 /// `ChannelUnhold`) o dal marcatore `api_hold`/`api_resume` del server.
 struct Hold {
@@ -130,9 +120,10 @@ struct Hold {
     /// Valore del segnale: l'endpoint del canale o il numero `party` del
     /// marcatore.
     endpoint: String,
-    /// Chiave dei cambi: l'identificatore della parte (`101` per il canale
-    /// `PJSIP/acme-101-…` e per il marcatore con `party` 101), così
-    /// un'attesa dal telefono si riprende anche dall'API e viceversa.
+    /// Chiave dei cambi: il numero della parte (`101` per i canali
+    /// `PJSIP/acme-101-…` e `PJSIP/acme-101.web-…` e per il marcatore con
+    /// `party` 101), così un'attesa dal telefono si riprende anche dall'API
+    /// e viceversa.
     party: String,
 }
 
@@ -145,10 +136,10 @@ fn hold_of(event: &CallEvent) -> Option<Hold> {
     match event {
         AriCallEvent::ChannelHold(c) | AriCallEvent::ChannelUnhold(c) => {
             let endpoint = endpoint_of(&c.name);
-            let party = endpoint
-                .rsplit_once('-')
-                .map_or(endpoint.as_str(), |(_, id)| id)
-                .to_string();
+            // Il numero dell'interno, anche dal browser (`acme-166.web` →
+            // `166`): telefono, browser e API mettono e riprendono la
+            // stessa attesa.
+            let party = device_of(identifier_of(&endpoint)).0.to_string();
             Some(Hold {
                 held: matches!(event, AriCallEvent::ChannelHold(_)),
                 at_ms,
@@ -794,6 +785,95 @@ mod tests {
                 "userevent": {"kind": "api_hold", "party": "acme-101"}}),
         );
         assert!(tracker.apply(odd).is_empty());
+    }
+
+    /// Il canale del browser (`PJSIP/acme-166.web-…`) è l'interno 166 nelle
+    /// viste delle chiamate: un solo squillo con il telefono, risposta,
+    /// attesa (con la chiave del numero, condivisa con l'API) e trasferimento.
+    #[test]
+    fn calls_view_browser_party() {
+        let caller = || channel("c1", "acme-100", "L1", "100", "166");
+        let phone = || channel("c2", "acme-166", "L1", "166", "s");
+        let browser = || channel("0000001a", "acme-166.web", "L1", "166", "s");
+        let dial = |second, peer: Value, dialstring: &str, status: &str| {
+            event(
+                "Dial",
+                second,
+                json!({"caller": caller(), "peer": peer,
+                    "dialstring": dialstring, "dialstatus": status}),
+            )
+        };
+        let mut tracker = CallTracker::default();
+        let signals = feed(
+            &mut tracker,
+            vec![
+                event("ChannelCreated", 0, json!({"channel": caller()})),
+                event("ChannelCreated", 1, json!({"channel": phone()})),
+                event("ChannelCreated", 1, json!({"channel": browser()})),
+                dial(1, phone(), "acme-166", ""),
+                dial(1, browser(), "acme-166.web", ""),
+                dial(2, phone(), "acme-166", "RINGING"),
+                dial(2, browser(), "acme-166.web", "RINGING"),
+                dial(5, browser(), "acme-166.web", "ANSWER"),
+                dial(5, phone(), "acme-166", "CANCEL"),
+                destroyed(5, phone()),
+            ],
+        );
+        assert_eq!(
+            kinds(&signals),
+            [("started", "L1"), ("ringing", "L1"), ("answered", "L1")]
+        );
+        let call = &signals[2].call;
+        assert_eq!(call.answered_by.as_deref(), Some("166"));
+        let rings: Vec<&str> = call
+            .steps
+            .iter()
+            .filter(|s| s.kind == "ring")
+            .map(|s| s.subject.as_str())
+            .collect();
+        assert_eq!(rings, ["166"]);
+
+        // Attesa dal browser, ripresa dall'API con il numero: stessa parte.
+        let held = tracker.apply(event("ChannelHold", 6, json!({"channel": browser()})));
+        assert_eq!(
+            held.iter().map(|s| s.kind.clone()).collect::<Vec<_>>(),
+            [SignalKind::Held {
+                endpoint: "acme-166.web".to_string()
+            }]
+        );
+        let api_resume = event(
+            "ChannelUserevent",
+            7,
+            json!({"channel": caller(), "eventname": "YggStep",
+                "userevent": {"kind": "api_resume", "party": "166", "eventname": "YggStep"}}),
+        );
+        assert_eq!(tracker.apply(api_resume).len(), 1);
+
+        // Il browser trasferisce alla cieca: `from` è 166.
+        let transfer = event(
+            "BridgeBlindTransfer",
+            8,
+            json!({"channel": browser(), "transferee": caller(), "exten": "102",
+                "context": "tenant-acme",
+                "result": "Success", "is_external": false,
+                "bridge": {"id": "b1", "technology": "simple_bridge", "bridge_type": "mixing",
+                    "bridge_class": "basic", "channels": ["c1", "0000001a"]}}),
+        );
+        let transferred = tracker.apply(transfer);
+        let SignalKind::Transferred { step, .. } = transferred
+            .iter()
+            .find(|s| matches!(s.kind, SignalKind::Transferred { .. }))
+            .map(|s| s.kind.clone())
+            .unwrap_or_else(|| panic!("{:?}", kinds(&transferred)))
+        else {
+            unreachable!()
+        };
+        let steps = &transferred[0].call.steps;
+        assert_eq!(steps[step].from.as_deref(), Some("166"));
+        assert!(
+            steps.iter().all(|s| !s.subject.contains(".web")
+                && !s.from.as_deref().unwrap_or("").contains(".web"))
+        );
     }
 
     #[test]

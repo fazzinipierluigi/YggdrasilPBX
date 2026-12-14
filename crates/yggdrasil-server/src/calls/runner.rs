@@ -74,7 +74,10 @@ use crate::services::astdb::AstDb;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::{Mutex, MutexGuard};
 use tokio::sync::mpsc::{UnboundedReceiver, WeakUnboundedSender};
-use yggdrasil_ari::{AriChannel, AriError, StasisEvent, endpoint_identifier, tenant_of};
+use yggdrasil_ari::{
+    AriChannel, AriError, Device, StasisEvent, device_of, endpoint_identifier, endpoint_of,
+    tenant_of,
+};
 use yggdrasil_telephony::config_gen::STEP_EVENT;
 
 /// Variabile della guardia scritta dal dialplan prima di `Stasis()`.
@@ -228,12 +231,17 @@ pub async fn resolve_party(
     }
 }
 
-/// Regola 1 (e 2) di [`resolve_party`] su `rest` = `{slug}-{n}-{id}`.
+/// Regola 1 (e 2) di [`resolve_party`] su `rest` = `{slug}-{n}-{id}`. Il
+/// browser dell'interno (`{slug}-{n}.web-{id}`) è l'interno `n`, senza le
+/// postazioni: una postazione non ha il browser (spec 12 §8.2).
 async fn pjsip_party(astdb: Option<&dyn AstDb>, slug: &str, rest: &str) -> Option<String> {
-    let (endpoint, _) = rest.rsplit_once('-')?;
-    let number = endpoint_identifier(endpoint, slug)?;
+    let endpoint = endpoint_of(rest);
+    let (number, device) = device_of(endpoint_identifier(&endpoint, slug)?);
     if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
         return None;
+    }
+    if device == Device::Browser {
+        return Some(number.to_string());
     }
     let Some(astdb) = astdb else {
         return Some(number.to_string());
@@ -1091,5 +1099,68 @@ fn action_name(action: &Action) -> &'static str {
         Action::StopRingTone => "arresto del tono",
         Action::Reply(_) => "risposta al comando",
         Action::Proceed => "prosecuzione del comando",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use super::*;
+    use crate::services::astdb::{AstDb, AstDbError, AstDbFuture};
+
+    /// AstDB in memoria con la sola lettura.
+    #[derive(Default)]
+    struct Memory(HashMap<(String, String), String>);
+
+    impl AstDb for Memory {
+        fn get<'a>(&'a self, family: &'a str, key: &'a str) -> AstDbFuture<'a, Option<String>> {
+            let value = self.0.get(&(family.to_string(), key.to_string())).cloned();
+            Box::pin(async move { Ok(value) })
+        }
+        fn put<'a>(&'a self, _: &'a str, _: &'a str, _: &'a str) -> AstDbFuture<'a, ()> {
+            Box::pin(async { Err(AstDbError::Failed) })
+        }
+        fn del<'a>(&'a self, _: &'a str, _: &'a str) -> AstDbFuture<'a, bool> {
+            Box::pin(async { Err(AstDbError::Failed) })
+        }
+        fn del_if<'a>(&'a self, _: &'a str, _: &'a str, _: &'a str) -> AstDbFuture<'a, bool> {
+            Box::pin(async { Err(AstDbError::Failed) })
+        }
+        fn tree<'a>(&'a self, _: &'a str) -> AstDbFuture<'a, Vec<(String, String)>> {
+            Box::pin(async { Err(AstDbError::Failed) })
+        }
+    }
+
+    /// Il canale del browser è il suo interno (numero di sole cifre), senza
+    /// passare dalle postazioni: anche se il numero risultasse una
+    /// postazione occupata, il browser resta l'interno.
+    #[tokio::test]
+    async fn pjsip_party_browser() {
+        let mut astdb = Memory::default();
+        for (family, key, value) in [
+            ("ygg/acme/hotdesk", "190", "166"),
+            ("ygg/acme/at", "166", "190"),
+        ] {
+            astdb
+                .0
+                .insert((family.to_string(), key.to_string()), value.to_string());
+        }
+        let astdb = Some(&astdb as &dyn AstDb);
+        let party = |rest: &'static str| pjsip_party(astdb, "acme", rest);
+        assert_eq!(party("acme-166.web-0000001a").await.as_deref(), Some("166"));
+        assert_eq!(
+            pjsip_party(None, "acme", "acme-166.web-0000001a")
+                .await
+                .as_deref(),
+            Some("166")
+        );
+        // La postazione dal telefono è l'occupante; dal browser (che una
+        // postazione non può avere) resterebbe il numero.
+        assert_eq!(party("acme-190-00000001").await.as_deref(), Some("166"));
+        assert_eq!(party("acme-190.web-00000002").await.as_deref(), Some("190"));
+        // Trunk e browser di un identificatore con lettere: nessuno.
+        assert_eq!(party("acme-trunk1.web-00000003").await, None);
+        assert_eq!(party("beta-166.web-00000004").await, None);
     }
 }

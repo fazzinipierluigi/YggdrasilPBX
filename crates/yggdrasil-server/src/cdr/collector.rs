@@ -115,7 +115,9 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use yggdrasil_ari::{AriCallEvent, AriChannel, CallEvent, parse_ari_time_ms};
+use yggdrasil_ari::{
+    AriCallEvent, AriChannel, CallEvent, device_of, endpoint_of, identifier_of, parse_ari_time_ms,
+};
 use yggdrasil_telephony::cdr::record::{Direction, OutcomeKind};
 use yggdrasil_telephony::config_gen::{
     C2C_TO_VAR, MARKER_API_TRANSFER, MARKER_CLICK_TO_CALL, MARKER_DND, PARK_STEP_VAR,
@@ -1458,11 +1460,10 @@ impl OpenCall {
             .as_ref()
             .map(|d| (d.context.clone(), d.exten.clone()))
             .unwrap_or_default();
-        let trunk_entry = context.strip_prefix(TRUNK_CONTEXT_PREFIX).map(|rest| {
-            rest.rsplit_once('-')
-                .map_or(rest, |(_, trunk)| trunk)
-                .to_string()
-        });
+        // `from-trunk-{slug}-{trunk}`: il resto ha la forma di un endpoint.
+        let trunk_entry = context
+            .strip_prefix(TRUNK_CONTEXT_PREFIX)
+            .map(|rest| identifier_of(rest).to_string());
         if self.channels.is_empty()
             && is_c2c_ring_leg(&channel.name)
             && let Some(extension) = c2c_extension(&channel.name)
@@ -2967,19 +2968,11 @@ fn ring_subject(peer_name: &str, dialstring: &str) -> (String, bool) {
     }
 }
 
-/// `PJSIP/acme-100-00000001` → `acme-100`.
-fn endpoint_of(channel_name: &str) -> String {
-    let rest = channel_name
-        .split_once('/')
-        .map_or(channel_name, |(_, rest)| rest);
-    rest.rsplit_once('-')
-        .map_or(rest, |(endpoint, _)| endpoint)
-        .to_string()
-}
-
-/// `acme-100` → `100`: gli identificatori non contengono `-`.
+/// `acme-100` → `100`: gli identificatori non contengono `-`. Il browser di
+/// un interno è l'interno (`acme-166.web` → `166`, spec 12 §10.2): i suoi
+/// squilli, risposte e trasferimenti sono quelli dell'interno.
 fn identifier(endpoint: &str) -> &str {
-    endpoint.rsplit_once('-').map_or(endpoint, |(_, id)| id)
+    device_of(identifier_of(endpoint)).0
 }
 
 /// Gamba di un canale `Local`: `Local/{exten}@{context}-{seq};{n}` →
@@ -3447,6 +3440,66 @@ mod tests {
             .collect();
         live.sort_by(|a, b| a.id.cmp(&b.id));
         live
+    }
+
+    /// Gli eventi di `fixture` con il telefono dell'interno `number`
+    /// sostituito dal suo browser (`PJSIP/acme-{n}.web-…`, `Dial` verso
+    /// `acme-{n}.web`).
+    fn from_browser(fixture: &str, number: &str) -> String {
+        fixture
+            .replace(
+                &format!("\"PJSIP/acme-{number}-"),
+                &format!("\"PJSIP/acme-{number}.web-"),
+            )
+            .replace(
+                &format!("\"dialstring\":\"acme-{number}\""),
+                &format!("\"dialstring\":\"acme-{number}.web\""),
+            )
+    }
+
+    /// Il browser è l'interno nel registro: una chiamata fatta, risposta o
+    /// trasferita dal browser dà lo stesso record di quella del telefono
+    /// (chiamante, chiamato, chi risponde, squilli e `from` dei
+    /// trasferimenti, da cui `search_extensions`).
+    #[test]
+    fn cdr_browser_is_extension() {
+        for (fixture, name) in [
+            (INTERNAL, "interna"),
+            (BLIND, "cieco"),
+            (ATTENDED, "consultazione"),
+        ] {
+            let phone = one(fixture);
+            for number in ["100", "101", "102"] {
+                let browser = from_browser(fixture, number);
+                if browser == fixture {
+                    continue;
+                }
+                let web = one(&browser);
+                let what = format!("{name}, browser di {number}");
+                assert!(
+                    web.channels.iter().any(|c| c.endpoint.ends_with(".web")),
+                    "{what}"
+                );
+                assert_eq!(web.direction, phone.direction, "{what}");
+                assert_eq!(web.caller_number, phone.caller_number, "{what}");
+                assert_eq!(web.callee_number, phone.callee_number, "{what}");
+                assert_eq!(web.answered_by, phone.answered_by, "{what}");
+                assert_eq!(web.outcome, phone.outcome, "{what}");
+                assert_eq!(steps(&web), steps(&phone), "{what}");
+                let from = |call: &CompletedCall| -> Vec<Option<String>> {
+                    call.steps.iter().map(|s| s.from.clone()).collect()
+                };
+                assert_eq!(from(&web), from(&phone), "{what}");
+            }
+        }
+        // Squillo del browser: un passo `ring` dell'interno.
+        let call = one(&from_browser(INTERNAL, "101"));
+        assert_eq!(call.answered_by.as_deref(), Some("101"));
+        assert!(
+            call.steps
+                .iter()
+                .any(|s| s.kind == "ring" && s.subject == "101" && !s.subject_external)
+        );
     }
 
     #[test]

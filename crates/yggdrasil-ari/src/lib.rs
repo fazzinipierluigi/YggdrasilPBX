@@ -36,7 +36,7 @@ pub use bridges::{AppCreate, AppOriginate, AriBridge, MuteDirection};
 pub use call_events::{AriCallEvent, CallEvent, parse_call_event};
 pub use calls::{
     ActiveCall, ActiveCalls, Device, WEB_DEVICE_SUFFIX, device_of, endpoint_identifier,
-    parse_ari_time_ms, tenant_of, web_endpoint,
+    endpoint_of, identifier_of, parse_ari_time_ms, tenant_of, web_endpoint,
 };
 pub use client::{
     AriChannel, AriClient, AriEndpoint, AsteriskInfo, BuildInfo, CallerId, DialplanCep, SystemInfo,

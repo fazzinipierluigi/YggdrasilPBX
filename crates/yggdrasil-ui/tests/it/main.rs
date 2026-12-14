@@ -8,6 +8,7 @@ mod call_apps_text;
 mod calls_dashboard_platform;
 mod cdr_page;
 mod classes_devices_pages;
+mod cti_page;
 mod manage;
 mod manage_pages;
 mod no_raw_controls;

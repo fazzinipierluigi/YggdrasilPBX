@@ -10,15 +10,21 @@
 //!   (`desk`) conta anche l'endpoint della postazione: registrato se uno dei
 //!   due endpoint è `online`, attività dai canali di tutti e due.
 //!
+//! Dal pezzo 12a (spec 12 §10.2 e §13.9): il telefono nel browser
+//! (`{slug}-{n}.web`) è un secondo dispositivo dell'interno. `online` e
+//! `activity` restano per endpoint e [`ExtensionTracker::refresh`] li unisce
+//! per numero: `devices.phone` (telefono o postazione occupata),
+//! `devices.browser`, `registered` = uno dei due, attività di tutti.
+//!
 //! Ogni metodo di [`ExtensionTracker`] restituisce solo i cambiamenti di
-//! `registered`, `status`, `ringing`, `dnd` o `desk`, come coppie (tenant,
-//! dato): chi lo usa li pubblica come `extension.state`.
+//! `registered`, `devices`, `status`, `ringing`, `dnd` o `desk`, come coppie
+//! (tenant, dato): chi lo usa li pubblica come `extension.state`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use yggdrasil_ari::{ActiveCalls, AriEndpoint, endpoint_identifier};
+use yggdrasil_ari::{ActiveCalls, AriEndpoint, device_of, endpoint_identifier, web_endpoint};
 
-use super::model::{ExtensionStateData, ExtensionStatus};
+use super::model::{ExtensionDevices, ExtensionStateData, ExtensionStatus};
 use crate::services::hotdesk::HotDeskEvent;
 
 /// `(busy, ringing)` dagli stati ARI dei canali di un endpoint: `Ringing` →
@@ -60,18 +66,21 @@ pub struct ExtensionTracker {
     occupancy: BTreeMap<String, BTreeMap<String, String>>,
     /// Interni in non disturbare per tenant.
     dnd: BTreeMap<String, BTreeSet<String>>,
-    /// Endpoint `{slug}-{n}` `online` per Asterisk.
+    /// Endpoint `{slug}-{n}` e `{slug}-{n}.web` `online` per Asterisk.
     online: HashSet<String>,
-    /// `(busy, ringing)` per endpoint `{slug}-{n}` con canali attivi.
+    /// `(busy, ringing)` per endpoint `{slug}-{n}` e `{slug}-{n}.web` con
+    /// canali attivi.
     activity: HashMap<String, (bool, bool)>,
 }
 
-/// Tenant e numero di un endpoint `{slug}-{n}`, con lo slug fra quelli noti
-/// (regola di [`endpoint_identifier`]: slug uguale, mai un prefisso). Solo
-/// identificatori di sole cifre (gli interni): trunk e postazioni no.
+/// Tenant e numero di un endpoint `{slug}-{n}` o del suo browser
+/// `{slug}-{n}.web` ([`device_of`]), con lo slug fra quelli noti (regola di
+/// [`endpoint_identifier`]: slug uguale, mai un prefisso). Solo numeri di
+/// sole cifre (interni e postazioni): i trunk no.
 fn extension_of<'a, 'b>(resource: &'b str, slugs: &'a [String]) -> Option<(&'a str, &'b str)> {
     slugs.iter().find_map(|slug| {
         endpoint_identifier(resource, slug)
+            .map(|identifier| device_of(identifier).0)
             .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
             .map(|n| (slug.as_str(), n))
     })
@@ -82,6 +91,7 @@ fn offline(number: &str, name: &str) -> ExtensionStateData {
         extension: number.to_string(),
         name: name.to_string(),
         registered: false,
+        devices: ExtensionDevices::default(),
         status: ExtensionStatus::Offline,
         ringing: false,
         dnd: false,
@@ -303,7 +313,8 @@ impl ExtensionTracker {
     }
 
     /// Ricalcola ogni interno; restituisce quelli con `registered`,
-    /// `status`, `ringing`, `dnd` o `desk` cambiati.
+    /// `devices`, `status`, `ringing`, `dnd` o `desk` cambiati. Telefono,
+    /// postazione occupata e browser dell'interno contano insieme.
     fn refresh(&mut self) -> Vec<(String, ExtensionStateData)> {
         let mut changes = Vec::new();
         let none = BTreeMap::new();
@@ -315,13 +326,19 @@ impl ExtensionTracker {
                     .iter()
                     .find(|(_, occupant)| *occupant == number)
                     .map(|(desk, _)| desk.clone());
-                let mut endpoints = vec![format!("{tenant}-{number}")];
+                let mut phones = vec![format!("{tenant}-{number}")];
                 if let Some(desk) = &desk {
-                    endpoints.push(format!("{tenant}-{desk}"));
+                    phones.push(format!("{tenant}-{desk}"));
                 }
-                let registered = endpoints.iter().any(|e| self.online.contains(e));
-                let (busy, ringing) = endpoints
+                let browser = web_endpoint(tenant, number);
+                let devices = ExtensionDevices {
+                    phone: phones.iter().any(|e| self.online.contains(e)),
+                    browser: self.online.contains(&browser),
+                };
+                let registered = devices.phone || devices.browser;
+                let (busy, ringing) = phones
                     .iter()
+                    .chain(std::iter::once(&browser))
                     .filter_map(|e| self.activity.get(e))
                     .fold((false, false), |(b, r), (busy, ringing)| {
                         (b || *busy, r || *ringing)
@@ -338,13 +355,15 @@ impl ExtensionTracker {
                 };
                 let before = (
                     data.registered,
+                    data.devices,
                     data.status,
                     data.ringing,
                     data.dnd,
                     data.desk.as_deref(),
                 );
-                if before != (registered, status, ringing, dnd, desk.as_deref()) {
+                if before != (registered, devices, status, ringing, dnd, desk.as_deref()) {
                     data.registered = registered;
+                    data.devices = devices;
                     data.status = status;
                     data.ringing = ringing;
                     data.dnd = dnd;
@@ -413,11 +432,158 @@ mod tests {
             extension: extension.to_string(),
             name: name.to_string(),
             registered,
+            devices: ExtensionDevices {
+                phone: registered,
+                browser: false,
+            },
             status,
             ringing,
             dnd: false,
             desk: None,
         }
+    }
+
+    /// Come [`data`], con i due dispositivi.
+    fn devices(
+        extension: &str,
+        (phone, browser): (bool, bool),
+        status: ExtensionStatus,
+        ringing: bool,
+    ) -> ExtensionStateData {
+        let mut state = data(extension, "Mario", phone || browser, status, ringing);
+        state.devices = ExtensionDevices { phone, browser };
+        state
+    }
+
+    /// Telefono, browser, tutti e due, nessuno: `registered` è l'unione e
+    /// `offline` solo senza alcun dispositivo; la postazione occupata conta
+    /// come telefono.
+    #[test]
+    fn state_devices_and_registered() {
+        let s = slugs(&["acme"]);
+        let cases = [
+            (&["acme-166"][..], (true, false), ExtensionStatus::Idle),
+            (&["acme-166.web"][..], (false, true), ExtensionStatus::Idle),
+            (
+                &["acme-166", "acme-166.web"][..],
+                (true, true),
+                ExtensionStatus::Idle,
+            ),
+            (&[][..], (false, false), ExtensionStatus::Offline),
+        ];
+        for (online, pair, status) in cases {
+            let mut t = ExtensionTracker::default();
+            t.set_extensions("acme", exts(&[("166", "Mario")]));
+            let endpoints: Vec<AriEndpoint> = online.iter().map(|e| ep(e, "online")).collect();
+            t.set_endpoints(&endpoints, &s);
+            assert_eq!(
+                t.state_of("acme", "166"),
+                Some(devices("166", pair, status, false)),
+                "{online:?}"
+            );
+        }
+        // La postazione occupata e online è il telefono dell'interno.
+        let mut t = ExtensionTracker::default();
+        t.set_extensions("acme", exts(&[("166", "Mario")]));
+        t.set_desk_numbers("acme", desks(&["190"]));
+        t.set_desks("acme", seated(&[("190", "166")]));
+        t.set_endpoints(
+            &[ep("acme-190", "online"), ep("acme-166.web", "online")],
+            &s,
+        );
+        let mut expected = devices("166", (true, true), ExtensionStatus::Idle, false);
+        expected.desk = Some("190".to_string());
+        assert_eq!(t.state_of("acme", "166"), Some(expected));
+        // Il browser si spegne: resta il telefono, un solo cambiamento.
+        let change = t.endpoint_changed(&ep("acme-166.web", "offline"), &s);
+        assert_eq!(change.changes.len(), 1);
+        assert_eq!(
+            change.changes[0].1.devices,
+            ExtensionDevices {
+                phone: true,
+                browser: false
+            }
+        );
+        assert!(change.changes[0].1.registered);
+    }
+
+    /// I canali del browser contano per l'interno come quelli del telefono.
+    #[test]
+    fn refresh_merges_browser_activity() {
+        let s = slugs(&["acme"]);
+        let mut t = ExtensionTracker::default();
+        t.set_extensions("acme", exts(&[("166", "Mario")]));
+        t.set_endpoints(&[ep("acme-166.web", "online")], &s);
+        assert_eq!(
+            t.set_calls(&calls(&[("acme-166.web", "Up")]), &s),
+            [(
+                "acme".to_string(),
+                devices("166", (false, true), ExtensionStatus::Busy, false)
+            )]
+        );
+        assert_eq!(
+            t.set_calls(&calls(&[("acme-166.web", "Ringing")]), &s),
+            [(
+                "acme".to_string(),
+                devices("166", (false, true), ExtensionStatus::Ringing, true)
+            )]
+        );
+        // Telefono occupato e browser che squilla: occupato e squilla.
+        assert_eq!(
+            t.set_calls(
+                &calls(&[("acme-166", "Up"), ("acme-166.web", "Ringing")]),
+                &s
+            ),
+            [(
+                "acme".to_string(),
+                devices("166", (false, true), ExtensionStatus::Busy, true)
+            )]
+        );
+        assert_eq!(
+            t.set_calls(&calls(&[]), &s),
+            [(
+                "acme".to_string(),
+                devices("166", (false, true), ExtensionStatus::Idle, false)
+            )]
+        );
+    }
+
+    /// Il browser di un interno noto non chiede di rileggere l'elenco; quello
+    /// di un interno sconosciuto sì, come il suo telefono.
+    #[test]
+    fn browser_endpoint_no_reload() {
+        let s = slugs(&["acme"]);
+        let mut t = ExtensionTracker::default();
+        t.set_extensions("acme", exts(&[("166", "Mario")]));
+        let change = t.endpoint_changed(&ep("acme-166.web", "online"), &s);
+        assert_eq!(change.unknown_tenant, None);
+        assert_eq!(
+            change.changes,
+            [(
+                "acme".to_string(),
+                devices("166", (false, true), ExtensionStatus::Idle, false)
+            )]
+        );
+        let phone = t.endpoint_changed(&ep("acme-999", "online"), &s);
+        let browser = t.endpoint_changed(&ep("acme-999.web", "online"), &s);
+        assert_eq!(phone, browser);
+        assert_eq!(browser.unknown_tenant.as_deref(), Some("acme"));
+        assert!(browser.changes.is_empty());
+        // L'elenco riletto porta 999 con il browser già visto.
+        let reloaded = t.set_extensions("acme", exts(&[("166", "Mario"), ("999", "Mario")]));
+        assert_eq!(
+            reloaded,
+            [(
+                "acme".to_string(),
+                devices("999", (true, true), ExtensionStatus::Idle, false)
+            )]
+        );
+        // Un browser con un identificatore non di sole cifre non è un
+        // interno: nessun cambiamento e nessuna rilettura.
+        assert_eq!(
+            t.endpoint_changed(&ep("acme-trunk1.web", "online"), &s),
+            EndpointChange::default()
+        );
     }
 
     #[test]

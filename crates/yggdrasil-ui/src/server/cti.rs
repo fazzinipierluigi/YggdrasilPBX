@@ -23,11 +23,24 @@ pub struct CtiExtensionView {
 pub struct CtiStateView {
     /// `idle`, `ringing`, `busy` o `offline`.
     pub status: String,
+    /// Almeno un dispositivo è registrato (`devices.phone || devices.browser`).
     pub registered: bool,
+    /// Quali dispositivi sono registrati.
+    pub devices: CtiDevicesView,
     /// Un canale dell'interno squilla (anche mentre è occupato).
     pub ringing: bool,
     /// Postazione condivisa occupata dall'interno.
     pub desk: Option<String>,
+}
+
+/// Dispositivi registrati dell'interno (`ExtensionDevices` del server; il
+/// nome è diverso perché `extensions` ha già un `ExtensionDevices`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CtiDevicesView {
+    /// Telefono o postazione occupata.
+    pub phone: bool,
+    /// Telefono nel browser.
+    pub browser: bool,
 }
 
 /// Presenza dell'interno: i campi di [`super::presence::PresenceView`]
@@ -93,6 +106,8 @@ pub struct CtiOverviewView {
     pub calls: Vec<CtiCallView>,
     /// Messaggi nuovi in segreteria; 0 senza casella.
     pub voicemail_new: u32,
+    /// Il telefono nel browser dell'interno è acceso e utilizzabile.
+    pub browser_enabled: bool,
 }
 
 /// Un numero di un contatto.

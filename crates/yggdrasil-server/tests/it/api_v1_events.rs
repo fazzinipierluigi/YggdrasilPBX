@@ -19,7 +19,7 @@ use std::time::Duration;
 use yggdrasil_acl::{Level, Module};
 use yggdrasil_auth::app_token::APP_TOKENS_COLLECTION;
 use yggdrasil_server::events::bus::{SnapshotChange, TenantEvent};
-use yggdrasil_server::events::model::{ExtensionStateData, ExtensionStatus};
+use yggdrasil_server::events::model::{ExtensionDevices, ExtensionStateData, ExtensionStatus};
 use yggdrasil_server::events::ws::ProtocolTimings;
 use yggdrasil_server::services::applications;
 
@@ -62,7 +62,7 @@ fn auth_header(token: &str) -> String {
 }
 
 /// Connessione aperta con il Bearer nell'intestazione.
-async fn open_bearer(addr: SocketAddr, token: &str) -> WsClient {
+pub(crate) async fn open_bearer(addr: SocketAddr, token: &str) -> WsClient {
     ws_open(addr, EVENTS, &[("authorization", &auth_header(token))])
         .await
         .expect("apertura con il Bearer")
@@ -86,7 +86,7 @@ fn publish(fx: &Fx, event: TenantEvent) -> String {
 }
 
 /// `subscribe` e risposta `subscribed`, poi l'istantanea.
-async fn subscribe(ws: &mut WsClient, events: &[&str]) -> (Value, Value) {
+pub(crate) async fn subscribe(ws: &mut WsClient, events: &[&str]) -> (Value, Value) {
     ws_send(ws, json!({"type": "subscribe", "events": events})).await;
     let subscribed = ws_recv(ws).await;
     assert_eq!(subscribed["type"], "subscribed", "{subscribed}");
@@ -96,7 +96,7 @@ async fn subscribe(ws: &mut WsClient, events: &[&str]) -> (Value, Value) {
 }
 
 /// Prossimo evento: la busta dentro `{"type": "event"}`.
-async fn next_event(ws: &mut WsClient) -> Value {
+pub(crate) async fn next_event(ws: &mut WsClient) -> Value {
     let message = ws_recv(ws).await;
     assert_eq!(message["type"], "event", "{message}");
     message["event"].clone()
@@ -490,6 +490,10 @@ async fn snapshot_after_subscribe() {
         extension: "101".to_string(),
         name: "Anna".to_string(),
         registered: true,
+        devices: ExtensionDevices {
+            phone: true,
+            browser: false,
+        },
         status: ExtensionStatus::Idle,
         ringing: false,
         dnd: false,
@@ -822,4 +826,34 @@ async fn binary_frame_before_and_after_auth() {
     assert_eq!(ws_recv(&mut ws).await["type"], "authenticated");
     ws.send(Message::binary(b"{}".to_vec())).await.unwrap();
     assert_eq!(ws_close(&mut ws).await, (4400, "invalid_message".into()));
+}
+
+/// Spec 12 §13.9: `ExtensionStateData.devices` (oggetto `ExtensionDevices`
+/// con `phone` e `browser`, sempre presente) nello schema OpenAPI.
+#[test]
+fn openapi_extension_state_devices() {
+    let document = serde_json::to_value(yggdrasil_server::api_v1::openapi()).unwrap();
+    let schemas = &document["components"]["schemas"];
+    let state = &schemas["ExtensionStateData"];
+    assert_eq!(
+        state["properties"]["devices"]["$ref"], "#/components/schemas/ExtensionDevices",
+        "{state}"
+    );
+    let required: Vec<&str> = state["required"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(required.contains(&"devices"), "{state}");
+    assert!(required.contains(&"registered"), "{state}");
+    let devices = &schemas["ExtensionDevices"];
+    for field in ["phone", "browser"] {
+        assert_eq!(devices["properties"][field]["type"], "boolean", "{devices}");
+    }
+    assert_eq!(
+        devices["required"],
+        json!(["phone", "browser"]),
+        "{devices}"
+    );
 }

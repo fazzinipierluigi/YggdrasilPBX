@@ -286,7 +286,7 @@ pub fn CtiPage() -> impl IntoView {
 /// Il corpo della pagina con i dati iniziali; avvia (nel browser) l'orologio,
 /// la rilettura e il client WebSocket.
 #[component]
-fn CtiBody(initial: CtiOverviewView, tenant: String) -> impl IntoView {
+pub fn CtiBody(initial: CtiOverviewView, tenant: String) -> impl IntoView {
     let hydrated = use_hydrated();
     let shown_extension = initial.extension.as_ref().map(|ext| ext.number.clone());
     let overview = RwSignal::new(initial.clone());
@@ -841,10 +841,12 @@ fn MyExtensionCard(cti: Cti) -> impl IntoView {
             }
             None => (texts::STATUS_OFFLINE, StatusIndactorVariant::Default),
         };
+        // La riga «Telefono» è il solo telefono: il browser registrato non
+        // la accende (spec 12 §13.10).
         let registered = overview
             .state
             .as_ref()
-            .is_some_and(|state| state.registered);
+            .is_some_and(|state| state.devices.phone);
         let desk = overview
             .state
             .as_ref()

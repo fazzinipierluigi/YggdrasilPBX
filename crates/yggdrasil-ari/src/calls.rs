@@ -86,6 +86,14 @@ pub fn endpoint_identifier<'a>(endpoint: &'a str, tenant: &str) -> Option<&'a st
     (slug == tenant).then_some(identifier)
 }
 
+/// Identificatore (interno, trunk o browser) di un endpoint
+/// `{slug}-{identificatore}` senza controllare lo slug: `acme-100` → `100`,
+/// `acme-166.web` → `166.web`; senza `-` l'endpoint intero. Per il numero
+/// dell'interno passare poi da [`device_of`].
+pub fn identifier_of(endpoint: &str) -> &str {
+    split_endpoint(endpoint).map_or(endpoint, |(_, identifier)| identifier)
+}
+
 /// Suffisso del dispositivo WebRTC (telefono nel browser) dell'interno:
 /// endpoint, auth, aor e utente SIP `{slug}-{numero}.web` (spec 12 §10.1).
 /// Il `.` non è ammesso negli identificatori né negli slug: nessun interno o
@@ -122,8 +130,11 @@ pub fn web_endpoint(slug: &str, number: &str) -> String {
     format!("{slug}-{number}{WEB_DEVICE_SUFFIX}")
 }
 
-/// `PJSIP/acme-100-00000001` → `acme-100`.
-fn endpoint_of(channel_name: &str) -> String {
+/// Endpoint di un canale, la parte fra la tecnologia e l'ultimo `-`:
+/// `PJSIP/acme-100-00000001` → `acme-100`, `PJSIP/acme-166.web-0000001a` →
+/// `acme-166.web`. Senza `/` divide il nome intero (`acme-100-00000001` →
+/// `acme-100`); senza `-` lo restituisce com'è.
+pub fn endpoint_of(channel_name: &str) -> String {
     let rest = channel_name
         .split_once('/')
         .map_or(channel_name, |(_, rest)| rest);
@@ -287,6 +298,16 @@ mod tests {
         assert_eq!(endpoint_of("PJSIP/acme-100-00000001"), "acme-100");
         assert_eq!(endpoint_of("PJSIP/a-b-100-0001"), "a-b-100");
         assert_eq!(endpoint_of("strano"), "strano");
+        // Senza tecnologia (il resto dopo `PJSIP/`): stessa divisione.
+        assert_eq!(endpoint_of("acme-166.web-0000001a"), "acme-166.web");
+    }
+
+    #[test]
+    fn identifier_of_cases() {
+        assert_eq!(identifier_of("acme-100"), "100");
+        assert_eq!(identifier_of("my-co-166.web"), "166.web");
+        assert_eq!(identifier_of("acme-trunk_1"), "trunk_1");
+        assert_eq!(identifier_of("senza"), "senza");
     }
 
     #[test]

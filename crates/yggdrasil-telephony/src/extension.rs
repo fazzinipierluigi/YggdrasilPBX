@@ -214,15 +214,25 @@ const WEB_PASSWORD_LEN: usize = 32;
 /// L'interno può avere il telefono nel browser (spec 12 §8.2): numero di
 /// sole cifre e non postazione condivisa. Non guarda il campo `webrtc`.
 pub fn web_allowed(ext: &Extension) -> bool {
-    is_numeric_number(&ext.number) && !ext.hot_desk
+    web_allowed_parts(&ext.number, ext.hot_desk)
+}
+
+fn web_allowed_parts(number: &str, hot_desk: bool) -> bool {
+    is_numeric_number(number) && !hot_desk
 }
 
 /// Il telefono nel browser dell'interno è acceso e utilizzabile (spec 12
 /// §9.3): campo presente, [`web_allowed`] e password di 32 caratteri
 /// `[A-Za-z0-9]`. Un valore diverso letto da MongoDB vale spento.
 pub fn web_active(ext: &Extension) -> bool {
-    web_allowed(ext)
-        && ext.webrtc.as_ref().is_some_and(|device| {
+    web_device_active(&ext.number, ext.hot_desk, ext.webrtc.as_ref())
+}
+
+/// [`web_active`] sui soli campi che la regola legge, per chi proietta il
+/// documento dell'interno (la panoramica della Web CTI, spec 12 §13.10).
+pub fn web_device_active(number: &str, hot_desk: bool, device: Option<&WebRtcDevice>) -> bool {
+    web_allowed_parts(number, hot_desk)
+        && device.is_some_and(|device| {
             device.password.len() == WEB_PASSWORD_LEN
                 && device.password.bytes().all(|b| b.is_ascii_alphanumeric())
         })
@@ -1044,6 +1054,21 @@ mod tests {
             false,
             &format!("{WEB_PASSWORD}A")
         )));
+        // La stessa regola sui soli campi.
+        for (number, hot_desk, password) in [
+            ("166", false, WEB_PASSWORD),
+            ("2a", false, WEB_PASSWORD),
+            ("166", true, WEB_PASSWORD),
+            ("166", false, "corta"),
+        ] {
+            let ext = web_extension(number, hot_desk, password);
+            assert_eq!(
+                web_device_active(number, hot_desk, ext.webrtc.as_ref()),
+                web_active(&ext),
+                "{number} {hot_desk} {password}"
+            );
+        }
+        assert!(!web_device_active("166", false, None));
     }
 
     #[test]
