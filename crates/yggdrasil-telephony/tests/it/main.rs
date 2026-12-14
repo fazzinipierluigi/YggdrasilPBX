@@ -19,6 +19,7 @@ mod config_gen_recording;
 mod config_gen_security;
 mod config_gen_tls;
 mod config_gen_voicemail;
+mod config_gen_web;
 mod contacts_csv;
 mod contacts_dialplan;
 mod contacts_rules;
