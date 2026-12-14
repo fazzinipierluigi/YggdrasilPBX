@@ -107,7 +107,9 @@ pub async fn run_with_asterisk(
 
     // Credenziali e porta ARI di `platform_config`, le stesse del supervisor
     // (che scrive `ari.conf` e `http.conf`); copiate prima che
-    // `asterisk_config` venga mosso. Non finiscono nei log.
+    // `asterisk_config` venga mosso. Non finiscono nei log. Un solo client
+    // (e un solo pool di connessioni HTTP) e un solo indirizzo degli eventi,
+    // clonati per ogni consumatore.
     let ari_client = yggdrasil_ari::AriClient::new(
         format!("http://127.0.0.1:{}/ari", asterisk_config.ari_port),
         asterisk_config.ari_username.clone(),
@@ -127,16 +129,14 @@ pub async fn run_with_asterisk(
     let (extensions_tx, extensions_rx) = tokio::sync::mpsc::unbounded_channel();
     let (presence_tx, presence_rx) = tokio::sync::mpsc::unbounded_channel();
     let extensions_calls = active_calls.subscribe();
-    let extensions_client = yggdrasil_ari::AriClient::new(
-        format!("http://127.0.0.1:{}/ari", asterisk_config.ari_port),
-        asterisk_config.ari_username.clone(),
-        asterisk_config.ari_password.clone(),
-    );
+    let extensions_client = ari_client.clone();
     let events_cancel = cancel.clone();
+    let events_client = ari_client.clone();
+    let events_fut_url = events_url.clone();
     let events_fut = async move {
         yggdrasil_ari::run_events(
-            ari_client,
-            events_url,
+            events_client,
+            events_fut_url,
             ARI_APP.to_string(),
             active_calls,
             Some(call_events_tx),
@@ -158,12 +158,8 @@ pub async fn run_with_asterisk(
     };
 
     let recorder_cancel = cancel.clone();
-    let recorder_client = yggdrasil_ari::AriClient::new(
-        format!("http://127.0.0.1:{}/ari", asterisk_config.ari_port),
-        asterisk_config.ari_username.clone(),
-        asterisk_config.ari_password.clone(),
-    );
-    let recorder_url = format!("ws://127.0.0.1:{}/ari/events", asterisk_config.ari_port);
+    let recorder_client = ari_client.clone();
+    let recorder_url = events_url.clone();
     let recorder_context = crate::sound_recorder::RecorderContext {
         mongo: mongo.clone(),
         config_dir: asterisk_config.config_dir.clone(),
@@ -182,12 +178,8 @@ pub async fn run_with_asterisk(
     };
 
     let services_cancel = cancel.clone();
-    let services_client = yggdrasil_ari::AriClient::new(
-        format!("http://127.0.0.1:{}/ari", asterisk_config.ari_port),
-        asterisk_config.ari_username.clone(),
-        asterisk_config.ari_password.clone(),
-    );
-    let services_url = format!("ws://127.0.0.1:{}/ari/events", asterisk_config.ari_port);
+    let services_client = ari_client.clone();
+    let services_url = events_url.clone();
     // Stesso registro delle sale e stesso collegamento dello stato HTTP: i
     // comandi del pannello agiscono sulle sale vive.
     let services_context =
@@ -207,12 +199,8 @@ pub async fn run_with_asterisk(
     // Chiamate degli interni in Stasis (ADR-0005), accanto ai servizi: stesso
     // modello di riconnessione e registro delle chiamate di `services`.
     let calls_cancel = cancel.clone();
-    let calls_client = yggdrasil_ari::AriClient::new(
-        format!("http://127.0.0.1:{}/ari", asterisk_config.ari_port),
-        asterisk_config.ari_username.clone(),
-        asterisk_config.ari_password.clone(),
-    );
-    let calls_url = format!("ws://127.0.0.1:{}/ari/events", asterisk_config.ari_port);
+    let calls_client = ari_client;
+    let calls_url = events_url;
     let calls_mongo = mongo.clone();
     let calls_registry = services.calls().clone();
     let calls_astdb = hotdesk.backend.clone();
