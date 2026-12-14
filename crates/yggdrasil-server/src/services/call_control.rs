@@ -87,9 +87,13 @@ pub enum ScopeDenied {
 /// needed` (pezzo 10, spec §10.1). Sessione e applicazione: `All` col
 /// livello, altrimenti `Forbidden`. Token personale: `Forbidden` sotto il
 /// livello effettivo, `ExtensionRequired` senza interno legato all'utente,
-/// altrimenti `Only` sul proprio interno (comandi, elenco e dettaglio).
+/// altrimenti `Only` sul proprio interno (comandi, elenco e dettaglio). Un
+/// token personale con `WebCti: Scrittura` ha lo stesso ambito a ogni
+/// livello della rotta anche senza `CallControl` (pezzo 11, spec §15).
 pub fn scope_of(caller: &V1Caller, needed: Level) -> Result<CallScope, ScopeDenied> {
-    if !caller.permits(Module::CallControl, needed) {
+    let web_cti =
+        matches!(caller, V1Caller::Personal(_)) && caller.permits(Module::WebCti, Level::Scrittura);
+    if !caller.permits(Module::CallControl, needed) && !web_cti {
         return Err(ScopeDenied::Forbidden);
     }
     match caller {
@@ -410,20 +414,47 @@ fn registered(
 }
 
 /// `extension` è una parte della chiamata secondo l'istantanea degli eventi
-/// (chi chiama, chi è chiamato, chi ha risposto) o ha messo in attesa.
+/// (chi chiama, chi è chiamato, chi ha risposto, chi l'ha ricevuta da un
+/// trasferimento: `transferred_in`) o l'ha messa in attesa (`held_by` del
+/// registro). Chi l'ha lasciata trasferendola (`transferred_out`) non lo è
+/// più, anche se il registro conserva ancora il suo `held_by` (per esempio
+/// un trasferimento con consultazione completato con l'originale in attesa).
 fn is_party(handle: &CallHandle, full: Option<&Value>, extension: &str) -> bool {
+    let transferred_out = full
+        .and_then(|call| call.get("transferred_out"))
+        .and_then(Value::as_array)
+        .is_some_and(|out| out.iter().any(|n| n.as_str() == Some(extension)));
+    if transferred_out {
+        return false;
+    }
     handle.held_by.as_deref() == Some(extension)
         || full.is_some_and(|call| in_snapshot(call, extension))
 }
 
 /// `extension` è chi chiama, chi è chiamato o chi ha risposto nella vista
-/// `call` dell'istantanea degli eventi.
-fn in_snapshot(call: &Value, extension: &str) -> bool {
+/// `call` dell'istantanea degli eventi (solo la visibilità: chi ha messo in
+/// attesa lo dice il registro dei comandi, non questa vista), oppure ha
+/// ricevuto la chiamata da un trasferimento (`transferred_in`); in ogni caso
+/// non l'ha lasciata trasferendola (`transferred_out`). Dopo un
+/// trasferimento chi chiama e chi è chiamato restano quelli dello storico.
+pub(crate) fn in_snapshot(call: &Value, extension: &str) -> bool {
     let is_extension = |party: &Value| {
         party.get("kind").and_then(Value::as_str) == Some("extension")
             && party.get("number").and_then(Value::as_str) == Some(extension)
     };
-    call.get("caller").is_some_and(is_extension)
+    let transferred_out = call
+        .get("transferred_out")
+        .and_then(Value::as_array)
+        .is_some_and(|out| out.iter().any(|n| n.as_str() == Some(extension)));
+    if transferred_out {
+        return false;
+    }
+    let transferred_in = call
+        .get("transferred_in")
+        .and_then(Value::as_array)
+        .is_some_and(|joined| joined.iter().any(|n| n.as_str() == Some(extension)));
+    transferred_in
+        || call.get("caller").is_some_and(is_extension)
         || call.get("callee").is_some_and(is_extension)
         || call.get("answered_by").and_then(Value::as_str) == Some(extension)
 }
@@ -983,6 +1014,70 @@ pub(crate) mod tests {
         }
     }
 
+    /// Chi ha trasferito resta chi chiama nella vista (come nello storico)
+    /// ma non è più una parte: né visibilità né comandi con `Only`.
+    #[test]
+    fn transferer_is_not_in_snapshot() {
+        let extension = |n: &str| serde_json::json!({"kind": "extension", "number": n});
+        let call = serde_json::json!({
+            "id": "ygg-c2c-1",
+            "caller": extension("212"),
+            "callee": extension("213"),
+            "answered_by": "212",
+            "transferred_out": ["212"],
+        });
+        assert!(!in_snapshot(&call, "212"));
+        assert!(in_snapshot(&call, "213"));
+        assert!(!in_snapshot(&call, "214"));
+        // Chi riceve il trasferimento diventa una parte.
+        let mut handed = call.clone();
+        handed["transferred_in"] = serde_json::json!(["214"]);
+        assert!(in_snapshot(&handed, "214"));
+        assert!(!in_snapshot(&handed, "212"));
+        assert!(!in_snapshot(&handed, "215"));
+        // Senza trasferimenti (o con un campo assente) le regole di prima.
+        let mut before = call.clone();
+        before["transferred_out"] = serde_json::json!([]);
+        assert!(in_snapshot(&before, "212"));
+        before.as_object_mut().unwrap().remove("transferred_out");
+        assert!(in_snapshot(&before, "212"));
+    }
+
+    /// Chi ha messo in attesa e poi ha trasferito (per esempio completando
+    /// un trasferimento con consultazione con l'originale ancora in attesa)
+    /// non è più una parte, anche se il registro conserva `held_by`: vince
+    /// `transferred_out`. Senza trasferimento `held_by` basta.
+    #[test]
+    fn transferer_holding_is_not_a_party() {
+        let extension = |n: &str| serde_json::json!({"kind": "extension", "number": n});
+        let handle = CallHandle {
+            tenant: "acme".to_string(),
+            linkedid: "ygg-c2c-1".to_string(),
+            bridge_id: String::new(),
+            caller_channel: String::new(),
+            leg_channel: String::new(),
+            answered: true,
+            origin: CallOrigin::ClickToCall,
+            state: ControlState::Talking,
+            held_by: Some("212".to_string()),
+            consultation: None,
+        };
+        let mut call = serde_json::json!({
+            "id": "ygg-c2c-1",
+            "caller": extension("215"),
+            "callee": extension("213"),
+            "answered_by": "213",
+        });
+        // In attesa da 212, che non è né chi chiama né chi è chiamato.
+        assert!(is_party(&handle, Some(&call), "212"));
+        assert!(is_party(&handle, None, "212"));
+        call["transferred_out"] = serde_json::json!(["212"]);
+        call["transferred_in"] = serde_json::json!(["214"]);
+        assert!(!is_party(&handle, Some(&call), "212"));
+        assert!(is_party(&handle, Some(&call), "213"));
+        assert!(is_party(&handle, Some(&call), "214"));
+    }
+
     #[test]
     fn extension_by_scope() {
         let only = CallScope::Only("101".to_string());
@@ -1111,6 +1206,49 @@ pub(crate) mod tests {
         assert_eq!(
             scope_of(&app, Level::Scrittura),
             Err(ScopeDenied::Forbidden)
+        );
+    }
+
+    /// `WebCti: Scrittura` (pezzo 11, spec §15): un token personale con solo
+    /// questo permesso agisce sul proprio interno a ogni livello della rotta;
+    /// con `Lettura` o senza non apre nulla; sessione e applicazione non lo
+    /// usano.
+    #[test]
+    fn call_scope_web_cti_for_personal() {
+        let web = [(Module::WebCti, Level::Scrittura)];
+        let own = personal(&web, Some("101"));
+        for needed in [Level::Elenco, Level::Lettura, Level::Scrittura] {
+            assert_eq!(
+                scope_of(&own, needed),
+                Ok(CallScope::Only("101".to_string())),
+                "{needed:?}"
+            );
+        }
+        assert_eq!(
+            scope_of(&personal(&web, None), Level::Scrittura),
+            Err(ScopeDenied::ExtensionRequired)
+        );
+        let reader = personal(&[(Module::WebCti, Level::Lettura)], Some("101"));
+        assert_eq!(
+            scope_of(&reader, Level::Scrittura),
+            Err(ScopeDenied::Forbidden)
+        );
+        assert_eq!(
+            scope_of(&reader, Level::Elenco),
+            Err(ScopeDenied::Forbidden)
+        );
+        // Sessione e applicazione: `WebCti` da solo non apre le chiamate.
+        assert_eq!(
+            scope_of(&session(false), Level::Scrittura),
+            Err(ScopeDenied::Forbidden)
+        );
+        let app = application(&[(Module::WebCti, Level::Scrittura)]);
+        assert_eq!(scope_of(&app, Level::Elenco), Err(ScopeDenied::Forbidden));
+        // `CallControl` senza `WebCti`: invariato.
+        let writer = personal(&[(Module::CallControl, Level::Scrittura)], Some("101"));
+        assert_eq!(
+            scope_of(&writer, Level::Scrittura),
+            Ok(CallScope::Only("101".to_string()))
         );
     }
 }

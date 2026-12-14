@@ -92,6 +92,7 @@ pub mod webhooks;
 pub use error::{ApiError, ErrorBody, ErrorDetail};
 pub use extract::{
     TENANT_HEADER, V1Caller, V1Json, V1Me, V1Platform, V1Query, V1Tenant, V1User, v1_permission,
+    v1_permission_or_own_extension,
 };
 pub(crate) use extract::{
     authenticate_bearer_value, authenticate_ws_upgrade, bearer_token, recheck_credential,
@@ -365,64 +366,90 @@ pub const V1_ROUTES: &[V1Route] = &[
         method: "POST",
         path: "/api/v1/calls",
         handler: || {
-            post(calls::click_to_call)
-                .route_layer(v1_permission(Module::CallControl, Level::Scrittura))
+            post(calls::click_to_call).route_layer(v1_permission_or_own_extension(
+                Module::CallControl,
+                Level::Scrittura,
+            ))
         },
     },
     V1Route {
         method: "GET",
         path: "/api/v1/calls",
-        handler: || get(calls::list).route_layer(v1_permission(Module::CallControl, Level::Elenco)),
+        handler: || {
+            get(calls::list).route_layer(v1_permission_or_own_extension(
+                Module::CallControl,
+                Level::Elenco,
+            ))
+        },
     },
     V1Route {
         method: "GET",
         path: "/api/v1/calls/{id}",
         handler: || {
-            get(calls::get_one).route_layer(v1_permission(Module::CallControl, Level::Lettura))
+            get(calls::get_one).route_layer(v1_permission_or_own_extension(
+                Module::CallControl,
+                Level::Lettura,
+            ))
         },
     },
     V1Route {
         method: "DELETE",
         path: "/api/v1/calls/{id}",
         handler: || {
-            delete(calls::hangup).route_layer(v1_permission(Module::CallControl, Level::Scrittura))
+            delete(calls::hangup).route_layer(v1_permission_or_own_extension(
+                Module::CallControl,
+                Level::Scrittura,
+            ))
         },
     },
     V1Route {
         method: "POST",
         path: "/api/v1/calls/{id}/hold",
         handler: || {
-            post(calls::hold).route_layer(v1_permission(Module::CallControl, Level::Scrittura))
+            post(calls::hold).route_layer(v1_permission_or_own_extension(
+                Module::CallControl,
+                Level::Scrittura,
+            ))
         },
     },
     V1Route {
         method: "POST",
         path: "/api/v1/calls/{id}/resume",
         handler: || {
-            post(calls::resume).route_layer(v1_permission(Module::CallControl, Level::Scrittura))
+            post(calls::resume).route_layer(v1_permission_or_own_extension(
+                Module::CallControl,
+                Level::Scrittura,
+            ))
         },
     },
     V1Route {
         method: "POST",
         path: "/api/v1/calls/{id}/transfer",
         handler: || {
-            post(calls::transfer).route_layer(v1_permission(Module::CallControl, Level::Scrittura))
+            post(calls::transfer).route_layer(v1_permission_or_own_extension(
+                Module::CallControl,
+                Level::Scrittura,
+            ))
         },
     },
     V1Route {
         method: "POST",
         path: "/api/v1/calls/{id}/transfer/complete",
         handler: || {
-            post(calls::transfer_complete)
-                .route_layer(v1_permission(Module::CallControl, Level::Scrittura))
+            post(calls::transfer_complete).route_layer(v1_permission_or_own_extension(
+                Module::CallControl,
+                Level::Scrittura,
+            ))
         },
     },
     V1Route {
         method: "POST",
         path: "/api/v1/calls/{id}/transfer/cancel",
         handler: || {
-            post(calls::transfer_cancel)
-                .route_layer(v1_permission(Module::CallControl, Level::Scrittura))
+            post(calls::transfer_cancel).route_layer(v1_permission_or_own_extension(
+                Module::CallControl,
+                Level::Scrittura,
+            ))
         },
     },
     V1Route {
@@ -441,7 +468,10 @@ pub const V1_ROUTES: &[V1Route] = &[
         method: "PATCH",
         path: "/api/v1/presence/{extension}",
         handler: || {
-            patch(presence::patch).route_layer(v1_permission(Module::Presence, Level::Scrittura))
+            patch(presence::patch).route_layer(v1_permission_or_own_extension(
+                Module::Presence,
+                Level::Scrittura,
+            ))
         },
     },
     V1Route {

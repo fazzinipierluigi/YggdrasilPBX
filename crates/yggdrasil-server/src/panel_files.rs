@@ -352,6 +352,7 @@ fn cdr_filter(query: &CdrExportQuery) -> Result<CdrFilter, ServiceError> {
         to,
         direction,
         outcome,
+        extension: None,
     })
 }
 

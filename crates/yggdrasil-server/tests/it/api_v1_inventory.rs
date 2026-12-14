@@ -482,6 +482,7 @@ async fn every_panel_route_exists_and_refuses_bearer() {
 
     let _ = yggdrasil_server::panel_files::router;
     let _ = yggdrasil_server::panel_files::platform_router;
+    let _ = yggdrasil_server::cti_routes::router;
     let routes: Vec<&str> = inventory::iter::<PanelRoute>()
         .map(|route| {
             assert!(
@@ -582,10 +583,11 @@ async fn every_panel_route_exists_and_refuses_bearer() {
     // vogliono un oggetto che esista: con i valori fittizi la rotta c'è se
     // risponde con il suo stato (404 dell'oggetto, 400 del PUT senza
     // multipart) e non con quello di una rotta assente, provato qui sotto.
-    // L'insieme è esattamente quello delle sei rotte della spec §16: una
-    // rotta nuova con parametri va aggiunta qui. Con i dati veri le prova
-    // `api_v1_call_apps_inventory::panel_routes_stay`.
-    let with_object: [(&str, StatusCode); 6] = [
+    // L'insieme è esattamente quello delle sei rotte della spec §16 più le
+    // due della Web CTI (pezzo 11): una rotta nuova con parametri va aggiunta
+    // qui. Con i dati veri le prova `api_v1_call_apps_inventory::panel_routes_stay`
+    // (le sei) e `cti_routes` (le due della Web CTI).
+    let with_object: [(&str, StatusCode); 8] = [
         ("GET /{tenant}/sounds/{name}/file", StatusCode::NOT_FOUND),
         ("PUT /{tenant}/sounds/{name}/file", StatusCode::BAD_REQUEST),
         ("GET /{tenant}/recordings/{id}/audio", StatusCode::NOT_FOUND),
@@ -601,6 +603,14 @@ async fn every_panel_route_exists_and_refuses_bearer() {
             "GET /{tenant}/voicemail-boxes/{number}/messages/{folder}/{index}/{id}/download",
             StatusCode::NOT_FOUND,
         ),
+        // Web CTI (pezzo 11): con la sessione di un utente senza interno
+        // l'audio dà 404; senza l'upgrade WebSocket gli avvisi danno 400,
+        // dopo i controlli d'accesso (che `cti_routes` prova uno per uno).
+        (
+            "GET /{tenant}/cti/voicemail/{id}/audio",
+            StatusCode::NOT_FOUND,
+        ),
+        ("GET /{tenant}/cti/events", StatusCode::BAD_REQUEST),
     ];
     let mut parametric: Vec<&str> = routes
         .iter()
@@ -610,12 +620,16 @@ async fn every_panel_route_exists_and_refuses_bearer() {
         })
         .collect();
     parametric.sort_unstable();
-    let mut expected: Vec<&str> = with_object.iter().map(|(route, _)| *route).collect();
+    let mut expected: Vec<&str> = with_object
+        .iter()
+        .map(|(route, _)| *route)
+        .filter(|route| route.replace("{tenant}", "").contains('{'))
+        .collect();
     expected.sort_unstable();
     assert_eq!(parametric, expected, "rotte del pannello con parametri");
     // Una rotta che non c'è risponde in un altro modo (stato, tipo o
-    // corpo): la risposta delle sei con il loro stato prova che il router le
-    // ha, anche quando lo stato è un 404.
+    // corpo): la risposta delle otto con il loro stato prova che il router
+    // le ha, anche quando lo stato è un 404.
     let answer = |request: Request<axum::body::Body>| {
         let router = app();
         async move {
@@ -716,4 +730,96 @@ async fn every_panel_route_exists_and_refuses_bearer() {
             "{route} con il solo Bearer"
         );
     }
+}
+
+/// Le rotte che un token personale apre anche con il solo `WebCti:
+/// Scrittura` (Fase 4, pezzo 11, spec §15): esattamente le 9 dei comandi
+/// sulle chiamate e il `PATCH` della presenza, ciascuna con il suo motivo.
+#[test]
+fn own_extension_routes_exact() {
+    // Riferimento al modulo che dichiara le rotte: senza, il linker può
+    // scartare le voci dell'inventario.
+    let _ = yggdrasil_server::api_v1::router;
+    let found: BTreeSet<String> = inventory::iter::<yggdrasil_acl::OwnExtensionRoute>()
+        .map(|route| {
+            assert!(!route.reason.is_empty(), "{} senza motivo", route.route);
+            route.route.to_string()
+        })
+        .collect();
+    let expected: BTreeSet<String> = [
+        "POST /api/v1/calls",
+        "GET /api/v1/calls",
+        "GET /api/v1/calls/{id}",
+        "DELETE /api/v1/calls/{id}",
+        "POST /api/v1/calls/{id}/hold",
+        "POST /api/v1/calls/{id}/resume",
+        "POST /api/v1/calls/{id}/transfer",
+        "POST /api/v1/calls/{id}/transfer/complete",
+        "POST /api/v1/calls/{id}/transfer/cancel",
+        "PATCH /api/v1/presence/{extension}",
+    ]
+    .into_iter()
+    .map(str::to_string)
+    .collect();
+    assert_eq!(found, expected);
+    assert_eq!(
+        inventory::iter::<yggdrasil_acl::OwnExtensionRoute>().count(),
+        10,
+        "una voce per rotta"
+    );
+    // Ogni voce è una rotta v1 vera, con metodo e percorso montati.
+    let mounted: BTreeSet<String> = all_routes()
+        .map(|route| format!("{} {}", route.method, route.path))
+        .collect();
+    for route in &expected {
+        assert!(mounted.contains(route), "{route} non montata");
+    }
+}
+
+/// Le 10 descrizioni OpenAPI dicono che basta anche `WebCti: Scrittura`
+/// sul proprio interno; il tag `personal-tokens` ripete la regola e il
+/// catalogo dei moduli dice che per `WebCti` conta solo `Scrittura`.
+#[test]
+fn openapi_mentions_web_cti() {
+    let document = serde_json::to_value(openapi()).unwrap();
+    let sentence =
+        "Con un token personale basta anche `WebCti: Scrittura`, solo sul proprio interno.";
+    for route in [
+        ("post", "/api/v1/calls"),
+        ("get", "/api/v1/calls"),
+        ("get", "/api/v1/calls/{id}"),
+        ("delete", "/api/v1/calls/{id}"),
+        ("post", "/api/v1/calls/{id}/hold"),
+        ("post", "/api/v1/calls/{id}/resume"),
+        ("post", "/api/v1/calls/{id}/transfer"),
+        ("post", "/api/v1/calls/{id}/transfer/complete"),
+        ("post", "/api/v1/calls/{id}/transfer/cancel"),
+        ("patch", "/api/v1/presence/{extension}"),
+    ] {
+        let operation = &document["paths"][route.1][route.0];
+        let text = format!(
+            "{} {}",
+            operation["summary"].as_str().unwrap_or(""),
+            operation["description"].as_str().unwrap_or("")
+        );
+        assert!(text.contains(sentence), "{} {}: {text}", route.0, route.1);
+    }
+    let tag = document["tags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tag| tag["name"] == "personal-tokens")
+        .expect("tag personal-tokens");
+    assert!(
+        tag["description"].as_str().unwrap().contains("`WebCti`"),
+        "{tag}"
+    );
+    let modules = &document["paths"]["/api/v1/permissions/modules"]["get"];
+    assert!(
+        modules["description"]
+            .as_str()
+            .unwrap_or("")
+            .contains("`WebCti`"),
+        "{modules}"
+    );
 }

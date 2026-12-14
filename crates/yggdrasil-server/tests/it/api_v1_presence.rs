@@ -793,3 +793,63 @@ async fn personal_reads_all() {
         assert_eq!(reply.body["extension"], json!(number));
     }
 }
+
+// ------------------------------------------------- Web CTI (pezzo 11)
+
+/// Spec §15: con il solo `WebCti: Scrittura` il token personale cambia la
+/// presenza del proprio interno (`PATCH` 200), un altro interno è 404 e le
+/// letture (`GET /api/v1/presence`, `GET /api/v1/presence/100`) 403.
+#[tokio::test]
+async fn personal_web_cti_patch_own() {
+    let (fx, fake, router) = setup(true).await;
+    add_role(
+        &fx,
+        "web-cti-mario",
+        10,
+        &[
+            (Module::PersonalTokens, Level::Scrittura),
+            (Module::WebCti, Level::Scrittura),
+        ],
+    )
+    .await;
+    let id = add_user(&fx, "mario", &["web-cti-mario"]).await;
+    fx.tenant
+        .db
+        .collection::<mongodb::bson::Document>(EXTENSIONS_COLLECTION)
+        .update_one(doc! {"_id": "100"}, doc! {"$set": {"user_id": &id}})
+        .await
+        .unwrap();
+    let actor = actor(&fx, &id).await;
+    let caller = Auth::Bearer(personal_token(&fx, &actor, None, false).await.value);
+
+    let reply = send(
+        &router,
+        "PATCH",
+        "/api/v1/presence/100",
+        &caller,
+        Some(json!({"dnd": true})),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(reply.body["dnd"], json!(true));
+    let reply = send(
+        &router,
+        "PATCH",
+        "/api/v1/presence/101",
+        &caller,
+        Some(json!({"dnd": true})),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::NOT_FOUND, "{}", reply.body);
+    assert_eq!(fake.requests().len(), 1);
+    for path in ["/api/v1/presence", "/api/v1/presence/100"] {
+        let reply = send(&router, "GET", path, &caller, None).await;
+        assert_eq!(
+            reply.status,
+            StatusCode::FORBIDDEN,
+            "{path}: {}",
+            reply.body
+        );
+        assert_eq!(reply.code(), "forbidden", "{path}");
+    }
+}

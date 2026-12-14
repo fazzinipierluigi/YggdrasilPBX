@@ -7411,7 +7411,8 @@ async fn applications_ops_follow_permissions() {
     assert!(!modules.contains(&"Users"), "{list}");
     assert!(!modules.contains(&"Applications"), "{list}");
     assert!(!modules.contains(&"PersonalTokens"), "{list}");
-    assert_eq!(modules.len(), Module::ALL.len() - 3, "{list}");
+    assert!(!modules.contains(&"WebCti"), "{list}");
+    assert_eq!(modules.len(), Module::ALL.len() - 4, "{list}");
     for op in [
         Op::ApplicationGet { id: id.clone() },
         Op::ApplicationCreate {

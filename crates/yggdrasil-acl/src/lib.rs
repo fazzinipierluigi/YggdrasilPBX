@@ -40,7 +40,8 @@ pub use grants::{
 pub use lock::{Lock, can_override};
 pub use module::{Level, Module};
 pub use permission::{
-    ImportReport, PanelRoute, PermissionDeclaration, PublicRoute, SelfRoute, import_permissions,
+    ImportReport, OwnExtensionRoute, PanelRoute, PermissionDeclaration, PublicRoute, SelfRoute,
+    import_permissions,
 };
 pub use role::{GrantEntry, Role, RoleAssignment, effective_level};
 pub use seed::SEED_MIGRATIONS;

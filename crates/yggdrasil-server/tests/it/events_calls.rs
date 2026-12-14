@@ -245,6 +245,59 @@ async fn ended_matches_stored_record() {
     assert!(bus.snapshot("acme").calls.is_empty());
 }
 
+/// Trasferimento cieco 100 → 101 → 102: dal `call.transferred` in poi la
+/// vista (anche quella dell'istantanea) dice che 101 ha lasciato la
+/// chiamata e che 102 ci è entrato; il chiamante e il chiamato restano quelli
+/// dello storico, ma il filtro della Web CTI considera parte 102 e non più
+/// 101.
+#[tokio::test]
+async fn transferer_leaves_the_call() {
+    use yggdrasil_server::services::cti::{Topic, topic_of};
+    let mongo = common::start().await;
+    let ctx = setup(&mongo).await;
+    let bus = EventBus::default();
+    let mut rx = bus.subscribe();
+    run_events(&ctx, &bus, events(BLIND)).await;
+
+    let all = published(&mut rx);
+    let at = all
+        .iter()
+        .position(|(full, _)| full["type"] == "call.transferred")
+        .expect("call.transferred");
+    for (index, (full, masked)) in all.iter().enumerate() {
+        let kind = full["type"].as_str().unwrap();
+        let call = &full["data"]["call"];
+        assert_eq!(call["callee"]["number"], "101", "{kind}");
+        let expected = if index >= at {
+            serde_json::json!(["101"])
+        } else {
+            serde_json::json!([])
+        };
+        assert_eq!(call["transferred_out"], expected, "{kind}");
+        assert_eq!(
+            masked["data"]["call"]["transferred_out"], expected,
+            "{kind}"
+        );
+        let joined = if index >= at {
+            serde_json::json!(["102"])
+        } else {
+            serde_json::json!([])
+        };
+        assert_eq!(call["transferred_in"], joined, "{kind}");
+        assert_eq!(masked["data"]["call"]["transferred_in"], joined, "{kind}");
+        let data = &full["data"];
+        let for_101 = topic_of(kind, data, "101", false, false);
+        assert_eq!(for_101.is_some(), index < at, "{kind} per 101");
+        let for_102 = topic_of(kind, data, "102", false, false);
+        assert_eq!(for_102.is_some(), index >= at, "{kind} per 102");
+        assert_eq!(
+            topic_of(kind, data, "100", false, false),
+            Some(Topic::Calls),
+            "{kind} per 100"
+        );
+    }
+}
+
 #[tokio::test]
 async fn ringing_external_step_masked() {
     let mongo = common::start().await;

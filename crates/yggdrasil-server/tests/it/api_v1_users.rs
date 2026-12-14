@@ -426,7 +426,9 @@ async fn modules_carry_personal_token_flag() {
         let module = item["module"].as_str().unwrap();
         let personal = !matches!(module, "Users" | "Applications" | "PersonalTokens");
         assert_eq!(item["grantable_to_personal_tokens"], personal, "{module}");
-        assert_eq!(item["grantable_to_applications"], personal, "{module}");
+        // `WebCti` va ai token personali ma non alle applicazioni.
+        let application = personal && module != "WebCti";
+        assert_eq!(item["grantable_to_applications"], application, "{module}");
     }
     let tokens = items
         .iter()

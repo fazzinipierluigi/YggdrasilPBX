@@ -78,6 +78,10 @@ pub struct Permissions {
     /// Non disturbare e stato manuale degli interni (Fase 4, pezzo 6).
     #[serde(default)]
     pub presence: AccessLevel,
+    /// Pagina «Il mio telefono» dell'utente (Fase 4, pezzo 11): solo
+    /// `Scrittura` ha effetto.
+    #[serde(default)]
+    pub web_cti: AccessLevel,
 }
 
 impl Permissions {
@@ -105,6 +109,7 @@ impl Permissions {
             applications: level,
             personal_tokens: level,
             presence: level,
+            web_cti: level,
         }
     }
 }
@@ -728,6 +733,21 @@ pub const MANAGE_MESSAGES: &[&str] = &[
     crate::personal_tokens::INVALID_GRANTS,
     crate::personal_tokens::INVALID_STATUS,
     crate::personal_tokens::NOT_FOUND,
+    // Web CTI (Fase 4, pezzo 11, §19): i 14 testi chiusi della pagina.
+    crate::cti::ERR_NO_EXTENSION,
+    crate::cti::ERR_INVALID_NUMBER,
+    crate::cti::ERR_EXTENSION_CANNOT_DIAL,
+    crate::cti::ERR_DIAL_PENDING,
+    crate::cti::ERR_TOO_MANY_PENDING,
+    crate::cti::ERR_CALL_GONE,
+    crate::cti::ERR_NOT_CONTROLLABLE,
+    crate::cti::ERR_INVALID_TRANSFER,
+    crate::cti::ERR_PBX_DOWN,
+    crate::cti::ERR_INVALID_STATUS,
+    crate::cti::ERR_INVALID_FILTER,
+    crate::cti::ERR_MESSAGE_GONE,
+    crate::cti::ERR_MESSAGE_MODIFIED,
+    crate::cti::ERR_NO_ACCESS,
     // Webhook (Fase 4, pezzo 9): testi condivisi con la TUI.
     crate::webhooks::WEBHOOK_NOT_FOUND,
     crate::webhooks::DELIVERY_NOT_FOUND,
@@ -1105,6 +1125,8 @@ mod backend {
         pub personal: crate::server::personal_contacts::PersonalContactsBackend,
         /// Non disturbare e stato manuale (Fase 4, pezzo 6).
         pub presence: crate::server::presence::PresenceBackend,
+        /// Web CTI, la pagina «Il mio telefono» (Fase 4, pezzo 11).
+        pub cti: crate::server::cti::CtiBackend,
         pub extensions_list: fn(String) -> ManageFuture<ExtensionList>,
         pub extension_get: fn(String, String) -> ManageFuture<Option<ExtensionDetail>>,
         pub extension_blockers: fn(String, String) -> ManageFuture<ExtensionUsage>,

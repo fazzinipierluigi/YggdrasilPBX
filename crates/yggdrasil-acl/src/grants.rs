@@ -44,13 +44,14 @@ pub fn levels_within(target: &BTreeMap<Module, Level>, own: &BTreeMap<Module, Le
 }
 
 /// Il modulo si può concedere a un'applicazione del tenant: mai `Users`,
-/// `Applications` né `PersonalTokens`, perché un'applicazione non crea
-/// identità, non allarga il proprio perimetro e non ha token personali
-/// (spec Fase 4, pezzo 2, §6.2; pezzo 10, §6.3).
+/// `Applications`, `PersonalTokens` né `WebCti`, perché un'applicazione non
+/// crea identità, non allarga il proprio perimetro, non ha token personali e
+/// non è una persona con un interno (spec Fase 4, pezzo 2, §6.2; pezzo 10,
+/// §6.3; pezzo 11, §6.1).
 pub fn grantable_to_applications(module: Module) -> bool {
     !matches!(
         module,
-        Module::Users | Module::Applications | Module::PersonalTokens
+        Module::Users | Module::Applications | Module::PersonalTokens | Module::WebCti
     )
 }
 
@@ -147,14 +148,14 @@ mod tests {
         assert!(grants_within(&[], &own));
     }
 
-    /// Solo `Users`, `Applications` e `PersonalTokens` non si concedono a
-    /// un'applicazione.
+    /// Solo `Users`, `Applications`, `PersonalTokens` e `WebCti` non si
+    /// concedono a un'applicazione.
     #[test]
     fn applications_and_users_not_grantable() {
         for module in Module::ALL {
             let expected = !matches!(
                 module,
-                Module::Users | Module::Applications | Module::PersonalTokens
+                Module::Users | Module::Applications | Module::PersonalTokens | Module::WebCti
             );
             assert_eq!(grantable_to_applications(module), expected, "{module:?}");
         }
@@ -167,7 +168,7 @@ mod tests {
     }
 
     /// Un token personale non riceve i tre moduli di identità: falso
-    /// esattamente per quelli, vero per gli altri venti.
+    /// esattamente per quelli, vero per gli altri ventuno.
     #[test]
     fn grantable_to_personal_tokens_excludes_identity_modules() {
         let denied = [Module::Users, Module::Applications, Module::PersonalTokens];
@@ -183,15 +184,23 @@ mod tests {
                 .iter()
                 .filter(|module| grantable_to_personal_tokens(**module))
                 .count(),
-            20
+            21
         );
     }
 
-    /// Ventitré moduli, l'ultimo è `PersonalTokens`.
+    /// `WebCti`: non concedibile alle applicazioni, concedibile ai token
+    /// personali.
     #[test]
-    fn module_all_has_twenty_three() {
-        assert_eq!(Module::ALL.len(), 23);
-        assert_eq!(Module::ALL.last(), Some(&Module::PersonalTokens));
+    fn web_cti_grantable_flags() {
+        assert!(!grantable_to_applications(Module::WebCti));
+        assert!(grantable_to_personal_tokens(Module::WebCti));
+    }
+
+    /// Ventiquattro moduli, l'ultimo è `WebCti`.
+    #[test]
+    fn module_all_has_twenty_four() {
+        assert_eq!(Module::ALL.len(), 24);
+        assert_eq!(Module::ALL.last(), Some(&Module::WebCti));
     }
 
     /// Un'applicazione può ricevere `Presence`, a differenza di `Users` e

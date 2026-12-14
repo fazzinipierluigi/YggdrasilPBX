@@ -1972,10 +1972,10 @@ l'immagine di test con un nome fisso per riusarla fra le due modalità (la usa
 `E2E_SECTIONS` (facoltativa) limita il test nel container ad alcune sezioni, perché
 l'esecuzione completa dura circa 45 minuti per sistema e ogni ritentativo la ripete tutta:
 `E2E_SECTIONS=16r YGGDRASIL_VERIFY_KEY=... packaging/install-test.sh debian-12`. Vale un
-elenco di id separati da virgole (`16c`..`16v`, `f4a`, `f4b`, `f4c`, `f4d`, `f4e`, `f4f`, `f4g`, `f4h`, `f4i`, `f4j`, `f4k`, `f4l`, `17`, `18`, `19`, `19b`, `20`, `21`; `post`
+elenco di id separati da virgole (`16c`..`16v`, `f4a`, `f4b`, `f4c`, `f4d`, `f4e`, `f4f`, `f4g`, `f4h`, `f4i`, `f4j`, `f4k`, `f4l`, `f4m`, `17`, `18`, `19`, `19b`, `20`, `21`; `post`
 sono le ultime sei), assente o `all` esegue tutto come prima. Con un elenco girano sempre
 l'installazione e le sezioni 1-16b, poi le sezioni scelte e quelle da cui dipendono (ogni
-`16d`..`16v`, la `f4a`, la `f4b`, la `f4c`, la `f4d`, la `f4e`, la `f4f`, la `f4g`, la `f4h`, la `f4i`, la `f4j`, la `f4k` e la `f4l` vogliono la 16c, la 16p, la 16r e la 16s la 16o, la 16q la 16p, la 16f la 16d, la 16g la 16f, la 16k la 16i e la 16j, la 16l la 16i, la 16j e la 16f, la 16n la 16k, la 19b la 17; «16p (seguito)»
+`16d`..`16v`, la `f4a`, la `f4b`, la `f4c`, la `f4d`, la `f4e`, la `f4f`, la `f4g`, la `f4h`, la `f4i`, la `f4j`, la `f4k`, la `f4l` e la `f4m` vogliono la 16c, la 16p, la 16r e la 16s la 16o, la 16q la 16p, la 16f la 16d, la 16g la 16f, la 16k la 16i e la 16j, la 16l la 16i, la 16j e la 16f, la 16n la 16k, la 19b la 17; «16p (seguito)»
 e «16o (fine)» girano con la 16p e la 16o); le altre stampano `SALTATA <id> (E2E_SECTIONS)` e
 non eseguono i loro controlli, ma lasciano definite le funzioni e le costanti che le sezioni
 successive usano. Le sezioni 17-21 girano solo se scelte. La mappa delle dipendenze è in testa
@@ -1989,7 +1989,13 @@ ha aggiunto la 16k (`16i 16j`: `/root/benvenuto.wav` della 16i, `/root/sv-cdr.py
 aggiunto la f4j (`16c`): riporta com'erano accesso, regole, impostazioni dei backup e SIP TLS. Il pezzo 9 ha aggiunto la f4k (`16c`): riporta com'erano le reti dei webhook della piattaforma, il
 destinatario di prova, `/etc/hosts`, la CA di prova, le applicazioni, gli utenti, il ruolo, la rotta e l'interno
 che crea. Il pezzo 10 ha aggiunto la f4l (`16c`): riporta com'erano i legami
-utente-interno, i telefoni, gli utenti, il ruolo e i token che crea.
+utente-interno, i telefoni, gli utenti, il ruolo e i token che crea. Il pezzo 11 ha aggiunto la f4m
+(`16c`): riporta com'erano i legami degli interni, la directory dei telefoni, i telefoni, gli
+utenti, i ruoli, i contatti, i messaggi, i token e i file `/root/f4m-*` e `/var/tmp/f4m` che crea.
+**La f4m si prova con `E2E_SECTIONS=f4a,f4m`** (o con un elenco più lungo che la contiene): da sola,
+subito dopo il riavvio dell'install-test, il ricaricamento dopo la creazione degli interni può
+correre col riavvio e fallire. La f4m dipende dalla f4a solo per i controlli dei moduli (24); non
+c'è un giro doppio della f4m di fila, perché `e2e_select` deduplica gli id.
 
 Dal pezzo 7a della Fase 4 la configurazione del tenant (interni, postazioni, trunk, rotte,
 classi, orari, impostazioni) si fa solo dalla v1. Le sezioni che la toccavano con la REST di
@@ -3465,6 +3471,32 @@ f4l. Token personali nella v1 (Fase 4, pezzo 10). Gira dopo la f4k e prima dei c
     di fila nello stesso container**: `e2e_select` tiene `e2e_on` in una mappa e deduplica gli id,
     quindi un id ripetuto in `E2E_SECTIONS` gira una volta sola. Esito: 197 verifiche della
     sezione su debian-12 e su alpine-3.22.
+f4m. Web CTI dell'utente (Fase 4, pezzo 11). Gira dopo la f4l e prima dei controlli finali (la 17)
+    e vuole solo la 16c (`[f4m]=16c`); usa il client WebSocket della f4c (copia `/root/f4m-ws.py`,
+    estratta dal testo dello script come nelle sezioni f4d-f4l, con `--cookie-file` e
+    `--origin`). Dati con il prefisso `f4m`: interni 212 (A, porta 5131, telefono `f4m-212`),
+    213 (B, 5132) e 214 (C, 5133), ruoli `f4m-scrivania` (`WebCti: Scrittura`), `f4m-chiave`
+    (`WebCti` e `PersonalTokens`) e `f4m-contatti` (`Contacts: Elenco`), utenti `f4m-mario`
+    (legato ad A), `f4m-anna` (a B), `f4m-luca` (senza interno) e `f4m-nessuno`, contatti
+    `f4m-fornitore`, `f4m-mio` e `f4m-altrui`, file `/root/f4m-*` (cookie, token, segreti, stato
+    della directory) e `/var/tmp/f4m`. Le server function sono `/api/ui_cti_*` (POST con cookie e
+    `Origin`). Casi: (1) preparazione e primo login; (2) il modulo `WebCti` nel catalogo (non
+    concedibile alle applicazioni, concedibile ai token personali) e nel seed 14; (3) la pagina
+    «Il mio telefono» e l'atterraggio dopo il login; (4) panoramica; (5) presenza e non disturbare;
+    (6) WebSocket: `hello`, `changed` solo per il proprio interno, 401 senza cookie o con un
+    `Authorization`, 403 con un'origine estranea o senza permesso, 429 alla sesta, nessun numero
+    altrui nei messaggi; (7) click-to-call, attesa, ripresa e trasferimento cieco, dopo cui la
+    chiamata sparisce per chi ha trasferito; (8) ambito: chi ha trasferito non comanda più la
+    chiamata (`not_a_party`), chi l'ha ricevuta la vede con l'altra parte giusta; (9) contatti
+    (rubrica con `Contacts` o con la directory accesa, personali); (10) storico personale e dal
+    legame; (11) segreteria: ascolto con `no-store`, 403 con l'origine estranea, 404 per un
+    altro utente, segna letto, cancella; (12) utente senza interno e legame fatto durante la
+    connessione; (13) token personale con `WebCti` sul proprio interno; (14) permesso tolto:
+    chiusura 4403; (15) sessione chiusa: 4401; (16) audit e riservatezza; (17) pulizia in ordine
+    inverso con un `check` per passo (`f4m_restore` riporta almeno legami, directory e `/root/f4m-*`
+    anche su `FALLITO`). Le sezioni 16t, 16u e 16v aspettano ora il seed `…,13,14`, e la f4a, la
+    f4e e la f4f i 24 moduli. **Non si può rilanciare di fila nello stesso container** (id
+    deduplicati). Esito: 218 verifiche della sezione su debian-12 e su alpine-3.22.
 17. seconda `install.sh` con `/var/lib/yggdrasil` lasciata `root:root` 0755: file invariati,
     proprietario e modo corretti, messaggio di aggiornamento (riavvio richiesto, parametri
     `--asterisk-*` ignorati, URI non applicato), servizio non riavviato dallo script; poi

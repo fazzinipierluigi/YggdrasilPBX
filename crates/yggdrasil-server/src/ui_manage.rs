@@ -56,6 +56,7 @@ pub const MANAGE_BACKEND: ManageBackend = ManageBackend {
     contacts: crate::ui_contacts::BACKEND,
     personal: crate::ui_personal_contacts::BACKEND,
     presence: crate::ui_presence::BACKEND,
+    cti: crate::ui_cti::BACKEND,
     users: crate::ui_users::BACKEND,
     applications: crate::ui_applications::BACKEND,
     personal_tokens: crate::ui_personal_tokens::BACKEND,

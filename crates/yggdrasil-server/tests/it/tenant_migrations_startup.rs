@@ -536,7 +536,7 @@ async fn seed_10_grants_applications_to_tenant_admin_only() {
             .await
             .is_empty()
     );
-    assert_eq!(SEED_MIGRATIONS.steps.len(), 13);
+    assert_eq!(SEED_MIGRATIONS.steps.len(), 14);
 
     for _ in 0..2 {
         yggdrasil_server::migrate_tenants(ctx).await.unwrap();

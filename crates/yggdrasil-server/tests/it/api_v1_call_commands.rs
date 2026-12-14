@@ -985,3 +985,260 @@ async fn session_and_application_still_all() {
         assert_eq!(reply.field(), "extension");
     }
 }
+
+// ------------------------------------------------- Web CTI (pezzo 11)
+
+/// Token personale di un utente nuovo con il solo `WebCti: Scrittura`
+/// (più `PersonalTokens` per crearlo) e, se c'è, l'interno `extension`.
+async fn web_cti_personal(fx: &Fx, username: &str, extension: Option<&str>) -> Auth {
+    let role = format!("web-cti-{username}");
+    add_role(
+        fx,
+        &role,
+        10,
+        &[
+            (Module::PersonalTokens, Level::Scrittura),
+            (Module::WebCti, Level::Scrittura),
+        ],
+    )
+    .await;
+    let id = add_user(fx, username, &[role.as_str()]).await;
+    if let Some(number) = extension {
+        fx.tenant
+            .db
+            .collection::<mongodb::bson::Document>("extensions")
+            .update_one(
+                mongodb::bson::doc! {"_id": number},
+                mongodb::bson::doc! {"$set": {"user_id": &id}},
+            )
+            .await
+            .unwrap();
+    }
+    let actor = actor(fx, &id).await;
+    Auth::Bearer(personal_token(fx, &actor, None, false).await.value)
+}
+
+/// Spec §15: un token personale con il solo `WebCti: Scrittura` fa
+/// click-to-call dal proprio interno, vede solo le proprie chiamate e sulle
+/// altre ottiene i codici di oggi (Ruling P10): riaggancio e dettaglio 404;
+/// attesa, ripresa, trasferimento, completamento e annullamento di una
+/// chiamata registrata 409 `not_a_party`; una chiamata solo nell'istantanea
+/// 404. Senza interno legato 403 `extension_required`.
+#[tokio::test]
+async fn personal_web_cti_only_own() {
+    let (fx, fake, router) = setup().await;
+    snapshot(&fx, CALL, ("extension", "100"), ("external", EXTERNAL));
+    let foreign = "1795506737.9";
+    register(&fx, handle("acme", foreign, CallOrigin::Phone));
+    snapshot(&fx, foreign, ("extension", "101"), ("external", EXTERNAL));
+    let snapshot_only = "1795506737.5";
+    snapshot(
+        &fx,
+        snapshot_only,
+        ("external", EXTERNAL),
+        ("extension", "101"),
+    );
+    let caller = web_cti_personal(&fx, "mario", Some("100")).await;
+
+    // Click-to-call senza `extension`: parte dal proprio interno.
+    let reply = send(
+        &router,
+        "POST",
+        "/api/v1/calls",
+        &caller,
+        Some(json!({"to": EXTERNAL})),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::ACCEPTED, "{}", reply.body);
+    let id = reply.body["id"].as_str().unwrap().to_string();
+    assert_eq!(*fake.originated.lock().unwrap(), [("100".to_string(), id)]);
+    // Con l'interno di un altro: 403 `extension_not_allowed`.
+    let reply = send(
+        &router,
+        "POST",
+        "/api/v1/calls",
+        &caller,
+        Some(json!({"extension": "101", "to": EXTERNAL})),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::FORBIDDEN, "{}", reply.body);
+    assert_eq!(reply.code(), "extension_not_allowed");
+    assert_eq!(fake.originated.lock().unwrap().len(), 1);
+
+    // Elenco: le sole chiamate di A; dettaglio di una di B: 404.
+    let reply = send(&router, "GET", "/api/v1/calls", &caller, None).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(ids_of(&reply), [CALL]);
+    let reply = send(
+        &router,
+        "GET",
+        &format!("/api/v1/calls/{foreign}"),
+        &caller,
+        None,
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::NOT_FOUND, "{}", reply.body);
+    assert_eq!(reply.code(), "not_found");
+    let reply = send(
+        &router,
+        "GET",
+        &format!("/api/v1/calls/{CALL}"),
+        &caller,
+        None,
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+
+    // Comandi su una chiamata registrata di B: riaggancio 404, gli altri
+    // 409 `not_a_party` (la sessione rifiuta, `run_command` li traduce).
+    fake.fail_next(CommandError::NotAParty);
+    let reply = send(
+        &router,
+        "DELETE",
+        &format!("/api/v1/calls/{foreign}"),
+        &caller,
+        None,
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::NOT_FOUND, "{}", reply.body);
+    for (suffix, body) in [
+        ("/hold", Some(json!({}))),
+        ("/resume", Some(json!({}))),
+        ("/transfer", Some(json!({"to": "102", "mode": "blind"}))),
+        ("/transfer/complete", None),
+        ("/transfer/cancel", None),
+    ] {
+        fake.fail_next(CommandError::NotAParty);
+        let reply = send(
+            &router,
+            "POST",
+            &format!("/api/v1/calls/{foreign}{suffix}"),
+            &caller,
+            body,
+        )
+        .await;
+        assert_eq!(
+            reply.status,
+            StatusCode::CONFLICT,
+            "{suffix}: {}",
+            reply.body
+        );
+        assert_eq!(reply.code(), "not_a_party", "{suffix}");
+    }
+    // Una chiamata solo nell'istantanea: 404 a ogni comando.
+    for (method, suffix, body) in [
+        ("DELETE", "", None),
+        ("POST", "/hold", Some(json!({}))),
+        ("POST", "/resume", Some(json!({}))),
+    ] {
+        let reply = send(
+            &router,
+            method,
+            &format!("/api/v1/calls/{snapshot_only}{suffix}"),
+            &caller,
+            body,
+        )
+        .await;
+        assert_eq!(
+            reply.status,
+            StatusCode::NOT_FOUND,
+            "{method} {suffix}: {}",
+            reply.body
+        );
+    }
+
+    // Senza interno legato: 403 `extension_required`.
+    let unlinked = web_cti_personal(&fx, "luigi", None).await;
+    let reply = send(
+        &router,
+        "POST",
+        "/api/v1/calls",
+        &unlinked,
+        Some(json!({"to": EXTERNAL})),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::FORBIDDEN, "{}", reply.body);
+    assert_eq!(reply.code(), "extension_required");
+    let reply = send(&router, "GET", "/api/v1/calls", &unlinked, None).await;
+    assert_eq!(reply.status, StatusCode::FORBIDDEN, "{}", reply.body);
+    assert_eq!(reply.code(), "extension_required");
+}
+
+/// Spec §15: `WebCti` da solo non apre nulla alla sessione del pannello:
+/// ognuna delle 9 rotte è 403 `forbidden` e nessun comando parte.
+#[tokio::test]
+async fn session_with_only_web_cti_forbidden() {
+    let (fx, fake, router) = setup().await;
+    snapshot(&fx, CALL, ("extension", "100"), ("external", EXTERNAL));
+    add_role(
+        &fx,
+        "solo-web-cti",
+        10,
+        &[(Module::WebCti, Level::Scrittura)],
+    )
+    .await;
+    let id = add_user(&fx, "sessione-cti", &["solo-web-cti"]).await;
+    let caller = Auth::Cookie(cookie_of(&fx, &id).await);
+    for route in routes() {
+        let reply = send(&router, route.method, &route.path, &caller, route.body).await;
+        assert_eq!(
+            reply.status,
+            StatusCode::FORBIDDEN,
+            "{} {}: {}",
+            route.method,
+            route.path,
+            reply.body
+        );
+        assert_eq!(reply.code(), "forbidden", "{} {}", route.method, route.path);
+    }
+    assert!(fake.received().is_empty());
+    assert!(fake.originated.lock().unwrap().is_empty());
+}
+
+/// Spec §15: un token personale con il solo `WebCti: Scrittura` (più
+/// `PersonalTokens` per crearlo) apre soltanto le 10 rotte del proprio
+/// interno. Le altre rotte v1 di chiamate, CDR, segreteria, interni e
+/// contatti restano 403 `forbidden`, anche sul proprio interno, e il
+/// WebSocket v1 nega ogni tipo di evento.
+#[tokio::test]
+async fn personal_web_cti_opens_nothing_else() {
+    let (fx, _fake, router) = setup().await;
+    let caller = web_cti_personal(&fx, "solo-cti", Some("100")).await;
+    for path in [
+        "/api/v1/calls/active",
+        "/api/v1/cdr",
+        "/api/v1/voicemail-boxes",
+        "/api/v1/voicemail-boxes/100/messages",
+        "/api/v1/extensions",
+        "/api/v1/extensions/100",
+        "/api/v1/contacts",
+    ] {
+        let reply = send(&router, "GET", path, &caller, None).await;
+        assert_eq!(
+            reply.status,
+            StatusCode::FORBIDDEN,
+            "{path}: {}",
+            reply.body
+        );
+        assert_eq!(reply.code(), "forbidden", "{path}");
+    }
+
+    let Auth::Bearer(token) = &caller else {
+        unreachable!("token personale")
+    };
+    let addr = crate::common::ws_server(fx.state.clone()).await;
+    let bearer = format!("Bearer {token}");
+    let mut ws = crate::common::ws_open(addr, "/api/v1/events", &[("authorization", &bearer)])
+        .await
+        .expect("apertura con il token personale");
+    crate::common::ws_send(&mut ws, json!({"type": "subscribe", "events": ["*"]})).await;
+    let subscribed = crate::common::ws_recv(&mut ws).await;
+    assert_eq!(subscribed["type"], "subscribed", "{subscribed}");
+    assert_eq!(subscribed["events"], json!([]), "{subscribed}");
+    let denied = subscribed["denied"].as_array().expect("denied");
+    assert!(!denied.is_empty(), "{subscribed}");
+    assert!(
+        denied.iter().all(|kind| kind["code"] == "forbidden"),
+        "{subscribed}"
+    );
+}

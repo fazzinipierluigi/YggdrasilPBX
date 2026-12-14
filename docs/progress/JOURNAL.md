@@ -5096,3 +5096,141 @@ pezzi, sopra.
   riceve 403 `session_required`, la spec non chiede di aprirla.
 - Instabili sotto carico, già note: 16i (copia nella coda a 40 s, PAI del trunk, caso 8b), 16l
   (controlli a tempo delle registrazioni) e f4f (hint).
+
+## 2026-12-14 — Fase 4, pezzo 11: Web CTI dell'utente; prova end-to-end f4m (Task 1-8)
+
+Pezzo 11 della Fase 4 (spec `docs/superpowers/specs/2026-12-13-phase4-web-cti-design.md`, piano
+`docs/superpowers/plans/2026-12-13-phase4-web-cti.md`, nessuna ADR nuova) completato sul branch
+`feat/phase4-web-cti`: pagina «Il mio telefono» sul solo proprio interno, modulo RBAC `WebCti`
+(24 in tutto, seed 14), 15 server function, 2 rotte interne del pannello (WebSocket di avvisi e
+audio della segreteria), 0 rotte v1 nuove, servizio `services::cti`, filtro per interno e
+`user_linked_at` per lo storico, `WebCti: Scrittura` aperto ai token personali sul proprio
+interno, prova f4m. Otto task come da §31 (pezzo non diviso). Task 1 (`5edf941`): contratti,
+modulo, seed 14, ricognizione. Task 2 (`f3bd534`): servizio e storico dal legame. Task 5
+(`6adebb8`, worktree B): `WebCti` ai token personali. Task 3 (`2e947ea`): server function. Task 4
+(`e0bafdf`, B): avvisi in tempo reale e audio. Task 6 (`97eadd9`, `84ac9a9`): pagina. Task 7
+(`c4450ae`..`2766d49`, B): sezione f4m. Correzione fuori piano del trasferimento (`6fcd6dc`,
+`f263af9`, `8b3bc1a`). Revisione finale (opus) e fix wave (`bbd9ad0`..`c575b5f`). Task 8: prove
+complete e documenti. Coppie parallele 2∥5, 3∥4, 6∥7 in due worktree.
+
+Decisioni (Ruling della spec, del pre-flight, del piano e dei task):
+- Ruling 1-21 della spec: pezzo non diviso; modulo `WebCti` con il solo `Scrittura` significativo
+  (a `tenant-admin`, nessun ruolo di sistema: l'amministratore crea «Scrivania»), non concedibile
+  alle applicazioni, concedibile ai token personali; tutto solo sul proprio interno (anche con
+  `CallControl`/`Presence` sul tenant); numeri in chiaro sulle proprie chiamate senza
+  `PersonalData`; WebSocket di soli avvisi senza dati e rilettura con una server function; chiamate
+  del ripiego `Dial()` «Non comandabile»; storico dal momento del legame (`user_linked_at`);
+  `WebCti: Scrittura` ai token personali con una guardia alternativa (`OwnExtensionRoute`) sulle 10
+  rotte; al più 5 WebSocket per utente, polling a 10 s senza e a 60 s con; segreteria con ascolto,
+  segna letto/nuovo e cancella, niente download; nessuna azione d'audit nuova, nessuna TUI,
+  nessuna rotta v1 nuova.
+- Ruling del piano 1-11: rubrica aziendale con `Contacts ≥ Elenco` **oppure** directory dei telefoni
+  accesa, altrimenti `available: false` con un testo nuovo (Ruling 14 adattato); `user_linked_at`
+  scritto in `link_user` e fuori da `Extension`; `require_web_cti` a 3 elementi; `ManageError`
+  senza codici (test sui testi); tetto di 5 con `try_connect_limited`; `mode` non valido → «Filtro
+  non valido.»; coppie parallele con file disgiunti; `UI_PAGES` col Task 6 e `UI_SERVER_FNS` col
+  Task 1; f4m dopo il Task 6; client WebSocket della f4c copiato; prove in sequenza su debian-12
+  e alpine-3.22 con la 16s esclusa (kernel 7.3.5, moduli 7.3.8).
+- Le tre verifiche in cima al piano e il pre-flight (P1-P17): test che contano moduli e seed
+  aggiornati nel Task 1 (P1); filtro di test per `ui_server_fn_access` (P2); 14 testi del §19 in
+  `MANAGE_MESSAGES` (P3); `extension: None` nei letterali di `CdrFilter` (P4); `search_extensions`
+  come AND implicito (P5); `user_linked_at` non rinnovato da un salvataggio idempotente (P6);
+  autenticazione a mano nelle rotte interne, 404 per un tenant non attivo (P8); guardie in
+  `api_v1/mod.rs` (P9); `personal_web_cti_only_own` con i codici di oggi (P10, 409 `not_a_party`
+  per le chiamate registrate di altri); inventari con il riferimento al modulo (P16); scostamenti
+  di firma accettati (`topic_of` con `known_call`, `received_at` in RFC 3339, P17).
+- Ruling dei task: T1-a/b/c (dichiarazioni `ui.cti.*` in `ui_cti.rs`, rotte provvisorie escluse
+  dal ciclo d'inventario e rimesse dal Task 4, due test di non concedibilità); T2-a/b; T3-a
+  (404 uniforme, 422, 409), T3-b, T3-c; T4-a (`audio_modified_409` unitario, `ws_heartbeat` con
+  tempi accorciati), T4-b (`check_permission` con il breakglass come Scrittura); T5-a; T7-a, T7-b,
+  T7-c (giro doppio della f4m non eseguibile), T7-d (sostituita dalla fix wave); F-1 (una sola
+  fix wave).
+- **Correzione fuori piano del trasferimento.** La prova f4m ha trovato un difetto del prodotto:
+  dopo un trasferimento cieco `call_control::in_snapshot` teneva ancora chi aveva trasferito come
+  parte (il `caller` della vista non cambia), quindi la chiamata restava visibile e comandabile,
+  anche dalla v1 con `CallScope::Only` (rischio: riagganciare la chiamata altrui). Corretto in
+  `data.call` con `transferred_out` (chi ha lasciato la chiamata trasferendola) e `transferred_in`
+  (chi l'ha ricevuta e non l'ha ceduta); `in_snapshot` esclude il primo e include il secondo;
+  contano **solo i passi `transfer` con esito `Success`** (un trasferimento fallito, non valido o
+  senza esito non cambia le parti: rivisto in un giro di correzione). Note datate nelle spec dei
+  pezzi 3 (eventi) e 10 (§32) e nella spec della Web CTI (§34).
+- **Fix wave dopo la revisione finale.** Important 1: l'altra parte di chi è in linea dopo un
+  trasferimento (`sides`: l'ultimo interno di `transferred_in`, altrimenti chiamante o chiamato che
+  non è lui né chi ha trasferito) e il controllo `other` rimesso nella f4m; Minor: 1008 sui frame
+  troppo grandi, `call.ended` non perso dalla lista degli avvisati, log senza `ServiceError`,
+  isolamento fra tenant e fra permessi (token con il solo `WebCti`), `is_party` con `held_by` e
+  `transferred_out`, `maxlength` delle ricerche, composizione svuotata solo dalla composizione,
+  «Trasferisci» disabilitato a destinazione vuota, testi «oggi»/«ieri»/«Interno» come costanti,
+  intestazione senza separatore in coda, pulizia di `/var/tmp/f4m`, commenti dell'inventario.
+- Task 8: `tenant_migrations_startup::seed_10_grants_applications_to_tenant_admin_only` contava
+  13 passi del seed, ora 14: corretta l'asserzione (nessun codice di produzione cambiato).
+
+Verifica (Task 8): tarball ricostruito da `c575b5f`. Giri completi con tutte le sezioni **tranne
+la 16s** (kernel 7.3.5 contro moduli 7.3.8), `SALTATA 16s (E2E_SECTIONS)`: debian-12 6401
+verifiche, alpine-3.22 6402, 0 FALLITO nei giri finali; la f4m ha 218 verifiche su ciascuna, con
+f4a, f4l e il resto verdi. Il primo giro su alpine-3.22 si è fermato alla 16i («ring group: il PAI
+è il CallerID della rotta», instabile sotto carico, già nota): la 16i da sola è verde (676
+verifiche) e il giro completo rifatto è verde. Suite della workspace 4955 test verdi (1 saltato),
+`cargo fmt --all --check` e `cargo clippy --workspace --all-targets -- -D warnings` puliti.
+**La 16s non è provata** sul codice di 7b, 8a, 8b, 9, 10 e 11: da rifare dopo il riavvio sul
+kernel dei moduli installati. `shellcheck` non è installato. La f4m si lancia con la f4a
+(`E2E_SECTIONS=f4a,f4m`): da sola, dopo il riavvio dell'install-test, il ricaricamento dopo gli
+interni può correre col riavvio. Il giro doppio della f4m non è eseguibile (`e2e_select`
+deduplica gli id): la pulizia è coperta dai controlli finali.
+
+**Prova visiva non fatta** (manca il target `wasm32` e la demo non si tocca): resta all'utente,
+con `packaging/dev/run-demo.sh` (127.0.0.1:8090), in chiaro e in scuro:
+1. «Il mio telefono» con un interno collegato e senza (stato vuoto «Nessun interno collegato»);
+2. voce «Il mio telefono» in cima a «Personale» solo con `WebCti: Scrittura`;
+3. «Il mio interno» (indicatore di stato, «Stato non aggiornato» con il tooltip a bus fermo) e
+   «Presenza» (interruttore, `Select` dello stato con la spunta giusta, notifiche);
+4. «Chiamate in corso» (durata che scorre, bottoni, «Non comandabile» per il ripiego) e la
+   composizione con Invio e lo spinner; il numero scritto non si cancella con un click-to-call
+   da contatti, storico o segreteria;
+5. dialogo «Trasferisci la chiamata» (campo, «Subito»/«Dopo aver parlato», bottone disabilitato a
+   campo vuoto, chiusura);
+6. le tre schede: contatti (due schede interne, ricerca a 40 caratteri, numeri cliccabili, «Carica
+   altri»), storico (tre `Select` che si aprono, filtri, «Richiama»), segreteria (badge dei nuovi,
+   «Ascolta», **menu ⋮ della riga che si apre**, conferma «Cancella», un messaggio in ascolto non
+   si ferma quando finisce un'altra chiamata);
+7. `Alert` di riconnessione fermando il server, con i secondi, e ripresa senza ricaricare;
+8. uscita dalla pagina: nessuna connessione `cti/events` aperta (scheda Rete).
+
+Per il pezzo 12 (WebRTC nella Web CTI): i punti d'aggancio sono nella spec del pezzo 11 (§16):
+una `Card` «Telefono nel browser» nella prima riga, un bottone «Rispondi» sulle righe `Ringing`,
+`ui_cti_dial` invariato (squilla prima il proprio interno, un dispositivo WebRTC sullo stesso
+interno squillerebbe insieme al fisico), il SIP su WebSocket sicuro **non** passa da
+`/{tenant}/cti/events`.
+
+Backlog (dalla spec, dai registri dei task e dalle revisioni; tutto ciò che non è stato corretto
+nel pezzo):
+- Postazioni condivise: se il `from` del trasferimento è il numero della postazione e non
+  l'interno, chi trasferisce da una postazione resta parte (Ruling T7-b).
+- Storico che mostra chi ha trasferito: per chi ha ricevuto il trasferimento «Con» resta chi ha
+  trasferito, perché il CDR è unico (Minor 8 della revisione finale).
+- Interno entrato per trasferimento senza nome: «Interno 214» perché l'istantanea non porta il
+  display name; servirebbe una lettura degli interni in `overview`.
+- Record vecchi senza esito: i passi `transfer` scritti prima del pezzo non hanno `outcome` e non
+  contano per le parti.
+- «Trasferisci» disabilitato a destinazione vuota senza test automatico (comportamento del
+  browser, nella prova visiva); stesso per lo svuotamento della composizione (Minor 11).
+- Giro doppio della f4m non eseguibile (T7-c); f4m da sola subito dopo il riavvio che corre col
+  riavvio (usare `f4a,f4m`).
+- Dalla revisione finale: Minor 7 (`transferred_out` accetta un `from` che non è un interno:
+  filtrare come `censor_step`), 9 (`on_start` del `ListenButton` anche quando l'audio non parte:
+  usare l'evento `playing`), 15 (markup minimo a mano e `title=`), 17 (trasferimento con
+  consultazione non provato end-to-end nei test Rust), 18 (costante propria per il valore
+  sconosciuto di `call_state_label`/`source_label`); più i Minor accettati dei Task 2 (N+1 in
+  `voicemail_view`, corsa teorica su `user_linked_at`, `get_str("_id")`) e 3 (`invalid_to`
+  fittizio, `rfc3339` vuoto).
+- Dal Task 6: date relative nel fuso del browser, prima dell'idratazione l'orologio è `None`
+  («—» per la durata); script di `Dialog`, `AlertDialog`, `Select` e `DropdownMenu` non partono
+  se il componente nasce nel client (dialoghi della pagina uno per pagina, resi dal server).
+- Dalla spec: rubrica aziendale vuota per chi ha solo `WebCti` su un tenant senza directory; nome
+  e numeri dei clienti in chiaro ai dipendenti (un'impostazione del tenant, se servisse); lo
+  squillo di gruppo senza il chiamante prima della risposta (`ring` per passo nell'istantanea);
+  nessuna rotta v1 «mio storico»/«mia segreteria»; messaggi della segreteria solo ascoltati, non
+  scaricati.
+- Instabili sotto carico, già note: 16i (copia nella coda a 40 s, PAI del trunk, caso 8b: ha
+  fermato il primo giro su alpine-3.22 di questo pezzo), 16l (controlli a tempo delle registrazioni)
+  e f4f (hint).

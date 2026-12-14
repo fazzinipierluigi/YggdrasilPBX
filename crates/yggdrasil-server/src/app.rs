@@ -53,6 +53,9 @@ pub fn app_router(state: AppState) -> Router {
         // cookie.
         .merge(crate::panel_files::router(state.clone()))
         .merge(crate::panel_files::platform_router(state.clone()))
+        // Rotte interne della Web CTI (avvisi in tempo reale e audio della
+        // segreteria): solo cookie, rispondono con lo stato HTTP.
+        .merge(crate::cti_routes::router(state.clone()))
         // Rotta pubblica dei telefoni: anche lei sotto il firewall.
         .merge(crate::provisioning::router(state.clone()))
         // L'API v1 prima del pannello: `/api/v1/...` non è una server function.

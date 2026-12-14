@@ -16,6 +16,9 @@ pub mod backup;
 pub mod call_apps;
 /// Testi, etichette e tipi della rubrica del tenant, condivisi con la TUI.
 pub mod contacts;
+/// Testi e conversioni della Web CTI, la pagina «Il mio telefono» (Fase 4,
+/// pezzo 11).
+pub mod cti;
 /// Testi del legame utente-interno (Fase 3, pezzo 7), condivisi con la TUI.
 pub mod extensions;
 /// Componenti rust-ui copiati dal registro (`ui add`): sorgente generato, non

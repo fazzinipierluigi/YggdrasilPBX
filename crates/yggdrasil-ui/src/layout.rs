@@ -31,11 +31,11 @@ use crate::server::{
 use crate::theme_toggle::{THEME_TOGGLE_SCRIPT, ThemeScript};
 use icons::{
     AudioLines, BellRing, Blocks, BookUser, Building2, CalendarClock, ChartNoAxesGantt,
-    ChevronsUpDown, DatabaseBackup, FileCog, HardDriveDownload, History, KeyRound, LayoutDashboard,
-    ListOrdered, LockKeyhole, Megaphone, Mic, Moon, Network, PanelLeft, Phone, PhoneCall,
-    PhoneIncoming, PhoneOutgoing, Presentation, Server, Settings, ShieldAlert, ShieldCheck,
-    ShieldUser, Smartphone, SquareParking, Sun, Table as TableIcon, UserRound, Users, Voicemail,
-    Workflow,
+    ChevronsUpDown, DatabaseBackup, FileCog, HardDriveDownload, Headset, History, KeyRound,
+    LayoutDashboard, ListOrdered, LockKeyhole, Megaphone, Mic, Moon, Network, PanelLeft, Phone,
+    PhoneCall, PhoneIncoming, PhoneOutgoing, Presentation, Server, Settings, ShieldAlert,
+    ShieldCheck, ShieldUser, Smartphone, SquareParking, Sun, Table as TableIcon, UserRound, Users,
+    Voicemail, Workflow,
 };
 use leptos::prelude::*;
 
@@ -138,6 +138,8 @@ pub enum NavIcon {
     Firmware,
     /// SIP cifrato (TLS e SRTP) della piattaforma.
     SipTls,
+    /// «Il mio telefono», la Web CTI dell'utente (gruppo «Personale»).
+    MyPhone,
     /// I contatti personali dell'utente (gruppo «Personale»).
     PersonalContacts,
     /// I token personali dell'utente (gruppo «Personale»).
@@ -183,7 +185,9 @@ impl NavIcon {
             | Self::Firmware
             | Self::SipTls
             | Self::Tenants => "Piattaforma",
-            Self::PersonalContacts | Self::MyTokens => crate::personal_contacts::NAV_GROUP,
+            Self::MyPhone | Self::PersonalContacts | Self::MyTokens => {
+                crate::personal_contacts::NAV_GROUP
+            }
             Self::Users | Self::Roles | Self::PersonalTokens | Self::Applications => {
                 crate::users::NAV_GROUP
             }
@@ -220,6 +224,7 @@ impl NavIcon {
             Self::Provisioning => view! { <FileCog /> }.into_any(),
             Self::Firmware => view! { <HardDriveDownload /> }.into_any(),
             Self::SipTls => view! { <LockKeyhole /> }.into_any(),
+            Self::MyPhone => view! { <Headset /> }.into_any(),
             Self::PersonalContacts => view! { <UserRound /> }.into_any(),
             Self::MyTokens | Self::PersonalTokens => view! { <KeyRound /> }.into_any(),
             Self::Users => view! { <Users /> }.into_any(),
@@ -434,6 +439,19 @@ fn personal_nav_item(tenant: &str) -> NavItem {
     )
 }
 
+/// La voce «Il mio telefono» in cima al gruppo «Personale»: la Web CTI
+/// dell'utente, solo con `WebCti: Scrittura` (lo stesso permesso della
+/// pagina in `UI_PAGES`).
+fn my_phone_nav_item(tenant: &str, permissions: &Permissions) -> Option<NavItem> {
+    (permissions.web_cti >= AccessLevel::Scrittura).then(|| {
+        NavItem::new(
+            format!("/{tenant}/admin/me/phone"),
+            crate::cti::PAGE_TITLE,
+            NavIcon::MyPhone,
+        )
+    })
+}
+
 /// La voce «I miei token» del gruppo «Personale»: i token personali
 /// dell'utente, aperti a ogni sessione del tenant (accesso `TenantSelf`).
 fn my_tokens_nav_item(tenant: &str) -> NavItem {
@@ -482,7 +500,8 @@ fn users_nav_group(tenant: &str, permissions: &Permissions) -> Option<NavGroup> 
 /// Le voci di [`tenant_nav`] (stessi permessi) nei gruppi della sidebar
 /// web: Panoramica, Telefonia, Sistema, poi «Utenti e ruoli» con
 /// `Users: Elenco` o `Applications: Elenco`. Un gruppo senza voci non compare. In fondo il gruppo
-/// «Personale» con «I miei contatti» e «I miei token», per ogni sessione del tenant (la TUI non lo ha: [`tenant_nav`] non cambia).
+/// «Personale» con «I miei contatti» e «I miei token», per ogni sessione del tenant (la TUI non lo ha: [`tenant_nav`] non cambia),
+/// preceduti da «Il mio telefono» con `WebCti: Scrittura`.
 pub fn tenant_nav_groups(tenant: &str, permissions: &Permissions) -> Vec<NavGroup> {
     let items = tenant_nav(tenant, permissions);
     let mut groups: Vec<NavGroup> = TENANT_GROUPS
@@ -500,7 +519,10 @@ pub fn tenant_nav_groups(tenant: &str, permissions: &Permissions) -> Vec<NavGrou
     groups.extend(users_nav_group(tenant, permissions));
     groups.push(NavGroup {
         label: crate::personal_contacts::NAV_GROUP,
-        items: vec![personal_nav_item(tenant), my_tokens_nav_item(tenant)],
+        items: my_phone_nav_item(tenant, permissions)
+            .into_iter()
+            .chain([personal_nav_item(tenant), my_tokens_nav_item(tenant)])
+            .collect(),
     });
     groups
 }
@@ -1223,5 +1245,70 @@ pub fn AppShell(
                     })
             }}
         </div>
+    }
+}
+
+#[cfg(test)]
+mod nav_tests {
+    use super::{NavIcon, tenant_nav_groups};
+    use crate::server::{AccessLevel, Permissions};
+
+    fn personal(permissions: &Permissions) -> Vec<(String, &'static str, NavIcon)> {
+        tenant_nav_groups("acme", permissions)
+            .into_iter()
+            .find(|group| group.label == "Personale")
+            .map(|group| {
+                group
+                    .items
+                    .into_iter()
+                    .map(|item| (item.href, item.label, item.icon))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// «Il mio telefono» in cima a «Personale» solo con `WebCti:
+    /// Scrittura` (spec §8.1): con un livello più basso la pagina sarebbe
+    /// vietata.
+    #[test]
+    fn personal_group_has_my_phone_first_only_with_web_cti() {
+        let without = vec![
+            (
+                "/acme/admin/me/contacts".to_string(),
+                "I miei contatti",
+                NavIcon::PersonalContacts,
+            ),
+            (
+                "/acme/admin/me/tokens".to_string(),
+                "I miei token",
+                NavIcon::MyTokens,
+            ),
+        ];
+        assert_eq!(personal(&Permissions::default()), without);
+        for level in [AccessLevel::Elenco, AccessLevel::Lettura] {
+            let permissions = Permissions {
+                web_cti: level,
+                ..Permissions::default()
+            };
+            assert_eq!(personal(&permissions), without);
+        }
+        let permissions = Permissions {
+            web_cti: AccessLevel::Scrittura,
+            ..Permissions::default()
+        };
+        let mut with = vec![(
+            "/acme/admin/me/phone".to_string(),
+            "Il mio telefono",
+            NavIcon::MyPhone,
+        )];
+        with.extend(without);
+        assert_eq!(personal(&permissions), with);
+        assert_eq!(NavIcon::MyPhone.group(), "Personale");
+        // La TUI non cambia: la voce non è fra quelle senza gruppi.
+        assert!(
+            super::tenant_nav("acme", &Permissions::all(AccessLevel::Scrittura))
+                .iter()
+                .all(|item| item.icon != NavIcon::MyPhone)
+        );
     }
 }

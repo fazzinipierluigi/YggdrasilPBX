@@ -86,6 +86,13 @@ pub struct UiServerFn {
     pub probe_body: &'static str,
 }
 
+/// Permesso della Web CTI, la pagina «Il mio telefono» (Fase 4, pezzo 11):
+/// solo `Scrittura` ha effetto.
+pub const WEB_CTI_SCRITTURA: RequiredPermission = RequiredPermission {
+    module: Module::WebCti,
+    level: Level::Scrittura,
+};
+
 /// Permesso della dashboard del tenant.
 pub const STATO_LETTURA: RequiredPermission = RequiredPermission {
     module: Module::Stato,
@@ -506,6 +513,13 @@ pub const UI_PAGES: &[UiPage] = &[
         path: "/{tenant}/admin/me/tokens",
         access: UiAccess::TenantSelf,
         operation: "ui.my_tokens",
+    },
+    // Web CTI (Fase 4, pezzo 11): «Il mio telefono», la pagina dell'utente
+    // per il proprio interno; l'interno viene dalla sessione.
+    UiPage {
+        path: "/{tenant}/admin/me/phone",
+        access: UiAccess::Tenant(WEB_CTI_SCRITTURA),
+        operation: "ui.my_phone",
     },
     UiPage {
         path: "/{tenant}/admin/personal-tokens",
@@ -2377,7 +2391,105 @@ pub const UI_SERVER_FNS: &[UiServerFn] = &[
         operation: "ui.platform.tenant_users_reset_password",
         probe_body: "slug=acme&id=u1&password=",
     },
+    // Web CTI (Fase 4, pezzo 11, §17): `WebCti: Scrittura`, sempre sull'interno
+    // della sessione (nessun argomento con il numero dell'interno).
+    UiServerFn {
+        path: "/api/ui_cti_overview",
+        access: UiAccess::Tenant(WEB_CTI_SCRITTURA),
+        operation: "ui.cti.overview",
+        probe_body: "tenant=acme",
+    },
+    UiServerFn {
+        path: "/api/ui_cti_set_dnd",
+        access: UiAccess::Tenant(WEB_CTI_SCRITTURA),
+        operation: "ui.cti.set_dnd",
+        probe_body: "tenant=acme&dnd=true",
+    },
+    UiServerFn {
+        path: "/api/ui_cti_set_status",
+        access: UiAccess::Tenant(WEB_CTI_SCRITTURA),
+        operation: "ui.cti.set_status",
+        probe_body: "tenant=acme&status=away",
+    },
+    UiServerFn {
+        path: "/api/ui_cti_dial",
+        access: UiAccess::Tenant(WEB_CTI_SCRITTURA),
+        operation: "ui.cti.dial",
+        probe_body: "tenant=acme&to=100",
+    },
+    UiServerFn {
+        path: "/api/ui_cti_hangup",
+        access: UiAccess::Tenant(WEB_CTI_SCRITTURA),
+        operation: "ui.cti.hangup",
+        probe_body: "tenant=acme&call_id=sonda",
+    },
+    UiServerFn {
+        path: "/api/ui_cti_hold",
+        access: UiAccess::Tenant(WEB_CTI_SCRITTURA),
+        operation: "ui.cti.hold",
+        probe_body: "tenant=acme&call_id=sonda",
+    },
+    UiServerFn {
+        path: "/api/ui_cti_resume",
+        access: UiAccess::Tenant(WEB_CTI_SCRITTURA),
+        operation: "ui.cti.resume",
+        probe_body: "tenant=acme&call_id=sonda",
+    },
+    UiServerFn {
+        path: "/api/ui_cti_transfer",
+        access: UiAccess::Tenant(WEB_CTI_SCRITTURA),
+        operation: "ui.cti.transfer",
+        probe_body: "tenant=acme&call_id=sonda&to=100&mode=blind",
+    },
+    UiServerFn {
+        path: "/api/ui_cti_transfer_complete",
+        access: UiAccess::Tenant(WEB_CTI_SCRITTURA),
+        operation: "ui.cti.transfer_complete",
+        probe_body: "tenant=acme&call_id=sonda",
+    },
+    UiServerFn {
+        path: "/api/ui_cti_transfer_cancel",
+        access: UiAccess::Tenant(WEB_CTI_SCRITTURA),
+        operation: "ui.cti.transfer_cancel",
+        probe_body: "tenant=acme&call_id=sonda",
+    },
+    UiServerFn {
+        path: "/api/ui_cti_contacts",
+        access: UiAccess::Tenant(WEB_CTI_SCRITTURA),
+        operation: "ui.cti.contacts",
+        probe_body: "tenant=acme&source=shared&search=&after=",
+    },
+    UiServerFn {
+        path: "/api/ui_cti_history",
+        access: UiAccess::Tenant(WEB_CTI_SCRITTURA),
+        operation: "ui.cti.history",
+        probe_body: "tenant=acme&period=7d&direction=&outcome=&search=&after=",
+    },
+    UiServerFn {
+        path: "/api/ui_cti_voicemail",
+        access: UiAccess::Tenant(WEB_CTI_SCRITTURA),
+        operation: "ui.cti.voicemail",
+        probe_body: "tenant=acme",
+    },
+    UiServerFn {
+        path: "/api/ui_cti_voicemail_mark",
+        access: UiAccess::Tenant(WEB_CTI_SCRITTURA),
+        operation: "ui.cti.voicemail_mark",
+        probe_body: "tenant=acme&id=sonda&read=true",
+    },
+    UiServerFn {
+        path: "/api/ui_cti_voicemail_delete",
+        access: UiAccess::Tenant(WEB_CTI_SCRITTURA),
+        operation: "ui.cti.voicemail_delete",
+        probe_body: "tenant=acme&id=sonda",
+    },
 ];
+
+// La pagina «Il mio telefono» (Web CTI, Fase 4, pezzo 11); le server
+// function sono dichiarate in `ui_cti.rs`.
+inventory::submit! {
+    PermissionDeclaration { module: Module::WebCti, level: Level::Scrittura, operation: "ui.my_phone", route: "GET /{tenant}/admin/me/phone" }
+}
 
 inventory::submit! {
     PermissionDeclaration { module: Module::Phones, level: Level::Elenco, operation: "ui.manage.phones_list", route: "POST /api/phones_list" }
@@ -3086,6 +3198,7 @@ pub fn ui_permissions(roles: &[Role], elevated: bool) -> yggdrasil_ui::server::P
         applications: level(Module::Applications),
         personal_tokens: level(Module::PersonalTokens),
         presence: level(Module::Presence),
+        web_cti: level(Module::WebCti),
     }
 }
 
@@ -3345,6 +3458,16 @@ pub async fn require_tenant_principal(
         slug: user.tenant,
     };
     Ok((state, context, principal))
+}
+
+/// Guardia delle server function della Web CTI (accesso
+/// `Tenant(WEB_CTI_SCRITTURA)`): stato dell'app, contesto del tenant e
+/// principale della sessione. L'interno non è qui: ogni funzione lo legge in
+/// quella richiesta con `services::cti::own_extension`, mai da un argomento.
+pub async fn require_web_cti(
+    tenant: &str,
+) -> Result<(AppState, TenantContext, crate::auth::TenantPrincipal), ServerFnError> {
+    require_tenant_principal(tenant, WEB_CTI_SCRITTURA).await
 }
 
 /// Come [`require_tenant_self`], con il token della sessione della
@@ -3916,6 +4039,50 @@ mod tests {
         );
     }
 
+    /// `WebCti` segue i ruoli come ogni altro modulo e `Scrittura` è l'unico
+    /// livello che la pagina riconosce (lo decide `Permissions` della UI).
+    #[test]
+    fn web_cti_level_follows_the_roles() {
+        let permissions = ui_permissions(&[role(&[(Module::WebCti, Level::Scrittura)])], false);
+        assert_eq!(permissions.web_cti, AccessLevel::Scrittura);
+        assert_eq!(ui_permissions(&[], false).web_cti, AccessLevel::Nessuno);
+    }
+
+    /// Le 15 server function della Web CTI hanno ciascuna la propria voce
+    /// `ui.cti.<azione>`, con `WebCti: Scrittura`, e nessuna prende il numero
+    /// dell'interno come argomento.
+    #[test]
+    fn cti_server_fns_declared() {
+        let cti: Vec<&UiServerFn> = UI_SERVER_FNS
+            .iter()
+            .filter(|function| function.operation.starts_with("ui.cti."))
+            .collect();
+        assert_eq!(cti.len(), 15);
+        for function in &cti {
+            let action = function.operation.trim_start_matches("ui.cti.");
+            assert_eq!(function.path, format!("/api/ui_cti_{action}"));
+            assert!(
+                matches!(
+                    function.access,
+                    UiAccess::Tenant(required)
+                        if required.module == Module::WebCti && required.level == Level::Scrittura
+                ),
+                "{}",
+                function.operation
+            );
+            assert!(function.probe_body.starts_with("tenant=acme"));
+            for forbidden in ["number=", "extension=", "ext="] {
+                assert!(
+                    !function.probe_body.contains(forbidden),
+                    "{}",
+                    function.operation
+                );
+            }
+        }
+        assert_eq!(WEB_CTI_SCRITTURA.module, Module::WebCti);
+        assert_eq!(WEB_CTI_SCRITTURA.level, Level::Scrittura);
+    }
+
     /// Breakglass attivo: `Scrittura` su ogni modulo, anche senza ruoli.
     #[test]
     fn breakglass_grants_scrittura_everywhere() {
@@ -3970,6 +4137,7 @@ mod tests {
                 applications: AccessLevel::Nessuno,
                 personal_tokens: AccessLevel::Nessuno,
                 presence: AccessLevel::Nessuno,
+                web_cti: AccessLevel::Nessuno,
             }
         );
         assert_eq!(

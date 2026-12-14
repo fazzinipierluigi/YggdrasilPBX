@@ -9,6 +9,7 @@ pub mod cdr_path;
 pub mod classes;
 pub mod conferences;
 pub mod contacts;
+pub mod cti;
 pub mod dashboard;
 pub mod destination;
 pub mod encryption;

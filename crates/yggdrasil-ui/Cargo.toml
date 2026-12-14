@@ -38,8 +38,9 @@ strum.workspace = true
 serde.workspace = true
 # Regole di orari e rotte e listini viaggiano come JSON in un campo del modulo.
 serde_json.workspace = true
-# DragEvent, DomRect e NodeList per il componente drag_and_drop.
-web-sys = { workspace = true, features = ["Blob", "DomRect", "DragEvent", "File", "FileList", "FormData", "History", "HtmlAudioElement", "HtmlInputElement", "HtmlMediaElement", "Location", "MediaQueryList", "NodeList", "ProgressEvent", "Storage", "UrlSearchParams", "XmlHttpRequest", "XmlHttpRequestEventTarget", "XmlHttpRequestUpload"] }
+# DragEvent, DomRect e NodeList per il componente drag_and_drop; WebSocket,
+# MessageEvent e CloseEvent per gli avvisi della Web CTI.
+web-sys = { workspace = true, features = ["Blob", "CloseEvent", "DomRect", "DragEvent", "File", "FileList", "FormData", "History", "HtmlAudioElement", "HtmlInputElement", "HtmlMediaElement", "Location", "MediaQueryList", "MessageEvent", "NodeList", "ProgressEvent", "Storage", "UrlSearchParams", "WebSocket", "XmlHttpRequest", "XmlHttpRequestEventTarget", "XmlHttpRequestUpload"] }
 js-sys.workspace = true
 # Solo `Date` per il componente date_picker; senza feature predefinite.
 time = { version = "0.3.55", default-features = false }

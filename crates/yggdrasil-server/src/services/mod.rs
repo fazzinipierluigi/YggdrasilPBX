@@ -24,6 +24,7 @@ pub mod classes;
 pub mod conferences;
 pub mod config_audit;
 pub mod contacts;
+pub mod cti;
 mod error;
 pub mod events;
 pub mod extensions;

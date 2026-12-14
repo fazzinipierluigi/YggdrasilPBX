@@ -16,7 +16,7 @@
 #   in-container-test.sh               esegue il test
 #   in-container-test.sh --diagnostica stampa i log, segreti oscurati
 # E2E_SECTIONS (facoltativa): elenco di id di sezione separati da virgola
-# (16c..16v, f4a, f4b, f4c, f4d, f4e, f4f, f4g, f4h, f4i, f4j, f4k, f4l, 17, 18, 19, 19b, 20, 21; "post" = 17,18,19,19b,20,21). Assente o
+# (16c..16v, f4a, f4b, f4c, f4d, f4e, f4f, f4g, f4h, f4i, f4j, f4k, f4l, f4m, 17, 18, 19, 19b, 20, 21; "post" = 17,18,19,19b,20,21). Assente o
 # "all": gira tutto, come sempre. Con un elenco girano sempre le sezioni 1-16b
 # (installazione, controlli di base, UI) e solo le sezioni scelte, più quelle
 # da cui dipendono; le altre stampano «SALTATA <id> (E2E_SECTIONS)». Una
@@ -102,6 +102,11 @@
 #        16e e 16m (v1, ui_request, tui_*, sipp_relay, bk_*, mongo_rec…) e
 #        il client WebSocket della f4c (preso dal testo di questo script),
 #        che skip_section lascia definiti; non riavvia il servizio
+#   f4m: 16c (tenant acme, amministratore del tenant, telefoni SIPp); gira dopo
+#        la f4l con login propri, usa gli aiuti delle 16b, 16c, 16e e 16m (v1,
+#        ui_request, sipp_relay, mongo_rec…) e il client WebSocket della f4c
+#        (preso dal testo di questo script), che skip_section lascia definiti;
+#        non riavvia il servizio; cambia e ripristina la directory dei telefoni
 #   19b: 17 (sums_before)
 # Stato che una sezione saltata lascerebbe e che altre danno per scontato:
 # skip_prepare (oggi: la 16m toglie il trunk "reg" della 16c, che la 16r
@@ -509,9 +514,9 @@ e2e_filtered=0
 e2e_select() {
     local list="${E2E_SECTIONS:-all}" id dep
     local -a todo more
-    local -A deps=([16p]=16o [16q]=16p [16r]=16o [16s]=16o [16t]=16c [16u]=16c [16v]=16c [f4a]=16c [f4b]=16c [f4c]=16c [f4d]=16c [f4e]=16c [f4f]=16c [f4g]=16c [f4h]=16c [f4i]=16c [f4j]=16c [f4k]=16c [f4l]=16c [19b]=17
+    local -A deps=([16p]=16o [16q]=16p [16r]=16o [16s]=16o [16t]=16c [16u]=16c [16v]=16c [f4a]=16c [f4b]=16c [f4c]=16c [f4d]=16c [f4e]=16c [f4f]=16c [f4g]=16c [f4h]=16c [f4i]=16c [f4j]=16c [f4k]=16c [f4l]=16c [f4m]=16c [19b]=17
         [16f]=16d [16g]=16f [16k]="16i 16j" [16l]="16i 16j 16f" [16n]=16k)
-    local known=" 16c 16d 16e 16f 16g 16h 16i 16j 16k 16l 16m 16n 16o 16p 16q 16r 16s 16t 16u 16v f4a f4b f4c f4d f4e f4f f4g f4h f4i f4j f4k f4l 17 18 19 19b 20 21 "
+    local known=" 16c 16d 16e 16f 16g 16h 16i 16j 16k 16l 16m 16n 16o 16p 16q 16r 16s 16t 16u 16v f4a f4b f4c f4d f4e f4f f4g f4h f4i f4j f4k f4l f4m 17 18 19 19b 20 21 "
     list="${list// /}"
     case "$list" in "" | all) return 0 ;; esac
     e2e_filtered=1
@@ -11419,7 +11424,7 @@ check "grant, versioni di migrazione e indici letti da MongoDB" mongo_rec rubric
 sed 's/^/   | /' "$rec_relay_file"
 check "tenant-admin ha Contacts: Scrittura" grep -qx 'grant tenant-admin Contacts:Scrittura' "$rec_relay_file"
 check "privacy-admin ha Contacts: Nessuno" grep -qx 'grant privacy-admin Contacts:Nessuno' "$rec_relay_file"
-check "seed ACL con la versione 8 (poi la 9, la 10, la 11, la 12 e la 13, moduli Users, Applications, CallControl, Presence e PersonalTokens della Fase 4)" grep -qE '^migrazioni yggdrasil-acl (.*,)?8,9,10,11,12,13$' "$rec_relay_file"
+check "seed ACL con la versione 8 (poi la 9, la 10, la 11, la 12, la 13 e la 14, moduli Users, Applications, CallControl, Presence, PersonalTokens e WebCti della Fase 4)" grep -qE '^migrazioni yggdrasil-acl (.*,)?8,9,10,11,12,13,14$' "$rec_relay_file"
 check "migrazioni della telefonia fino alla 18" grep -qE '^migrazioni yggdrasil-telephony (.*,)?18(,.*)?$' "$rec_relay_file"
 check "indici di contacts: numbers.key e sort_key" \
     test "$(grep -c '^indici-contacts .*numbers\.key.*sort_key' "$rec_relay_file")" = "1"
@@ -12322,7 +12327,7 @@ echo "-- 1. migrazione 19: indici di personal_contacts ed extensions, seed delle
 check "versioni di migrazione e indici letti da MongoDB" mongo_rec personali-seed
 sed 's/^/   | /' "$rec_relay_file"
 check "migrazioni della telefonia fino alla 19" grep -qE '^migrazioni yggdrasil-telephony (.*,)?19(,.*)?$' "$rec_relay_file"
-check "seed ACL ancora alla versione 8 più la 9, la 10, la 11, la 12 e la 13 (moduli Users, Applications, CallControl, Presence e PersonalTokens della Fase 4)" grep -qE '^migrazioni yggdrasil-acl (.*,)?8,9,10,11,12,13$' "$rec_relay_file"
+check "seed ACL ancora alla versione 8 più la 9, la 10, la 11, la 12, la 13 e la 14 (moduli Users, Applications, CallControl, Presence, PersonalTokens e WebCti della Fase 4)" grep -qE '^migrazioni yggdrasil-acl (.*,)?8,9,10,11,12,13,14$' "$rec_relay_file"
 check "indice di personal_contacts { owner, numbers.key }" \
     grep -qF 'indice personal_contacts {"owner":1,"numbers.key":1} ' "$rec_relay_file"
 check "indice di personal_contacts { owner, sort_key, _id }" \
@@ -13204,7 +13209,7 @@ check "il file Yealink non ha righe remote_phonebook (directory spenta)" \
 echo "-- 1. migrazione 20 e predefiniti: seed ACL ancora 8 (più la 9, la 10, la 11, la 12 e la 13 della Fase 4); GET /api/v1/provisioning/directory spenta con i valori di §10.1; URL d'esempio con il token solo per Scrittura; valori fuori dai limiti -> 422"
 check "versioni di migrazione lette da MongoDB" mongo_rec personali-seed
 check "migrazioni della telefonia fino alla 20" grep -qE '^migrazioni yggdrasil-telephony (.*,)?20(,.*)?$' "$rec_relay_file"
-check "seed ACL ancora alla versione 8 più la 9, la 10, la 11, la 12 e la 13 (moduli Users, Applications, CallControl, Presence e PersonalTokens della Fase 4)" grep -qE '^migrazioni yggdrasil-acl (.*,)?8,9,10,11,12,13$' "$rec_relay_file"
+check "seed ACL ancora alla versione 8 più la 9, la 10, la 11, la 12, la 13 e la 14 (moduli Users, Applications, CallControl, Presence, PersonalTokens e WebCti della Fase 4)" grep -qE '^migrazioni yggdrasil-acl (.*,)?8,9,10,11,12,13,14$' "$rec_relay_file"
 ui_status=$(v1d dv-predefiniti GET "/api/v1/provisioning/directory" "$acme_cookie")
 check "GET /api/v1/provisioning/directory -> 200: spenta, tre elenchi, 1000 voci, 60 minuti, nessun prefisso, mai salvata (stato $ui_status)" \
     test "$ui_status $(json_get /root/ui-dv-predefiniti.body '(d["enabled"], d["extensions"], d["shared"], d["personal"], d["max_entries"], d["refresh_min"], d["outside_prefix"], d["updated_at"], d["url_masked"], d["plain_http"])')" \
@@ -14121,9 +14126,9 @@ f4a_show sistema "$ui_status"
 check "PATCH del ruolo di sistema tenant-admin -> 403 forbidden (stato $ui_status)" test "$ui_status $(f4a_code sistema)" = "403 forbidden"
 ui_status=$(f4a_v1 moduli GET /api/v1/permissions/modules "$f4a_admin")
 f4a_show moduli "$ui_status"
-check "GET /api/v1/permissions/modules -> 200, 23 moduli (con Applications del pezzo 2, CallControl del pezzo 5, Presence del pezzo 6 e PersonalTokens del pezzo 10), Users «Utenti e ruoli» con i quattro livelli (stato $ui_status)" \
+check "GET /api/v1/permissions/modules -> 200, 24 moduli (con Applications del pezzo 2, CallControl del pezzo 5, Presence del pezzo 6, PersonalTokens del pezzo 10 e WebCti del pezzo 11), Users «Utenti e ruoli» con i quattro livelli (stato $ui_status)" \
     test "$ui_status $(f4a_get moduli '(len(d["items"]), [(m["label"], m["levels"]) for m in d["items"] if m["module"] == "Users"])')" \
-    = "200 (23, [('Utenti e ruoli', ['Nessuno', 'Elenco', 'Lettura', 'Scrittura'])])"
+    = "200 (24, [('Utenti e ruoli', ['Nessuno', 'Elenco', 'Lettura', 'Scrittura'])])"
 
 echo "-- 4. operatore: password generata e ruolo centralinista; sessione limitata (403 password_change_required altrove, anche nella REST e nella TUI); cambio; poi legge gli interni e non li scrive"
 ui_status=$(f4a_v1 operatore POST /api/v1/users "$f4a_admin" \
@@ -17247,8 +17252,8 @@ echo "-- 2. permessi e contratto: CallControl fra i moduli, nove rotte nell'Open
 ui_status=$(f4e_v1 moduli GET /api/v1/permissions/modules "$f4e_admin")
 f4e_out=$(f4e_get moduli '([(m["module"], m["label"]) for m in d["items"] if m["module"] == "CallControl"], len(d["items"]))')
 echo "   | f4e-moduli: $ui_status $f4e_out"
-check "GET /api/v1/permissions/modules -> 200 con CallControl «Controllo delle chiamate», 23 moduli (stato $ui_status)" \
-    test "$ui_status $f4e_out" = "200 ([('CallControl', 'Controllo delle chiamate')], 23)"
+check "GET /api/v1/permissions/modules -> 200 con CallControl «Controllo delle chiamate», 24 moduli (stato $ui_status)" \
+    test "$ui_status $f4e_out" = "200 ([('CallControl', 'Controllo delle chiamate')], 24)"
 ui_status=$(f4e_v1 openapi GET /api/v1/openapi.json -)
 f4e_out=$(f4e_get openapi '" ".join(sorted(m.upper() + ":" + p for p, ops in d["paths"].items() for m in ops if m in ("get", "post", "put", "patch", "delete") and (p == "/api/v1/calls" or p.startswith("/api/v1/calls/{id}"))))')
 echo "   | f4e-openapi: $ui_status $f4e_out"
@@ -18158,8 +18163,8 @@ echo "-- 2. permessi e contratto: Presence fra i moduli, tre rotte nell'OpenAPI,
 ui_status=$(f4f_v1 moduli GET /api/v1/permissions/modules "$f4f_admin")
 f4f_out=$(f4f_get moduli '([(m["module"], m["label"]) for m in d["items"] if m["module"] == "Presence"], len(d["items"]))')
 echo "   | f4f-moduli: $ui_status $f4f_out"
-check "GET /api/v1/permissions/modules -> 200 con Presence «Presenza», 23 moduli (stato $ui_status)" \
-    test "$ui_status $f4f_out" = "200 ([('Presence', 'Presenza')], 23)"
+check "GET /api/v1/permissions/modules -> 200 con Presence «Presenza», 24 moduli (stato $ui_status)" \
+    test "$ui_status $f4f_out" = "200 ([('Presence', 'Presenza')], 24)"
 ui_status=$(f4f_v1 openapi GET /api/v1/openapi.json -)
 f4f_out=$(f4f_get openapi '" ".join(sorted(m.upper() + ":" + p for p, ops in d["paths"].items() for m in ops if m in ("get", "post", "put", "patch", "delete") and p.startswith("/api/v1/presence")))')
 echo "   | f4f-openapi: $ui_status $f4f_out"
@@ -22838,6 +22843,934 @@ check "nessun file f4l-* resta in /root (token, client, file della sezione)" tes
 
 else
     skip_section f4l
+fi
+if want f4m; then
+echo "== f4m. Web CTI dell'utente: permesso WebCti, pagina «Il mio telefono», panoramica, presenza, avvisi in tempo reale, click-to-call e comandi, ambito del proprio interno, contatti, storico, segreteria, utente senza interno, token personali, permesso tolto, sessione chiusa, audit e riservatezza"
+# Spec della Web CTI (Fase 4, pezzo 11), §24: gira dopo la f4l e prima dei
+# controlli finali; chiede solo la 16c (tenant acme, amministratore del
+# tenant mrossi, telefoni SIPp). Le server function sono /api/ui_cti_* (POST
+# form con cookie e Origin come il browser); gli avvisi in tempo reale sono il
+# WebSocket /{tenant}/cti/events, l'ascolto della segreteria
+# /{tenant}/cti/voicemail/{id}/audio.
+#
+# Dati della sezione, verificati liberi nell'intero script il 2026-12-13
+# (ricognizione del Task 1): interni 212 (A, porta 5131 del telefono f4m-212),
+# 213 (B, porta 5132) e 214 (C, porta 5133), ruoli f4m-scrivania (WebCti:
+# Scrittura), f4m-chiave (WebCti e PersonalTokens: Scrittura) e f4m-contatti
+# (Contacts: Elenco), utenti f4m-mario (f4m-chiave, legato ad A), f4m-anna
+# (f4m-scrivania, legata a B), f4m-luca (f4m-scrivania, senza interno) e
+# f4m-nessuno (f4m-contatti), contatti f4m-fornitore (rubrica) e f4m-mio e
+# f4m-altrui (personali), prefisso f4m, file /root/f4m-*.
+#
+# Riservatezza: i cookie di sessione stanno solo in /root/f4m-cookie-<utente>
+# (root 600), il valore del token personale solo in /root/f4m-token.hdr (riga
+# «Authorization: Bearer …», root 600) e il suo segreto, con i valori dei
+# cookie, in /root/f4m-segreti.txt (root 600), da cui il caso 16 li cerca con
+# grep -cF; mai stampati. La risposta 201 della creazione del token si tiene
+# senza il campo value. niente umask di sezione (i file di /relay devono restare leggibili dall'host): i file riservati nascono in una subshell con umask 077.
+#
+# Scostamenti dalla spec (§24):
+# - il ruolo f4m-contatti dà a f4m-nessuno solo Contacts: Elenco (caso 1);
+# - caso 6: la prova del Bearer all'apertura usa un'intestazione
+#   Authorization di mezzo (basta la sua presenza: 401 prima di ogni altro
+#   controllo); la prova col Bearer vero è nel caso 13;
+# - caso 9: lo stato della directory dei telefoni (enabled e shared) si salva
+#   in /root/f4m-directory.json prima di spegnerla e si ripristina alla fine
+#   del caso (e in f4m_restore, se un controllo fallisce);
+# - caso 11: il messaggio lo lascia il telefono dell'interno B chiamando A
+#   occupato (modo busy), con la casella di A accesa dal caso stesso.
+f4m_ext_a=212
+f4m_ext_b=213
+f4m_ext_c=214
+f4m_port_a=5131
+f4m_port_b=5132
+f4m_port_c=5133
+f4m_tmp=/var/tmp/f4m
+f4m_seq_file=/root/f4m-seq
+f4m_secrets=/root/f4m-segreti.txt
+f4m_directory_file=/root/f4m-directory.json
+f4m_token_file=/root/f4m-token.hdr
+f4m_ws_url="ws://127.0.0.1:8080/$tenant_slug/cti/events"
+f4m_origin=http://127.0.0.1:8080
+f4m_password_mario=Mario-f4m-1
+f4m_password_anna=Anna-f4m-1
+f4m_password_luca=Luca-f4m-1
+f4m_password_nessuno=Nessuno-f4m-1
+f4m_grants_scrivania='[{"module":"WebCti","level":"Scrittura"}]'
+f4m_grants_chiave='[{"module":"WebCti","level":"Scrittura"},{"module":"PersonalTokens","level":"Scrittura"}]'
+f4m_grants_chiave_senza='[{"module":"PersonalTokens","level":"Scrittura"}]'
+f4m_grants_contatti='[{"module":"Contacts","level":"Elenco"}]'
+f4m_msg_no_ext="Nessun interno collegato al tuo utente."
+f4m_msg_gone="La chiamata è già terminata."
+f4m_msg_filter="Filtro non valido."
+f4m_msg_status="Stato non valido."
+
+# f4m_call <sessione|@file del token|-> <nome> <metodo> <percorso> [JSON]: una
+# richiesta alla v1 con la sessione (cookie), con il Bearer letto da un file
+# (@file, intestazione «Authorization: Bearer …») o senza credenziali (-).
+# Stampa il codice HTTP; corpo e intestazioni in /root/ui-f4m-<nome>.{body,headers}.
+f4m_call() {
+    local auth=$1 name=$2 method=$3 path=$4
+    local -a args=(-X "$method")
+    case "$auth" in
+    "" | -) ;;
+    @*) args+=(-H "$auth") ;;
+    *) args+=(-H "Cookie: $auth") ;;
+    esac
+    [ $# -lt 5 ] || args+=(-H 'Content-Type: application/json' --data "$5")
+    ui_request "f4m-$name" "${args[@]}" "$ui_base$path"
+}
+# f4m_get <nome> <espressione Python su d>: valore dal corpo di
+# /root/ui-f4m-<nome>.body.
+f4m_get() {
+    json_get "/root/ui-f4m-$1.body" "$2"
+}
+# f4m_err <nome>: codice e campo dell'errore della v1.
+f4m_err() {
+    f4m_get "$1" '(d["error"]["code"], d["error"].get("field"))'
+}
+# f4m_show <nome> <stato>: diagnostica prima di un controllo: codice e inizio
+# del corpo di /root/ui-f4m-<nome>.body, senza valori di token, password o PIN
+# (value, secret, token, password, generated_password, sip_password, pin, hash,
+# json_url_example e i token yggp_… oscurati anche nel testo).
+f4m_show() {
+    printf '   | f4m-%s: %s ' "$1" "$2"
+    python3 -c '
+import json, re, sys
+raw = open(sys.argv[1], "rb").read()
+hidden = ("value", "secret", "token", "password", "generated_password", "sip_password", "pin", "hash", "secret_hash", "json_url_example", "url", "tftp_url")
+mask = re.compile(r"yggp_[a-z0-9-]+_[0-9a-f]{16}_[A-Za-z0-9]{43}")
+def hide(x):
+    if isinstance(x, dict):
+        return {k: ("***" if k in hidden else hide(v)) for k, v in x.items()}
+    if isinstance(x, list):
+        return [hide(v) for v in x]
+    if isinstance(x, str):
+        return mask.sub("***", x)
+    return x
+try:
+    text = json.dumps(hide(json.loads(raw)), ensure_ascii=False)
+except Exception:
+    text = "[%d byte, non JSON]" % len(raw)
+print(text[:700].replace("\n", " "))
+' "/root/ui-f4m-$1.body" 2>/dev/null || echo
+}
+# f4m_api <sessione|@file|-> <nome> <metodo> <percorso> [JSON]: come f4m_call,
+# con la diagnostica sullo stderr; stampa il codice.
+f4m_api() {
+    local status
+    status=$(f4m_call "$@")
+    f4m_show "$2" "$status" >&2
+    echo "$status"
+}
+# f4m_fn <utente> <funzione> <corpo>: una server function di /api con il
+# cookie di <utente> (file /root/f4m-cookie-<utente>) e l'Origin del browser;
+# il tenant si aggiunge da sé, <corpo> sono gli altri argomenti
+# («call_id=…&to=…», anche vuoto). Stampa il codice HTTP; risposta in
+# /root/ui-f4m-fn.body (f4m_fn_get), diagnostica sullo stderr se f4m_quiet è
+# vuota.
+f4m_quiet=
+f4m_fn() {
+    local user=$1 fn=$2 body=${3:-} status
+    status=$(ui_request f4m-fn -X POST -H "Cookie: $(cat "/root/f4m-cookie-$user")" -H "Origin: $f4m_origin" \
+        -H 'Content-Type: application/x-www-form-urlencoded' \
+        --data "tenant=$tenant_slug${body:+&$body}" "$ui_base/api/$fn")
+    [ -n "$f4m_quiet" ] || { cp /root/ui-f4m-fn.body "/root/ui-f4m-fn-$fn-$user.body" && f4m_show "fn-$fn-$user" "$status" >&2; } || true
+    echo "$status"
+}
+# f4m_fn_get <espressione Python su d>: valore dalla risposta dell'ultima
+# f4m_fn.
+f4m_fn_get() {
+    json_get /root/ui-f4m-fn.body "$1"
+}
+# f4m_ov_is <utente> <espressione Python su d>: la panoramica di <utente> dà
+# 200 e soddisfa l'espressione (per wait_for, senza diagnostica).
+f4m_ov_is() {
+    [ "$(f4m_quiet=1 f4m_fn "$1" ui_cti_overview "")" = "200" ] &&
+        [ "$(f4m_fn_get "$2")" = "True" ]
+}
+# f4m_fn_is <utente> <funzione> <corpo> <espressione Python su d>: la server
+# function dà 200 e la risposta soddisfa l'espressione (per wait_for).
+f4m_fn_is() {
+    [ "$(f4m_quiet=1 f4m_fn "$1" "$2" "$3")" = "200" ] &&
+        [ "$(f4m_fn_get "$4")" = "True" ]
+}
+# f4m_pw_body <password attuale> <nuova>: il corpo di POST /api/v1/me/password.
+f4m_pw_body() {
+    python3 -c 'import json, sys; print(json.dumps({"current_password": sys.argv[1], "new_password": sys.argv[2]}))' "$1" "$2"
+}
+# f4m_login <nome> <tenant> <utente> <password>: login; stampa il cookie, o nulla.
+f4m_login() {
+    local status
+    status=$(ui_request "f4m-$1" "${login_form[@]}" --data-urlencode "tenant=$2" \
+        --data-urlencode "username=$3" --data-urlencode "password=$4" "$ui_base/api/tenant_login")
+    echo "   | f4m-$1: login di $3 in $2 -> $status" >&2
+    if [ "$status" = "303" ]; then
+        session_cookie "f4m-$1"
+    fi
+    return 0
+}
+# f4m_keep_cookie <utente> <cookie>: il cookie in /root/f4m-cookie-<utente>
+# (root 600) e il suo valore nel file dei segreti; mai stampati.
+f4m_keep_cookie() {
+    (umask 077 && printf '%s\n' "$2" >"/root/f4m-cookie-$1")
+    chmod 600 "/root/f4m-cookie-$1"
+    printf '%s\n' "${2#*=}" >>"$f4m_secrets"
+}
+# f4m_user <nome> <JSON dell'utente>: l'amministratore crea un utente; stampa
+# il codice. L'id e la password generata si leggono con f4m_get <nome>.
+f4m_user() {
+    f4m_api "$f4m_admin" "$1" POST /api/v1/users "$2"
+}
+# f4m_ctl <tel|prov> <telefono> <comando…>: un comando a un vmphone.py (id dal
+# file $f4m_seq_file, come f4l_ctl).
+f4m_ctl() {
+    local box=$1 name=$2 seq
+    shift 2
+    seq=$(($(cat "$f4m_seq_file" 2>/dev/null || echo 0) + 1))
+    echo "$seq" >"$f4m_seq_file"
+    sipp_relay "$box" ctl "$name" "$seq" "$@"
+}
+# f4m_contexts_ok: i context dei comandi di $f4m_ext_a sono in Asterisk.
+f4m_contexts_ok() {
+    local c
+    ast_cli "dialplan show $f4m_ext_a@tenant-$tenant_slug-sys_c2cring" | grep -qF DIALPLAN_EXISTS || return 1
+    for c in sys_cmd_ sys_cmdtr_ sys_cmdas_; do
+        ast_cli "dialplan show tenant-$tenant_slug-$c$f4m_ext_a" | grep -qF "tenant-$tenant_slug-$c$f4m_ext_a" || return 1
+    done
+}
+# f4m_in <secondi>: l'istante di adesso più i secondi, RFC 3339 in UTC.
+f4m_in() {
+    python3 -c 'import datetime, sys; print((datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=int(sys.argv[1]))).strftime("%Y-%m-%dT%H:%M:%SZ"))' "$1"
+}
+# f4m_make_token <JSON>: POST /api/v1/me/tokens con la sessione di f4m-mario;
+# con 201 la riga «Authorization: Bearer <valore>» va in $f4m_token_file (root
+# 600), il segreto nel file dei segreti e il corpo si riscrive senza il campo
+# value. Stampa il codice.
+f4m_make_token() {
+    local status
+    status=$(f4m_call "$(cat /root/f4m-cookie-mario)" token POST /api/v1/me/tokens "$1")
+    if [ "$status" = 201 ]; then
+        rm -f "$f4m_token_file"
+        (
+            umask 077
+            python3 - /root/ui-f4m-token.body "$f4m_token_file" "$f4m_secrets" <<'PYEOF'
+import json, sys
+body, out, secrets = sys.argv[1:4]
+d = json.load(open(body))
+value = d.pop("value")
+with open(out, "w") as f:
+    f.write("Authorization: Bearer " + value + "\n")
+with open(secrets, "a") as f:
+    f.write(value.rsplit("_", 1)[1] + "\n")
+with open(body, "w") as f:
+    json.dump(d, f)
+PYEOF
+        ) || true
+    fi
+    f4m_show token "$status" >&2
+    echo "$status"
+}
+# f4m_dnd_off: i due interni A e B hanno il non disturbare spento (panoramiche).
+f4m_dnd_off() {
+    f4m_ov_is mario 'd["presence"]["dnd"] is False' && f4m_ov_is anna 'd["presence"]["dnd"] is False'
+}
+# Client WebSocket: /root/f4m-ws.py è il client della f4c (stesso testo, preso
+# da questo script; ha già --cookie-file, --origin, --header e --close-file).
+sed -n "/^cat >\/root\/f4c-ws.py <<'PYEOF'\$/,/^PYEOF\$/p" "$0" | sed '1d;$d' >/root/f4m-ws.py
+declare -A f4m_pids=()
+# f4m_ws_start <nome> <file del cookie|-> [argomenti di f4m-ws.py…]: il client
+# in background, con il cookie del file (senza: «-») e l'Origin del browser; gli
+# argomenti dopo (--origin, --header, --timeout…) prevalgono.
+f4m_ws_start() {
+    local name=$1 cookie=$2
+    local -a args=()
+    shift 2
+    [ "$cookie" = - ] || args+=(--cookie-file "$cookie")
+    rm -f "/root/f4m-ws-$name.jsonl" "/root/f4m-ws-$name.close.json"
+    python3 /root/f4m-ws.py --url "$f4m_ws_url" --out "/root/f4m-ws-$name.jsonl" \
+        --close-file "/root/f4m-ws-$name.close.json" --origin "$f4m_origin" --timeout 600 \
+        ${args[@]+"${args[@]}"} "$@" >"/root/f4m-ws-$name.log" 2>&1 &
+    f4m_pids[$name]=$!
+}
+# f4m_ws_stop <nome>: ferma il client per PID (se gira ancora).
+f4m_ws_stop() {
+    local pid=${f4m_pids[$1]:-}
+    if [ -n "$pid" ]; then
+        kill "$pid" 2>/dev/null || true
+        wait "$pid" 2>/dev/null || true
+        unset "f4m_pids[$1]"
+    fi
+}
+# f4m_eval <nome> <espressione Python su msgs, close e first(tipo)>.
+f4m_eval() {
+    python3 -c '
+import json, os, sys
+name, expr = sys.argv[1], sys.argv[2]
+path = "/root/f4m-ws-%s.jsonl" % name
+msgs = [json.loads(l) for l in open(path) if l.strip()] if os.path.exists(path) else []
+cpath = "/root/f4m-ws-%s.close.json" % name
+close = json.load(open(cpath)) if os.path.exists(cpath) else None
+first = lambda t: next((m for m in msgs if m.get("type") == t), None)
+print(eval(expr))
+' "$1" "$2" 2>/dev/null || true
+}
+f4m_is_true() {
+    [ "$(f4m_eval "$1" "$2")" = "True" ]
+}
+# f4m_ws_wait <nome> <espressione> <secondi>: l'espressione diventa vera.
+f4m_ws_wait() {
+    wait_for "$3" f4m_is_true "$1" "bool($2)"
+}
+# f4m_ws_show <nome>: diagnostica del client: tipi dei messaggi e chiusura
+# (nessun cookie, nessun numero).
+f4m_ws_show() {
+    f4m_eval "$1" '"%d messaggi: %s; chiusura %s" % (len(msgs), [m.get("type") or "ping" for m in msgs][:8], close)' | sed "s/^/   | f4m-ws-$1: /"
+}
+# f4m_changed_n <nome> <argomento>: quanti «changed» con quell'argomento
+# (calls, extension, presence) ha ricevuto il client.
+f4m_changed_n() {
+    f4m_eval "$1" "sum(1 for m in msgs if m.get('type') == 'changed' and '$2' in m.get('topics', []))"
+}
+# f4m_changed_after <nome> <argomento> <n> <secondi>: i «changed» con
+# quell'argomento superano <n>.
+f4m_changed_after() {
+    f4m_ws_wait "$1" "sum(1 for m in msgs if m.get('type') == 'changed' and '$2' in m.get('topics', [])) > $3" "$4"
+}
+# f4m_refused <nome> <stato>: l'apertura è stata rifiutata con quello stato
+# HTTP (dal file di chiusura del client).
+f4m_refused() {
+    f4m_is_true "$1" "close is not None and close.get('http_status') == $2"
+}
+# f4m_closed <nome> <codice>: il client è stato chiuso dal server con quel
+# codice.
+f4m_closed() {
+    f4m_is_true "$1" "close is not None and close.get('code') == $2 and close.get('by') == 'server'"
+}
+# f4m_audit <azione> <espressione regolare dell'attore> <inizio del soggetto>:
+# una voce dell'audit di acme ($f4m_tmp/audit.txt, letto da mongo_rec
+# prov-registri) con quell'azione, un attore che combacia per intero, un
+# soggetto che comincia così e un'ora da $f4m_start in poi.
+f4m_audit() {
+    python3 - "$f4m_tmp/audit.txt" "$1" "$2" "$3" "$f4m_start" <<'PYEOF'
+import datetime, json, re, sys
+path, action, user_re, prefix, since = sys.argv[1:5] + [int(sys.argv[5])]
+def secs(v):
+    if isinstance(v, dict) and "$date" in v:
+        v = v["$date"]
+        if isinstance(v, dict):
+            return int(v["$numberLong"]) / 1000
+        return datetime.datetime.fromisoformat(v.replace("Z", "+00:00")).timestamp()
+    return 0
+for line in open(path):
+    head, _, rest = line.partition(" ")
+    if head != "acme":
+        continue
+    try:
+        entry = json.loads(rest)
+    except ValueError:
+        continue
+    if entry.get("action") != action or secs(entry.get("at")) < since - 2:
+        continue
+    if re.fullmatch(user_re, str(entry.get("user", ""))) and str(entry.get("subject", "")).startswith(prefix):
+        sys.exit(0)
+sys.exit(1)
+PYEOF
+}
+# f4m_leaks <file>: quante righe del file contengono un segreto di
+# $f4m_secrets (cookie e token; mai stampati).
+f4m_leaks() {
+    grep -cF -f "$f4m_secrets" "$1" || true
+}
+# f4m_logs_clean: nessun segreto nel log del servizio né in quelli dell'init.
+f4m_logs_clean() {
+    local n
+    [ -s /var/log/yggdrasil/yggdrasil.log ] || return 1
+    svc_logs >"$f4m_tmp/log-init.txt" 2>&1
+    n=$(cat /var/log/yggdrasil/yggdrasil.log "$f4m_tmp/log-init.txt" | grep -cF -f "$f4m_secrets" || true)
+    [ "$n" = "0" ]
+}
+# f4m_log_numbers: righe del log del servizio che parlano della Web CTI («Web
+# CTI» o il modulo cti_routes) e portano il numero di B o di C (non come parte di un altro numero o id).
+f4m_log_numbers() {
+    grep -iE 'web cti|cti_routes' /var/log/yggdrasil/yggdrasil.log |
+        grep -cE "(^|[^0-9A-Za-z.-])($f4m_ext_b|$f4m_ext_c)([^0-9A-Za-z-]|\$)" || true
+}
+# f4m_leave_message: il telefono di B chiama A (occupato: modo busy), la casella
+# di A risponde, B resta in linea e chiude.
+f4m_leave_message() {
+    f4m_ctl tel "f4m-$f4m_ext_b" call "$f4m_ext_a" 30 || return 1
+    f4m_ctl tel "f4m-$f4m_ext_b" sleep 10 || return 1
+    f4m_ctl tel "f4m-$f4m_ext_b" bye
+}
+# f4m_directory_save: stato della directory dei telefoni (enabled e shared) in
+# $f4m_directory_file (root 600); mai l'URL d'esempio, che porta un token.
+f4m_directory_save() {
+    python3 -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+json.dump({"enabled": d["enabled"], "shared": d["shared"]}, open(sys.argv[2], "w"))
+' /root/ui-f4m-directory-prima.body "$f4m_directory_file"
+    chmod 600 "$f4m_directory_file"
+}
+# f4m_directory_restore: rimette enabled e shared come erano; toglie il file.
+f4m_directory_restore() {
+    [ -s "$f4m_directory_file" ] || return 0
+    [ "$(f4m_call "$f4m_admin" directory-ripristino PATCH /api/v1/provisioning/directory "$(cat "$f4m_directory_file")")" = "200" ] || return 1
+    rm -f "$f4m_directory_file"
+}
+# f4m_cleanup_old: resti di una prova interrotta: utenti f4m-* (e i loro
+# contatti personali, via utente), ruoli, applicazioni, contatti della rubrica,
+# messaggi in segreteria di $f4m_ext_a, legami, interni.
+f4m_cleanup_old() {
+    local id n
+    if [ "$(f4m_call "$f4m_admin" vecchi-utenti GET "/api/v1/users?limit=200")" = "200" ]; then
+        for id in $(f4m_get vecchi-utenti '" ".join(u["id"] for u in d["items"] if u["username"].startswith("f4m-"))'); do
+            f4m_call "$f4m_admin" vecchio-utente DELETE "/api/v1/users/$id" >/dev/null 2>&1 || true
+        done
+    fi
+    for n in f4m-scrivania f4m-chiave f4m-contatti; do
+        f4m_call "$f4m_admin" vecchio-ruolo DELETE "/api/v1/roles/$n" >/dev/null 2>&1 || true
+    done
+    if [ "$(f4m_call "$f4m_admin" vecchie-app GET "/api/v1/applications?limit=200")" = "200" ]; then
+        for id in $(f4m_get vecchie-app '" ".join(a["id"] for a in d["items"] if a["name"].startswith("f4m-"))'); do
+            f4m_call "$f4m_admin" vecchia-app DELETE "/api/v1/applications/$id" >/dev/null 2>&1 || true
+        done
+    fi
+    if [ "$(f4m_call "$f4m_admin" vecchi-contatti GET "/api/v1/contacts?limit=200")" = "200" ]; then
+        for id in $(f4m_get vecchi-contatti '" ".join(c["id"] for c in d["items"] if "f4m-" in (c.get("first_name") or ""))'); do
+            f4m_call "$f4m_admin" vecchio-contatto DELETE "/api/v1/contacts/$id" >/dev/null 2>&1 || true
+        done
+    fi
+    if [ "$(f4m_call "$f4m_admin" vecchi-messaggi GET "/api/v1/voicemail-boxes/$f4m_ext_a/messages?limit=200")" = "200" ]; then
+        for id in $(f4m_get vecchi-messaggi '" ".join(m["id"] for m in d["items"])'); do
+            f4m_call "$f4m_admin" vecchio-messaggio DELETE "/api/v1/voicemail-boxes/$f4m_ext_a/messages/$id" >/dev/null 2>&1 || true
+        done
+    fi
+    for n in "$f4m_ext_a" "$f4m_ext_b" "$f4m_ext_c"; do
+        f4m_call "$f4m_admin" vecchio-legame PUT "/api/v1/extensions/$n/user" '{"user_id":null}' >/dev/null 2>&1 || true
+        f4m_call "$f4m_admin" vecchio-interno DELETE "/api/v1/extensions/$n" >/dev/null 2>&1 || true
+    done
+}
+# f4m_restore: pulizia anche se un controllo fallisce (restore_on_exit):
+# client fermati, telefoni fermati, impostazioni della directory ripristinate,
+# legami degli interni tolti, utenti, ruoli, contatti e interni cancellati,
+# file /root/f4m-* e cartella $f4m_tmp tolti (lezioni T8-2 e T8-3 della f4l: chi non
+# riesce resta alla prova successiva, che comincia con f4m_cleanup_old).
+f4m_restore() {
+    local n
+    for n in "${!f4m_pids[@]}"; do
+        f4m_ws_stop "$n"
+    done
+    sipp_relay tel stop "f4m-$f4m_ext_a" >/dev/null 2>&1 || true
+    sipp_relay tel stop "f4m-$f4m_ext_b" >/dev/null 2>&1 || true
+    sipp_relay tel stop "f4m-$f4m_ext_c" >/dev/null 2>&1 || true
+    f4m_admin=$(f4m_login ripristino-admin "$tenant_slug" mrossi password123) || true
+    if [ -n "${f4m_admin:-}" ]; then
+        f4m_directory_restore >/dev/null 2>&1 || true
+        f4m_cleanup_old >/dev/null 2>&1 || true
+    fi
+    for n in /root/f4m-* /root/ui-f4m-*; do
+        [ "$n" = "$f4m_directory_file" ] || rm -f "$n"
+    done
+    # PIN della casella, password SIP, audit e log della sezione.
+    rm -rf "$f4m_tmp"
+    return 0
+}
+
+echo "-- 1. preparazione: login di acme, resti di una prova interrotta, interni $f4m_ext_a, $f4m_ext_b e $f4m_ext_c con i telefoni (porte $f4m_port_a, $f4m_port_b e $f4m_port_c), ruoli f4m-scrivania, f4m-chiave e f4m-contatti, utenti f4m-mario (legato ad $f4m_ext_a), f4m-anna (legata a $f4m_ext_b), f4m-luca (senza interno) e f4m-nessuno (solo Contacts: Elenco), login con il cambio della password iniziale"
+rm -rf "$f4m_tmp"
+mkdir -m 0700 -p "$f4m_tmp"
+(umask 077 && : >"$f4m_secrets")
+echo 0 >"$f4m_seq_file"
+f4m_start=$(date +%s)
+check "client WebSocket /root/f4m-ws.py preso dalla f4c" python3 -m py_compile /root/f4m-ws.py
+f4m_admin=$(f4m_login login-admin "$tenant_slug" mrossi password123)
+check "login di mrossi in acme: cookie ygg_session" test -n "$f4m_admin"
+restore_on_exit=f4m_restore
+check "la directory di una prova interrotta è ripristinata (se c'era un file)" f4m_directory_restore
+f4m_cleanup_old
+f4m_t=$(date +%s)
+for f4m_n in a b c; do
+    case "$f4m_n" in a) f4m_ext=$f4m_ext_a ;; b) f4m_ext=$f4m_ext_b ;; *) f4m_ext=$f4m_ext_c ;; esac
+    ui_status=$(f4m_api "$f4m_admin" "interno-$f4m_n" POST /api/v1/extensions "{\"number\":\"$f4m_ext\",\"display_name\":\"Web CTI $f4m_ext\"}")
+    check "POST /api/v1/extensions $f4m_ext -> 201 (stato $ui_status)" test "$ui_status" = "201"
+    printf '%s %s\n' "$(f4m_get "interno-$f4m_n" 'd["sip_username"]')" "$(f4m_get "interno-$f4m_n" 'd["sip_password"]')" >"$f4m_tmp/sip-$f4m_ext"
+done
+read -r f4m_user_a f4m_pass_a <"$f4m_tmp/sip-$f4m_ext_a"
+read -r f4m_user_b f4m_pass_b <"$f4m_tmp/sip-$f4m_ext_b"
+read -r f4m_user_c f4m_pass_c <"$f4m_tmp/sip-$f4m_ext_c"
+check "reload riuscito dopo gli interni, entro 30 s" wait_for 30 reload_ok_since "$f4m_t"
+check "gli endpoint $f4m_user_a, $f4m_user_b e $f4m_user_c sono caricati in Asterisk entro 30 s" \
+    wait_for 30 eval 'ari_endpoint_exists "$f4m_user_a" && ari_endpoint_exists "$f4m_user_b" && ari_endpoint_exists "$f4m_user_c"'
+check "il dialplan ha sys_c2cring con $f4m_ext_a (DIALPLAN_EXISTS) e i context sys_cmd_, sys_cmdtr_ e sys_cmdas_ di $f4m_ext_a" \
+    wait_for 30 f4m_contexts_ok
+check "telefono f4m-$f4m_ext_a (vmphone.py, porta $f4m_port_a) avviato" \
+    sipp_relay tel pystart "f4m-$f4m_ext_a" vmphone.py --pbx "$pbx" "--user=$f4m_user_a" "--password=$f4m_pass_a" \
+    --port "$f4m_port_a" --name "f4m-$f4m_ext_a"
+check "REGISTER di $f4m_user_a dal telefono f4m-$f4m_ext_a -> 200" f4m_ctl tel "f4m-$f4m_ext_a" reg
+check "telefono f4m-$f4m_ext_b (vmphone.py, porta $f4m_port_b) avviato" \
+    sipp_relay tel pystart "f4m-$f4m_ext_b" vmphone.py --pbx "$pbx" "--user=$f4m_user_b" "--password=$f4m_pass_b" \
+    --port "$f4m_port_b" --name "f4m-$f4m_ext_b"
+check "REGISTER di $f4m_user_b dal telefono f4m-$f4m_ext_b -> 200" f4m_ctl tel "f4m-$f4m_ext_b" reg
+check "telefono f4m-$f4m_ext_c (vmphone.py, porta $f4m_port_c) avviato" \
+    sipp_relay tel pystart "f4m-$f4m_ext_c" vmphone.py --pbx "$pbx" "--user=$f4m_user_c" "--password=$f4m_pass_c" \
+    --port "$f4m_port_c" --name "f4m-$f4m_ext_c"
+check "REGISTER di $f4m_user_c dal telefono f4m-$f4m_ext_c -> 200" f4m_ctl tel "f4m-$f4m_ext_c" reg
+for f4m_n in "scrivania|F4m scrivania|$f4m_grants_scrivania" "chiave|F4m chiave|$f4m_grants_chiave" "contatti|F4m contatti|$f4m_grants_contatti"; do
+    IFS='|' read -r f4m_slug f4m_name f4m_grants <<<"$f4m_n"
+    ui_status=$(f4m_api "$f4m_admin" "ruolo-$f4m_slug" POST /api/v1/roles "{\"slug\":\"f4m-$f4m_slug\",\"name\":\"$f4m_name\",\"grants\":$f4m_grants}")
+    check "ruolo f4m-$f4m_slug -> 201 (stato $ui_status)" test "$ui_status" = "201"
+done
+for f4m_n in "mario|f4m-chiave" "anna|f4m-scrivania" "luca|f4m-scrivania" "nessuno|f4m-contatti"; do
+    IFS='|' read -r f4m_who f4m_role <<<"$f4m_n"
+    ui_status=$(f4m_user "$f4m_who" "{\"username\":\"f4m-$f4m_who\",\"display_name\":\"$f4m_who f4m\",\"roles\":[\"$f4m_role\"]}")
+    check "utente f4m-$f4m_who con il ruolo $f4m_role -> 201 (stato $ui_status)" test "$ui_status" = "201" -a -n "$(f4m_get "$f4m_who" 'd["user"]["id"]')"
+done
+f4m_id_mario=$(f4m_get mario 'd["user"]["id"]')
+f4m_id_anna=$(f4m_get anna 'd["user"]["id"]')
+f4m_id_luca=$(f4m_get luca 'd["user"]["id"]')
+f4m_id_nessuno=$(f4m_get nessuno 'd["user"]["id"]')
+ui_status=$(f4m_api "$f4m_admin" lega-a PUT "/api/v1/extensions/$f4m_ext_a/user" "{\"user_id\":\"$f4m_id_mario\"}")
+check "PUT /api/v1/extensions/$f4m_ext_a/user: f4m-mario legato -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(f4m_api "$f4m_admin" lega-b PUT "/api/v1/extensions/$f4m_ext_b/user" "{\"user_id\":\"$f4m_id_anna\"}")
+check "PUT /api/v1/extensions/$f4m_ext_b/user: f4m-anna legata -> 200 (stato $ui_status)" test "$ui_status" = "200"
+for f4m_who in mario anna luca nessuno; do
+    f4m_generated=$(f4m_get "$f4m_who" 'd["generated_password"]')
+    f4m_cookie=$(f4m_login "login-$f4m_who" "$tenant_slug" "f4m-$f4m_who" "$f4m_generated")
+    check "login di f4m-$f4m_who (sessione limitata)" test -n "$f4m_cookie"
+    f4m_new=$(eval "echo \$f4m_password_$f4m_who")
+    ui_status=$(f4m_api "$f4m_cookie" "cambio-$f4m_who" POST /api/v1/me/password "$(f4m_pw_body "$f4m_generated" "$f4m_new")")
+    check "f4m-$f4m_who cambia la password iniziale -> 204 (stato $ui_status)" test "$ui_status" = "204"
+    f4m_cookie=$(f4m_login "accesso-$f4m_who" "$tenant_slug" "f4m-$f4m_who" "$f4m_new")
+    check "nuovo login di f4m-$f4m_who con la password cambiata: cookie ygg_session" test -n "$f4m_cookie"
+    f4m_keep_cookie "$f4m_who" "$f4m_cookie"
+done
+unset f4m_cookie f4m_generated f4m_new
+check "i quattro cookie stanno in /root/f4m-cookie-* (root 600)" \
+    test "$(stat -c '%U %a' /root/f4m-cookie-mario /root/f4m-cookie-anna /root/f4m-cookie-luca /root/f4m-cookie-nessuno | sort -u)" = "root 600"
+
+echo "-- 2. permesso: GET /api/v1/permissions/modules ha WebCti «Web CTI» non concedibile alle applicazioni e concedibile ai token personali; tenant-admin ha WebCti: Scrittura (seed 14), privacy-admin Nessuno; un'applicazione con WebCti -> 422"
+ui_status=$(f4m_api "$f4m_admin" moduli GET /api/v1/permissions/modules)
+check "GET /api/v1/permissions/modules -> 200: WebCti «Web CTI», grantable_to_applications falso, grantable_to_personal_tokens vero (stato $ui_status)" \
+    test "$ui_status $(f4m_get moduli '[(m["label"], m["grantable_to_applications"], m["grantable_to_personal_tokens"]) for m in d["items"] if m["module"] == "WebCti"]')" \
+    = "200 [('Web CTI', False, True)]"
+ui_status=$(f4m_api "$f4m_admin" ruolo-admin GET /api/v1/roles/tenant-admin)
+check "il ruolo tenant-admin ha WebCti: Scrittura (stato $ui_status)" \
+    test "$ui_status $(f4m_get ruolo-admin '[g["level"] for g in d["grants"] if g["module"] == "WebCti"]')" = "200 ['Scrittura']"
+ui_status=$(f4m_api "$f4m_admin" ruolo-privacy GET /api/v1/roles/privacy-admin)
+check "il ruolo privacy-admin ha WebCti: Nessuno (stato $ui_status)" \
+    test "$ui_status $(f4m_get ruolo-privacy '[g["level"] for g in d["grants"] if g["module"] == "WebCti"]')" = "200 ['Nessuno']"
+ui_status=$(f4m_api "$f4m_admin" applicazione POST /api/v1/applications '{"name":"f4m-app","description":"WebCti non concedibile","grants":[{"module":"WebCti","level":"Scrittura"}]}')
+check "un'applicazione con WebCti: Scrittura -> 422 (stato $ui_status)" test "$ui_status" = "422"
+
+echo "-- 3. pagina: GET /$tenant_slug/admin/me/phone con f4m-mario -> 200 «Il mio telefono»; con f4m-nessuno la risposta delle pagine senza permesso (403 «Accesso negato»); il login di f4m-mario atterra su /$tenant_slug/admin/me/phone"
+ui_status=$(ui_request f4m-pagina -H "Cookie: $(cat /root/f4m-cookie-mario)" -H 'Accept: text/html' "$ui_base/$tenant_slug/admin/me/phone")
+check "GET /$tenant_slug/admin/me/phone (f4m-mario) -> 200 con il titolo «Il mio telefono» (stato $ui_status)" \
+    test "$ui_status $(grep -cF 'Il mio telefono' /root/ui-f4m-pagina.body | sed 's/^[1-9][0-9]*$/si/')" = "200 si"
+ui_status=$(ui_request f4m-pagina-nessuno -H "Cookie: $(cat /root/f4m-cookie-nessuno)" -H 'Accept: text/html' "$ui_base/$tenant_slug/admin/me/phone")
+check "GET /$tenant_slug/admin/me/phone (f4m-nessuno, senza WebCti) -> 403 «Accesso negato» (stato $ui_status)" \
+    test "$ui_status $(grep -cF 'Accesso negato' /root/ui-f4m-pagina-nessuno.body | sed 's/^[1-9][0-9]*$/si/')" = "403 si"
+ui_status=$(ui_request f4m-pagina-anonima -H 'Accept: text/html' "$ui_base/$tenant_slug/admin/me/phone")
+check "GET /$tenant_slug/admin/me/phone senza sessione -> 303 verso /$tenant_slug/login (stato $ui_status, $(header_values f4m-pagina-anonima location))" \
+    test "$ui_status $(header_values f4m-pagina-anonima location)" = "303 /$tenant_slug/login"
+check "il login di f4m-mario ha portato a /$tenant_slug/admin/me/phone ($(header_values f4m-accesso-mario location))" \
+    test "$(header_values f4m-accesso-mario location)" = "/$tenant_slug/admin/me/phone"
+check "il login di f4m-nessuno (solo Contacts) porta a /$tenant_slug/admin/me/contacts ($(header_values f4m-accesso-nessuno location))" \
+    test "$(header_values f4m-accesso-nessuno location)" = "/$tenant_slug/admin/me/contacts"
+
+echo "-- 4. panoramica: ui_cti_overview di f4m-mario: interno $f4m_ext_a, registrato, idle, dnd falso, nessuna chiamata, nessun messaggio"
+check "la panoramica di f4m-mario dice interno $f4m_ext_a, registrato, idle, dnd falso, nessuna chiamata, entro 30 s" \
+    wait_for 30 f4m_ov_is mario 'd["extension"]["number"] == "'"$f4m_ext_a"'" and d["state"]["registered"] is True and d["state"]["status"] == "idle" and d["presence"]["dnd"] is False and d["calls"] == [] and d["voicemail_new"] == 0'
+ui_status=$(f4m_fn mario ui_cti_overview "")
+check "ui_cti_overview (f4m-mario) -> 200, available vero (stato $ui_status)" test "$ui_status $(f4m_fn_get 'd["available"]')" = "200 True"
+
+echo "-- 5. presenza: ui_cti_set_dnd(true) -> panoramica e GET /api/v1/presence/$f4m_ext_a con dnd vero e origine panel; ui_cti_set_status(\"meeting\") -> meeting; \"vacanza\" -> «$f4m_msg_status»; stato di prima ripristinato"
+ui_status=$(f4m_fn mario ui_cti_set_dnd "dnd=true")
+check "ui_cti_set_dnd(true) -> 200 con dnd vero e origine panel (stato $ui_status)" \
+    test "$ui_status $(f4m_fn_get '(d["dnd"], d["dnd_source"])')" = "200 (True, 'panel')"
+check "la panoramica di f4m-mario ha dnd vero e origine panel" \
+    wait_for 15 f4m_ov_is mario 'd["presence"]["dnd"] is True and d["presence"]["dnd_source"] == "panel"'
+ui_status=$(f4m_api "$f4m_admin" presenza-a GET "/api/v1/presence/$f4m_ext_a")
+check "GET /api/v1/presence/$f4m_ext_a (mrossi) -> 200 con dnd vero (stato $ui_status)" \
+    test "$ui_status $(f4m_get presenza-a 'd["dnd"]')" = "200 True"
+ui_status=$(f4m_fn mario ui_cti_set_status "status=meeting")
+check "ui_cti_set_status(\"meeting\") -> 200 con stato meeting (stato $ui_status)" \
+    test "$ui_status $(f4m_fn_get 'd["status"]')" = "200 meeting"
+ui_status=$(f4m_fn mario ui_cti_set_status "status=vacanza")
+check "ui_cti_set_status(\"vacanza\") -> errore «$f4m_msg_status» (stato $ui_status)" \
+    test "${ui_status:0:1} $(f4m_fn_get 'd["message"]')" = "4 $f4m_msg_status"
+check "lo stato resta meeting dopo il rifiuto" \
+    wait_for 10 f4m_ov_is mario 'd["presence"]["status"] == "meeting"'
+ui_status=$(f4m_fn mario ui_cti_set_dnd "dnd=false")
+check "ui_cti_set_dnd(false) -> 200 con dnd falso (stato $ui_status)" test "$ui_status $(f4m_fn_get 'd["dnd"]')" = "200 False"
+ui_status=$(f4m_fn mario ui_cti_set_status "status=available")
+check "ui_cti_set_status(\"available\") -> 200 (stato $ui_status)" test "$ui_status $(f4m_fn_get 'd["status"]')" = "200 available"
+check "la panoramica di f4m-mario è tornata libera, senza non disturbare" \
+    wait_for 15 f4m_ov_is mario 'd["presence"]["dnd"] is False and d["presence"]["status"] == "available"'
+
+echo "-- 6. tempo reale: WebSocket di f4m-mario e f4m-anna con hello; un cambio di $f4m_ext_a arriva solo a f4m-mario (changed con presence entro 5 s), uno di $f4m_ext_b solo a f4m-anna; senza cookie 401, Origin estraneo 403, Authorization 401, senza WebCti 403, sesta connessione di f4m-mario 429; nessuna cifra del numero di B nei messaggi di f4m-mario"
+f4m_ws_start mario /root/f4m-cookie-mario --timeout 1500
+f4m_ws_start anna /root/f4m-cookie-anna --timeout 1500
+check "WebSocket di f4m-mario: hello con l'interno $f4m_ext_a entro 10 s" \
+    f4m_ws_wait mario 'first("hello") is not None and first("hello").get("extension") == "'"$f4m_ext_a"'"' 10
+check "WebSocket di f4m-anna: hello con l'interno $f4m_ext_b entro 10 s" \
+    f4m_ws_wait anna 'first("hello") is not None and first("hello").get("extension") == "'"$f4m_ext_b"'"' 10
+f4m_ws_show mario
+f4m_ws_show anna
+ui_status=$(f4m_api "$f4m_admin" ws-dnd-a PATCH "/api/v1/presence/$f4m_ext_a" '{"dnd":true}')
+check "mrossi accende il non disturbare di $f4m_ext_a -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "f4m-mario riceve changed con presence entro 5 s" \
+    f4m_ws_wait mario 'any(m.get("type") == "changed" and "presence" in m.get("topics", []) for m in msgs)' 5
+sleep 3
+f4m_ws_show mario
+f4m_ws_show anna
+check "f4m-anna non riceve nessun changed per il cambio di $f4m_ext_a (3 s dopo)" \
+    test "$(f4m_eval anna 'sum(1 for m in msgs if m.get("type") == "changed")')" = "0"
+ui_status=$(f4m_api "$f4m_admin" ws-dnd-b PATCH "/api/v1/presence/$f4m_ext_b" '{"dnd":true}')
+check "mrossi accende il non disturbare di $f4m_ext_b -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "f4m-anna riceve changed con presence entro 5 s" \
+    f4m_ws_wait anna 'any(m.get("type") == "changed" and "presence" in m.get("topics", []) for m in msgs)' 5
+ui_status=$(f4m_api "$f4m_admin" ws-dnd-a-via PATCH "/api/v1/presence/$f4m_ext_a" '{"dnd":false}')
+check "mrossi spegne il non disturbare di $f4m_ext_a -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(f4m_api "$f4m_admin" ws-dnd-b-via PATCH "/api/v1/presence/$f4m_ext_b" '{"dnd":false}')
+check "mrossi spegne il non disturbare di $f4m_ext_b -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "f4m-mario e f4m-anna non hanno più il non disturbare, entro 15 s" \
+    wait_for 15 f4m_dnd_off
+f4m_ws_start senza-cookie -
+check "WebSocket senza cookie -> 401 entro 10 s" wait_for 10 f4m_refused senza-cookie 401
+f4m_ws_start estraneo /root/f4m-cookie-mario --origin https://evil.example
+check "WebSocket con Origin https://evil.example -> 403 entro 10 s" wait_for 10 f4m_refused estraneo 403
+f4m_ws_start bearer /root/f4m-cookie-mario --header 'Authorization: Bearer yggp_f4m_0000000000000000_x'
+check "WebSocket con un'intestazione Authorization (Bearer) e il cookie -> 401 entro 10 s" wait_for 10 f4m_refused bearer 401
+f4m_ws_start nessuno /root/f4m-cookie-nessuno
+check "WebSocket di f4m-nessuno (senza WebCti) -> 403 entro 10 s" wait_for 10 f4m_refused nessuno 403
+for f4m_n in 2 3 4 5; do
+    f4m_ws_start "mario$f4m_n" /root/f4m-cookie-mario
+    check "WebSocket $f4m_n di f4m-mario: hello entro 10 s" f4m_ws_wait "mario$f4m_n" 'first("hello") is not None' 10
+done
+f4m_ws_start mario6 /root/f4m-cookie-mario
+check "la sesta connessione di f4m-mario -> 429 entro 10 s" wait_for 10 f4m_refused mario6 429
+f4m_ws_stop mario2
+f4m_ws_start mario7 /root/f4m-cookie-mario
+check "dopo averne chiusa una, la nuova connessione di f4m-mario apre: hello entro 10 s" f4m_ws_wait mario7 'first("hello") is not None' 10
+for f4m_n in mario3 mario4 mario5 mario7; do
+    f4m_ws_stop "$f4m_n"
+done
+check "nessuna cifra del numero di B ($f4m_ext_b) nei messaggi ricevuti da f4m-mario" \
+    test "$(grep -c "$f4m_ext_b" /root/f4m-ws-mario.jsonl || true)" = "0"
+
+echo "-- 7. click-to-call e comandi: ui_cti_dial(\"$f4m_ext_b\") -> $f4m_ext_a squilla e risponde, poi $f4m_ext_b; panoramica con una chiamata talking verso $f4m_ext_b; hold -> held, resume -> talking; trasferimento «subito» a $f4m_ext_c: la chiamata passa fra B e C e sparisce dalla panoramica di f4m-mario; un changed con calls a ogni passo; «12ab» -> numero non valido"
+check "$f4m_ext_a squilla senza rispondere (modo ring)" f4m_ctl tel "f4m-$f4m_ext_a" mode ring
+check "$f4m_ext_b squilla senza rispondere (modo ring)" f4m_ctl tel "f4m-$f4m_ext_b" mode ring
+check "$f4m_ext_c risponde alle chiamate (modo answer)" f4m_ctl tel "f4m-$f4m_ext_c" mode answer
+f4m_n=$(f4m_changed_n mario calls)
+ui_status=$(f4m_fn mario ui_cti_dial "to=$f4m_ext_b")
+check "ui_cti_dial(\"$f4m_ext_b\") -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "il telefono di $f4m_ext_a squilla e risponde" eval 'f4m_ctl tel "f4m-$f4m_ext_a" incoming 10 && f4m_ctl tel "f4m-$f4m_ext_a" answer'
+check "il telefono di $f4m_ext_b squilla e risponde" eval 'f4m_ctl tel "f4m-$f4m_ext_b" incoming 10 && f4m_ctl tel "f4m-$f4m_ext_b" answer'
+check "la panoramica di f4m-mario ha una sola chiamata in uscita talking verso $f4m_ext_b, comandabile, entro 20 s" \
+    wait_for 20 f4m_ov_is mario 'len(d["calls"]) == 1 and d["calls"][0]["state"] == "talking" and d["calls"][0]["direction"] == "out" and d["calls"][0]["other"]["number"] == "'"$f4m_ext_b"'" and d["calls"][0]["controllable"] is True'
+ui_status=$(f4m_fn mario ui_cti_overview "")
+f4m_call_id=$(f4m_fn_get 'd["calls"][0]["id"]')
+check "ui_cti_overview -> 200 con l'id della chiamata (stato $ui_status)" test "$ui_status" = "200" -a -n "$f4m_call_id"
+check "f4m-mario riceve changed con calls entro 10 s (dopo la chiamata)" f4m_changed_after mario calls "$f4m_n" 10
+f4m_n=$(f4m_changed_n mario calls)
+ui_status=$(f4m_fn mario ui_cti_hold "call_id=$f4m_call_id")
+check "ui_cti_hold -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "la panoramica di f4m-mario ha la chiamata held, messa in attesa da lui, entro 15 s" \
+    wait_for 15 f4m_ov_is mario 'len(d["calls"]) == 1 and d["calls"][0]["state"] == "held" and d["calls"][0]["held_by_me"] is True'
+check "f4m-mario riceve changed con calls entro 10 s (attesa)" f4m_changed_after mario calls "$f4m_n" 10
+f4m_n=$(f4m_changed_n mario calls)
+ui_status=$(f4m_fn mario ui_cti_resume "call_id=$f4m_call_id")
+check "ui_cti_resume -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "la panoramica di f4m-mario ha la chiamata di nuovo talking entro 15 s" \
+    wait_for 15 f4m_ov_is mario 'len(d["calls"]) == 1 and d["calls"][0]["state"] == "talking" and d["calls"][0]["held_by_me"] is False'
+check "f4m-mario riceve changed con calls entro 10 s (ripresa)" f4m_changed_after mario calls "$f4m_n" 10
+f4m_n=$(f4m_changed_n mario calls)
+ui_status=$(f4m_fn mario ui_cti_transfer "call_id=$f4m_call_id&to=$f4m_ext_c&mode=blind")
+check "ui_cti_transfer(\"$f4m_ext_c\", blind) -> 200 (stato $ui_status)" test "$ui_status" = "200"
+wait_for 20 f4m_ov_is mario 'd["calls"] == []' || f4m_fn mario ui_cti_overview "" >/dev/null
+check "la chiamata sparisce dalla panoramica di f4m-mario entro 20 s" wait_for 20 f4m_ov_is mario 'd["calls"] == []'
+check "$f4m_ext_a riceve il BYE entro 10 s" f4m_ctl tel "f4m-$f4m_ext_a" waitbye 10
+check "f4m-mario riceve changed con calls entro 10 s (trasferimento)" f4m_changed_after mario calls "$f4m_n" 10
+ui_status=$(f4m_fn mario ui_cti_dial "to=12ab")
+check "ui_cti_dial(\"12ab\") -> errore «Numero non valido…» (stato $ui_status)" \
+    test "${ui_status:0:1} $(f4m_fn_get 'd["message"].startswith("Numero non valido")')" = "4 True"
+f4m_ws_show mario
+check "nessuna cifra del numero di B ($f4m_ext_b) nei messaggi ricevuti da f4m-mario, nemmeno con le chiamate" \
+    test "$(grep -c "$f4m_ext_b" /root/f4m-ws-mario.jsonl || true)" = "0"
+
+echo "-- 8. ambito: la chiamata fra $f4m_ext_b e $f4m_ext_c è aperta; ui_cti_hangup di f4m-mario con il suo id -> «$f4m_msg_gone» e la chiamata resta; la panoramica di f4m-anna la mostra; il riaggancio di f4m-anna la chiude"
+wait_for 20 f4m_ov_is anna 'len(d["calls"]) == 1' || f4m_fn anna ui_cti_overview "" >/dev/null
+# Dopo il trasferimento cieco chi chiama e chi è chiamato restano 212 e 213
+# (come nello storico), ma l'altra parte di f4m-anna è chi è in linea con lei:
+# $f4m_ext_c, entrato con il trasferimento (spec §8.5).
+check "la panoramica di f4m-anna mostra la chiamata in corso con $f4m_ext_c entro 20 s" \
+    wait_for 20 f4m_ov_is anna 'len(d["calls"]) == 1 and d["calls"][0]["state"] == "talking" and d["calls"][0]["other"]["number"] == "'"$f4m_ext_c"'"'
+ui_status=$(f4m_fn anna ui_cti_overview "")
+f4m_call_bc=$(f4m_fn_get 'd["calls"][0]["id"]')
+check "ui_cti_overview di f4m-anna -> 200 con l'id della chiamata (stato $ui_status)" test "$ui_status" = "200" -a -n "$f4m_call_bc"
+ui_status=$(f4m_fn mario ui_cti_hangup "call_id=$f4m_call_id")
+check "ui_cti_hangup di f4m-mario con il suo id di prima -> «$f4m_msg_gone» (stato $ui_status)" \
+    test "${ui_status:0:1} $(f4m_fn_get 'd["message"]')" = "4 $f4m_msg_gone"
+ui_status=$(f4m_fn mario ui_cti_hangup "call_id=$f4m_call_bc")
+check "ui_cti_hangup di f4m-mario con l'id della chiamata di B e C -> «$f4m_msg_gone» (stato $ui_status)" \
+    test "${ui_status:0:1} $(f4m_fn_get 'd["message"]')" = "4 $f4m_msg_gone"
+check "la chiamata di B e C resta aperta: la panoramica di f4m-anna la mostra ancora" f4m_ov_is anna 'len(d["calls"]) == 1 and d["calls"][0]["id"] == "'"$f4m_call_bc"'"'
+ui_status=$(f4m_fn anna ui_cti_hangup "call_id=$f4m_call_bc")
+check "ui_cti_hangup di f4m-anna -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "$f4m_ext_c riceve il BYE entro 10 s" f4m_ctl tel "f4m-$f4m_ext_c" waitbye 10
+check "la panoramica di f4m-anna è vuota entro 20 s" wait_for 20 f4m_ov_is anna 'd["calls"] == []'
+
+echo "-- 9. contatti: un contatto f4m-fornitore in rubrica e uno personale di f4m-mario; con la directory dei telefoni spenta ui_cti_contacts(shared) dà available falso, accesa trova f4m-fornitore (senza Contacts); ui_cti_contacts(personal) di f4m-mario ha il suo e non quello di f4m-anna; la directory torna com'era"
+ui_status=$(f4m_api "$f4m_admin" contatto-fornitore POST /api/v1/contacts '{"first_name":"f4m-fornitore","last_name":"Verdi","numbers":[{"type":"casa","number":"+39 06 11122233"}]}')
+f4m_contact_shared=$(f4m_get contatto-fornitore 'd["id"]')
+check "POST /api/v1/contacts f4m-fornitore -> 201 (stato $ui_status)" test "$ui_status" = "201" -a -n "$f4m_contact_shared"
+ui_status=$(f4m_api "$(cat /root/f4m-cookie-mario)" contatto-mio POST /api/v1/me/contacts '{"first_name":"f4m-mio","last_name":"Rossi","numbers":[{"type":"casa","number":"+39 02 12345678"}]}')
+f4m_contact_mario=$(f4m_get contatto-mio 'd["id"]')
+check "contatto personale f4m-mio di f4m-mario -> 201 (stato $ui_status)" test "$ui_status" = "201" -a -n "$f4m_contact_mario"
+ui_status=$(f4m_api "$(cat /root/f4m-cookie-anna)" contatto-altrui POST /api/v1/me/contacts '{"first_name":"f4m-altrui","last_name":"Bianchi","numbers":[{"type":"casa","number":"+39 02 87654321"}]}')
+f4m_contact_anna=$(f4m_get contatto-altrui 'd["id"]')
+check "contatto personale f4m-altrui di f4m-anna -> 201 (stato $ui_status)" test "$ui_status" = "201" -a -n "$f4m_contact_anna"
+ui_status=$(f4m_api "$f4m_admin" directory-prima GET /api/v1/provisioning/directory)
+check "GET /api/v1/provisioning/directory -> 200 (stato $ui_status)" test "$ui_status" = "200"
+f4m_dir_before=$(f4m_get directory-prima '(d["enabled"], d["shared"])')
+f4m_directory_save
+check "lo stato della directory ($f4m_dir_before) è in /root/f4m-directory.json (root 600)" \
+    test "$(stat -c '%U %a' "$f4m_directory_file") $(json_get "$f4m_directory_file" '(d["enabled"], d["shared"])')" = "root 600 $f4m_dir_before"
+ui_status=$(f4m_api "$f4m_admin" directory-spenta PATCH /api/v1/provisioning/directory '{"enabled":false,"shared":true}')
+check "directory dei telefoni spenta -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(f4m_fn mario ui_cti_contacts "source=shared&search=f4m&after=")
+check "ui_cti_contacts(shared) con la directory spenta -> 200, available falso, nessun contatto (stato $ui_status)" \
+    test "$ui_status $(f4m_fn_get '(d["available"], d["items"])')" = "200 (False, [])"
+ui_status=$(f4m_api "$f4m_admin" directory-accesa PATCH /api/v1/provisioning/directory '{"enabled":true,"shared":true}')
+check "directory dei telefoni accesa con la rubrica condivisa -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "ui_cti_contacts(shared, \"f4m\") di f4m-mario (senza Contacts) trova f4m-fornitore, entro 15 s" \
+    wait_for 15 f4m_fn_is mario ui_cti_contacts "source=shared&search=f4m&after=" 'd["available"] is True and any("f4m-fornitore" in c["name"] for c in d["items"])'
+ui_status=$(f4m_fn mario ui_cti_contacts "source=personal&search=&after=")
+check "ui_cti_contacts(personal) di f4m-mario ha f4m-mio e non f4m-altrui (stato $ui_status)" \
+    test "$ui_status $(f4m_fn_get '(any("f4m-mio" in c["name"] for c in d["items"]), any("f4m-altrui" in c["name"] for c in d["items"]))')" = "200 (True, False)"
+ui_status=$(f4m_fn mario ui_cti_contacts "source=personal&search=f4m-altrui&after=")
+check "cercando il nome del contatto di f4m-anna, f4m-mario non trova niente (stato $ui_status)" \
+    test "$ui_status $(f4m_fn_get 'd["items"]')" = "200 []"
+check "la directory dei telefoni torna com'era ($f4m_dir_before)" f4m_directory_restore
+ui_status=$(f4m_api "$f4m_admin" directory-dopo GET /api/v1/provisioning/directory)
+check "GET /api/v1/provisioning/directory: enabled e shared come prima (stato $ui_status)" \
+    test "$ui_status $(f4m_get directory-dopo '(d["enabled"], d["shared"])')" = "200 $f4m_dir_before"
+check "il file /root/f4m-directory.json è stato tolto" test ! -e "$f4m_directory_file"
+
+echo "-- 10. storico: ui_cti_history di f4m-mario ha la chiamata del caso 7 con l'altra parte in chiaro e non quella di B e C; quello di f4m-anna ha la chiamata con $f4m_ext_c; f4m-luca (senza interno) -> «$f4m_msg_no_ext»; slegato e rilegato $f4m_ext_a, lo storico di f4m-mario riparte vuoto; period=boh -> «$f4m_msg_filter»"
+f4m_hist="period=7d&direction=&outcome=&search=&after="
+check "lo storico di f4m-mario ha la chiamata verso $f4m_ext_b in uscita, con il numero in chiaro, entro 40 s" \
+    wait_for 40 f4m_fn_is mario ui_cti_history "$f4m_hist" 'any(i["other"]["number"] == "'"$f4m_ext_b"'" and i["direction_for_me"] == "out" for i in d["items"])'
+ui_status=$(f4m_fn mario ui_cti_history "$f4m_hist")
+check "lo storico di f4m-mario non ha la chiamata fra B e C (nessuna riga con l'altra parte $f4m_ext_c) (stato $ui_status)" \
+    test "$ui_status $(f4m_fn_get 'any(i["other"]["number"] == "'"$f4m_ext_c"'" for i in d["items"])')" = "200 False"
+# Il trasferimento cieco non apre un secondo CDR: la chiamata è una riga sola
+# (da 212 a 213), che per f4m-anna è «in» con l'altra parte 212.
+check "lo storico di f4m-anna ha la chiamata (in arrivo da $f4m_ext_a), entro 40 s" \
+    wait_for 40 f4m_fn_is anna ui_cti_history "$f4m_hist" 'any(i["other"]["number"] == "'"$f4m_ext_a"'" and i["direction_for_me"] == "in" for i in d["items"])'
+ui_status=$(f4m_fn luca ui_cti_history "$f4m_hist")
+check "ui_cti_history di f4m-luca (senza interno) -> «$f4m_msg_no_ext» (stato $ui_status)" \
+    test "${ui_status:0:1} $(f4m_fn_get 'd["message"]')" = "4 $f4m_msg_no_ext"
+ui_status=$(f4m_api "$f4m_admin" slega-a PUT "/api/v1/extensions/$f4m_ext_a/user" '{"user_id":null}')
+check "mrossi slega $f4m_ext_a -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(f4m_api "$f4m_admin" lega-a-di-nuovo PUT "/api/v1/extensions/$f4m_ext_a/user" "{\"user_id\":\"$f4m_id_mario\"}")
+check "mrossi lega di nuovo $f4m_ext_a a f4m-mario -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "lo storico di f4m-mario riparte vuoto dal nuovo legame, entro 20 s" \
+    wait_for 20 f4m_fn_is mario ui_cti_history "$f4m_hist" 'd["items"] == []'
+ui_status=$(f4m_fn mario ui_cti_history "period=boh&direction=&outcome=&search=&after=")
+check "ui_cti_history(period=boh) -> «$f4m_msg_filter» (stato $ui_status)" \
+    test "${ui_status:0:1} $(f4m_fn_get 'd["message"]')" = "4 $f4m_msg_filter"
+
+echo "-- 11. segreteria: un messaggio nella casella di $f4m_ext_a lasciato da $f4m_ext_b; ui_cti_voicemail -> 1 nuovo con il chiamante; l'audio (200, Cache-Control: no-store; 403 con Origin estraneo, 401 senza sessione, 404 con la sessione di f4m-anna); segna ascoltato; cancella -> elenco vuoto"
+(umask 077 && python3 -c 'import secrets; print(secrets.randbelow(900000) + 100000)' >"$f4m_tmp/pin-casella")
+f4m_t=$(date +%s)
+ui_status=$(f4m_api "$f4m_admin" casella PATCH "/api/v1/extensions/$f4m_ext_a/voicemail" "{\"enabled\":true,\"pin\":\"$(cat "$f4m_tmp/pin-casella")\"}")
+check "PATCH /api/v1/extensions/$f4m_ext_a/voicemail: casella accesa -> 200 (stato $ui_status)" test "$ui_status $(f4m_get casella 'd["enabled"]')" = "200 True"
+check "reload riuscito dopo la casella, entro 30 s" wait_for 30 reload_ok_since "$f4m_t"
+ui_status=$(f4m_fn mario ui_cti_voicemail "")
+check "ui_cti_voicemail con la casella accesa e vuota -> enabled vero, nessun messaggio (stato $ui_status)" \
+    test "$ui_status $(f4m_fn_get '(d["enabled"], d["messages"])')" = "200 (True, [])"
+check "$f4m_ext_a risponde occupato (486)" f4m_ctl tel "f4m-$f4m_ext_a" mode busy
+check "il telefono di $f4m_ext_b chiama $f4m_ext_a (occupato) e lascia un messaggio" f4m_leave_message
+check "$f4m_ext_a squilla di nuovo senza rispondere (modo ring)" f4m_ctl tel "f4m-$f4m_ext_a" mode ring
+check "ui_cti_voicemail di f4m-mario: un messaggio nuovo con il chiamante $f4m_ext_b, entro 40 s" \
+    wait_for 40 f4m_fn_is mario ui_cti_voicemail "" 'd["enabled"] is True and len(d["messages"]) == 1 and d["messages"][0]["new"] is True and (d["messages"][0]["caller"] or {}).get("number") == "'"$f4m_ext_b"'"'
+ui_status=$(f4m_fn mario ui_cti_voicemail "")
+f4m_msg=$(f4m_fn_get 'd["messages"][0]["id"]')
+check "ui_cti_voicemail -> 200 con l'id del messaggio (stato $ui_status)" test "$ui_status" = "200" -a -n "$f4m_msg"
+check "la panoramica di f4m-mario ha un messaggio nuovo entro 15 s" wait_for 15 f4m_ov_is mario 'd["voicemail_new"] == 1'
+ui_status=$(ui_request f4m-audio -H "Cookie: $(cat /root/f4m-cookie-mario)" -H "Origin: $f4m_origin" "$ui_base/$tenant_slug/cti/voicemail/$f4m_msg/audio")
+echo "   | f4m-audio: $ui_status, $(wc -c </root/ui-f4m-audio.body) byte, content-type $(header_values f4m-audio content-type), cache-control $(header_values f4m-audio cache-control)"
+check "GET /$tenant_slug/cti/voicemail/<id>/audio (f4m-mario) -> 200 con un audio non vuoto, Cache-Control: no-store, nosniff, inline (stato $ui_status)" \
+    test "$ui_status $(test -s /root/ui-f4m-audio.body && echo pieno) $(header_values f4m-audio cache-control) $(header_values f4m-audio x-content-type-options) $(header_values f4m-audio content-disposition)" = "200 pieno no-store nosniff inline"
+ui_status=$(ui_request f4m-audio-estraneo -H "Cookie: $(cat /root/f4m-cookie-mario)" -H 'Origin: https://evil.example' "$ui_base/$tenant_slug/cti/voicemail/$f4m_msg/audio")
+check "lo stesso audio con Origin https://evil.example -> 403 (stato $ui_status)" test "$ui_status" = "403"
+ui_status=$(ui_request f4m-audio-anonimo "$ui_base/$tenant_slug/cti/voicemail/$f4m_msg/audio")
+check "lo stesso audio senza sessione -> 401 (stato $ui_status)" test "$ui_status" = "401"
+ui_status=$(ui_request f4m-audio-anna -H "Cookie: $(cat /root/f4m-cookie-anna)" -H "Origin: $f4m_origin" "$ui_base/$tenant_slug/cti/voicemail/$f4m_msg/audio")
+check "lo stesso id con la sessione di f4m-anna -> 404 (stato $ui_status)" test "$ui_status" = "404"
+ui_status=$(f4m_fn mario ui_cti_voicemail_mark "id=$f4m_msg&read=true")
+check "ui_cti_voicemail_mark(id, true) -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "il messaggio non è più nuovo entro 15 s" \
+    wait_for 15 f4m_fn_is mario ui_cti_voicemail "" 'len(d["messages"]) == 1 and d["messages"][0]["new"] is False'
+check "la panoramica di f4m-mario non ha più messaggi nuovi entro 15 s" wait_for 15 f4m_ov_is mario 'd["voicemail_new"] == 0'
+ui_status=$(f4m_fn mario ui_cti_voicemail_delete "id=$f4m_msg")
+check "ui_cti_voicemail_delete -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(f4m_fn mario ui_cti_voicemail "")
+check "ui_cti_voicemail: elenco vuoto, casella ancora accesa (stato $ui_status)" test "$ui_status $(f4m_fn_get '(d["enabled"], d["messages"])')" = "200 (True, [])"
+
+echo "-- 12. senza interno: f4m-luca ha la panoramica con extension null, ui_cti_dial -> «$f4m_msg_no_ext», WebSocket con hello null; mrossi lega $f4m_ext_c a f4m-luca -> hello con $f4m_ext_c entro 35 s; legame tolto"
+ui_status=$(f4m_fn luca ui_cti_overview "")
+check "ui_cti_overview di f4m-luca -> 200 con extension null e nessuna chiamata (stato $ui_status)" \
+    test "$ui_status $(f4m_fn_get '(d["extension"], d["calls"], d["voicemail_new"])')" = "200 (None, [], 0)"
+ui_status=$(f4m_fn luca ui_cti_dial "to=$f4m_ext_b")
+check "ui_cti_dial di f4m-luca -> «$f4m_msg_no_ext» (stato $ui_status)" \
+    test "${ui_status:0:1} $(f4m_fn_get 'd["message"]')" = "4 $f4m_msg_no_ext"
+f4m_ws_start luca /root/f4m-cookie-luca
+check "WebSocket di f4m-luca: hello con l'interno null entro 10 s" \
+    f4m_ws_wait luca 'first("hello") is not None and first("hello").get("extension") is None' 10
+ui_status=$(f4m_api "$f4m_admin" lega-c PUT "/api/v1/extensions/$f4m_ext_c/user" "{\"user_id\":\"$f4m_id_luca\"}")
+check "mrossi lega $f4m_ext_c a f4m-luca -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "WebSocket di f4m-luca: hello con l'interno $f4m_ext_c entro 35 s" \
+    f4m_ws_wait luca 'any(m.get("type") == "hello" and m.get("extension") == "'"$f4m_ext_c"'" for m in msgs)' 35
+f4m_ws_show luca
+ui_status=$(f4m_api "$f4m_admin" slega-c PUT "/api/v1/extensions/$f4m_ext_c/user" '{"user_id":null}')
+check "mrossi toglie il legame di $f4m_ext_c -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "WebSocket di f4m-luca: hello con l'interno null di nuovo, entro 35 s" \
+    f4m_ws_wait luca '[m.get("extension") for m in msgs if m.get("type") == "hello"][-1:] == [None] and sum(1 for m in msgs if m.get("type") == "hello") >= 3' 35
+f4m_ws_stop luca
+
+echo "-- 13. token personali: f4m-mario crea un token con WebCti: Scrittura; POST /api/v1/calls senza extension -> 202, con extension $f4m_ext_b -> 403 extension_not_allowed; PATCH /api/v1/presence/$f4m_ext_a -> 200, …/$f4m_ext_b -> 404; GET /api/v1/presence -> 403; la stessa POST /api/v1/calls con la sessione di f4m-mario -> 403; il WebSocket col Bearer -> 401"
+ui_status=$(f4m_make_token "{\"label\":\"f4m\",\"expires_at\":\"$(f4m_in 86400)\",\"grants\":[{\"module\":\"WebCti\",\"level\":\"Scrittura\"}],\"me_access\":false}")
+f4m_token_id=$(f4m_get token 'd["id"]')
+check "POST /api/v1/me/tokens con WebCti: Scrittura -> 201, un solo permesso, attivo (stato $ui_status)" \
+    test "$ui_status $(f4m_get token '(d["grants"], d["status"])')" = "201 ([{'module': 'WebCti', 'level': 'Scrittura'}], 'active')"
+check "il valore è nel file (root 600, mai stampato) e manca dal corpo tenuto" \
+    test "$(stat -c '%U %a' "$f4m_token_file") $(grep -c '^Authorization: Bearer yggp_' "$f4m_token_file") $(grep -c '"value"' /root/ui-f4m-token.body || true)" = "root 600 1 0"
+check "$f4m_ext_a risponde occupato (486): il click-to-call finisce subito" f4m_ctl tel "f4m-$f4m_ext_a" mode busy
+ui_status=$(f4m_api "@$f4m_token_file" token-chiama POST /api/v1/calls "{\"to\":\"$f4m_ext_b\"}")
+check "POST /api/v1/calls col token, senza extension -> 202 (stato $ui_status)" test "$ui_status" = "202"
+check "la chiamata è chiusa subito: nessuna chiamata nella panoramica di f4m-mario entro 20 s" wait_for 20 f4m_ov_is mario 'd["calls"] == []'
+check "$f4m_ext_a squilla di nuovo senza rispondere (modo ring)" f4m_ctl tel "f4m-$f4m_ext_a" mode ring
+ui_status=$(f4m_api "@$f4m_token_file" token-altro POST /api/v1/calls "{\"extension\":\"$f4m_ext_b\",\"to\":\"$f4m_ext_a\"}")
+check "POST /api/v1/calls col token con extension $f4m_ext_b -> 403 extension_not_allowed (stato $ui_status)" \
+    test "$ui_status $(f4m_err token-altro)" = "403 ('extension_not_allowed', None)"
+ui_status=$(f4m_api "@$f4m_token_file" token-presenza-a PATCH "/api/v1/presence/$f4m_ext_a" '{"dnd":true}')
+check "PATCH /api/v1/presence/$f4m_ext_a col token -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(f4m_api "@$f4m_token_file" token-presenza-a-via PATCH "/api/v1/presence/$f4m_ext_a" '{"dnd":false}')
+check "PATCH /api/v1/presence/$f4m_ext_a {dnd: false} col token -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(f4m_api "@$f4m_token_file" token-presenza-b PATCH "/api/v1/presence/$f4m_ext_b" '{"dnd":true}')
+check "PATCH /api/v1/presence/$f4m_ext_b col token (interno di un altro) -> 404 (stato $ui_status)" test "$ui_status" = "404"
+ui_status=$(f4m_api "@$f4m_token_file" token-presenze GET /api/v1/presence)
+check "GET /api/v1/presence col token -> 403 (stato $ui_status)" test "$ui_status" = "403"
+ui_status=$(f4m_api "$(cat /root/f4m-cookie-mario)" sessione-chiama POST /api/v1/calls "{\"to\":\"$f4m_ext_b\"}")
+check "POST /api/v1/calls con la sessione di f4m-mario (solo WebCti) -> 403 (stato $ui_status)" test "$ui_status" = "403"
+f4m_ws_start bearer-vero /root/f4m-cookie-mario --header-file "$f4m_token_file"
+check "WebSocket col Bearer del token (e il cookie) -> 401 entro 10 s" wait_for 10 f4m_refused bearer-vero 401
+
+echo "-- 14. permesso tolto: mrossi toglie WebCti a f4m-chiave -> il WebSocket di f4m-mario chiude con 4403 entro 5 s, ui_cti_overview -> 403, il token -> 403 su POST /api/v1/calls; ruolo ripristinato"
+ui_status=$(f4m_api "$f4m_admin" ruolo-senza PATCH /api/v1/roles/f4m-chiave "{\"grants\":$f4m_grants_chiave_senza}")
+check "PATCH /api/v1/roles/f4m-chiave senza WebCti -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "il WebSocket di f4m-mario chiude con 4403 entro 5 s" wait_for 5 f4m_closed mario 4403
+f4m_ws_show mario
+ui_status=$(f4m_fn mario ui_cti_overview "")
+check "ui_cti_overview di f4m-mario -> 403 (stato $ui_status)" test "$ui_status" = "403"
+ui_status=$(f4m_api "@$f4m_token_file" token-senza POST /api/v1/calls "{\"to\":\"$f4m_ext_b\"}")
+check "POST /api/v1/calls col token senza più WebCti -> 403 (stato $ui_status)" test "$ui_status" = "403"
+ui_status=$(f4m_api "$f4m_admin" ruolo-con PATCH /api/v1/roles/f4m-chiave "{\"grants\":$f4m_grants_chiave}")
+check "PATCH /api/v1/roles/f4m-chiave con WebCti di nuovo -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "la panoramica di f4m-mario torna a funzionare, interno $f4m_ext_a, entro 15 s" \
+    wait_for 15 f4m_ov_is mario 'd["extension"]["number"] == "'"$f4m_ext_a"'"'
+
+echo "-- 15. sessione chiusa: il logout di f4m-mario chiude il suo WebSocket con 4401 entro 35 s"
+f4m_ws_start fine /root/f4m-cookie-mario
+check "WebSocket di f4m-mario: hello entro 10 s" f4m_ws_wait fine 'first("hello") is not None' 10
+ui_status=$(ui_request f4m-logout -X POST -H "Cookie: $(cat /root/f4m-cookie-mario)" -H "Origin: $f4m_origin" "$ui_base/$tenant_slug/logout")
+check "POST /$tenant_slug/logout (f4m-mario) -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "il WebSocket di f4m-mario chiude con 4401 entro 35 s" wait_for 35 f4m_closed fine 4401
+f4m_ws_show fine
+ui_status=$(f4m_fn mario ui_cti_overview "")
+check "ui_cti_overview col cookie di prima del logout non dà più 200 (stato $ui_status)" test "$ui_status" != "200"
+
+echo "-- 16. audit e riservatezza: voci click_to_call, hold, resume, transfer, hangup, presence.dnd, presence.status e voicemail.listen con l'attore della sessione; nessun cookie o segreto di token in audit, risposte, log di prova e del servizio; nessun numero di B o C nel log del servizio per le connessioni della Web CTI"
+check "audit e piattaforma letti da MongoDB" mongo_rec prov-registri
+cp "$rec_relay_file" "$f4m_tmp/audit.txt"
+check "audit di $tenant_slug: calls.click_to_call di f4m-mario" f4m_audit calls.click_to_call "$f4m_id_mario" ""
+check "audit di $tenant_slug: calls.hold di f4m-mario" f4m_audit calls.hold "$f4m_id_mario" ""
+check "audit di $tenant_slug: calls.resume di f4m-mario" f4m_audit calls.resume "$f4m_id_mario" ""
+check "audit di $tenant_slug: calls.transfer di f4m-mario" f4m_audit calls.transfer "$f4m_id_mario" ""
+check "audit di $tenant_slug: calls.hangup di f4m-anna" f4m_audit calls.hangup "$f4m_id_anna" ""
+check "audit di $tenant_slug: presence.dnd di f4m-mario sull'interno $f4m_ext_a" f4m_audit presence.dnd "$f4m_id_mario" "extension $f4m_ext_a dnd true"
+check "audit di $tenant_slug: presence.status di f4m-mario sull'interno $f4m_ext_a" f4m_audit presence.status "$f4m_id_mario" "extension $f4m_ext_a status meeting"
+check "audit di $tenant_slug: voicemail.listen di f4m-mario sulla casella $f4m_ext_a" f4m_audit voicemail.listen "$f4m_id_mario" "$f4m_ext_a"
+check "nessuna voce dell'audit ha un segreto del token o un cookie di sessione" test "$(f4m_leaks "$f4m_tmp/audit.txt")" = "0"
+check "i segreti e i cookie sono nel file dei segreti (almeno quattro righe)" test "$(grep -c . "$f4m_secrets")" -ge 4
+check "i segreti assenti dagli ultimi corpi di ogni richiesta (/root/ui-f4m-*.body)" \
+    test "$(cat /root/ui-f4m-*.body | grep -acF -f "$f4m_secrets" || true)" = "0"
+check "i segreti assenti dalle intestazioni delle richieste che non sono login (/root/ui-f4m-*.headers)" \
+    test "$(find /root -maxdepth 1 -name 'ui-f4m-*.headers' ! -name 'ui-f4m-login-*' ! -name 'ui-f4m-accesso-*' ! -name 'ui-f4m-rientro-*' ! -name 'ui-f4m-ripristino-*' ! -name 'ui-f4m-cambio-*' -print0 | xargs -0 -r cat | grep -acF -f "$f4m_secrets" || true)" = "0"
+check "i segreti assenti dai messaggi dei WebSocket e dal log di questa prova" \
+    test "$(cat /root/f4m-ws-*.jsonl | grep -acF -f "$f4m_secrets" || true) $(f4m_leaks "$test_log")" = "0 0"
+check "i segreti assenti dal log del servizio e da quelli dell'init" f4m_logs_clean
+check "nessun numero di B ($f4m_ext_b) o di C ($f4m_ext_c) nelle righe del log del servizio sulla Web CTI" \
+    test "$(f4m_log_numbers)" = "0"
+
+echo "-- 17. pulizia in ordine inverso: messaggi, contatti, token, legami, utenti, ruoli, telefoni, interni; una sezione rilanciata riparte pulita"
+f4m_ws_stop mario
+f4m_ws_stop anna
+f4m_ws_stop fine
+ui_status=$(f4m_api "$f4m_admin" messaggi-fine GET "/api/v1/voicemail-boxes/$f4m_ext_a/messages?limit=200")
+check "nella casella di $f4m_ext_a non resta nessun messaggio (stato $ui_status)" test "$ui_status $(f4m_get messaggi-fine 'd["items"]')" = "200 []"
+ui_status=$(f4m_api "$f4m_admin" contatto-via DELETE "/api/v1/contacts/$f4m_contact_shared")
+check "il contatto f4m-fornitore cancellato -> 204 (stato $ui_status)" test "$ui_status" = "204"
+f4m_cookie=$(f4m_login rientro-mario "$tenant_slug" f4m-mario "$f4m_password_mario")
+check "nuovo login di f4m-mario (la sessione di prima è chiusa)" test -n "$f4m_cookie"
+f4m_keep_cookie mario "$f4m_cookie"
+ui_status=$(f4m_api "$f4m_cookie" contatto-mio-via DELETE "/api/v1/me/contacts/$f4m_contact_mario")
+check "il contatto personale di f4m-mario cancellato -> 204 (stato $ui_status)" test "$ui_status" = "204"
+ui_status=$(f4m_api "$(cat /root/f4m-cookie-anna)" contatto-altrui-via DELETE "/api/v1/me/contacts/$f4m_contact_anna")
+check "il contatto personale di f4m-anna cancellato -> 204 (stato $ui_status)" test "$ui_status" = "204"
+ui_status=$(f4m_api "$f4m_cookie" token-via DELETE "/api/v1/me/tokens/$f4m_token_id")
+check "f4m-mario revoca il token -> 204 (stato $ui_status)" test "$ui_status" = "204"
+ui_status=$(f4m_api "$f4m_cookie" token-attivi GET "/api/v1/me/tokens?status=active")
+check "f4m-mario non ha più token attivi (stato $ui_status)" test "$ui_status $(f4m_get token-attivi 'd["items"]')" = "200 []"
+unset f4m_cookie
+ui_status=$(f4m_api "$f4m_admin" slega-a-fine PUT "/api/v1/extensions/$f4m_ext_a/user" '{"user_id":null}')
+check "legame di $f4m_ext_a tolto -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(f4m_api "$f4m_admin" slega-b-fine PUT "/api/v1/extensions/$f4m_ext_b/user" '{"user_id":null}')
+check "legame di $f4m_ext_b tolto -> 200 (stato $ui_status)" test "$ui_status" = "200"
+for f4m_who in mario anna luca nessuno; do
+    eval "f4m_id=\$f4m_id_$f4m_who"
+    ui_status=$(f4m_api "$f4m_admin" "utente-via-$f4m_who" DELETE "/api/v1/users/$f4m_id")
+    check "f4m-$f4m_who cancellato -> 204 (stato $ui_status)" test "$ui_status" = "204"
+done
+ui_status=$(f4m_api "$f4m_admin" utenti-fine GET "/api/v1/users?limit=200")
+check "nessun utente f4m-* resta (stato $ui_status)" \
+    test "$ui_status $(f4m_get utenti-fine '[u["username"] for u in d["items"] if u["username"].startswith("f4m-")]')" = "200 []"
+for f4m_n in scrivania chiave contatti; do
+    ui_status=$(f4m_api "$f4m_admin" "ruolo-via-$f4m_n" DELETE "/api/v1/roles/f4m-$f4m_n")
+    check "il ruolo f4m-$f4m_n cancellato -> 204 (stato $ui_status)" test "$ui_status" = "204"
+done
+check "telefono f4m-$f4m_ext_a fermato" sipp_relay tel stop "f4m-$f4m_ext_a"
+check "telefono f4m-$f4m_ext_b fermato" sipp_relay tel stop "f4m-$f4m_ext_b"
+check "telefono f4m-$f4m_ext_c fermato" sipp_relay tel stop "f4m-$f4m_ext_c"
+f4m_t=$(date +%s)
+for f4m_ext in "$f4m_ext_a" "$f4m_ext_b" "$f4m_ext_c"; do
+    ui_status=$(f4m_api "$f4m_admin" "interno-via-$f4m_ext" DELETE "/api/v1/extensions/$f4m_ext")
+    check "DELETE /api/v1/extensions/$f4m_ext -> 204 (stato $ui_status)" test "$ui_status" = "204"
+done
+check "reload riuscito dopo la pulizia, entro 30 s" wait_for 30 reload_ok_since "$f4m_t"
+restore_on_exit=""
+rm -rf "$f4m_tmp"
+rm -f /root/ui-f4m-* /root/f4m-*
+check "nessun file f4m-* resta in /root (cookie, token, client, directory, file della sezione)" \
+    test "$(find /root -maxdepth 1 \( -name 'f4m-*' -o -name 'ui-f4m-*' \) | wc -l)" = "0"
+
+else
+    skip_section f4m
 fi
 if [ "$e2e_filtered" = 1 ]; then
     # Sezioni 16 saltate o riavvii di sezioni scelte: i PID di riferimento

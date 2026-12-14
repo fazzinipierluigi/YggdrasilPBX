@@ -259,6 +259,7 @@ fn filter(query: &CdrQuery) -> Result<CdrFilter, ManageError> {
         to,
         direction,
         outcome,
+        extension: None,
     })
 }
 
