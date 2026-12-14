@@ -104,7 +104,7 @@ pub fn ClassesPage() -> impl IntoView {
     let new_href = format!("/{tenant}/admin/classes/new");
     let actions = can_write
         .then(|| view! { <NewButton href=new_href.clone() label="Nuova classe" /> }.into_any());
-    let grid_tenant = tenant.clone();
+    let grid_tenant = tenant;
     view! {
         <TenantShell>
             <div class="flex flex-col gap-3">
@@ -352,7 +352,7 @@ fn RoutesPicker(
                             on_checked_change=Callback::new(move |on: bool| toggle(name.clone(), on))
                         />
                         <span class="font-mono text-sm">{option.name.clone()}</span>
-                        <span class="truncate font-mono text-xs text-muted-foreground">{option.pattern.clone()}</span>
+                        <span class="truncate font-mono text-xs text-muted-foreground">{option.pattern}</span>
                     </label>
                 </li>
             }
@@ -613,7 +613,7 @@ pub fn ClassEditor(
                 {notice()}
                 {error.map(|error| view! { <ErrorAlert error=error tenant=tenant.clone() /> })}
                 <div class=EDIT_LAYOUT>
-                    <ClassReadCard detail=detail.clone() />
+                    <ClassReadCard detail=detail />
                     {side}
                 </div>
             }
@@ -646,7 +646,7 @@ pub fn ClassEditor(
     let values = ClassValues {
         name: detail.name.clone(),
         description: detail.description.clone().unwrap_or_default(),
-        allowed_routes: detail.allowed_routes.clone(),
+        allowed_routes: detail.allowed_routes,
     };
     view! {
         <EditPageHeader

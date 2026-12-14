@@ -1016,7 +1016,7 @@ pub(crate) mod tests {
         assert!(!in_snapshot(&handed, "212"));
         assert!(!in_snapshot(&handed, "215"));
         // Senza trasferimenti (o con un campo assente) le regole di prima.
-        let mut before = call.clone();
+        let mut before = call;
         before["transferred_out"] = serde_json::json!([]);
         assert!(in_snapshot(&before, "212"));
         before.as_object_mut().unwrap().remove("transferred_out");

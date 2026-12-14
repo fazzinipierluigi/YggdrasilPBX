@@ -965,7 +965,7 @@ mod tests {
         let back = mongodb::bson::to_document(&extension).unwrap();
         assert!(!back.contains_key("user_id"), "{back:?}");
 
-        let mut linked = extension.clone();
+        let mut linked = extension;
         linked.user_id = Some("u1".to_string());
         let document = mongodb::bson::to_document(&linked).unwrap();
         assert_eq!(document.get_str("user_id"), Ok("u1"));

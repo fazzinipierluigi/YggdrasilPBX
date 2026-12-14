@@ -564,7 +564,7 @@ async fn harness() -> Harness {
     let (control, control_rx) = tokio::sync::mpsc::unbounded_channel();
     shared.attach_call_control(Some(CallControlLink::new(control)));
     let dyn_ari: Arc<dyn ServicesAri> = ari.clone();
-    let dyn_astdb: Arc<dyn AstDb> = astdb.clone();
+    let dyn_astdb: Arc<dyn AstDb> = astdb;
     tokio::spawn(run_calls(
         mongo,
         dyn_ari,

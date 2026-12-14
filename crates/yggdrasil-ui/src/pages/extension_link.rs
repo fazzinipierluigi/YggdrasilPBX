@@ -146,7 +146,7 @@ fn LinkForm(
         })
         .collect_view();
     let submit_tenant = tenant.clone();
-    let submit_number = number.clone();
+    let submit_number = number;
     let on_save = move |_| {
         save.dispatch((
             submit_tenant.clone(),
@@ -154,7 +154,7 @@ fn LinkForm(
             chosen.get_untracked(),
         ));
     };
-    let error_tenant = tenant.clone();
+    let error_tenant = tenant;
     view! {
         <div class="flex flex-col gap-3" data-name="LinkedUserForm">
             {move || toast.get().map(|message| view! { <Toast message=message /> })}

@@ -33,7 +33,7 @@ pub fn EncryptionChoice(
     #[prop(optional)]
     needs_transport: Option<Signal<bool>>,
 ) -> impl IntoView {
-    let selected = RwSignal::new(value.clone());
+    let selected = RwSignal::new(value);
     // Con un trasporto senza TLS la cifratura non si sceglie e viaggia
     // «nessuna»: il valore salvato non deve bloccare il salvataggio.
     let sent_now = move || {

@@ -148,7 +148,7 @@ pub fn TrunksPage() -> impl IntoView {
     let actions = can_write
         .then(|| view! { <NewButton href=new_href.clone() label="Nuovo trunk" /> }.into_any());
     let error_tenant = tenant.clone();
-    let grid_tenant = tenant.clone();
+    let grid_tenant = tenant;
     view! {
         <TenantShell>
             <div class="flex flex-col gap-3">
@@ -854,7 +854,7 @@ pub fn TrunkEditor(
             <PageHeader title=format!("Trunk {name}") description=detail.display_name.clone() />
             {notice}
             <div class=EDIT_LAYOUT>
-                <TrunkReadCard detail=detail.clone() />
+                <TrunkReadCard detail=detail />
                 {side}
                 <div class="flex flex-col gap-3 xl:col-start-1">{pricing}</div>
             </div>
@@ -919,7 +919,7 @@ pub fn TrunkEditor(
             <div class="flex flex-col gap-3 xl:col-start-1">
                 <ForeignCliCard name=name.clone() tenant=tenant.clone() accepts=detail.accepts_foreign_cli />
                 {pricing}
-                <TrunkDeleteCard name=name.clone() tenant=tenant.clone() blockers=blockers />
+                <TrunkDeleteCard name=name tenant=tenant blockers=blockers />
             </div>
         </div>
     }

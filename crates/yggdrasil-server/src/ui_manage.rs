@@ -615,7 +615,7 @@ mod tests {
             },
             ServiceError::Invalid {
                 field: "password",
-                message: domain.clone(),
+                message: domain,
             },
         ] {
             let (status, error) = manage_error(service, Entity::Trunk);

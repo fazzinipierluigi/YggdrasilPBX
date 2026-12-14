@@ -521,14 +521,14 @@ fn conference_room_get(
 }
 
 /// Il PIN del modulo: scritto (imposta), tolto o vuoto (resta).
-fn pin_input(typed: &str, clear: bool) -> Option<SecretInput> {
+fn pin_input(typed: &str, clear: bool) -> SecretInput {
     let typed = typed.trim();
     if !typed.is_empty() {
-        Some(SecretInput::Set(typed.to_string()))
+        SecretInput::Set(typed.to_string())
     } else if clear {
-        Some(SecretInput::Set(String::new()))
+        SecretInput::Set(String::new())
     } else {
-        Some(SecretInput::Keep)
+        SecretInput::Keep
     }
 }
 
@@ -558,8 +558,8 @@ fn room_input(
     let music = form.music_class.trim().to_string();
     Ok(RoomInput {
         name: form.name.trim().to_string(),
-        user_pin: pin_input(&form.user_pin, form.clear_user_pin),
-        admin_pin: pin_input(&form.admin_pin, form.clear_admin_pin),
+        user_pin: Some(pin_input(&form.user_pin, form.clear_user_pin)),
+        admin_pin: Some(pin_input(&form.admin_pin, form.clear_admin_pin)),
         max_members: Some(form.max_members),
         wait_for_admin: form.wait_for_admin,
         end_on_admin_leave: form.end_on_admin_leave,
@@ -860,11 +860,11 @@ mod tests {
 
     #[test]
     fn room_pins_are_kept_set_or_cleared() {
-        assert_eq!(pin_input("", false), Some(SecretInput::Keep));
-        assert_eq!(pin_input("", true), Some(SecretInput::Set(String::new())));
+        assert_eq!(pin_input("", false), SecretInput::Keep);
+        assert_eq!(pin_input("", true), SecretInput::Set(String::new()));
         assert_eq!(
             pin_input(" 1234 ", true),
-            Some(SecretInput::Set("1234".to_string()))
+            SecretInput::Set("1234".to_string())
         );
     }
 }

@@ -1308,7 +1308,7 @@ async fn filtered_secretary_is_not_filtered_twice() {
         assert_eq!(outcome.endpoints(), ["acme-102"], "{exten}");
         assert_eq!(outcome.vars["YGG_FILTERED_102"], "1");
         let mut again = external("102", CALLER);
-        again.vars = outcome.vars.clone();
+        again.vars = outcome.vars;
         let outcome = internal(&generated, &again);
         assert!(outcome.stasis.is_empty(), "{exten}: {outcome:?}");
     }

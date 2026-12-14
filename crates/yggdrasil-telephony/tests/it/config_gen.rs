@@ -1746,7 +1746,7 @@ async fn caller_data_in_application_arguments_is_always_filtered() {
     // Nessun `${EXTEN` o `${CALLERID(` fuori da un `FILTER`: tolti i
     // `FILTER(...,${EXTEN...})` e `FILTER(...,${CALLERID(num)})` non ne
     // resta nessuno.
-    let mut rest = dialplan.clone();
+    let mut rest = dialplan;
     for filtered in [
         "${FILTER(0123456789*#+,${EXTEN:0})}",
         "${FILTER(0123456789*#+,${EXTEN:1})}",
@@ -4151,7 +4151,7 @@ mod schedules {
             for &at in instants.iter().filter(|&&at| at >= start && at < end) {
                 let expected = schedule_matches(name, &all, at.to_zoned(zone.clone()));
                 let got = generated && run(&contexts, name, at);
-                assert_eq!(got, expected, "{name} {}", at.to_zoned(zone.clone()));
+                assert_eq!(got, expected, "{name} {}", at.to_zoned(zone));
                 *matched.entry(name).or_default() += usize::from(got);
             }
         }
@@ -4184,7 +4184,7 @@ mod schedules {
         assert!(schedule_matches(
             "Festivita",
             &all,
-            christmas.to_zoned(zone.clone())
+            christmas.to_zoned(zone)
         ));
         assert!(!run(&contexts, "Festivita", christmas));
         // Ufficio è nativo ma esclude Festività, che è espansa: oltre

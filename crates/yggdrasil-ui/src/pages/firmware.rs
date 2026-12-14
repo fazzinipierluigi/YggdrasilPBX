@@ -123,7 +123,7 @@ fn FirmwareSections(view: FirmwareLibraryView) -> impl IntoView {
             </SectionCard>
             <UploadCard models=view.models.clone() max_file=view.max_file />
             <LibraryCard entries=view.entries.clone() models=view.models.clone() />
-            <DefaultsCard rows=view.defaults.clone() />
+            <DefaultsCard rows=view.defaults />
         </div>
     }
 }
@@ -680,7 +680,7 @@ fn EditDialog(
                         </Field>
                         <Field class="gap-2">
                             <FieldLabel html_for=note_id.clone()>{NOTE_LABEL}</FieldLabel>
-                            <Input id=note_id name="note" attr:value=row.note.clone() />
+                            <Input id=note_id name="note" attr:value=row.note />
                         </Field>
                         <div class="flex justify-end gap-2">
                             <DialogClose>{CANCEL}</DialogClose>

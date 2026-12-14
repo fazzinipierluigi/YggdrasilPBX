@@ -519,7 +519,7 @@ pub fn ScheduleEditor(
                 {notice}
                 {error.map(|error| view! { <ErrorAlert error=error tenant=tenant.clone() /> })}
                 <div class=EDIT_LAYOUT>
-                    <ScheduleReadCard detail=detail.clone() />
+                    <ScheduleReadCard detail=detail />
                     {side}
                 </div>
             }
@@ -583,7 +583,7 @@ pub fn ScheduleEditor(
             </ActionForm>
             {side}
             <div class="xl:col-start-1">
-                <ScheduleDeleteCard name=name.clone() used_by=detail.used_by.clone() tenant=tenant.clone() />
+                <ScheduleDeleteCard name=name used_by=detail.used_by tenant=tenant />
             </div>
         </div>
     }

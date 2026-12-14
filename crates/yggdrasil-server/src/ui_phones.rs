@@ -1471,7 +1471,7 @@ pub(crate) async fn save_phone_keys(
     let input = service::KeysInput { mode, keys };
     match service::set_keys(state, context, user, mac, input).await {
         Ok(view) => Ok(Ok(SavedKeys {
-            mac: detail.phone.mac.to_string(),
+            mac: detail.phone.mac.clone(),
             view,
             skipped,
         })),

@@ -248,7 +248,7 @@ pub fn RecordingFilters(
                 name="origin"
                 label="Origine"
                 options=origins
-                selected=query.origin.clone()
+                selected=query.origin
                 error=message("origin")
             />
             <div class="col-span-2 flex items-center gap-3 lg:col-span-1 lg:pt-7">
@@ -292,7 +292,6 @@ fn RecordingsGrid(rows: Vec<RecordingRow>, tenant: String, can_write: bool) -> i
     ];
     let rows = Signal::stored(rows);
     let cell = {
-        let tenant = tenant.clone();
         Arc::new(move |row: &RecordingRow, column: &'static str| {
             match column {
             "started" => row.started.clone().into_any(),
@@ -528,7 +527,7 @@ pub fn RecordingSettingsCard(
     }
     let days = RwSignal::new(settings.retention_days.to_string());
     let sound = RwSignal::new(settings.announce_sound.clone());
-    let choices = StoredValue::new(sound_choices(settings.sounds.clone()));
+    let choices = StoredValue::new(sound_choices(settings.sounds));
     let hydrated = use_hydrated();
     let days_error = RwSignal::new(None::<&'static str>);
     // Giorni dell'anteprima e registrazioni che cancellerebbero.
@@ -616,7 +615,7 @@ pub fn RecordingSettingsCard(
     };
     let saved = move || !save.pending().get() && matches!(save.value().get(), Some(Ok(())));
     let missing = Signal::derive(move || sound.with(String::is_empty));
-    let alert_tenant = tenant.clone();
+    let alert_tenant = tenant;
     let pending = move || preview.pending().get() || save.pending().get();
     view! {
         <div data-name="RecordingSettings">

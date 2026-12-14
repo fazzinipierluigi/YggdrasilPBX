@@ -321,9 +321,7 @@ pub fn TrunkGroupEditor(
             }
             .into_any()
         }
-        Some(options) => {
-            view! { <TrunkPicker id=id.clone() group=group options=options /> }.into_any()
-        }
+        Some(options) => view! { <TrunkPicker id=id group=group options=options /> }.into_any(),
     };
     view! {
         <div data-name="TrunkGroupEditor" class="flex flex-col gap-3">

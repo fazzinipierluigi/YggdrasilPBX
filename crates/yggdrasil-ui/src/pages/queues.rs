@@ -150,7 +150,7 @@ pub fn QueuesPage() -> impl IntoView {
     let new_href = format!("/{tenant}/admin/queues/new");
     let actions = can_write
         .then(|| view! { <NewButton href=new_href.clone() label="Nuova coda" /> }.into_any());
-    let grid_tenant = tenant.clone();
+    let grid_tenant = tenant;
     view! {
         <TenantShell>
             <div class="flex flex-col gap-3">
@@ -910,9 +910,9 @@ pub fn QueueEditor(
                 <PageHeader title=format!("Coda {number}") description=detail.display_name.clone() />
                 {notice()}
                 {error.map(|error| view! { <ErrorAlert error=error tenant=tenant.clone() /> })}
-                <QueueReadCard detail=detail.clone() tenant=tenant.clone() />
-                {apps.clone().map(|data| view! { <QueueAppSection data=data tenant=tenant.clone() number=number.clone() /> })}
-                <RecordOptionCard kind=RecordKind::Queue tenant=tenant.clone() name=number.clone() can_write=false />
+                <QueueReadCard detail=detail tenant=tenant.clone() />
+                {apps.map(|data| view! { <QueueAppSection data=data tenant=tenant.clone() number=number.clone() /> })}
+                <RecordOptionCard kind=RecordKind::Queue tenant=tenant name=number can_write=false />
             }
             .into_any();
         }
@@ -938,7 +938,7 @@ pub fn QueueEditor(
     view! {
         <EditPageHeader
             title=format!("Modifica coda {number}")
-            subtitle=Signal::stored(detail.display_name.clone())
+            subtitle=Signal::stored(detail.display_name)
             form=FORM
             cancel_href=list_href
             pending=pending

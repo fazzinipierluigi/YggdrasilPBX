@@ -97,13 +97,11 @@ async fn visible_trunks(
 
 /// Stato del trunk `name` (inesistente se manca). Arriva a chiunque veda la
 /// rotta: dice solo se la rotta instrada, nessun altro dato del trunk.
-fn trunk_state(trunks: &HashMap<String, TrunkOption>, name: &str) -> Option<RouteTrunkState> {
-    Some(
-        trunks
-            .get(name)
-            .map(|trunk| trunk.state)
-            .unwrap_or(RouteTrunkState::Missing),
-    )
+fn trunk_state(trunks: &HashMap<String, TrunkOption>, name: &str) -> RouteTrunkState {
+    trunks
+        .get(name)
+        .map(|trunk| trunk.state)
+        .unwrap_or(RouteTrunkState::Missing)
 }
 
 /// Priorità proposta per una nuova rotta: [`PRIORITY_STEP`] dopo l'ultima,
@@ -161,7 +159,7 @@ fn outbound_row(
     trunks: &HashMap<String, TrunkOption>,
 ) -> OutboundRouteRow {
     OutboundRouteRow {
-        trunk_state: trunk_state(trunks, &route.trunk),
+        trunk_state: Some(trunk_state(trunks, &route.trunk)),
         name: route.name,
         priority: route.priority,
         pattern: route.pattern,
@@ -190,7 +188,7 @@ fn kind_to_ui(kind: DestinationKind) -> DestinationType {
 
 fn inbound_row(route: InboundRouteInfo, trunks: &HashMap<String, TrunkOption>) -> InboundRouteRow {
     InboundRouteRow {
-        trunk_state: trunk_state(trunks, &route.trunk),
+        trunk_state: Some(trunk_state(trunks, &route.trunk)),
         name: route.name,
         trunk: route.trunk,
         did: route.did,

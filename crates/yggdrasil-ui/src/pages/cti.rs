@@ -311,7 +311,7 @@ pub fn CtiBody(
     // Orologio: fermo a zero sul server e all'idratazione, poi ogni secondo.
     let tick = RwSignal::new(0u32);
     let now = Memo::new(move |_| (tick.get() > 0).then(browser_now));
-    let tenant_value = StoredValue::new(tenant.clone());
+    let tenant_value = StoredValue::new(tenant);
 
     let fetch = Action::new(move |_: &()| ui_cti_overview(tenant_value.get_value()));
     let timer = StoredValue::new(None::<TimeoutHandle>);
@@ -407,7 +407,7 @@ pub fn CtiBody(
             }
         }
     });
-    start_browser_side(cti, tick, shown_extension.clone());
+    start_browser_side(cti, tick, shown_extension);
 
     let forbidden = Memo::new(move |_| link.get() == Link::Forbidden);
     let description = match &initial.extension {
@@ -1682,7 +1682,7 @@ fn ContactList(
                     .into_iter()
                     .map(|number| match number.dialable {
                         Some(dialable) => view! {
-                            <span title=number.label.clone()>
+                            <span title=number.label>
                                 <DialButton cti=cti label=number.number number=dialable />
                             </span>
                         }
@@ -2238,7 +2238,7 @@ fn MessageRow(
             .then(|| view! { <Badge variant=BadgeVariant::Default>{texts::NEW_BADGE}</Badge> })
     };
     view! {
-        <TableRow attr:data-message=message.id.clone()>
+        <TableRow attr:data-message=message.id>
             <TableCell class="p-2">{status}</TableCell>
             <TableCell class="p-2">{from}</TableCell>
             <TableCell class="p-2 tabular-nums">{when}</TableCell>

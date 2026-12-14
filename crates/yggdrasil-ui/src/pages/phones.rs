@@ -409,10 +409,10 @@ pub fn PhonesTabs(
     };
     let settings = match settings {
         Ok(view) => view! {
-            <SettingsTab view=view directory=directory tenant=tenant.clone() can_write=can_write />
+            <SettingsTab view=view directory=directory tenant=tenant can_write=can_write />
         }
         .into_any(),
-        Err(error) => view! { <ErrorAlert error=error tenant=tenant.clone() /> }.into_any(),
+        Err(error) => view! { <ErrorAlert error=error tenant=tenant /> }.into_any(),
     };
     view! {
         <Tabs default_value=tab class="w-full gap-3">
@@ -587,10 +587,7 @@ fn TemplatesTab(rows: Vec<KeyTemplateRow>, tenant: String) -> impl IntoView {
         "keys" => row.keys.to_string().into_any(),
         _ => row.phones.to_string().into_any(),
     });
-    let href = {
-        let tenant = tenant.clone();
-        move |row: &KeyTemplateRow| template_href(&tenant, &row.vendor, &row.model)
-    };
+    let href = { move |row: &KeyTemplateRow| template_href(&tenant, &row.vendor, &row.model) };
     let row_href = {
         let href = href.clone();
         Arc::new(move |row: &KeyTemplateRow| Some(href(row)))
@@ -785,7 +782,7 @@ fn SettingsTab(
     let rotate =
         (can_write && view.enabled).then(|| view! { <RotateDialog tenant=tenant.clone() /> });
     let form = if can_write {
-        view! { <SettingsForm view=view.clone() tenant=tenant.clone() /> }.into_any()
+        view! { <SettingsForm view=view.clone() tenant=tenant /> }.into_any()
     } else {
         view! { <SettingsRead view=view.clone() /> }.into_any()
     };
@@ -798,7 +795,7 @@ fn SettingsTab(
                     <div>{rotate}</div>
                 </div>
             </SectionCard>
-            <LanCard view=view.clone() />
+            <LanCard view=view />
             {form}
             {directory}
         </div>
@@ -834,7 +831,6 @@ fn LanCard(view: ProvisioningSettingsView) -> impl IntoView {
     } else {
         let rows = view
             .dhcp
-            .clone()
             .into_iter()
             .enumerate()
             .map(|(index, hint)| {
@@ -1369,7 +1365,6 @@ fn PhoneFields(
     // della lista; a un errore tiene la scelta.
     let shown_vendor = StoredValue::new(values.vendor.clone());
     let model = {
-        let models = models.clone();
         move || {
             let chosen = vendor.get();
             let error = error.get();
@@ -1529,7 +1524,7 @@ fn PhoneFields(
         <TextField
             name="label"
             label=LABEL_LABEL
-            value=values.label.clone()
+            value=values.label
             maxlength=100
             placeholder="Reception"
             hint="Dove sta o di chi è, al massimo 100 caratteri."
@@ -1841,7 +1836,7 @@ pub fn PhoneEditor(
             }
             .into_any();
             return view! {
-                <PageHeader title=title description=detail.phone.label.clone().unwrap_or_default() />
+                <PageHeader title=title description=detail.phone.label.unwrap_or_default() />
                 {notice}
                 {tabs(phone_tab, keys_tab)}
             }
@@ -1903,7 +1898,7 @@ pub fn PhoneEditor(
             </div>
             {side}
             <div class="xl:col-start-1">
-                <PhoneDeleteCard mac=detail.phone.mac.clone() tenant=delete_tenant />
+                <PhoneDeleteCard mac=detail.phone.mac tenant=delete_tenant />
             </div>
         </div>
     }
@@ -2039,7 +2034,7 @@ fn WarningsCard(
                 "text-muted-foreground"
             };
             view! {
-                <Alert class=class attr:role="status" attr:data-warning=warning.clone()>
+                <Alert class=class attr:role="status" attr:data-warning=warning>
                     <AlertDescription>{text}</AlertDescription>
                 </Alert>
             }
@@ -2256,7 +2251,7 @@ fn PhoneDeleteCard(mac: String, tenant: String) -> impl IntoView {
     let error = Signal::derive(move || delete.value().get().and_then(Result::err));
     let shown = format_mac(&mac);
     let confirm = {
-        let (tenant, mac) = (tenant.clone(), mac.clone());
+        let (tenant, mac) = (tenant.clone(), mac);
         move || {
             view! {
                 <ActionForm action=delete>
@@ -2297,7 +2292,7 @@ fn PhoneDeleteCard(mac: String, tenant: String) -> impl IntoView {
 pub fn ExtensionPhonesCard(number: String, tenant: String) -> impl IntoView {
     let can_open = current_permissions().phones >= AccessLevel::Lettura;
     let phones = {
-        let (tenant, number) = (tenant.clone(), number.clone());
+        let (tenant, number) = (tenant.clone(), number);
         Resource::new(
             || (),
             move |_| extension_phones(tenant.clone(), number.clone()),

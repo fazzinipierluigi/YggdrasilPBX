@@ -197,7 +197,7 @@ pub fn RecordOptionBody(
     let choices = StoredValue::new(sound_choices(sounds));
     let hydrated = use_hydrated();
     let action = {
-        let (tenant, name) = (tenant.clone(), name.clone());
+        let (tenant, name) = (tenant.clone(), name);
         Action::new(move |payload: &String| {
             let (tenant, name, payload) = (tenant.clone(), name.clone(), payload.clone());
             async move { save(kind, tenant, name, payload).await }
@@ -226,7 +226,7 @@ pub fn RecordOptionBody(
     };
     let saved = move || !action.pending().get() && matches!(action.value().get(), Some(Ok(())));
     let error = move || action.value().get().and_then(Result::err);
-    let alert_tenant = tenant.clone();
+    let alert_tenant = tenant;
     let fields = match kind {
         RecordKind::InboundRoute | RecordKind::OutboundRoute | RecordKind::Queue => view! {
             <ToggleField id="field-record" label="Registra le chiamate" value=enabled description=RECORD_HINT />

@@ -646,7 +646,7 @@ fn firmware_url_is_escaped_in_xml() {
         Some("pbx.example/_prov/T")
     );
     // Poly: il nome servito nell'attributo.
-    let mut p = fw.clone();
+    let mut p = fw;
     p.file_name = "a&b\"<c>.ld".into();
     let values = xml_values(&text(&generate(&with_fw(vvx450(), p))));
     assert_eq!(

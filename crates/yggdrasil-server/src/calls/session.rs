@@ -2160,8 +2160,8 @@ mod tests {
         assert_eq!(session.state(), State::Talking);
     }
 
-    fn busy() -> Option<(String, String)> {
-        Some(("BUSY".to_string(), "17".to_string()))
+    fn busy() -> (String, String) {
+        ("BUSY".to_string(), "17".to_string())
     }
 
     #[test]
@@ -2204,7 +2204,7 @@ mod tests {
         let mut session = resulting();
         let attempted = drive(
             &mut session,
-            Input::Result(busy()),
+            Input::Result(Some(busy())),
             |a| matches!(a, Action::SetVar { name, .. } if *name == "DIALSTATUS"),
             None,
         );
@@ -2229,7 +2229,7 @@ mod tests {
             &mut session,
             Input::LegDestroyed,
             |a| *a == Action::DestroyBridge,
-            busy(),
+            Some(busy()),
         );
         assert_eq!(
             attempted,

@@ -178,7 +178,7 @@ fn BoxEditor(view: VoicemailBoxView, tenant: String, number: String) -> impl Int
     let clear = ServerAction::<VoicemailBoxClearPin>::new();
     let hydrated = use_hydrated();
     let pin_set = view.pin_set;
-    let form = view.form.clone();
+    let form = view.form;
     let error = Signal::derive(move || {
         save.value()
             .get()

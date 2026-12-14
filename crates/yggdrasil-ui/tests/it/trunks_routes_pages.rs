@@ -1189,7 +1189,7 @@ async fn encryption_of_a_trunk_without_tls_is_sent_as_none() {
         with_level(AccessLevel::Scrittura, move || {
             view! {
                 <TrunkEditor
-                    detail=detail.clone()
+                    detail=detail
                     blockers=Some(Ok::<TrunkUsage, ManageError>(TrunkUsage::default()))
                     tenant="acme".to_string()
                     tls_available=true

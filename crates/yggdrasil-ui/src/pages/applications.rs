@@ -448,7 +448,7 @@ fn NewApplicationDialog(tenant: String, modules: Vec<ModuleView>) -> impl IntoVi
         }
     });
     let fields = ["name", "description", "grants"];
-    let error_tenant = tenant.clone();
+    let error_tenant = tenant;
     view! {
         <Dialog>
             <DialogTrigger variant=ButtonVariant::Default size=ButtonSize::Sm>
@@ -592,7 +592,7 @@ fn DeleteApplicationDialog(row: ApplicationRow, tenant: String, in_row: bool) ->
         }
     });
     let question = format!("{} {}?", texts::DELETE, row.name);
-    let id = row.id.clone();
+    let id = row.id;
     // Costruito dentro il dialogo: il pulsante ne legge il contesto.
     let trigger = move || {
         if in_row {
@@ -818,7 +818,7 @@ fn SettingsForm(
         .into_any()
     };
     let fields = ["name", "description", "grants"];
-    let error_tenant = tenant.clone();
+    let error_tenant = tenant;
     let footer = (!read_only).then(|| {
         view! {
             <div class="flex justify-end">
@@ -869,7 +869,7 @@ fn SettingsForm(
                 <FieldDescription class="text-xs">{texts::FIELD_ACTIVE_HINT}</FieldDescription>
             </Field>
             <GrantsSection
-                prefix=prefix.clone()
+                prefix=prefix
                 modules=modules
                 levels=levels
                 read_only=read_only

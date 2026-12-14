@@ -486,7 +486,7 @@ fn RoleDialog(
         />
     };
     let fields = ["slug", "name", "description", "priority", "grants"];
-    let error_tenant = tenant.clone();
+    let error_tenant = tenant;
     // Costruiti dentro il dialogo: `DialogClose` ne legge il contesto.
     let footer = move || {
         if read_only {

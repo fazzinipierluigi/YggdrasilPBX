@@ -629,7 +629,7 @@ fn RoleChecks(
                             })
                         />
                         <span class="text-sm">{role.name.clone()}</span>
-                        <span class="font-mono text-xs text-muted-foreground">{role.slug.clone()}</span>
+                        <span class="font-mono text-xs text-muted-foreground">{role.slug}</span>
                         {system}
                         {note}
                     </label>
@@ -807,7 +807,7 @@ pub fn NewUserDialog(target: UsersTarget, roles: Vec<RoleChoice>) -> impl IntoVi
                                             error=error
                                         />
                                         <RoleChecks
-                                            prefix=prefix.clone()
+                                            prefix=prefix
                                             roles=roles.clone()
                                             selected=selected
                                             error=error

@@ -273,7 +273,7 @@ fn service_down_reads_logs_from_disk() {
     assert!(out.contains("openrc.err.log"), "{out}");
     assert_eq!(
         press(&mut app, KeyCode::Right),
-        vec![Action::FollowFile(env.logs.asterisk.clone())]
+        vec![Action::FollowFile(env.logs.asterisk)]
     );
     app.on_file(Ok(yggdrasil_tui::LogChunk::Missing));
     assert!(screen(&app).contains("Log non ancora presente"));
@@ -391,7 +391,7 @@ fn login_opens_the_disk_logs_with_ctrl_l() {
     assert!(!out.contains("Password"), "{out}");
     assert_eq!(
         press(&mut app, KeyCode::Right),
-        vec![Action::FollowFile(env.logs.asterisk.clone())]
+        vec![Action::FollowFile(env.logs.asterisk)]
     );
     assert_eq!(press(&mut app, KeyCode::Esc), vec![Action::StopFollow]);
     let out = screen(&app);

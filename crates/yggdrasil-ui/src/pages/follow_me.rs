@@ -208,7 +208,7 @@ fn FollowMeEditor(
                 {toggle_active}
                 {remove_all}
             </div>
-            <RefusedExitsNotice refused=data.refused.clone() />
+            <RefusedExitsNotice refused=data.refused />
             {move || general().map(|error| view! { <ErrorAlert error=error tenant=alert_tenant.clone() /> })}
             <ActionForm action=save>
                 <input type="hidden" name="tenant" value=tenant.clone() />

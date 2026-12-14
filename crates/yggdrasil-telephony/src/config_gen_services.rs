@@ -998,7 +998,7 @@ fn filters_dialplan(
         }
 
         // «Nessuna risposta».
-        let mut steps = vec![marker.clone()];
+        let mut steps = vec![marker];
         match &filter.no_answer {
             FilterExit::RingTarget => steps.push(target.clone()),
             FilterExit::Destination(destination) => {

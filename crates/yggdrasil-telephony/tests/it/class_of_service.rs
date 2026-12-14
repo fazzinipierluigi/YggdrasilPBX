@@ -334,7 +334,7 @@ fn validate_options_hot_desk_rules() {
         number: "333".into(),
         mode: MobileMode::Together,
     });
-    let mut with_devices = e.clone();
+    let mut with_devices = e;
     with_devices.max_devices = 2;
     for bad in [with_pin, with_mobile, with_devices] {
         assert!(validate_extension_options(&bad).is_err());

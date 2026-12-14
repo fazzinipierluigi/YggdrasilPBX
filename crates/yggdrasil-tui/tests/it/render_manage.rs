@@ -4061,7 +4061,7 @@ mod routing {
         let mut asked = Vec::new();
         for action in actions {
             if let Action::Call { purpose, op } = action {
-                asked.push(op.clone());
+                asked.push(op);
                 let value = match purpose {
                     Purpose::Settings => to_json(&TenantSettingsForm {
                         retention_months: 12,

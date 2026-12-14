@@ -242,7 +242,7 @@ fn OutboundRulesForm(
             Err(_) => String::new(),
         })
     };
-    let saved = StoredValue::new(initial.clone());
+    let saved = StoredValue::new(initial);
     let reorder_action = ServerAction::<OutboundRulesReorder>::new();
     let (reorder_tenant, reorder_route) = (tenant.clone(), route.clone());
     let reorder = Reorder {
@@ -406,7 +406,7 @@ fn OutboundRuleRow(
                 </div>
                 <div class="flex flex-col gap-3" data-field="group">
                     <span class="text-sm font-medium">"Allora esce da"</span>
-                    <TrunkGroupEditor id=format!("outbound-rule-{id}-group") group=row.group trunks=choices.trunks.clone() />
+                    <TrunkGroupEditor id=format!("outbound-rule-{id}-group") group=row.group trunks=choices.trunks />
                     {move || group_message().map(|message| view! { <FieldError>{message}</FieldError> })}
                 </div>
             </div>

@@ -298,7 +298,7 @@ fn dect_has_handsets_and_no_keys() {
     let m = find_model(Vendor::Yealink, "W70B").unwrap();
     let c = CommonProfile {
         provisioning_url: url(),
-        settings: p.settings.clone(),
+        settings: p.settings,
         resync_min: 60,
         firmware: vec![],
     };

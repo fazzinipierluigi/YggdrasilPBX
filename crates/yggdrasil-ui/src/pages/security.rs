@@ -566,7 +566,7 @@ fn RemoveNetwork(row: NetworkRow) -> impl IntoView {
     } else {
         "La rete non sarà più bloccata: i suoi indirizzi tornano a poter accedere."
     };
-    let network = row.network.clone();
+    let network = row.network;
     let form: ChildrenFn = Arc::new(move || {
         let network = network.clone();
         view! {
@@ -745,7 +745,7 @@ fn Unban(row: BanRow) -> impl IntoView {
     let pending = remove.pending();
     report_errors(remove);
     let title = format!("Sbloccare {}?", row.ip);
-    let id = row.id.clone();
+    let id = row.id;
     let form: ChildrenFn = Arc::new(move || {
         let id = id.clone();
         view! {
@@ -1190,7 +1190,7 @@ fn CheckItem(row: CheckRow) -> impl IntoView {
             <Alert class=class>
                 <AlertTitle class="flex flex-wrap items-center gap-2">
                     <Badge variant=variant class=badge_class>{level}</Badge>
-                    {row.title.clone()}
+                    {row.title}
                 </AlertTitle>
                 {remedy}
             </Alert>

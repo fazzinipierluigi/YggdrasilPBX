@@ -717,7 +717,7 @@ fn RowActions(row: BackupFileRow) -> impl IntoView {
                 <span class="sr-only">{DOWNLOAD}</span>
             </a>
             {restorable.then(|| view! { <RestoreTenant row=row.clone() /> })}
-            <DeleteBackup name=row.nome.clone() />
+            <DeleteBackup name=row.nome />
         </div>
     }
     .into_any()

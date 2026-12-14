@@ -126,7 +126,6 @@ pub fn DestinationEditor(
     });
     let kind_now = Memo::new(move |_| value.with(|destination| destination.kind.clone()));
     let target = {
-        let target_id = target_id.clone();
         move || {
             let kind = DestinationType::from_value(&kind_now.get())?;
             if !needs_target(kind) {
