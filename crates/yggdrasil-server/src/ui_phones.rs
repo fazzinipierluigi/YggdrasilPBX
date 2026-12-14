@@ -17,10 +17,9 @@ use crate::services::phones::{
 };
 use crate::tenant::{AppState, TenantContext};
 use crate::ui_manage::{
-    Entity, also_allowed, app_state, fail, redirect_to, rejected_field, require_platform,
-    require_tenant,
+    Entity, TenantGuard, app_state, fail, redirect_to, rejected_field, require_platform,
+    tenant_guard,
 };
-use mongodb::bson::DateTime;
 use yggdrasil_acl::{Level, Module, RequiredPermission};
 use yggdrasil_telephony::provisioning::custom::{TemplateError, TemplateMode};
 use yggdrasil_telephony::provisioning::{
@@ -104,10 +103,6 @@ fn done_path(slug: &str, tab: &str, outcome: &str) -> String {
 }
 
 // ------------------------------------------------------- conversioni ----
-
-fn unix(at: Option<DateTime>) -> Option<i64> {
-    at.map(|at| at.timestamp_millis().div_euclid(1000))
-}
 
 fn vendor_name(vendor: Vendor) -> &'static str {
     match vendor {
@@ -245,16 +240,19 @@ fn phone_row(row: ServicePhoneRow) -> PhoneRow {
         model: row.model,
         extension: row.extension,
         label: row.label,
-        last_fetch_unix: unix(row.last_fetch_at),
+        last_fetch_unix: row.last_fetch_at.map(crate::ui_manage::unix_seconds),
         last_fetch_ip: row.last_fetch_ip,
         last_fetch_scheme: row.last_fetch_scheme.map(|s| scheme_name(s).to_string()),
-        last_directory_unix: unix(row.last_directory_at),
+        last_directory_unix: row.last_directory_at.map(crate::ui_manage::unix_seconds),
     }
 }
 
 fn fetch_row(fetch: FetchView) -> FetchRow {
     FetchRow {
-        at_unix: unix(fetch.at).unwrap_or_default(),
+        at_unix: fetch
+            .at
+            .map(crate::ui_manage::unix_seconds)
+            .unwrap_or_default(),
         ip: fetch.ip,
         file: fetch.file,
         user_agent: fetch.user_agent,
@@ -264,7 +262,10 @@ fn fetch_row(fetch: FetchView) -> FetchRow {
 
 fn refused_row(refused: RefusedView) -> RefusedRow {
     RefusedRow {
-        at_unix: unix(refused.at).unwrap_or_default(),
+        at_unix: refused
+            .at
+            .map(crate::ui_manage::unix_seconds)
+            .unwrap_or_default(),
         ip: refused.ip,
         reason: refused.reason.map(|reason| {
             match reason {
@@ -288,8 +289,8 @@ fn unknown_row(row: UnknownRow) -> UnknownPhoneRow {
         model_hint: row.model_hint,
         ip: row.ip,
         user_agent: row.user_agent,
-        first_seen_unix: unix(row.first_seen),
-        last_seen_unix: unix(row.last_seen),
+        first_seen_unix: row.first_seen.map(crate::ui_manage::unix_seconds),
+        last_seen_unix: row.last_seen.map(crate::ui_manage::unix_seconds),
         count: row.count,
     }
 }
@@ -299,7 +300,7 @@ fn settings_view(view: ProvisioningView) -> ProvisioningSettingsView {
         url: view.url,
         url_masked: view.url_masked,
         enabled: view.enabled,
-        previous_until_unix: unix(view.previous_until),
+        previous_until_unix: view.previous_until.map(crate::ui_manage::unix_seconds),
         sip_host: view.sip_host.unwrap_or_default(),
         resync_min: view.resync_min,
         language: language_name(view.language).to_string(),
@@ -400,7 +401,10 @@ fn detail_view(detail: PhoneDetail, preview: String, with_template: bool) -> Pho
         },
         // Mai `last_personal`: il servizio non lo dà al dettaglio.
         last_directory: detail.last_directory.map(|last| DirectoryFetchRow {
-            at_unix: unix(last.at).unwrap_or_default(),
+            at_unix: last
+                .at
+                .map(crate::ui_manage::unix_seconds)
+                .unwrap_or_default(),
             ip: last.ip,
             format: last.format,
             scheme: scheme_name(last.scheme).to_string(),
@@ -628,30 +632,15 @@ pub(crate) fn platform_input(
     })
 }
 
-/// Utente autorizzato con `required`, stato dell'app, contesto del suo
-/// tenant e id dell'utente per l'audit.
-async fn user_call(
-    tenant: &str,
-    required: RequiredPermission,
-) -> Result<(AppState, TenantContext, String), ManageError> {
-    let user = require_tenant(tenant, required).await?;
-    let state = app_state()?;
-    let db = state.mongo.tenant(&user.tenant);
-    Ok((
-        state,
-        TenantContext {
-            slug: user.tenant,
-            db,
-        },
-        user.user_id,
-    ))
-}
-
 // ---------------------------------------------------------- telefoni ----
 
 fn list(tenant: String) -> ManageFuture<PhonesView> {
     Box::pin(async move {
-        let (state, context, _) = user_call(&tenant, PHONES_ELENCO).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(PHONES_ELENCO)).await?;
         let rows = service::list(&state, &context).await.map_err(phones_fail)?;
         // Stato del provisioning (piattaforma e host SIP), senza l'URL.
         let enabled = service::settings(&state, &context, false)
@@ -667,16 +656,17 @@ fn list(tenant: String) -> ManageFuture<PhonesView> {
 
 fn get(tenant: String, mac: String) -> ManageFuture<Option<PhoneDetailView>> {
     Box::pin(async move {
-        let (state, context, _) = user_call(&tenant, PHONES_LETTURA).await?;
-        let detail = match service::get(&state, &context, &mac).await {
+        let guard = tenant_guard(&tenant, Some(PHONES_LETTURA)).await?;
+        let (state, context) = (&guard.state, &guard.ctx);
+        let detail = match service::get(state, context, &mac).await {
             Ok(detail) => detail,
             Err(ServiceError::NotFound) => return Ok(None),
             Err(error) => return Err(phones_fail(error)),
         };
         // Il file personalizzato nell'anteprima solo con `Scrittura`
         // (Ruling 14): può contenere segreti scritti a mano.
-        let with_template = also_allowed(&state, context.slug.as_str(), PHONES_SCRITTURA).await;
-        let preview = service::preview(&state, &context, &mac, with_template)
+        let with_template = guard.allowed(PHONES_SCRITTURA);
+        let preview = service::preview(state, context, &mac, with_template)
             .await
             .map_err(phones_fail)?;
         Ok(Some(detail_view(detail, preview, with_template)))
@@ -685,7 +675,11 @@ fn get(tenant: String, mac: String) -> ManageFuture<Option<PhoneDetailView>> {
 
 fn connect_url(tenant: String) -> ManageFuture<Option<String>> {
     Box::pin(async move {
-        let (state, context, _) = user_call(&tenant, PHONES_LETTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(PHONES_LETTURA)).await?;
         // Sempre mascherato: la pagina del telefono non porta il token.
         let view = service::settings(&state, &context, false)
             .await
@@ -696,7 +690,11 @@ fn connect_url(tenant: String) -> ManageFuture<Option<String>> {
 
 fn form_options(tenant: String, mac: String) -> ManageFuture<PhoneFormOptions> {
     Box::pin(async move {
-        let (state, context, _) = user_call(&tenant, PHONES_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(PHONES_SCRITTURA)).await?;
         // Le linee in più occupano un posto dell'interno come la prima.
         let phones = yggdrasil_telephony::provisioning::list_phones(&context.db)
             .await
@@ -749,7 +747,13 @@ fn form_options(tenant: String, mac: String) -> ManageFuture<PhoneFormOptions> {
 
 fn create(tenant: String, form: PhoneForm) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context, user) = user_call(&tenant, PHONES_SCRITTURA).await?;
+        let guard = tenant_guard(&tenant, Some(PHONES_SCRITTURA)).await?;
+        let user = guard.user_id().to_string();
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = guard;
         let input = phone_input(form)?;
         let created = service::create(&state, &context, &user, input)
             .await
@@ -766,7 +770,13 @@ fn create(tenant: String, form: PhoneForm) -> ManageFuture<()> {
 
 fn update(tenant: String, form: PhoneForm) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context, user) = user_call(&tenant, PHONES_SCRITTURA).await?;
+        let guard = tenant_guard(&tenant, Some(PHONES_SCRITTURA)).await?;
+        let user = guard.user_id().to_string();
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = guard;
         let input = phone_input(form)?;
         let mac = input.mac.clone();
         service::update(&state, &context, &user, &mac, input)
@@ -778,7 +788,13 @@ fn update(tenant: String, form: PhoneForm) -> ManageFuture<()> {
 
 fn delete(tenant: String, mac: String) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context, user) = user_call(&tenant, PHONES_SCRITTURA).await?;
+        let guard = tenant_guard(&tenant, Some(PHONES_SCRITTURA)).await?;
+        let user = guard.user_id().to_string();
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = guard;
         service::delete(&state, &context, &user, &mac)
             .await
             .map_err(phones_fail)?;
@@ -789,7 +805,11 @@ fn delete(tenant: String, mac: String) -> ManageFuture<()> {
 
 fn unknown(tenant: String) -> ManageFuture<Vec<UnknownPhoneRow>> {
     Box::pin(async move {
-        let (state, context, _) = user_call(&tenant, PHONES_LETTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(PHONES_LETTURA)).await?;
         let rows = service::unknown(&state, &context)
             .await
             .map_err(phones_fail)?;
@@ -799,7 +819,13 @@ fn unknown(tenant: String) -> ManageFuture<Vec<UnknownPhoneRow>> {
 
 fn unknown_delete(tenant: String, mac: String) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context, user) = user_call(&tenant, PHONES_SCRITTURA).await?;
+        let guard = tenant_guard(&tenant, Some(PHONES_SCRITTURA)).await?;
+        let user = guard.user_id().to_string();
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = guard;
         service::delete_unknown(&state, &context, &user, &mac)
             .await
             .map_err(phones_fail)?;
@@ -816,9 +842,10 @@ fn unknown_delete(tenant: String, mac: String) -> ManageFuture<()> {
 
 fn settings(tenant: String) -> ManageFuture<ProvisioningSettingsView> {
     Box::pin(async move {
-        let (state, context, _) = user_call(&tenant, PHONES_LETTURA).await?;
-        let can_write = also_allowed(&state, context.slug.as_str(), PHONES_SCRITTURA).await;
-        let view = service::settings(&state, &context, can_write)
+        let guard = tenant_guard(&tenant, Some(PHONES_LETTURA)).await?;
+        let (state, context) = (&guard.state, &guard.ctx);
+        let can_write = guard.allowed(PHONES_SCRITTURA);
+        let view = service::settings(state, context, can_write)
             .await
             .map_err(phones_fail)?;
         Ok(settings_view(view))
@@ -827,7 +854,13 @@ fn settings(tenant: String) -> ManageFuture<ProvisioningSettingsView> {
 
 fn settings_save(tenant: String, form: ProvisioningForm) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context, user) = user_call(&tenant, PHONES_SCRITTURA).await?;
+        let guard = tenant_guard(&tenant, Some(PHONES_SCRITTURA)).await?;
+        let user = guard.user_id().to_string();
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = guard;
         let input = settings_input(form)?;
         service::save_settings(&state, &context, &user, input)
             .await
@@ -843,7 +876,13 @@ fn settings_save(tenant: String, form: ProvisioningForm) -> ManageFuture<()> {
 
 fn rotate(tenant: String, immediate: bool) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context, user) = user_call(&tenant, PHONES_SCRITTURA).await?;
+        let guard = tenant_guard(&tenant, Some(PHONES_SCRITTURA)).await?;
+        let user = guard.user_id().to_string();
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = guard;
         service::rotate(&state, &context, &user, immediate)
             .await
             .map_err(phones_fail)?;
@@ -868,7 +907,7 @@ pub(crate) fn directory_view(view: service::DirectorySettingsView) -> DirectoryS
         max_entries: view.max_entries,
         refresh_min: view.refresh_min,
         outside_prefix: view.outside_prefix,
-        updated_unix: unix(view.updated_at),
+        updated_unix: view.updated_at.map(crate::ui_manage::unix_seconds),
         url_masked: view.url_masked,
         formats: view
             .formats
@@ -918,9 +957,10 @@ pub(crate) fn directory_fail(error: ServiceError) -> ManageError {
 
 fn directory(tenant: String) -> ManageFuture<DirectorySettingsView> {
     Box::pin(async move {
-        let (state, context, _) = user_call(&tenant, PHONES_LETTURA).await?;
-        let can_write = also_allowed(&state, context.slug.as_str(), PHONES_SCRITTURA).await;
-        let view = service::directory_settings(&state, &context, can_write)
+        let guard = tenant_guard(&tenant, Some(PHONES_LETTURA)).await?;
+        let (state, context) = (&guard.state, &guard.ctx);
+        let can_write = guard.allowed(PHONES_SCRITTURA);
+        let view = service::directory_settings(state, context, can_write)
             .await
             .map_err(phones_fail)?;
         Ok(directory_view(view))
@@ -929,7 +969,13 @@ fn directory(tenant: String) -> ManageFuture<DirectorySettingsView> {
 
 fn directory_save(tenant: String, form: DirectoryForm) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context, user) = user_call(&tenant, PHONES_SCRITTURA).await?;
+        let guard = tenant_guard(&tenant, Some(PHONES_SCRITTURA)).await?;
+        let user = guard.user_id().to_string();
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = guard;
         let input = directory_input(form)?;
         service::save_directory_settings(&state, &context, &user, input)
             .await
@@ -945,7 +991,11 @@ fn directory_save(tenant: String, form: DirectoryForm) -> ManageFuture<()> {
 
 fn of_extension(tenant: String, number: String) -> ManageFuture<Vec<PhoneRow>> {
     Box::pin(async move {
-        let (state, context, _) = user_call(&tenant, PHONES_ELENCO).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(PHONES_ELENCO)).await?;
         let rows = service::phones_of_extension(&state, &context, &number)
             .await
             .map_err(phones_fail)?;
@@ -988,7 +1038,7 @@ fn tftp_view(view: crate::services::tftp::TftpView) -> TftpSettingsView {
         status: ListenerStatusView {
             listening: view.listener.listening,
             error: view.listener.error,
-            since_unix: unix(view.listener.since),
+            since_unix: view.listener.since.map(crate::ui_manage::unix_seconds),
             transfers: view.transfers,
             refused_untrusted: view.refused_untrusted,
         },
@@ -1293,7 +1343,7 @@ async fn context_of(context: &TenantContext) -> Result<KeyContext, ManageError> 
 
 fn models(tenant: String) -> ManageFuture<Vec<ModelView>> {
     Box::pin(async move {
-        user_call(&tenant, PHONES_ELENCO).await?;
+        tenant_guard(&tenant, Some(PHONES_ELENCO)).await?;
         Ok(MODELS.iter().map(model_view).collect())
     })
 }
@@ -1315,7 +1365,11 @@ async fn template_keys(
 
 fn keys(tenant: String, mac: String) -> ManageFuture<PhoneKeysView> {
     Box::pin(async move {
-        let (state, context, _) = user_call(&tenant, PHONES_LETTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(PHONES_LETTURA)).await?;
         let detail = service::get(&state, &context, &mac)
             .await
             .map_err(phones_fail)?;
@@ -1437,7 +1491,13 @@ pub(crate) async fn save_phone_keys(
 
 fn keys_save(tenant: String, mac: String, form: KeysForm) -> ManageFuture<Vec<KeyErrorRow>> {
     Box::pin(async move {
-        let (state, context, user) = user_call(&tenant, PHONES_SCRITTURA).await?;
+        let guard = tenant_guard(&tenant, Some(PHONES_SCRITTURA)).await?;
+        let user = guard.user_id().to_string();
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = guard;
         let saved = match save_phone_keys(&state, &context, &user, &mac, form).await? {
             Ok(saved) => saved,
             Err(rows) => return Ok(rows),
@@ -1459,7 +1519,11 @@ fn keys_save(tenant: String, mac: String, form: KeysForm) -> ManageFuture<Vec<Ke
 
 fn templates(tenant: String) -> ManageFuture<Vec<KeyTemplateRow>> {
     Box::pin(async move {
-        let (state, context, _) = user_call(&tenant, PHONES_LETTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(PHONES_LETTURA)).await?;
         let saved = service::templates(&state, &context)
             .await
             .map_err(phones_fail)?;
@@ -1487,7 +1551,11 @@ fn template(
     model: String,
 ) -> ManageFuture<Option<KeyTemplateView>> {
     Box::pin(async move {
-        let (state, context, _) = user_call(&tenant, PHONES_LETTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(PHONES_LETTURA)).await?;
         let Some(info) = catalog_model(&vendor, &model).filter(|i| i.kind != DeviceKind::DectBase)
         else {
             return Ok(None);
@@ -1502,7 +1570,7 @@ fn template(
                 .as_ref()
                 .map(|t| t.keys.iter().map(key_row).collect())
                 .unwrap_or_default(),
-            updated_at_unix: saved.and_then(|t| unix(t.updated_at)),
+            updated_at_unix: saved.and_then(|t| t.updated_at.map(crate::ui_manage::unix_seconds)),
             choices: key_choices(&ctx),
         }))
     })
@@ -1547,7 +1615,13 @@ fn template_save(
     rows: Vec<KeyRow>,
 ) -> ManageFuture<Vec<KeyErrorRow>> {
     Box::pin(async move {
-        let (state, context, user) = user_call(&tenant, PHONES_SCRITTURA).await?;
+        let guard = tenant_guard(&tenant, Some(PHONES_SCRITTURA)).await?;
+        let user = guard.user_id().to_string();
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = guard;
         if let Err(rows) = save_template(&state, &context, &user, &vendor, &model, &rows).await? {
             return Ok(rows);
         }
@@ -1561,7 +1635,13 @@ fn template_save(
 
 fn template_delete(tenant: String, vendor: String, model: String) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context, user) = user_call(&tenant, PHONES_SCRITTURA).await?;
+        let guard = tenant_guard(&tenant, Some(PHONES_SCRITTURA)).await?;
+        let user = guard.user_id().to_string();
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = guard;
         match service::delete_template(&state, &context, &user, &vendor, &model).await {
             Ok(()) => {}
             Err(ServiceError::NotFound) => {
@@ -1620,7 +1700,11 @@ fn files_fail(error: ServiceError) -> ManageError {
 
 fn files(tenant: String) -> ManageFuture<Vec<FileTemplateRowView>> {
     Box::pin(async move {
-        let (state, context, _) = user_call(&tenant, PHONES_LETTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(PHONES_LETTURA)).await?;
         let saved = service::file_templates(&state, &context)
             .await
             .map_err(phones_fail)?;
@@ -1639,7 +1723,8 @@ fn files(tenant: String) -> ManageFuture<Vec<FileTemplateRowView>> {
                     vendor: vendor_name(info.vendor).to_string(),
                     model: info.model.to_string(),
                     mode: template.map(|t| file_mode_name(t.mode).to_string()),
-                    updated_at_unix: template.and_then(|t| unix(t.updated_at)),
+                    updated_at_unix: template
+                        .and_then(|t| t.updated_at.map(crate::ui_manage::unix_seconds)),
                     error: template.is_some_and(|t| t.error),
                     phones: u32::try_from(count).unwrap_or(u32::MAX),
                 })
@@ -1654,7 +1739,11 @@ fn file(
     model: String,
 ) -> ManageFuture<Option<FileTemplateEditorView>> {
     Box::pin(async move {
-        let (state, context, _) = user_call(&tenant, PHONES_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(PHONES_SCRITTURA)).await?;
         let Some(info) = catalog_model(&vendor, &model) else {
             return Ok(None);
         };
@@ -1674,9 +1763,9 @@ fn file(
                 saved: true,
                 mode: file_mode_name(saved.mode).to_string(),
                 source: saved.source,
-                updated_at_unix: unix(saved.updated_at),
+                updated_at_unix: saved.updated_at.map(crate::ui_manage::unix_seconds),
                 last_error: saved.last_error.map(|failure| TemplateFailureRow {
-                    at_unix: unix(failure.at),
+                    at_unix: failure.at.map(crate::ui_manage::unix_seconds),
                     mac: failure.mac,
                     message: failure.message,
                 }),
@@ -1703,7 +1792,13 @@ fn file_save(
     source: String,
 ) -> ManageFuture<TemplateSaveOutcome> {
     Box::pin(async move {
-        let (state, context, user) = user_call(&tenant, PHONES_SCRITTURA).await?;
+        let guard = tenant_guard(&tenant, Some(PHONES_SCRITTURA)).await?;
+        let user = guard.user_id().to_string();
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = guard;
         let mode = parse_file_mode(&mode)?;
         let input = service::FileTemplateInput { mode, source };
         match service::put_file_template(&state, &context, &user, &vendor, &model, input).await {
@@ -1736,7 +1831,11 @@ fn file_preview(
     mac: String,
 ) -> ManageFuture<TemplatePreviewView> {
     Box::pin(async move {
-        let (state, context, _) = user_call(&tenant, PHONES_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(PHONES_SCRITTURA)).await?;
         let mode = parse_file_mode(&mode)?;
         let mac = match mac.trim() {
             "" => None,
@@ -1763,7 +1862,13 @@ fn file_preview(
 
 fn file_delete(tenant: String, vendor: String, model: String) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context, user) = user_call(&tenant, PHONES_SCRITTURA).await?;
+        let guard = tenant_guard(&tenant, Some(PHONES_SCRITTURA)).await?;
+        let user = guard.user_id().to_string();
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = guard;
         match service::delete_file_template(&state, &context, &user, &vendor, &model).await {
             Ok(()) => {}
             Err(ServiceError::NotFound) => {
@@ -1809,7 +1914,11 @@ pub(crate) fn firmware_row_view(row: service::FirmwareRow) -> FirmwareRowView {
 
 fn firmware(tenant: String) -> ManageFuture<Vec<FirmwareRowView>> {
     Box::pin(async move {
-        let (state, context, _) = user_call(&tenant, PHONES_LETTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(PHONES_LETTURA)).await?;
         Ok(service::firmware(&state, &context)
             .await
             .map_err(phones_fail)?
@@ -1826,7 +1935,13 @@ fn firmware_choice(
     choice: String,
 ) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context, user) = user_call(&tenant, PHONES_SCRITTURA).await?;
+        let guard = tenant_guard(&tenant, Some(PHONES_SCRITTURA)).await?;
+        let user = guard.user_id().to_string();
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = guard;
         let invalid = || rejected_field("choice", texts::INVALID_FIRMWARE_CHOICE);
         let (kind, version) = texts::parse_choice(&choice).map_err(|_| invalid())?;
         if !texts::vendor_has_firmware(vendor.trim()) {

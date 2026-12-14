@@ -20,8 +20,7 @@ use crate::ui_call_apps::{SOUNDS_ELENCO, parse_payload};
 use crate::ui_cdr::{PERSONAL_DATA_LETTURA, day_start};
 use crate::ui_extensions::{EXTENSIONS_LETTURA, EXTENSIONS_SCRITTURA};
 use crate::ui_manage::{
-    Entity, also_allowed, app_state, fail, redirect_to, rejected_field, require_tenant,
-    tenant_call, with_status,
+    Entity, TenantGuard, fail, redirect_to, rejected_field, tenant_guard, with_status,
 };
 use crate::ui_queues::{QUEUES_LETTURA, QUEUES_SCRITTURA};
 use crate::ui_routes::{ROUTES_LETTURA, ROUTES_SCRITTURA};
@@ -75,25 +74,6 @@ const ORIGINS: [RecordingOriginKind; 6] = [
     RecordingOriginKind::Conference,
 ];
 
-/// Utente autorizzato con `required`, stato dell'app e contesto del suo
-/// tenant.
-async fn user_call(
-    tenant: &str,
-    required: RequiredPermission,
-) -> Result<(AppState, TenantContext, String), ManageError> {
-    let user = require_tenant(tenant, required).await?;
-    let state = app_state()?;
-    let db = state.mongo.tenant(&user.tenant);
-    Ok((
-        state,
-        TenantContext {
-            slug: user.tenant,
-            db,
-        },
-        user.user_id,
-    ))
-}
-
 /// Errore di un servizio delle registrazioni: i giorni di conservazione
 /// fuori intervallo hanno il loro testo, il resto la traduzione comune.
 fn service_error(error: ServiceError, entity: Entity) -> ManageError {
@@ -122,30 +102,24 @@ pub(crate) fn local_time(ms: i64) -> String {
 }
 
 /// Gli audio della libreria, solo a chi ha `Sounds: Elenco`.
-async fn library_sounds(
-    state: &AppState,
-    context: &TenantContext,
-) -> Result<Option<Vec<String>>, ManageError> {
-    if !also_allowed(state, context.slug.as_str(), SOUNDS_ELENCO).await {
+async fn library_sounds(guard: &TenantGuard) -> Result<Option<Vec<String>>, ManageError> {
+    if !guard.allowed(SOUNDS_ELENCO) {
         return Ok(None);
     }
-    let list = sounds::list(state, context)
+    let list = sounds::list(&guard.state, &guard.ctx)
         .await
         .map_err(|error| fail(error, Entity::Settings))?;
     Ok(Some(list.into_iter().map(|sound| sound.name).collect()))
 }
 
-async fn settings_view(
-    state: &AppState,
-    context: &TenantContext,
-) -> Result<RecordingSettingsView, ManageError> {
-    let settings = service::settings_get(state, context)
+async fn settings_view(guard: &TenantGuard) -> Result<RecordingSettingsView, ManageError> {
+    let settings = service::settings_get(&guard.state, &guard.ctx)
         .await
         .map_err(|error| fail(error, Entity::Settings))?;
     Ok(RecordingSettingsView {
         retention_days: u32::from(settings.retention_days),
         announce_sound: settings.announce_sound.unwrap_or_default(),
-        sounds: library_sounds(state, context).await?,
+        sounds: library_sounds(guard).await?,
     })
 }
 
@@ -194,10 +168,11 @@ fn row(view: RecordingView) -> RecordingRow {
 
 fn recordings_list(tenant: String, query: RecordingsQuery) -> ManageFuture<RecordingsView> {
     Box::pin(async move {
-        let (state, context, _user) = user_call(&tenant, CALL_RECORDINGS_LETTURA).await?;
-        let numbers_visible = also_allowed(&state, &tenant, PERSONAL_DATA_LETTURA).await;
+        let guard = tenant_guard(&tenant, Some(CALL_RECORDINGS_LETTURA)).await?;
+        let (state, context) = (&guard.state, &guard.ctx);
+        let numbers_visible = guard.allowed(PERSONAL_DATA_LETTURA);
         let filter = recording_query(&query)?;
-        let page = service::list(&state, &context, filter, query.page, numbers_visible)
+        let page = service::list(state, context, filter, query.page, numbers_visible)
             .await
             .map_err(|error| fail(error, Entity::Settings))?;
         Ok(RecordingsView {
@@ -206,14 +181,20 @@ fn recordings_list(tenant: String, query: RecordingsQuery) -> ManageFuture<Recor
             has_more: page.has_more,
             used_bytes: page.used_bytes,
             numbers_visible,
-            settings: settings_view(&state, &context).await?,
+            settings: settings_view(&guard).await?,
         })
     })
 }
 
 fn recording_delete(tenant: String, id: String) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context, user) = user_call(&tenant, CALL_RECORDINGS_SCRITTURA).await?;
+        let guard = tenant_guard(&tenant, Some(CALL_RECORDINGS_SCRITTURA)).await?;
+        let user = guard.user_id().to_string();
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = guard;
         service::delete(&state, &context, &id, &user)
             .await
             .map_err(|error| fail(error, Entity::Settings))?;
@@ -227,8 +208,8 @@ fn recording_delete(tenant: String, id: String) -> ManageFuture<()> {
 
 fn recording_settings_get(tenant: String) -> ManageFuture<RecordingSettingsView> {
     Box::pin(async move {
-        let (state, context, _user) = user_call(&tenant, CALL_RECORDINGS_LETTURA).await?;
-        settings_view(&state, &context).await
+        let guard = tenant_guard(&tenant, Some(CALL_RECORDINGS_LETTURA)).await?;
+        settings_view(&guard).await
     })
 }
 
@@ -242,7 +223,11 @@ fn checked_days(days: u32) -> Result<(), ManageError> {
 
 fn recording_retention_preview(tenant: String, days: u32) -> ManageFuture<u64> {
     Box::pin(async move {
-        let (state, context, _user) = user_call(&tenant, CALL_RECORDINGS_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(CALL_RECORDINGS_SCRITTURA)).await?;
         checked_days(days)?;
         service::retention_preview(&state, &context, days)
             .await
@@ -271,7 +256,11 @@ async fn check_sound(
 
 fn recording_settings_save(tenant: String, days: u32, announce_sound: String) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context, _user) = user_call(&tenant, CALL_RECORDINGS_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(CALL_RECORDINGS_SCRITTURA)).await?;
         checked_days(days)?;
         let sound = check_sound(&state, &context, &announce_sound).await?;
         service::update_settings(&state, &context, days, Some(sound.unwrap_or_default()))
@@ -283,7 +272,8 @@ fn recording_settings_save(tenant: String, days: u32, announce_sound: String) ->
 
 fn cdr_call_recordings(tenant: String, call_id: String) -> ManageFuture<Vec<CdrRecordingRef>> {
     Box::pin(async move {
-        let (_state, context, _user) = user_call(&tenant, CALL_RECORDINGS_LETTURA).await?;
+        let TenantGuard { ctx: context, .. } =
+            tenant_guard(&tenant, Some(CALL_RECORDINGS_LETTURA)).await?;
         let list = recording::recordings_of_call(&context.db, &call_id)
             .await
             .map_err(|error| fail(ServiceError::internal(error), Entity::Settings))?;
@@ -327,17 +317,16 @@ async fn record_from(
 /// Vista della scheda: il modulo, se il tenant ha scelto l'audio
 /// dell'avviso e gli audio della libreria.
 async fn option_view(
-    state: &AppState,
-    context: &TenantContext,
+    guard: &TenantGuard,
     form: RecordOptionForm,
 ) -> Result<RecordOptionView, ManageError> {
-    let settings = service::settings_get(state, context)
+    let settings = service::settings_get(&guard.state, &guard.ctx)
         .await
         .map_err(|error| fail(error, Entity::Settings))?;
     Ok(RecordOptionView {
         form,
         tenant_sound_set: settings.announce_sound.is_some(),
-        sounds: library_sounds(state, context).await?,
+        sounds: library_sounds(guard).await?,
     })
 }
 
@@ -366,19 +355,20 @@ fn record_route_get(
     name: String,
 ) -> ManageFuture<RecordOptionView> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, ROUTES_LETTURA).await?;
+        let guard = tenant_guard(&tenant, Some(ROUTES_LETTURA)).await?;
+        let (state, context) = (&guard.state, &guard.ctx);
         let record = match direction.as_str() {
-            "inbound" => routes::get_inbound_route(&state, &context, &name)
+            "inbound" => routes::get_inbound_route(state, context, &name)
                 .await
                 .map(|route| route.record)
                 .map_err(|error| fail(error, Entity::InboundRoute))?,
-            "outbound" => routes::get_outbound_route(&state, &context, &name)
+            "outbound" => routes::get_outbound_route(state, context, &name)
                 .await
                 .map(|route| route.record)
                 .map_err(|error| fail(error, Entity::OutboundRoute))?,
             _ => return Err(rejected_field("direction", ui::INVALID_DIRECTION)),
         };
-        option_view(&state, &context, form_from(&record)).await
+        option_view(&guard, form_from(&record)).await
     })
 }
 
@@ -389,7 +379,11 @@ fn record_route_save(
     payload: String,
 ) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, ROUTES_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(ROUTES_SCRITTURA)).await?;
         let form: RecordOptionForm = parse_payload(&payload)?;
         let record = record_from(&state, &context, &form).await?;
         match direction.as_str() {
@@ -406,17 +400,22 @@ fn record_route_save(
 
 fn record_queue_get(tenant: String, number: String) -> ManageFuture<RecordOptionView> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, QUEUES_LETTURA).await?;
-        let queue = queues::get_queue(&state, &context, &number)
+        let guard = tenant_guard(&tenant, Some(QUEUES_LETTURA)).await?;
+        let (state, context) = (&guard.state, &guard.ctx);
+        let queue = queues::get_queue(state, context, &number)
             .await
             .map_err(|error| fail(error, Entity::Queue))?;
-        option_view(&state, &context, form_from(&queue.record)).await
+        option_view(&guard, form_from(&queue.record)).await
     })
 }
 
 fn record_queue_save(tenant: String, number: String, payload: String) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, QUEUES_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(QUEUES_SCRITTURA)).await?;
         let form: RecordOptionForm = parse_payload(&payload)?;
         let record = record_from(&state, &context, &form).await?;
         let current = find_queue(&context.db, &number)
@@ -434,8 +433,9 @@ fn record_queue_save(tenant: String, number: String, payload: String) -> ManageF
 
 fn record_extension_get(tenant: String, number: String) -> ManageFuture<RecordOptionView> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, EXTENSIONS_LETTURA).await?;
-        let extension = crate::services::extensions::get_extension(&state, &context, &number)
+        let guard = tenant_guard(&tenant, Some(EXTENSIONS_LETTURA)).await?;
+        let (state, context) = (&guard.state, &guard.ctx);
+        let extension = crate::services::extensions::get_extension(state, context, &number)
             .await
             .map_err(|error| fail(error, Entity::Extension))?;
         let form = RecordOptionForm {
@@ -443,13 +443,17 @@ fn record_extension_get(tenant: String, number: String) -> ManageFuture<RecordOp
             on_demand: extension.record_on_demand,
             ..RecordOptionForm::default()
         };
-        option_view(&state, &context, form).await
+        option_view(&guard, form).await
     })
 }
 
 fn record_extension_save(tenant: String, number: String, payload: String) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, EXTENSIONS_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(EXTENSIONS_SCRITTURA)).await?;
         let form: RecordOptionForm = parse_payload(&payload)?;
         let mode = mode_from(&form.mode)?;
         let current = find_extension(&context.db, &number)
@@ -476,7 +480,8 @@ fn record_extension_save(tenant: String, number: String, payload: String) -> Man
 
 fn record_room_get(tenant: String, number: String) -> ManageFuture<RecordOptionView> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, CONFERENCES_ELENCO).await?;
+        let guard = tenant_guard(&tenant, Some(CONFERENCES_ELENCO)).await?;
+        let context = &guard.ctx;
         let room = find_room(&context.db, &number)
             .await
             .map_err(|error| fail(ServiceError::internal(error), Entity::Settings))?
@@ -486,13 +491,17 @@ fn record_room_get(tenant: String, number: String) -> ManageFuture<RecordOptionV
             announce_sound: room.record_announce_sound.unwrap_or_default(),
             ..RecordOptionForm::default()
         };
-        option_view(&state, &context, form).await
+        option_view(&guard, form).await
     })
 }
 
 fn record_room_save(tenant: String, number: String, payload: String) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, CONFERENCES_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(CONFERENCES_SCRITTURA)).await?;
         let form: RecordOptionForm = parse_payload(&payload)?;
         let sound = check_sound(&state, &context, &form.announce_sound).await?;
         let room = find_room(&context.db, &number)

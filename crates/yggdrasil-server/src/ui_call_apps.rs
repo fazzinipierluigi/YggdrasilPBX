@@ -10,7 +10,7 @@ use crate::services::{
 use crate::tenant::{AppState, TenantContext};
 use crate::ui_extensions::{EXTENSIONS_ELENCO, EXTENSIONS_SCRITTURA};
 use crate::ui_manage::{
-    Entity, also_allowed, fail, redirect_to, rejected_field, tenant_call, with_status,
+    Entity, TenantGuard, fail, non_empty, redirect_to, rejected_field, tenant_guard, with_status,
 };
 use crate::ui_queues::{QUEUES_ELENCO, QUEUES_LETTURA, QUEUES_SCRITTURA};
 use std::collections::BTreeMap;
@@ -114,11 +114,6 @@ pub(crate) fn parse_payload<T: serde::de::DeserializeOwned>(
     serde_json::from_str(payload).map_err(|_| rejected_field("payload", ui::INVALID_CALL_APP))
 }
 
-pub(crate) fn non_empty(value: String) -> Option<String> {
-    let value = value.trim().to_string();
-    (!value.is_empty()).then_some(value)
-}
-
 fn kind_value(kind: DestinationKind) -> &'static str {
     match kind {
         DestinationKind::Extension => "extension",
@@ -194,17 +189,14 @@ pub(crate) fn from_form(form: &RuleDestination, field: &str) -> Result<Destinati
 
 /// Scelte per l'editor della destinazione: ogni elenco solo a chi vede il
 /// modulo.
-pub(crate) async fn choices(
-    state: &AppState,
-    context: &TenantContext,
-) -> Result<DestinationChoices, ManageError> {
-    let slug = context.slug.as_str();
+pub(crate) async fn choices(guard: &TenantGuard) -> Result<DestinationChoices, ManageError> {
+    let (state, context) = (&guard.state, &guard.ctx);
     let bad = |error| fail(error, Entity::Settings);
     let option = |number: String, display_name: String| DestinationOption {
         number,
         display_name,
     };
-    let extensions = if also_allowed(state, slug, EXTENSIONS_ELENCO).await {
+    let extensions = if guard.allowed(EXTENSIONS_ELENCO) {
         let rows = extension_service::list_extensions(state, context)
             .await
             .map_err(bad)?;
@@ -216,7 +208,7 @@ pub(crate) async fn choices(
     } else {
         None
     };
-    let queues = if also_allowed(state, slug, QUEUES_ELENCO).await {
+    let queues = if guard.allowed(QUEUES_ELENCO) {
         let rows = queue_service::list_queues(state, context)
             .await
             .map_err(bad)?;
@@ -228,7 +220,7 @@ pub(crate) async fn choices(
     } else {
         None
     };
-    let ivr_rows = if also_allowed(state, slug, IVR_ELENCO).await {
+    let ivr_rows = if guard.allowed(IVR_ELENCO) {
         let rows = ivrs::list(state, context).await.map_err(bad)?;
         Some(
             rows.into_iter()
@@ -238,7 +230,7 @@ pub(crate) async fn choices(
     } else {
         None
     };
-    let groups = if also_allowed(state, slug, RING_GROUPS_ELENCO).await {
+    let groups = if guard.allowed(RING_GROUPS_ELENCO) {
         let rows = ring_groups::list(state, context).await.map_err(bad)?;
         Some(
             rows.into_iter()
@@ -248,7 +240,7 @@ pub(crate) async fn choices(
     } else {
         None
     };
-    let sound_rows = if also_allowed(state, slug, SOUNDS_ELENCO).await {
+    let sound_rows = if guard.allowed(SOUNDS_ELENCO) {
         let rows = sounds::list(state, context).await.map_err(bad)?;
         Some(
             rows.into_iter()
@@ -260,7 +252,7 @@ pub(crate) async fn choices(
     };
     // Solo le caselle attive: una destinazione verso una casella spenta è
     // rifiutata.
-    let boxes = if also_allowed(state, slug, crate::ui_voicemail::VOICEMAIL_ELENCO).await {
+    let boxes = if guard.allowed(crate::ui_voicemail::VOICEMAIL_ELENCO) {
         let rows = voicemail::list_boxes(state, context).await.map_err(bad)?;
         Some(
             rows.into_iter()
@@ -271,7 +263,7 @@ pub(crate) async fn choices(
     } else {
         None
     };
-    let rooms = if also_allowed(state, slug, crate::ui_voicemail::CONFERENCES_ELENCO).await {
+    let rooms = if guard.allowed(crate::ui_voicemail::CONFERENCES_ELENCO) {
         let rows = conferences::list(state, context).await.map_err(bad)?;
         Some(
             rows.into_iter()
@@ -300,11 +292,8 @@ pub(crate) async fn choices(
 }
 
 /// Gli elenchi per le rotte in entrata.
-pub async fn destination_lists(
-    state: &AppState,
-    context: &TenantContext,
-) -> Result<DestinationChoices, ManageError> {
-    choices(state, context).await
+pub async fn destination_lists(guard: &TenantGuard) -> Result<DestinationChoices, ManageError> {
+    choices(guard).await
 }
 
 /// Errore di una rotta in entrata: classe e giri sul campo giusto, il resto
@@ -344,14 +333,14 @@ struct Visibility {
 }
 
 impl Visibility {
-    async fn of(state: &AppState, slug: &str) -> Self {
+    fn of(guard: &TenantGuard) -> Self {
         Self {
-            routes: also_allowed(state, slug, crate::ui_routes::ROUTES_ELENCO).await,
-            ivrs: also_allowed(state, slug, IVR_ELENCO).await,
-            ring_groups: also_allowed(state, slug, RING_GROUPS_ELENCO).await,
-            queues: also_allowed(state, slug, QUEUES_ELENCO).await,
-            sounds: also_allowed(state, slug, SOUNDS_ELENCO).await,
-            extensions: also_allowed(state, slug, EXTENSIONS_ELENCO).await,
+            routes: guard.allowed(crate::ui_routes::ROUTES_ELENCO),
+            ivrs: guard.allowed(IVR_ELENCO),
+            ring_groups: guard.allowed(RING_GROUPS_ELENCO),
+            queues: guard.allowed(QUEUES_ELENCO),
+            sounds: guard.allowed(SOUNDS_ELENCO),
+            extensions: guard.allowed(EXTENSIONS_ELENCO),
         }
     }
 
@@ -396,8 +385,8 @@ impl Visibility {
 }
 
 /// Divide `by` secondo i permessi dell'utente.
-pub async fn split_blockers(state: &AppState, slug: &str, by: Vec<String>) -> Blockers {
-    let visibility = Visibility::of(state, slug).await;
+pub fn split_blockers(guard: &TenantGuard, by: Vec<String>) -> Blockers {
+    let visibility = Visibility::of(guard);
     let (apps_raw, routes): (Vec<String>, Vec<String>) =
         by.into_iter().partition(|name| name.contains(' '));
     let (routes, hidden_routes) = crate::ui_manage::names_or_count(routes, visibility.routes);
@@ -421,14 +410,14 @@ pub async fn split_blockers(state: &AppState, slug: &str, by: Vec<String>) -> Bl
 /// Uscite esterne rifiutate (Ruling 7) fra `exits` (`(passo, numero)`), con
 /// le rotte permesse dalla classe `class`; `None` come classe: tutte.
 async fn refused(
-    state: &AppState,
-    context: &TenantContext,
+    guard: &TenantGuard,
     class: Option<&str>,
     exits: Vec<(String, String)>,
 ) -> Result<Vec<RefusedExit>, ManageError> {
     if exits.is_empty() {
         return Ok(Vec::new());
     }
+    let context = &guard.ctx;
     let bad = |error| fail(ServiceError::internal(error), Entity::Settings);
     let routes = yggdrasil_telephony::route::list_outbound_routes(&context.db)
         .await
@@ -448,9 +437,8 @@ async fn refused(
         ),
         None => None,
     };
-    let slug = context.slug.as_str();
-    let routes_visible = also_allowed(state, slug, crate::ui_routes::ROUTES_ELENCO).await;
-    let trunks_visible = also_allowed(state, slug, crate::ui_trunks::TRUNKS_ELENCO).await;
+    let routes_visible = guard.allowed(crate::ui_routes::ROUTES_ELENCO);
+    let trunks_visible = guard.allowed(crate::ui_trunks::TRUNKS_ELENCO);
     let mut found: Vec<RefusedExit> = Vec::new();
     for (step, number) in exits {
         for (route, trunk) in
@@ -478,17 +466,14 @@ fn external_exit(step: &str, destination: &Destination) -> Option<(String, Strin
 
 /// Chi usa l'elemento `target`, già in italiano.
 async fn used_by(
-    state: &AppState,
-    context: &TenantContext,
+    guard: &TenantGuard,
     kind: DestinationKind,
     name: &str,
 ) -> Result<Vec<String>, ManageError> {
-    let by = crate::services::destination_blockers(&context.db, kind, name)
+    let by = crate::services::destination_blockers(&guard.ctx.db, kind, name)
         .await
         .map_err(|error| fail(ServiceError::internal(error), Entity::Settings))?;
-    Ok(Visibility::of(state, context.slug.as_str())
-        .await
-        .labels(&by))
+    Ok(Visibility::of(guard).labels(&by))
 }
 
 /// Errore delle regole di una rotta: la classe mancante con il suo
@@ -506,7 +491,8 @@ pub fn rules_error(error: ServiceError) -> ManageError {
 
 fn inbound_route_refused(tenant: String, name: String) -> ManageFuture<Vec<RefusedExit>> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, crate::ui_routes::ROUTES_LETTURA).await?;
+        let guard = tenant_guard(&tenant, Some(crate::ui_routes::ROUTES_LETTURA)).await?;
+        let context = &guard.ctx;
         let Some(route) = yggdrasil_telephony::route::find_inbound_route(&context.db, &name)
             .await
             .map_err(|error| fail(ServiceError::internal(error), Entity::InboundRoute))?
@@ -520,7 +506,7 @@ fn inbound_route_refused(tenant: String, name: String) -> ManageFuture<Vec<Refus
             let step = format!("regola {} ({})", index + 1, rule.schedule);
             exits.extend(external_exit(&step, &rule.destination));
         }
-        refused(&state, &context, route.external_class.as_deref(), exits).await
+        refused(&guard, route.external_class.as_deref(), exits).await
     })
 }
 
@@ -543,11 +529,12 @@ fn sound_row(info: sounds::SoundInfo, visibility: &Visibility) -> SoundRow {
 
 fn sounds_list(tenant: String) -> ManageFuture<Vec<SoundRow>> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, SOUNDS_ELENCO).await?;
-        let rows = sounds::list(&state, &context)
+        let guard = tenant_guard(&tenant, Some(SOUNDS_ELENCO)).await?;
+        let (state, context) = (&guard.state, &guard.ctx);
+        let rows = sounds::list(state, context)
             .await
             .map_err(|error| app_error(error, "name"))?;
-        let visibility = Visibility::of(&state, context.slug.as_str()).await;
+        let visibility = Visibility::of(&guard);
         Ok(rows
             .into_iter()
             .map(|row| sound_row(row, &visibility))
@@ -557,10 +544,11 @@ fn sounds_list(tenant: String) -> ManageFuture<Vec<SoundRow>> {
 
 fn sound_get(tenant: String, name: String) -> ManageFuture<Option<SoundRow>> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, SOUNDS_ELENCO).await?;
-        match sounds::get(&state, &context, &name).await {
+        let guard = tenant_guard(&tenant, Some(SOUNDS_ELENCO)).await?;
+        let (state, context) = (&guard.state, &guard.ctx);
+        match sounds::get(state, context, &name).await {
             Ok(info) => {
-                let visibility = Visibility::of(&state, context.slug.as_str()).await;
+                let visibility = Visibility::of(&guard);
                 Ok(Some(sound_row(info, &visibility)))
             }
             Err(ServiceError::NotFound) => Ok(None),
@@ -576,14 +564,18 @@ fn sound_create(
     phone_code: String,
 ) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, SOUNDS_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(SOUNDS_SCRITTURA)).await?;
         let created = sounds::create_pending(
             &state,
             &context,
             sounds::NewSound {
                 name,
-                description: non_empty(description),
-                phone_code: non_empty(phone_code),
+                description: non_empty(&description),
+                phone_code: non_empty(&phone_code),
             },
         )
         .await
@@ -604,14 +596,18 @@ fn sound_update(
     phone_code: String,
 ) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, SOUNDS_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(SOUNDS_SCRITTURA)).await?;
         sounds::update(
             &state,
             &context,
             &name,
             sounds::SoundChanges {
-                description: non_empty(description),
-                phone_code: non_empty(phone_code),
+                description: non_empty(&description),
+                phone_code: non_empty(&phone_code),
             },
         )
         .await
@@ -621,7 +617,11 @@ fn sound_update(
 
 fn sound_delete(tenant: String, name: String) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, SOUNDS_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(SOUNDS_SCRITTURA)).await?;
         sounds::delete(&state, &context, &name)
             .await
             .map_err(|error| app_error(error, "name"))?;
@@ -743,7 +743,11 @@ pub async fn sound_upload_path(
     name: String,
     file: String,
 ) -> Result<(), ManageError> {
-    let (state, context) = tenant_call(&tenant, SOUNDS_SCRITTURA).await?;
+    let TenantGuard {
+        state,
+        ctx: context,
+        ..
+    } = tenant_guard(&tenant, Some(SOUNDS_SCRITTURA)).await?;
     import_sound(&state, &context, Path::new(SOUND_IMPORT_DIR), &name, &file).await
 }
 
@@ -775,7 +779,11 @@ fn ivr_form(info: &ivrs::IvrInfo) -> IvrForm {
 
 fn ivrs_list(tenant: String) -> ManageFuture<Vec<CallAppRow>> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, IVR_ELENCO).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(IVR_ELENCO)).await?;
         let rows = ivrs::list(&state, &context)
             .await
             .map_err(|error| app_error(error, "name"))?;
@@ -796,8 +804,9 @@ fn ivrs_list(tenant: String) -> ManageFuture<Vec<CallAppRow>> {
 
 fn ivr_get(tenant: String, name: String) -> ManageFuture<Option<IvrDetail>> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, IVR_ELENCO).await?;
-        let info = match ivrs::get(&state, &context, &name).await {
+        let guard = tenant_guard(&tenant, Some(IVR_ELENCO)).await?;
+        let (state, context) = (&guard.state, &guard.ctx);
+        let info = match ivrs::get(state, context, &name).await {
             Ok(info) => info,
             Err(ServiceError::NotFound) => return Ok(None),
             Err(error) => return Err(app_error(error, "name")),
@@ -809,10 +818,10 @@ fn ivr_get(tenant: String, name: String) -> ManageFuture<Option<IvrDetail>> {
             .collect();
         exits.extend(external_exit("nessuna scelta", &info.no_input));
         exits.extend(external_exit("opzione non valida", &info.invalid));
-        let refused = refused(&state, &context, info.external_class.as_deref(), exits).await?;
+        let refused = refused(&guard, info.external_class.as_deref(), exits).await?;
         Ok(Some(IvrDetail {
             form: ivr_form(&info),
-            used_by: used_by(&state, &context, DestinationKind::Ivr, &name).await?,
+            used_by: used_by(&guard, DestinationKind::Ivr, &name).await?,
             refused,
         }))
     })
@@ -820,8 +829,8 @@ fn ivr_get(tenant: String, name: String) -> ManageFuture<Option<IvrDetail>> {
 
 fn ivr_options(tenant: String) -> ManageFuture<DestinationChoices> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, IVR_SCRITTURA).await?;
-        choices(&state, &context).await
+        let guard = tenant_guard(&tenant, Some(IVR_SCRITTURA)).await?;
+        choices(&guard).await
     })
 }
 
@@ -842,24 +851,28 @@ fn ivr_input(form: IvrForm) -> Result<(String, ivrs::IvrInput), ManageError> {
         );
     }
     let input = ivrs::IvrInput {
-        number: non_empty(form.number),
+        number: non_empty(&form.number),
         greeting: form.greeting,
         options,
         timeout_s: Some(form.timeout_s),
         timeout_repeats: Some(form.timeout_repeats),
         no_input: from_form(&form.no_input, "no_input")?,
-        invalid_sound: non_empty(form.invalid_sound),
+        invalid_sound: non_empty(&form.invalid_sound),
         invalid_attempts: Some(form.invalid_attempts),
         invalid: from_form(&form.invalid, "invalid")?,
         direct_dial: form.direct_dial,
-        external_class: non_empty(form.external_class),
+        external_class: non_empty(&form.external_class),
     };
     Ok((form.name, input))
 }
 
 fn ivr_save(tenant: String, creating: bool, payload: String) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, IVR_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(IVR_SCRITTURA)).await?;
         let (name, input) = ivr_input(parse_payload(&payload)?)?;
         if creating {
             ivrs::create(&state, &context, &name, input)
@@ -880,7 +893,11 @@ fn ivr_save(tenant: String, creating: bool, payload: String) -> ManageFuture<()>
 
 fn ivr_delete(tenant: String, name: String) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, IVR_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(IVR_SCRITTURA)).await?;
         ivrs::delete(&state, &context, &name)
             .await
             .map_err(|error| app_error(error, "name"))?;
@@ -931,7 +948,11 @@ fn group_form(info: &ring_groups::RingGroupInfo) -> RingGroupForm {
 
 fn ring_groups_list(tenant: String) -> ManageFuture<Vec<CallAppRow>> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, RING_GROUPS_ELENCO).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(RING_GROUPS_ELENCO)).await?;
         let rows = ring_groups::list(&state, &context)
             .await
             .map_err(|error| app_error(error, "name"))?;
@@ -952,8 +973,9 @@ fn ring_groups_list(tenant: String) -> ManageFuture<Vec<CallAppRow>> {
 
 fn ring_group_get(tenant: String, name: String) -> ManageFuture<Option<RingGroupDetail>> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, RING_GROUPS_ELENCO).await?;
-        let info = match ring_groups::get(&state, &context, &name).await {
+        let guard = tenant_guard(&tenant, Some(RING_GROUPS_ELENCO)).await?;
+        let (state, context) = (&guard.state, &guard.ctx);
+        let info = match ring_groups::get(state, context, &name).await {
             Ok(info) => info,
             Err(ServiceError::NotFound) => return Ok(None),
             Err(error) => return Err(app_error(error, "name")),
@@ -967,10 +989,10 @@ fn ring_group_get(tenant: String, name: String) -> ManageFuture<Option<RingGroup
             })
             .collect();
         exits.extend(external_exit("nessuna risposta", &info.no_answer));
-        let refused = refused(&state, &context, info.external_class.as_deref(), exits).await?;
+        let refused = refused(&guard, info.external_class.as_deref(), exits).await?;
         Ok(Some(RingGroupDetail {
             form: group_form(&info),
-            used_by: used_by(&state, &context, DestinationKind::RingGroup, &name).await?,
+            used_by: used_by(&guard, DestinationKind::RingGroup, &name).await?,
             refused,
         }))
     })
@@ -978,8 +1000,8 @@ fn ring_group_get(tenant: String, name: String) -> ManageFuture<Option<RingGroup
 
 fn ring_group_options(tenant: String) -> ManageFuture<DestinationChoices> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, RING_GROUPS_SCRITTURA).await?;
-        choices(&state, &context).await
+        let guard = tenant_guard(&tenant, Some(RING_GROUPS_SCRITTURA)).await?;
+        choices(&guard).await
     })
 }
 
@@ -1003,21 +1025,25 @@ fn group_input(form: RingGroupForm) -> Result<(String, ring_groups::RingGroupInp
         })
         .collect();
     let input = ring_groups::RingGroupInput {
-        number: non_empty(form.number),
+        number: non_empty(&form.number),
         strategy,
         members,
         ring_s: Some(form.ring_s),
         no_answer: from_form(&form.no_answer, "no_answer")?,
-        cid_prefix: non_empty(form.cid_prefix),
+        cid_prefix: non_empty(&form.cid_prefix),
         confirm_external: form.confirm_external,
-        external_class: non_empty(form.external_class),
+        external_class: non_empty(&form.external_class),
     };
     Ok((form.name, input))
 }
 
 fn ring_group_save(tenant: String, creating: bool, payload: String) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, RING_GROUPS_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(RING_GROUPS_SCRITTURA)).await?;
         let (name, input) = group_input(parse_payload(&payload)?)?;
         if creating {
             ring_groups::create(&state, &context, &name, input)
@@ -1038,7 +1064,11 @@ fn ring_group_save(tenant: String, creating: bool, payload: String) -> ManageFut
 
 fn ring_group_delete(tenant: String, name: String) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, RING_GROUPS_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(RING_GROUPS_SCRITTURA)).await?;
         ring_groups::delete(&state, &context, &name)
             .await
             .map_err(|error| app_error(error, "name"))?;
@@ -1079,7 +1109,7 @@ fn queue_form(queue: &yggdrasil_telephony::queue::Queue) -> QueueAppForm {
 
 fn queue_app_get(tenant: String, number: String) -> ManageFuture<Option<QueueAppForm>> {
     Box::pin(async move {
-        let (_state, context) = tenant_call(&tenant, QUEUES_LETTURA).await?;
+        let TenantGuard { ctx: context, .. } = tenant_guard(&tenant, Some(QUEUES_LETTURA)).await?;
         let queue = yggdrasil_telephony::queue::find_queue(&context.db, &number)
             .await
             .map_err(|error| fail(ServiceError::internal(error), Entity::Queue))?;
@@ -1089,8 +1119,8 @@ fn queue_app_get(tenant: String, number: String) -> ManageFuture<Option<QueueApp
 
 fn queue_app_options(tenant: String) -> ManageFuture<DestinationChoices> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, QUEUES_SCRITTURA).await?;
-        choices(&state, &context).await
+        let guard = tenant_guard(&tenant, Some(QUEUES_SCRITTURA)).await?;
+        choices(&guard).await
     })
 }
 
@@ -1102,13 +1132,17 @@ fn optional_exit(form: &Option<RuleDestination>) -> Result<Option<Destination>, 
 
 fn queue_app_save(tenant: String, number: String, payload: String) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, QUEUES_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(QUEUES_SCRITTURA)).await?;
         let form: QueueAppForm = parse_payload(&payload)?;
         let current = yggdrasil_telephony::queue::find_queue(&context.db, &number)
             .await
             .map_err(|error| fail(ServiceError::internal(error), Entity::Queue))?
             .ok_or_else(|| fail(ServiceError::NotFound, Entity::Queue))?;
-        let max_wait_s = match non_empty(form.max_wait_s.clone()) {
+        let max_wait_s = match non_empty(&form.max_wait_s) {
             Some(value) => Some(
                 value
                     .parse()
@@ -1116,7 +1150,7 @@ fn queue_app_save(tenant: String, number: String, payload: String) -> ManageFutu
             ),
             None => None,
         };
-        let max_len = match non_empty(form.max_len.clone()) {
+        let max_len = match non_empty(&form.max_len) {
             Some(value) => Some(
                 value
                     .parse()
@@ -1136,11 +1170,11 @@ fn queue_app_save(tenant: String, number: String, payload: String) -> ManageFutu
                     random: form.moh_random,
                 }
             },
-            join_sound: non_empty(form.join_sound.clone()),
+            join_sound: non_empty(&form.join_sound),
             announce_every_s: form.announce_every_s,
             announce_position: form.announce_position,
             announce_holdtime: form.announce_holdtime,
-            periodic_sound: non_empty(form.periodic_sound.clone()),
+            periodic_sound: non_empty(&form.periodic_sound),
             max_wait_s,
             on_timeout: optional_exit(&form.on_timeout)?.filter(|_| max_wait_s.is_some()),
             max_len,
@@ -1162,7 +1196,11 @@ fn queue_app_save(tenant: String, number: String, payload: String) -> ManageFutu
 
 fn queue_live(tenant: String, number: String) -> ManageFuture<QueueLiveView> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, QUEUES_ELENCO).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(QUEUES_ELENCO)).await?;
         let live = queue_agents::live(&state, &context, &number)
             .await
             .map_err(|error| fail(error, Entity::Queue))?;
@@ -1190,7 +1228,11 @@ fn queue_agent_action(
     action: String,
 ) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, QUEUES_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(QUEUES_SCRITTURA)).await?;
         let outcome = match action.as_str() {
             "login" => queue_agents::login(&state, &context, &number, &extension).await,
             "logout" => queue_agents::logout(&state, &context, &number, &extension).await,
@@ -1207,18 +1249,16 @@ fn queue_agent_action(
 fn follow_me_get(tenant: String, number: String) -> ManageFuture<FollowMeView> {
     Box::pin(async move {
         // Ruling 9: leggibile con `Extensions: Elenco`.
-        let (state, context) = tenant_call(&tenant, EXTENSIONS_ELENCO).await?;
+        let guard = tenant_guard(&tenant, Some(EXTENSIONS_ELENCO)).await?;
+        let (state, context) = (&guard.state, &guard.ctx);
         let bad = |error| fail(error, Entity::Extension);
-        let Some(current) = follow_me::get(&state, &context, &number)
-            .await
-            .map_err(bad)?
-        else {
+        let Some(current) = follow_me::get(state, context, &number).await.map_err(bad)? else {
             return Ok(FollowMeView::default());
         };
-        let active = follow_me::active(&state, &context, &number)
+        let active = follow_me::active(state, context, &number)
             .await
             .map_err(bad)?;
-        let extension = extension_service::get_extension(&state, &context, &number)
+        let extension = extension_service::get_extension(state, context, &number)
             .await
             .map_err(bad)?;
         let exits = current
@@ -1229,13 +1269,7 @@ fn follow_me_get(tenant: String, number: String) -> ManageFuture<FollowMeView> {
                 external_exit(&format!("passo {}", index + 1), &step.destination)
             })
             .collect();
-        let refused = refused(
-            &state,
-            &context,
-            extension.class_of_service.as_deref(),
-            exits,
-        )
-        .await?;
+        let refused = refused(&guard, extension.class_of_service.as_deref(), exits).await?;
         Ok(FollowMeView {
             form: Some(FollowMeForm {
                 initial_ring_s: current.initial_ring_s,
@@ -1257,14 +1291,18 @@ fn follow_me_get(tenant: String, number: String) -> ManageFuture<FollowMeView> {
 
 fn follow_me_options(tenant: String) -> ManageFuture<DestinationChoices> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, EXTENSIONS_SCRITTURA).await?;
-        choices(&state, &context).await
+        let guard = tenant_guard(&tenant, Some(EXTENSIONS_SCRITTURA)).await?;
+        choices(&guard).await
     })
 }
 
 fn follow_me_save(tenant: String, number: String, payload: String) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, EXTENSIONS_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(EXTENSIONS_SCRITTURA)).await?;
         let form: FollowMeForm = parse_payload(&payload)?;
         let steps = form
             .steps
@@ -1299,7 +1337,11 @@ fn follow_me_save(tenant: String, number: String, payload: String) -> ManageFutu
 
 fn follow_me_clear(tenant: String, number: String) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, EXTENSIONS_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(EXTENSIONS_SCRITTURA)).await?;
         follow_me::set(&state, &context, &number, None)
             .await
             .map_err(|error| app_error(error, "steps"))?;
@@ -1313,7 +1355,11 @@ fn follow_me_clear(tenant: String, number: String) -> ManageFuture<()> {
 
 fn follow_me_set_active(tenant: String, number: String, active: bool) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, EXTENSIONS_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(EXTENSIONS_SCRITTURA)).await?;
         follow_me::set_active(&state, &context, &number, active)
             .await
             .map_err(|error| app_error(error, "active"))
@@ -1324,7 +1370,11 @@ fn follow_me_set_active(tenant: String, number: String, active: bool) -> ManageF
 
 fn trunk_foreign_cli_set(tenant: String, name: String, accepts: bool) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, TRUNKS_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(TRUNKS_SCRITTURA)).await?;
         trunks::set_foreign_cli(&state, &context, &name, accepts)
             .await
             .map_err(|error| fail(error, Entity::Trunk))
@@ -1333,7 +1383,11 @@ fn trunk_foreign_cli_set(tenant: String, name: String, accepts: bool) -> ManageF
 
 fn tenant_language_get(tenant: String) -> ManageFuture<String> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, CDR_LETTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(CDR_LETTURA)).await?;
         let settings = cdr::settings_get(&state, &context)
             .await
             .map_err(|error| fail(error, Entity::Settings))?;
@@ -1347,7 +1401,11 @@ fn tenant_language_get(tenant: String) -> ManageFuture<String> {
 
 fn tenant_language_set(tenant: String, language: String) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, CDR_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(CDR_SCRITTURA)).await?;
         let language = match language.as_str() {
             "it" => SystemLanguage::It,
             "en" => SystemLanguage::En,

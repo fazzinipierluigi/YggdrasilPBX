@@ -2,7 +2,7 @@
 //! di REST e pannello.
 //!
 //! Regola di riservatezza: `owner` è l'id dell'utente della sessione
-//! (`TenantUser` nella REST, `require_tenant_self` nella web), mai un input.
+//! (`TenantUser` nella REST, `ui_manage::tenant_guard` nella web), mai un input.
 //! Ogni accesso ai contatti passa da `ContactStore::personal(db, owner)`.
 //! Nessun nome, numero, email o nota in log, audit o errori. Nessuna
 //! rigenerazione della configurazione: il nome del chiamante legge i

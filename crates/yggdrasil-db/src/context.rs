@@ -11,6 +11,12 @@ impl MongoContext {
         Ok(Self { client })
     }
 
+    /// Contesto su un client già configurato (per esempio con un gestore
+    /// degli eventi dei comandi, nei test che contano le letture).
+    pub fn from_client(client: Client) -> Self {
+        Self { client }
+    }
+
     /// Verifica che MongoDB risponda a `{ ping: 1 }` sul database di controllo
     /// entro `timeout`. Alla scadenza ritorna un errore di connessione.
     pub async fn ping(&self, timeout: std::time::Duration) -> Result<(), DbError> {

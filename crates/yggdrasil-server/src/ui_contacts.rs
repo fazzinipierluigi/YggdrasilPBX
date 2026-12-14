@@ -11,11 +11,9 @@
 
 use crate::services::ServiceError;
 use crate::services::contacts::{self as service, LookupResult, SettingsView};
-use crate::tenant::{AppState, TenantContext};
 use crate::ui_manage::{
-    Entity, also_allowed, app_state, fail, redirect_to, rejected_field, require_tenant, with_status,
+    Entity, TenantGuard, fail, redirect_to, rejected_field, tenant_guard, unix_seconds, with_status,
 };
-use mongodb::bson::DateTime;
 use yggdrasil_acl::{Level, Module, RequiredPermission};
 use yggdrasil_telephony::contacts::{
     CallerNameMode, Contact, ContactFields, ContactNumber, ContactPatch, ContactsSettings,
@@ -50,31 +48,16 @@ pub const BACKEND: ContactsBackend = ContactsBackend {
     contact_lookup,
 };
 
-/// Utente autorizzato con `required`, stato dell'app, contesto del suo
-/// tenant, id dell'utente e livello vero sul modulo (almeno `required`).
-async fn user_call(
-    tenant: &str,
-    required: RequiredPermission,
-) -> Result<(AppState, TenantContext, String, Level), ManageError> {
-    let user = require_tenant(tenant, required).await?;
-    let state = app_state()?;
-    let db = state.mongo.tenant(&user.tenant);
-    let level = if also_allowed(&state, tenant, CONTACTS_SCRITTURA).await {
+/// Livello vero dell'utente sul modulo dei contatti (la guardia ha già
+/// verificato almeno quello richiesto).
+fn contacts_level(guard: &TenantGuard) -> Level {
+    if guard.allowed(CONTACTS_SCRITTURA) {
         Level::Scrittura
-    } else if also_allowed(&state, tenant, CONTACTS_LETTURA).await {
+    } else if guard.allowed(CONTACTS_LETTURA) {
         Level::Lettura
     } else {
         Level::Elenco
-    };
-    Ok((
-        state,
-        TenantContext {
-            slug: user.tenant,
-            db,
-        },
-        user.user_id,
-        level,
-    ))
+    }
 }
 
 /// Errore di un servizio della rubrica: il testo del dominio passa solo se
@@ -97,10 +80,6 @@ pub(crate) fn service_error(error: ServiceError) -> ManageError {
         }
         other => fail(other, Entity::Settings),
     }
-}
-
-pub(crate) fn unix(at: DateTime) -> i64 {
-    at.timestamp_millis().div_euclid(1000)
 }
 
 pub(crate) fn number_views(contact: &Contact) -> Vec<NumberView> {
@@ -203,7 +182,13 @@ pub(crate) fn saved(result: service::Saved) -> SavedContact {
 
 fn contacts_list(tenant: String, q: String, page: u64) -> ManageFuture<ContactsView> {
     Box::pin(async move {
-        let (state, context, _user, level) = user_call(&tenant, CONTACTS_ELENCO).await?;
+        let guard = tenant_guard(&tenant, Some(CONTACTS_ELENCO)).await?;
+        let level = contacts_level(&guard);
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = guard;
         let found = service::list(&state, &context, level, &q, page)
             .await
             .map_err(service_error)?;
@@ -219,15 +204,21 @@ fn contacts_list(tenant: String, q: String, page: u64) -> ManageFuture<ContactsV
 
 fn contact_get(tenant: String, id: String) -> ManageFuture<ContactDetail> {
     Box::pin(async move {
-        let (state, context, _user, level) = user_call(&tenant, CONTACTS_LETTURA).await?;
+        let guard = tenant_guard(&tenant, Some(CONTACTS_LETTURA)).await?;
+        let level = contacts_level(&guard);
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = guard;
         let contact = service::get(&state, &context, level, &id)
             .await
             .map_err(service_error)?;
         Ok(ContactDetail {
             id: contact.id.to_hex(),
             label: label_of(&contact),
-            created_unix: unix(contact.created_at),
-            updated_unix: unix(contact.updated_at),
+            created_unix: unix_seconds(contact.created_at),
+            updated_unix: unix_seconds(contact.updated_at),
             form: ContactForm {
                 first_name: contact.first_name.clone(),
                 last_name: contact.last_name.clone(),
@@ -242,7 +233,13 @@ fn contact_get(tenant: String, id: String) -> ManageFuture<ContactDetail> {
 
 fn contact_save(tenant: String, id: String, payload: String) -> ManageFuture<SavedContact> {
     Box::pin(async move {
-        let (state, context, user, _level) = user_call(&tenant, CONTACTS_SCRITTURA).await?;
+        let guard = tenant_guard(&tenant, Some(CONTACTS_SCRITTURA)).await?;
+        let user = guard.user_id().to_string();
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = guard;
         let form = parse_form(&payload)?;
         let result = if id.trim().is_empty() {
             service::create(&state, &context, &user, fields_of(form)).await
@@ -255,7 +252,13 @@ fn contact_save(tenant: String, id: String, payload: String) -> ManageFuture<Sav
 
 fn contact_delete(tenant: String, id: String) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context, user, _level) = user_call(&tenant, CONTACTS_SCRITTURA).await?;
+        let guard = tenant_guard(&tenant, Some(CONTACTS_SCRITTURA)).await?;
+        let user = guard.user_id().to_string();
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = guard;
         service::delete(&state, &context, &user, &id)
             .await
             .map_err(service_error)?;
@@ -269,7 +272,13 @@ fn contact_delete(tenant: String, id: String) -> ManageFuture<()> {
 
 fn contacts_delete(tenant: String, ids: String) -> ManageFuture<u64> {
     Box::pin(async move {
-        let (state, context, user, _level) = user_call(&tenant, CONTACTS_SCRITTURA).await?;
+        let guard = tenant_guard(&tenant, Some(CONTACTS_SCRITTURA)).await?;
+        let user = guard.user_id().to_string();
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = guard;
         let ids: Vec<String> = ids
             .split(',')
             .map(str::trim)
@@ -302,7 +311,11 @@ fn settings_view(view: SettingsView) -> ContactSettingsView {
 
 fn contacts_settings(tenant: String) -> ManageFuture<ContactSettingsView> {
     Box::pin(async move {
-        let (state, context, _user, _level) = user_call(&tenant, CONTACTS_LETTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(CONTACTS_LETTURA)).await?;
         service::settings_get(&state, &context)
             .await
             .map(settings_view)
@@ -315,7 +328,13 @@ fn contacts_settings_save(
     caller_name: String,
 ) -> ManageFuture<ContactSettingsView> {
     Box::pin(async move {
-        let (state, context, user, _level) = user_call(&tenant, CONTACTS_SCRITTURA).await?;
+        let guard = tenant_guard(&tenant, Some(CONTACTS_SCRITTURA)).await?;
+        let user = guard.user_id().to_string();
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = guard;
         let mode = texts::CallerNameMode::from_value(&caller_name)
             .ok_or_else(|| rejected_field("caller_name", texts::INVALID_CALLER_NAME))?;
         let settings = ContactsSettings {
@@ -334,7 +353,11 @@ fn contacts_settings_save(
 
 fn contact_lookup(tenant: String, number: String) -> ManageFuture<LookupOutcome> {
     Box::pin(async move {
-        let (state, context, _user, _level) = user_call(&tenant, CONTACTS_ELENCO).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(CONTACTS_ELENCO)).await?;
         let LookupResult {
             keys,
             matched,

@@ -30,7 +30,7 @@ use tokio::sync::broadcast;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::time::{Instant, MissedTickBehavior};
 use yggdrasil_acl::{PanelRoute, check_permission};
-use yggdrasil_db::{TenantSlug, TenantStatus, get_tenant};
+use yggdrasil_db::{TenantStatus, get_tenant};
 
 use crate::auth::{SESSION_COOKIE_NAME, tenant_principal};
 use crate::events::bus::PublishedEvent;
@@ -123,17 +123,14 @@ pub(crate) async fn authorize(
     headers: &HeaderMap,
     uri: &Uri,
 ) -> Result<Access, Box<Response>> {
-    let Ok(slug) = TenantSlug::parse(tenant) else {
-        return Err(Box::new(not_found()));
-    };
-    match get_tenant(&state.mongo, &slug).await {
-        Ok(Some(document)) if document.status == TenantStatus::Active => {}
-        Ok(_) => return Err(Box::new(not_found())),
-        Err(error) => {
+    let TenantContext { slug, db } = match crate::tenant::active_tenant(state, tenant).await {
+        Ok(context) => context,
+        Err(crate::tenant::ActiveTenantError::NotFound) => return Err(Box::new(not_found())),
+        Err(crate::tenant::ActiveTenantError::Db(error)) => {
             tracing::error!("Web CTI: tenant non leggibile: {error}");
             return Err(Box::new(internal()));
         }
-    }
+    };
     if headers.contains_key(header::AUTHORIZATION) {
         return Err(Box::new(refuse(
             StatusCode::UNAUTHORIZED,
@@ -149,7 +146,6 @@ pub(crate) async fn authorize(
             "Accesso non autorizzato.",
         )));
     };
-    let db = state.mongo.tenant(&slug);
     let principal = match tenant_principal(state, &slug, &db, cookie.value()).await {
         Ok(Some(principal)) if !principal.must_change_password => principal,
         Ok(_) => {

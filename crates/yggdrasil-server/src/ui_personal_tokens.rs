@@ -27,6 +27,7 @@ use crate::services::roles;
 use crate::services::users::{self as users_service, UserFilter};
 use crate::tenant::{AppState, TenantContext};
 use crate::ui_manage::with_status;
+use crate::ui_manage::{TenantGuard, fail_as, non_empty, tenant_guard, unix_seconds};
 use crate::ui_users::{access_level, grant_entries, module_key};
 use mongodb::bson::DateTime;
 use yggdrasil_acl::{GrantEntry, Level, Module, RequiredPermission, grantable_to_personal_tokens};
@@ -70,24 +71,9 @@ const MAX_PAGE_LIMIT: u32 = 200;
 /// breakglass) per una funzione «mia»: il proprietario è l'utente della
 /// sessione, qualunque ruolo abbia.
 async fn tenant_self(tenant: &str) -> Result<(AppState, TenantContext, Actor), ManageError> {
-    let (state, context, principal) = crate::ui_auth::require_tenant_self_principal(tenant)
-        .await
-        .map_err(ManageError::from)?;
-    let actor = Actor::tenant(&principal.user_id, &principal.roles);
-    Ok((state, context, actor))
-}
-
-/// Come [`tenant_self`] per una funzione dell'amministratore, dopo la
-/// guardia con `required`.
-async fn tenant_admin(
-    tenant: &str,
-    required: RequiredPermission,
-) -> Result<(AppState, TenantContext, Actor), ManageError> {
-    let (state, context, principal) = crate::ui_auth::require_tenant_principal(tenant, required)
-        .await
-        .map_err(ManageError::from)?;
-    let actor = Actor::tenant(&principal.user_id, &principal.roles);
-    Ok((state, context, actor))
+    let guard = tenant_guard(tenant, None).await?;
+    let actor = guard.actor();
+    Ok((guard.state, guard.ctx, actor))
 }
 
 // -------------------------------------------------------------- errori ----
@@ -129,15 +115,10 @@ fn limit_text(message: &str) -> &'static str {
 
 /// [`manage_error`] con lo stato HTTP sulla risposta.
 fn fail(error: ServiceError) -> ManageError {
-    let status = error.status();
-    with_status(status, manage_error(error))
+    fail_as(error, manage_error)
 }
 
 // --------------------------------------------------------------- viste ----
-
-fn unix(at: DateTime) -> i64 {
-    at.timestamp_millis().div_euclid(1000)
-}
 
 fn status_code(status: crate::services::applications::TokenStatus) -> &'static str {
     use crate::services::applications::TokenStatus;
@@ -159,8 +140,8 @@ pub(crate) fn row_from_view(token: &PersonalTokenView, can_revoke: bool) -> Pers
         display_name: token.user.display_name.clone(),
         grants_label: texts::grants_label(token.grants.as_ref().map(Vec::len)),
         me_access: token.me_access,
-        expires_at: unix(token.expires_at),
-        last_used_at: token.last_used_at.map(unix),
+        expires_at: unix_seconds(token.expires_at),
+        last_used_at: token.last_used_at.map(unix_seconds),
         status: status_code(token.status).to_string(),
         can_revoke,
     }
@@ -208,11 +189,6 @@ pub(crate) fn choices(actor: &Actor) -> Vec<TokenGrantChoice> {
         .collect()
 }
 
-fn non_empty(value: String) -> Option<String> {
-    let trimmed = value.trim();
-    (!trimmed.is_empty()).then(|| trimmed.to_string())
-}
-
 /// Token nuovo dai campi del modulo: la scadenza è `now` più i giorni
 /// scelti, che devono essere una delle durate ammesse (altrimenti errore di
 /// `expires_at`); con `all_permissions` `grants` è `None`, altrimenti le
@@ -234,7 +210,7 @@ pub(crate) fn new_token(
         Some(grants_of(&input.grants)?)
     };
     Ok(NewPersonalToken {
-        label: non_empty(input.label),
+        label: non_empty(&input.label),
         expires_at: DateTime::from_millis(
             now.timestamp_millis() + i64::from(input.days) * 86_400_000,
         ),
@@ -267,8 +243,11 @@ fn grants_of(pairs: &[(String, String)]) -> Result<Vec<GrantEntry>, ManageError>
     grant_entries(&views).map_err(|_| invalid_grants())
 }
 
+/// Cursore della paginazione dal modulo: senza spazi ai bordi, vuoto è
+/// «dall'inizio». Diverso da quello della Web CTI (`ui_cti::cursor`), che
+/// arriva dal client senza ritocchi e non si ripulisce.
 fn cursor(after: String) -> Option<String> {
-    non_empty(after)
+    non_empty(&after)
 }
 
 // ----------------------------------------------------------- funzioni ----
@@ -384,12 +363,18 @@ fn ui_personal_tokens(
     after: String,
 ) -> ManageFuture<PersonalTokensPage> {
     Box::pin(async move {
-        let (state, context, actor) = tenant_admin(&tenant, USERS_ELENCO).await?;
+        let guard = tenant_guard(&tenant, Some(USERS_ELENCO)).await?;
+        let actor = guard.actor();
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = guard;
         let page = personal_tokens::list_tenant(
             &state,
             &context,
-            non_empty(user_id),
-            non_empty(status),
+            non_empty(&user_id),
+            non_empty(&status),
             PageRequest {
                 limit: PAGE_LIMIT,
                 after: cursor(after),
@@ -413,7 +398,13 @@ fn ui_personal_tokens(
 
 fn ui_personal_token_get(tenant: String, id: String) -> ManageFuture<PersonalTokenDetailView> {
     Box::pin(async move {
-        let (state, context, actor) = tenant_admin(&tenant, USERS_LETTURA).await?;
+        let guard = tenant_guard(&tenant, Some(USERS_LETTURA)).await?;
+        let actor = guard.actor();
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = guard;
         let detail = personal_tokens::get_any(&state, &context, &id)
             .await
             .map_err(fail)?;
@@ -432,7 +423,13 @@ fn ui_personal_token_get(tenant: String, id: String) -> ManageFuture<PersonalTok
 
 fn ui_personal_token_revoke(tenant: String, id: String) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context, actor) = tenant_admin(&tenant, USERS_SCRITTURA).await?;
+        let guard = tenant_guard(&tenant, Some(USERS_SCRITTURA)).await?;
+        let actor = guard.actor();
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = guard;
         personal_tokens::revoke_as_admin(&state, &context, &actor, &id)
             .await
             .map_err(fail)

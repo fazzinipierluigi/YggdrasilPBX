@@ -19,7 +19,7 @@ use crate::services::ServiceError;
 use crate::services::contacts::{self as service, ImportReport, Saved};
 use crate::tenant::{AppState, TenantContext};
 use crate::ui_call_apps::read_import_bytes;
-use crate::ui_manage::{also_allowed, app_state, require_tenant};
+use crate::ui_manage::{TenantGuard, tenant_guard};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::io::Write;
@@ -71,10 +71,10 @@ fn json_of<T: Serialize>(value: T) -> Result<Value, ManageError> {
 
 /// Livello vero di chi chiede sul modulo (la chiamata ha già verificato
 /// almeno `Elenco`).
-async fn level_of(state: &AppState, tenant: &str) -> Level {
-    if also_allowed(state, tenant, SCRITTURA).await {
+fn level_of(guard: &TenantGuard) -> Level {
+    if guard.allowed(SCRITTURA) {
         Level::Scrittura
-    } else if also_allowed(state, tenant, LETTURA).await {
+    } else if guard.allowed(LETTURA) {
         Level::Lettura
     } else {
         Level::Elenco
@@ -86,13 +86,12 @@ async fn caller(
     t: &str,
     required: RequiredPermission,
 ) -> Result<(AppState, TenantContext, String), ManageError> {
-    let user = require_tenant(t, required).await?;
-    let state = app_state()?;
-    let tenant = TenantContext {
-        db: state.mongo.tenant(&user.tenant),
-        slug: user.tenant,
-    };
-    Ok((state, tenant, user.user_id))
+    let TenantGuard {
+        state,
+        ctx,
+        principal,
+    } = tenant_guard(t, Some(required)).await?;
+    Ok((state, ctx, principal.user_id))
 }
 
 fn ui_type(kind: domain::NumberType) -> NumberType {
@@ -105,10 +104,6 @@ fn ui_type(kind: domain::NumberType) -> NumberType {
 fn domain_type(kind: NumberType) -> domain::NumberType {
     serde_json::from_value(Value::String(kind.value().to_string()))
         .unwrap_or(domain::NumberType::Altro)
-}
-
-fn unix(date: mongodb::bson::DateTime) -> i64 {
-    date.timestamp_millis().div_euclid(1000)
 }
 
 fn row(contact: &Contact) -> ContactRow {
@@ -142,8 +137,8 @@ fn detail(contact: &Contact) -> ContactDetail {
             notes: contact.notes.clone(),
             numbers: row(contact).numbers,
         },
-        created_unix: unix(contact.created_at),
-        updated_unix: unix(contact.updated_at),
+        created_unix: crate::ui_manage::unix_seconds(contact.created_at),
+        updated_unix: crate::ui_manage::unix_seconds(contact.updated_at),
     }
 }
 
@@ -354,8 +349,11 @@ pub async fn export_contacts_file(
 pub(super) async fn run(op: Op, t: String) -> Result<Value, ManageError> {
     match op {
         Op::ContactsList { q, page } => {
-            let (state, tenant, _) = caller(&t, ELENCO).await?;
-            let level = level_of(&state, &t).await;
+            let guard = tenant_guard(&t, Some(ELENCO)).await?;
+            let level = level_of(&guard);
+            let TenantGuard {
+                state, ctx: tenant, ..
+            } = guard;
             let found = service::list(&state, &tenant, level, &q, page)
                 .await
                 .map_err(service_error)?;
@@ -368,8 +366,11 @@ pub(super) async fn run(op: Op, t: String) -> Result<Value, ManageError> {
             })
         }
         Op::ContactGet { id } => {
-            let (state, tenant, _) = caller(&t, LETTURA).await?;
-            let level = level_of(&state, &t).await;
+            let guard = tenant_guard(&t, Some(LETTURA)).await?;
+            let level = level_of(&guard);
+            let TenantGuard {
+                state, ctx: tenant, ..
+            } = guard;
             let contact = service::get(&state, &tenant, level, &id)
                 .await
                 .map_err(service_error)?;

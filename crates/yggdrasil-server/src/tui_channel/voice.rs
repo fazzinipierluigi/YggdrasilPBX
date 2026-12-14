@@ -10,7 +10,7 @@
 use crate::services::conferences::{self, ParticipantCommand, RoomCommand};
 use crate::services::{ServiceError, voicemail};
 use crate::ui_cdr::PERSONAL_DATA_LETTURA;
-use crate::ui_manage::{also_allowed, tenant_call};
+use crate::ui_manage::{TenantGuard, tenant_guard};
 use crate::ui_voicemail::{
     CONFERENCES_ELENCO, CONFERENCES_SCRITTURA, VOICEMAIL_ELENCO, VOICEMAIL_SCRITTURA,
 };
@@ -59,19 +59,24 @@ fn message(message: MessageRef) -> voicemail::MessageRef {
 pub(super) async fn run(op: Op, t: String) -> Result<Value, ManageError> {
     match op {
         Op::VoicemailBoxesList => {
-            let (state, tenant) = tenant_call(&t, VOICEMAIL_ELENCO).await?;
+            let TenantGuard {
+                state, ctx: tenant, ..
+            } = tenant_guard(&t, Some(VOICEMAIL_ELENCO)).await?;
             json(voicemail::list_boxes(&state, &tenant).await)
         }
         Op::VoicemailMessages { number } => {
-            let (state, tenant) = tenant_call(&t, VOICEMAIL_ELENCO).await?;
-            let visible = also_allowed(&state, &t, PERSONAL_DATA_LETTURA).await;
-            json(voicemail::messages(&state, &tenant, &number, visible).await)
+            let guard = tenant_guard(&t, Some(VOICEMAIL_ELENCO)).await?;
+            let (state, tenant) = (&guard.state, &guard.ctx);
+            let visible = guard.allowed(PERSONAL_DATA_LETTURA);
+            json(voicemail::messages(state, tenant, &number, visible).await)
         }
         Op::VoicemailMarkRead {
             number,
             message: reference,
         } => {
-            let (state, tenant) = tenant_call(&t, VOICEMAIL_SCRITTURA).await?;
+            let TenantGuard {
+                state, ctx: tenant, ..
+            } = tenant_guard(&t, Some(VOICEMAIL_SCRITTURA)).await?;
             json(
                 voicemail::move_message(&state, &tenant, &number, message(reference), Folder::Old)
                     .await,
@@ -81,24 +86,31 @@ pub(super) async fn run(op: Op, t: String) -> Result<Value, ManageError> {
             number,
             message: reference,
         } => {
-            let (state, tenant) = tenant_call(&t, VOICEMAIL_SCRITTURA).await?;
+            let TenantGuard {
+                state, ctx: tenant, ..
+            } = tenant_guard(&t, Some(VOICEMAIL_SCRITTURA)).await?;
             json(voicemail::delete_message(&state, &tenant, &number, message(reference)).await)
         }
         Op::ConferenceRoomsList => {
-            let (state, tenant) = tenant_call(&t, CONFERENCES_ELENCO).await?;
+            let TenantGuard {
+                state, ctx: tenant, ..
+            } = tenant_guard(&t, Some(CONFERENCES_ELENCO)).await?;
             json(conferences::list(&state, &tenant).await)
         }
         Op::ConferenceLive { number } => {
-            let (state, tenant) = tenant_call(&t, CONFERENCES_ELENCO).await?;
-            let visible = also_allowed(&state, &t, PERSONAL_DATA_LETTURA).await;
-            json(conferences::live(&state, &tenant, &number, visible).await)
+            let guard = tenant_guard(&t, Some(CONFERENCES_ELENCO)).await?;
+            let (state, tenant) = (&guard.state, &guard.ctx);
+            let visible = guard.allowed(PERSONAL_DATA_LETTURA);
+            json(conferences::live(state, tenant, &number, visible).await)
         }
         Op::ConferenceParticipant {
             number,
             channel,
             action,
         } => {
-            let (state, tenant) = tenant_call(&t, CONFERENCES_SCRITTURA).await?;
+            let TenantGuard {
+                state, ctx: tenant, ..
+            } = tenant_guard(&t, Some(CONFERENCES_SCRITTURA)).await?;
             let command = match action {
                 ParticipantAction::Mute => ParticipantCommand::Mute,
                 ParticipantAction::Unmute => ParticipantCommand::Unmute,
@@ -109,7 +121,9 @@ pub(super) async fn run(op: Op, t: String) -> Result<Value, ManageError> {
             )
         }
         Op::ConferenceRoomAction { number, action } => {
-            let (state, tenant) = tenant_call(&t, CONFERENCES_SCRITTURA).await?;
+            let TenantGuard {
+                state, ctx: tenant, ..
+            } = tenant_guard(&t, Some(CONFERENCES_SCRITTURA)).await?;
             let command = match action {
                 RoomAction::Lock => RoomCommand::Lock,
                 RoomAction::Unlock => RoomCommand::Unlock,

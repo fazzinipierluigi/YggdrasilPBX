@@ -12,9 +12,9 @@
 use crate::services::personal_contacts::{self as service, Me};
 use crate::tenant::{AppState, TenantContext};
 use crate::ui_contacts::{
-    fields_of, label_of, number_views, parse_form, patch_of, row, saved, service_error, unix,
+    fields_of, label_of, number_views, parse_form, patch_of, row, saved, service_error,
 };
-use crate::ui_manage::redirect_to;
+use crate::ui_manage::{TenantGuard, redirect_to, tenant_guard};
 use yggdrasil_telephony::extension::find_extension;
 use yggdrasil_telephony::provisioning::directory::store::load_directory_settings;
 use yggdrasil_ui::server::{
@@ -39,9 +39,12 @@ pub const BACKEND: PersonalContactsBackend = PersonalContactsBackend {
 /// Stato dell'app, contesto del tenant e id dell'utente della sessione
 /// (l'unico proprietario ammesso).
 async fn self_call(tenant: &str) -> Result<(AppState, TenantContext, String), ManageError> {
-    crate::ui_auth::require_tenant_self(tenant)
-        .await
-        .map_err(ManageError::from)
+    let TenantGuard {
+        state,
+        ctx,
+        principal,
+    } = tenant_guard(tenant, None).await?;
+    Ok((state, ctx, principal.user_id))
 }
 
 /// Perché «Mostra i miei contatti sul telefono» non può valere (spec §15):
@@ -89,7 +92,7 @@ async fn me_view(context: &TenantContext, me: Me) -> Result<PersonalMeView, Mana
         phone_directory_last: me.phone_directory_last.and_then(|last| {
             let at = mongodb::bson::DateTime::parse_rfc3339_str(&last.at).ok()?;
             Some(PhoneDirectoryLastView {
-                at_unix: at.timestamp_millis().div_euclid(1000),
+                at_unix: crate::ui_manage::unix_seconds(at),
                 ip: last.ip,
             })
         }),
@@ -185,8 +188,8 @@ fn personal_contact_get(tenant: String, id: String) -> ManageFuture<ContactDetai
         Ok(ContactDetail {
             id: contact.id.to_hex(),
             label: label_of(&contact),
-            created_unix: unix(contact.created_at),
-            updated_unix: unix(contact.updated_at),
+            created_unix: crate::ui_manage::unix_seconds(contact.created_at),
+            updated_unix: crate::ui_manage::unix_seconds(contact.updated_at),
             form: ContactForm {
                 first_name: contact.first_name.clone(),
                 last_name: contact.last_name.clone(),

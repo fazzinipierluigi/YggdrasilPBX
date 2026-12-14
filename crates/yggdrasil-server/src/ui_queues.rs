@@ -7,7 +7,7 @@ use crate::services::ServiceError;
 use crate::services::extensions as extension_service;
 use crate::services::queues::{self as service, NewQueue, QueueChanges};
 use crate::ui_extensions::EXTENSIONS_ELENCO;
-use crate::ui_manage::{Entity, also_allowed, fail, fail_delete, redirect_to, tenant_call};
+use crate::ui_manage::{Entity, TenantGuard, fail, fail_delete, redirect_to, tenant_guard};
 use yggdrasil_acl::{Level, Module, RequiredPermission};
 use yggdrasil_telephony::queue::QueueStrategy;
 use yggdrasil_ui::server::{
@@ -62,7 +62,11 @@ fn from_form(value: &str) -> Result<QueueStrategy, ManageError> {
 
 pub fn queues_list(tenant: String) -> ManageFuture<Vec<QueueRow>> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, QUEUES_ELENCO).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(QUEUES_ELENCO)).await?;
         let queues = service::list_queues(&state, &context)
             .await
             .map_err(|error| fail(error, Entity::Queue))?;
@@ -80,16 +84,17 @@ pub fn queues_list(tenant: String) -> ManageFuture<Vec<QueueRow>> {
 
 pub fn queue_get(tenant: String, number: String) -> ManageFuture<Option<QueueDetail>> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, QUEUES_LETTURA).await?;
-        let queue = match service::get_queue(&state, &context, &number).await {
+        let guard = tenant_guard(&tenant, Some(QUEUES_LETTURA)).await?;
+        let (state, context) = (&guard.state, &guard.ctx);
+        let queue = match service::get_queue(state, context, &number).await {
             Ok(queue) => queue,
             Err(ServiceError::NotFound) => return Ok(None),
             Err(error) => return Err(fail(error, Entity::Queue)),
         };
         // I nomi degli interni membri solo a chi vede gli interni.
-        let names_visible = also_allowed(&state, context.slug.as_str(), EXTENSIONS_ELENCO).await;
+        let names_visible = guard.allowed(EXTENSIONS_ELENCO);
         let extensions = if names_visible {
-            extension_service::list_extensions(&state, &context)
+            extension_service::list_extensions(state, context)
                 .await
                 .map_err(|error| fail(error, Entity::Queue))?
         } else {
@@ -118,13 +123,13 @@ pub fn queue_get(tenant: String, number: String) -> ManageFuture<Option<QueueDet
 
 pub fn queue_blockers(tenant: String, number: String) -> ManageFuture<QueueUsage> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, QUEUES_SCRITTURA).await?;
-        let routes = service::queue_references(&state, &context, &number)
+        let guard = tenant_guard(&tenant, Some(QUEUES_SCRITTURA)).await?;
+        let (state, context) = (&guard.state, &guard.ctx);
+        let routes = service::queue_references(state, context, &number)
             .await
             .map_err(|error| fail(error, Entity::Queue))?;
         // Ogni nome solo a chi vede il suo modulo.
-        let blockers =
-            crate::ui_call_apps::split_blockers(&state, context.slug.as_str(), routes).await;
+        let blockers = crate::ui_call_apps::split_blockers(&guard, routes);
         Ok(QueueUsage {
             routes: blockers.routes,
             hidden_routes: blockers.hidden_routes,
@@ -136,13 +141,14 @@ pub fn queue_blockers(tenant: String, number: String) -> ManageFuture<QueueUsage
 
 pub fn queue_member_options(tenant: String) -> ManageFuture<Vec<MemberOption>> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, QUEUES_SCRITTURA).await?;
-        let extensions = extension_service::list_extensions(&state, &context)
+        let guard = tenant_guard(&tenant, Some(QUEUES_SCRITTURA)).await?;
+        let (state, context) = (&guard.state, &guard.ctx);
+        let extensions = extension_service::list_extensions(state, context)
             .await
             .map_err(|error| fail(error, Entity::Queue))?;
         // Il numero serve a scegliere il membro; il nome solo a chi vede gli
         // interni.
-        let names_visible = also_allowed(&state, context.slug.as_str(), EXTENSIONS_ELENCO).await;
+        let names_visible = guard.allowed(EXTENSIONS_ELENCO);
         Ok(extensions
             .into_iter()
             .map(|extension| MemberOption {
@@ -159,7 +165,11 @@ pub fn queue_member_options(tenant: String) -> ManageFuture<Vec<MemberOption>> {
 
 pub fn queue_create(tenant: String, input: QueueInput) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, QUEUES_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(QUEUES_SCRITTURA)).await?;
         let strategy = from_form(&input.strategy)?;
         let created = service::create_queue(
             &state,
@@ -185,7 +195,11 @@ pub fn queue_create(tenant: String, input: QueueInput) -> ManageFuture<()> {
 
 pub fn queue_update(tenant: String, input: QueueInput) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, QUEUES_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(QUEUES_SCRITTURA)).await?;
         let strategy = from_form(&input.strategy)?;
         service::update_queue(
             &state,
@@ -204,9 +218,10 @@ pub fn queue_update(tenant: String, input: QueueInput) -> ManageFuture<()> {
 
 pub fn queue_delete(tenant: String, number: String) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, QUEUES_SCRITTURA).await?;
-        if let Err(error) = service::delete_queue(&state, &context, &number).await {
-            return Err(fail_delete(&state, context.slug.as_str(), error, Entity::Queue).await);
+        let guard = tenant_guard(&tenant, Some(QUEUES_SCRITTURA)).await?;
+        let (state, context) = (&guard.state, &guard.ctx);
+        if let Err(error) = service::delete_queue(state, context, &number).await {
+            return Err(fail_delete(&guard, error, Entity::Queue));
         }
         redirect_to(&format!(
             "/{}/admin/queues?eliminata={number}",

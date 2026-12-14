@@ -20,7 +20,7 @@ use crate::services::actor::Actor;
 use crate::services::roles::{self, NewRole, RolePatch, RoleView};
 use crate::services::users::{self, NewUser, PageRequest, UserFilter, UserPatch, UserView};
 use crate::tenant::{AppState, TenantContext};
-use crate::ui_manage::{redirect_to, with_status};
+use crate::ui_manage::{TenantGuard, fail_as, non_empty, redirect_to, tenant_guard, with_status};
 use axum::http::StatusCode;
 use futures::TryStreamExt;
 use mongodb::bson::doc;
@@ -72,19 +72,6 @@ pub const BACKEND: UsersBackend = UsersBackend {
 };
 
 // ------------------------------------------------------------- accesso ----
-
-/// Stato, contesto del tenant e chi agisce (con i ruoli assegnati, senza il
-/// breakglass), dopo la guardia con `required`.
-async fn tenant_call(
-    tenant: &str,
-    required: RequiredPermission,
-) -> Result<(AppState, TenantContext, Actor), ManageError> {
-    let (state, context, principal) = crate::ui_auth::require_tenant_principal(tenant, required)
-        .await
-        .map_err(ManageError::from)?;
-    let actor = Actor::tenant(&principal.user_id, &principal.roles);
-    Ok((state, context, actor))
-}
 
 /// Stato, contesto del tenant `slug` e l'amministratore della piattaforma
 /// come chi agisce. Tenant sconosciuto: 404.
@@ -186,8 +173,7 @@ pub(crate) fn manage_error(error: ServiceError, subject: Subject) -> ManageError
 
 /// [`manage_error`] con lo stato HTTP sulla risposta.
 pub(crate) fn fail(error: ServiceError, subject: Subject) -> ManageError {
-    let status = error.status();
-    with_status(status, manage_error(error, subject))
+    fail_as(error, |error| manage_error(error, subject))
 }
 
 // --------------------------------------------------------------- viste ----
@@ -243,9 +229,7 @@ pub(crate) fn grant_entries(grants: &[GrantView]) -> Result<Vec<GrantEntry>, Man
 pub(crate) fn row(user: UserView, actions: users::UserActions) -> UserRow {
     UserRow {
         local: matches!(user.auth_source, AuthSource::Local),
-        last_login_unix: user
-            .last_login_at
-            .map(|at| at.timestamp_millis().div_euclid(1000)),
+        last_login_unix: user.last_login_at.map(crate::ui_manage::unix_seconds),
         id: user.id,
         username: user.username,
         display_name: user.display_name,
@@ -372,11 +356,6 @@ pub(crate) fn modules(actor: &Actor) -> Vec<ModuleView> {
         .collect()
 }
 
-fn non_empty(value: String) -> Option<String> {
-    let trimmed = value.trim();
-    (!trimmed.is_empty()).then(|| trimmed.to_string())
-}
-
 /// Password scelta (vuota: generata). Mai tagliata: gli spazi contano.
 fn chosen_password(value: String) -> Option<String> {
     (!value.is_empty()).then_some(value)
@@ -386,7 +365,7 @@ pub(crate) fn new_user(input: UserInput) -> NewUser {
     NewUser {
         username: input.username,
         display_name: input.display_name,
-        email: non_empty(input.email),
+        email: non_empty(&input.email),
         password: chosen_password(input.password),
         roles: input.roles,
     }
@@ -411,17 +390,23 @@ fn roles_page(context: &TenantContext, outcome: &str, slug: &str) {
 
 fn ui_users_list(tenant: String, q: String, after: String) -> ManageFuture<UsersView> {
     Box::pin(async move {
-        let (state, context, actor) = tenant_call(&tenant, USERS_ELENCO).await?;
+        let guard = tenant_guard(&tenant, Some(USERS_ELENCO)).await?;
+        let actor = guard.actor();
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = guard;
         let page = users::list_users(
             &state,
             &context,
             UserFilter {
-                q: non_empty(q),
+                q: non_empty(&q),
                 ..UserFilter::default()
             },
             PageRequest {
                 limit: PAGE_LIMIT,
-                after: non_empty(after),
+                after: non_empty(&after),
             },
         )
         .await
@@ -442,7 +427,13 @@ fn ui_users_list(tenant: String, q: String, after: String) -> ManageFuture<Users
 
 fn ui_users_get(tenant: String, id: String) -> ManageFuture<UserRow> {
     Box::pin(async move {
-        let (state, context, actor) = tenant_call(&tenant, USERS_LETTURA).await?;
+        let guard = tenant_guard(&tenant, Some(USERS_LETTURA)).await?;
+        let actor = guard.actor();
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = guard;
         let user = users::get_user(&state, &context, &id)
             .await
             .map_err(|error| fail(error, Subject::User))?;
@@ -467,14 +458,26 @@ async fn create(
 
 fn ui_users_create(tenant: String, input: UserInput) -> ManageFuture<CreatedUserView> {
     Box::pin(async move {
-        let (state, context, actor) = tenant_call(&tenant, USERS_SCRITTURA).await?;
+        let guard = tenant_guard(&tenant, Some(USERS_SCRITTURA)).await?;
+        let actor = guard.actor();
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = guard;
         create(&state, &context, &actor, input).await
     })
 }
 
 fn ui_users_update(tenant: String, id: String, input: UserUpdateInput) -> ManageFuture<UserRow> {
     Box::pin(async move {
-        let (state, context, actor) = tenant_call(&tenant, USERS_SCRITTURA).await?;
+        let guard = tenant_guard(&tenant, Some(USERS_SCRITTURA)).await?;
+        let actor = guard.actor();
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = guard;
         let before = users::get_user(&state, &context, &id)
             .await
             .map_err(|error| fail(error, Subject::User))?;
@@ -485,7 +488,7 @@ fn ui_users_update(tenant: String, id: String, input: UserUpdateInput) -> Manage
             &id,
             UserPatch {
                 display_name: Some(input.display_name),
-                email: Some(non_empty(input.email)),
+                email: Some(non_empty(&input.email)),
                 active: Some(input.active),
             },
         )
@@ -503,7 +506,13 @@ fn ui_users_update(tenant: String, id: String, input: UserUpdateInput) -> Manage
 
 fn ui_users_delete(tenant: String, id: String) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context, actor) = tenant_call(&tenant, USERS_SCRITTURA).await?;
+        let guard = tenant_guard(&tenant, Some(USERS_SCRITTURA)).await?;
+        let actor = guard.actor();
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = guard;
         let user = users::get_user(&state, &context, &id)
             .await
             .map_err(|error| fail(error, Subject::User))?;
@@ -530,7 +539,13 @@ async fn set_roles(
 
 fn ui_users_set_roles(tenant: String, id: String, roles: Vec<String>) -> ManageFuture<UserRow> {
     Box::pin(async move {
-        let (state, context, actor) = tenant_call(&tenant, USERS_SCRITTURA).await?;
+        let guard = tenant_guard(&tenant, Some(USERS_SCRITTURA)).await?;
+        let actor = guard.actor();
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = guard;
         let row = set_roles(&state, &context, &actor, &id, roles).await?;
         users_page(&context, "ruoli", &row.username);
         Ok(row)
@@ -562,7 +577,13 @@ fn ui_users_reset_password(
     password: String,
 ) -> ManageFuture<PasswordResetView> {
     Box::pin(async move {
-        let (state, context, actor) = tenant_call(&tenant, USERS_SCRITTURA).await?;
+        let guard = tenant_guard(&tenant, Some(USERS_SCRITTURA)).await?;
+        let actor = guard.actor();
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = guard;
         reset(&state, &context, &actor, &id, password).await
     })
 }
@@ -571,7 +592,13 @@ fn ui_users_reset_password(
 
 fn ui_roles_list(tenant: String) -> ManageFuture<RolesView> {
     Box::pin(async move {
-        let (state, context, actor) = tenant_call(&tenant, USERS_ELENCO).await?;
+        let guard = tenant_guard(&tenant, Some(USERS_ELENCO)).await?;
+        let actor = guard.actor();
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = guard;
         let roles = all_roles(&state, &context)
             .await?
             .into_iter()
@@ -588,7 +615,13 @@ fn ui_roles_list(tenant: String) -> ManageFuture<RolesView> {
 
 fn ui_roles_get(tenant: String, slug: String) -> ManageFuture<RoleRow> {
     Box::pin(async move {
-        let (state, context, actor) = tenant_call(&tenant, USERS_LETTURA).await?;
+        let guard = tenant_guard(&tenant, Some(USERS_LETTURA)).await?;
+        let actor = guard.actor();
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = guard;
         let role = roles::get_role(&state, &context, &slug)
             .await
             .map_err(|error| fail(error, Subject::Role))?;
@@ -598,7 +631,13 @@ fn ui_roles_get(tenant: String, slug: String) -> ManageFuture<RoleRow> {
 
 fn ui_roles_create(tenant: String, input: RoleInput) -> ManageFuture<RoleRow> {
     Box::pin(async move {
-        let (state, context, actor) = tenant_call(&tenant, USERS_SCRITTURA).await?;
+        let guard = tenant_guard(&tenant, Some(USERS_SCRITTURA)).await?;
+        let actor = guard.actor();
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = guard;
         let role = roles::create_role(
             &state,
             &context,
@@ -606,7 +645,7 @@ fn ui_roles_create(tenant: String, input: RoleInput) -> ManageFuture<RoleRow> {
             NewRole {
                 slug: input.slug.trim().to_string(),
                 name: input.name,
-                description: non_empty(input.description),
+                description: non_empty(&input.description),
                 priority: Some(input.priority),
                 grants: grant_entries(&input.grants)?,
             },
@@ -620,7 +659,13 @@ fn ui_roles_create(tenant: String, input: RoleInput) -> ManageFuture<RoleRow> {
 
 fn ui_roles_update(tenant: String, input: RoleInput) -> ManageFuture<RoleRow> {
     Box::pin(async move {
-        let (state, context, actor) = tenant_call(&tenant, USERS_SCRITTURA).await?;
+        let guard = tenant_guard(&tenant, Some(USERS_SCRITTURA)).await?;
+        let actor = guard.actor();
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = guard;
         let role = roles::update_role(
             &state,
             &context,
@@ -628,7 +673,7 @@ fn ui_roles_update(tenant: String, input: RoleInput) -> ManageFuture<RoleRow> {
             input.slug.trim(),
             RolePatch {
                 name: Some(input.name),
-                description: Some(non_empty(input.description)),
+                description: Some(non_empty(&input.description)),
                 priority: Some(input.priority),
                 grants: Some(grant_entries(&input.grants)?),
             },
@@ -642,7 +687,13 @@ fn ui_roles_update(tenant: String, input: RoleInput) -> ManageFuture<RoleRow> {
 
 fn ui_roles_delete(tenant: String, slug: String) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context, actor) = tenant_call(&tenant, USERS_SCRITTURA).await?;
+        let guard = tenant_guard(&tenant, Some(USERS_SCRITTURA)).await?;
+        let actor = guard.actor();
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = guard;
         roles::delete_role(&state, &context, &actor, &slug)
             .await
             .map_err(|error| fail(error, Subject::Role))?;
@@ -653,7 +704,8 @@ fn ui_roles_delete(tenant: String, slug: String) -> ManageFuture<()> {
 
 fn ui_roles_modules(tenant: String) -> ManageFuture<Vec<ModuleView>> {
     Box::pin(async move {
-        let (_, _, actor) = tenant_call(&tenant, USERS_ELENCO).await?;
+        let guard = tenant_guard(&tenant, Some(USERS_ELENCO)).await?;
+        let actor = guard.actor();
         Ok(modules(&actor))
     })
 }

@@ -12,7 +12,7 @@
 //! La sonda ([`probe`]) chiama ogni voce con il suo `probe_body`. Che fallisca
 //! per costruzione su una server function senza controllo lo provano le
 //! funzioni fittizie di questo binario (mai nel codice di produzione),
-//! montate SENZA la guardia: quella che chiama `require_tenant` o
+//! montate SENZA la guardia: quella che chiama `tenant_guard` o
 //! `require_platform` passa la sonda, quella che non controlla nulla no.
 
 #[path = "it/common/mod.rs"]
@@ -28,9 +28,9 @@ use yggdrasil_acl::{GrantEntry, Level, Module, RequiredPermission, Role, assign_
 use yggdrasil_db::{TenantDocument, TenantSlug, TenantStatus};
 use yggdrasil_server::AppState;
 use yggdrasil_server::ui_auth::{
-    STATO_LETTURA, UI_SERVER_FNS, UiAccess, UiServerFn, require_platform, require_tenant,
-    require_tenant_self, server_fn_access,
+    STATO_LETTURA, UI_SERVER_FNS, UiAccess, UiServerFn, require_platform, server_fn_access,
 };
+use yggdrasil_server::ui_manage::tenant_guard;
 
 /// Tenant usato dai `probe_body` (`tenant=acme`).
 const PROBE_TENANT: &str = "acme";
@@ -39,7 +39,7 @@ const SECRET: &str = "dato-riservato-della-sonda";
 
 #[leptos::server(prefix = "/api", endpoint = "sonda_tenant_controllata")]
 pub async fn sonda_tenant_controllata(tenant: String) -> Result<String, ServerFnError> {
-    require_tenant(&tenant, STATO_LETTURA).await?;
+    tenant_guard(&tenant, Some(STATO_LETTURA)).await?;
     Ok(SECRET.to_string())
 }
 
@@ -53,12 +53,12 @@ pub async fn sonda_tenant_senza_controllo(tenant: String) -> Result<String, Serv
 /// `Lettura`): la sonda deve accorgersene.
 #[leptos::server(prefix = "/api", endpoint = "sonda_tenant_livello_basso")]
 pub async fn sonda_tenant_livello_basso(tenant: String) -> Result<String, ServerFnError> {
-    require_tenant(
+    tenant_guard(
         &tenant,
-        RequiredPermission {
+        Some(RequiredPermission {
             module: Module::Stato,
             level: Level::Elenco,
-        },
+        }),
     )
     .await?;
     Ok(SECRET.to_string())
@@ -70,7 +70,7 @@ pub async fn sonda_tenant_livello_basso(tenant: String) -> Result<String, Server
 #[leptos::server(prefix = "/api", endpoint = "sonda_tenant_sbagliato")]
 pub async fn sonda_tenant_sbagliato(tenant: String) -> Result<String, ServerFnError> {
     let _ = tenant;
-    require_tenant(OTHER_TENANT, STATO_LETTURA).await?;
+    tenant_guard(OTHER_TENANT, Some(STATO_LETTURA)).await?;
     Ok(SECRET.to_string())
 }
 
@@ -78,7 +78,7 @@ pub async fn sonda_tenant_sbagliato(tenant: String) -> Result<String, ServerFnEr
 /// sessione: l'unico proprietario ammesso dei dati personali.
 #[leptos::server(prefix = "/api", endpoint = "sonda_self_controllata")]
 pub async fn sonda_self_controllata(tenant: String) -> Result<String, ServerFnError> {
-    let (_state, _context, owner) = require_tenant_self(&tenant).await?;
+    let owner = tenant_guard(&tenant, None).await?.principal.user_id;
     Ok(format!("{SECRET}:{owner}"))
 }
 

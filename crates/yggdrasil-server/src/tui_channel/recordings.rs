@@ -20,7 +20,7 @@ use crate::services::{
 };
 use crate::tenant::TenantContext;
 use crate::ui_cdr::PERSONAL_DATA_LETTURA;
-use crate::ui_manage::{also_allowed, app_state, require_tenant, tenant_call};
+use crate::ui_manage::{TenantGuard, tenant_guard};
 use serde::Serialize;
 use serde_json::Value;
 use yggdrasil_acl::{Level, Module, RequiredPermission};
@@ -117,12 +117,13 @@ fn from_record(record: &RecordOption) -> RecordOptions {
 pub(super) async fn run(op: Op, t: String) -> Result<Value, ManageError> {
     match op {
         Op::RecordingsList => {
-            let (state, tenant) = tenant_call(&t, RECORDINGS_LETTURA).await?;
-            let visible = also_allowed(&state, &t, PERSONAL_DATA_LETTURA).await;
-            let page = service::list(&state, &tenant, RecordingQuery::default(), 0, visible)
+            let guard = tenant_guard(&t, Some(RECORDINGS_LETTURA)).await?;
+            let (state, tenant) = (&guard.state, &guard.ctx);
+            let visible = guard.allowed(PERSONAL_DATA_LETTURA);
+            let page = service::list(state, tenant, RecordingQuery::default(), 0, visible)
                 .await
                 .map_err(service_error)?;
-            let settings = service::settings_get(&state, &tenant)
+            let settings = service::settings_get(state, tenant)
                 .await
                 .map_err(service_error)?;
             let overview = serde_json::json!({
@@ -137,21 +138,23 @@ pub(super) async fn run(op: Op, t: String) -> Result<Value, ManageError> {
             Ok(overview)
         }
         Op::RecordingGet { id } => {
-            let (state, tenant) = tenant_call(&t, RECORDINGS_LETTURA).await?;
-            let visible = also_allowed(&state, &t, PERSONAL_DATA_LETTURA).await;
-            json(service::get(&state, &tenant, &id, visible).await)
+            let guard = tenant_guard(&t, Some(RECORDINGS_LETTURA)).await?;
+            let (state, tenant) = (&guard.state, &guard.ctx);
+            let visible = guard.allowed(PERSONAL_DATA_LETTURA);
+            json(service::get(state, tenant, &id, visible).await)
         }
         Op::RecordingDelete { id } => {
-            let user = require_tenant(&t, RECORDINGS_SCRITTURA).await?;
-            let state = app_state()?;
-            let tenant = TenantContext {
-                db: state.mongo.tenant(&user.tenant),
-                slug: user.tenant,
-            };
+            let TenantGuard {
+                state,
+                ctx: tenant,
+                principal: user,
+            } = tenant_guard(&t, Some(RECORDINGS_SCRITTURA)).await?;
             json(service::delete(&state, &tenant, &id, &user.user_id).await)
         }
         Op::RecordOptionsGet { target, key } => {
-            let (state, tenant) = tenant_call(&t, object_permission(target, false)).await?;
+            let TenantGuard {
+                state, ctx: tenant, ..
+            } = tenant_guard(&t, Some(object_permission(target, false))).await?;
             json(options_get(&state, &tenant, target, &key).await)
         }
         Op::RecordOptionsSet {
@@ -159,7 +162,9 @@ pub(super) async fn run(op: Op, t: String) -> Result<Value, ManageError> {
             key,
             options,
         } => {
-            let (state, tenant) = tenant_call(&t, object_permission(target, true)).await?;
+            let TenantGuard {
+                state, ctx: tenant, ..
+            } = tenant_guard(&t, Some(object_permission(target, true))).await?;
             json(options_set(&state, &tenant, target, &key, &options).await)
         }
         Op::RecordedSave {
@@ -172,7 +177,9 @@ pub(super) async fn run(op: Op, t: String) -> Result<Value, ManageError> {
             if save.is_platform() || matches!(*save, Op::RecordedSave { .. }) {
                 return Err(ManageError::general(ACCESS_DENIED));
             }
-            let (state, tenant) = tenant_call(&t, object_permission(target, true)).await?;
+            let TenantGuard {
+                state, ctx: tenant, ..
+            } = tenant_guard(&t, Some(object_permission(target, true))).await?;
             // Prima i controlli: un errore delle opzioni non deve arrivare
             // dopo un salvataggio riuscito.
             validate(&tenant, target, &key, &options).await?;

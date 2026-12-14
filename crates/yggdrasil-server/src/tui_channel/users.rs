@@ -15,7 +15,7 @@ use crate::services::users::{
     self, CreatedUser, Page, PageRequest, UserFilter, UserPatch, UserView,
 };
 use crate::tenant::{AppState, TenantContext};
-use crate::ui_manage::{app_state, require_platform, require_tenant};
+use crate::ui_manage::{TenantGuard, app_state, require_platform, tenant_guard};
 use crate::ui_users::{self, Subject};
 use serde::Serialize;
 use serde_json::Value;
@@ -126,21 +126,11 @@ struct Caller {
 }
 
 async fn tenant_caller(t: &str, required: RequiredPermission) -> Result<Caller, ManageError> {
-    let user = require_tenant(t, required).await?;
-    let state = app_state()?;
-    let roles = yggdrasil_acl::resolve_effective_roles(&state.mongo, &user.tenant, &user.user_id)
-        .await
-        .map_err(|error| {
-            tracing::error!("ruoli dell'utente non letti: {error}");
-            unavailable()
-        })?;
+    let guard = tenant_guard(t, Some(required)).await?;
     Ok(Caller {
-        actor: Actor::tenant(&user.user_id, &roles),
-        tenant: TenantContext {
-            db: state.mongo.tenant(&user.tenant),
-            slug: user.tenant,
-        },
-        state,
+        actor: guard.actor(),
+        tenant: guard.ctx,
+        state: guard.state,
     })
 }
 
@@ -394,9 +384,13 @@ pub(super) async fn run(op: Op, t: String) -> Result<Value, ManageError> {
 /// Cambio della propria password: ammesso anche con la sessione limitata
 /// (`TenantSelf`); le altre sessioni si chiudono, questa resta.
 async fn change_password(t: &str, current: &str, new: &str) -> Result<Value, ManageError> {
-    let (state, tenant, user_id) = crate::ui_auth::require_tenant_self(t).await?;
+    let TenantGuard {
+        state,
+        ctx: tenant,
+        principal,
+    } = tenant_guard(t, None).await?;
     let token = session_token(&state).ok_or_else(unavailable)?;
-    users::change_own_password(&state, &tenant, &user_id, current, new, &token)
+    users::change_own_password(&state, &tenant, &principal.user_id, current, new, &token)
         .await
         .map_err(user_error)?;
     Ok(Value::Null)

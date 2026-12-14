@@ -15,7 +15,9 @@ use crate::services::routes as service;
 use crate::services::schedules as schedule_service;
 use crate::services::trunks as trunk_service;
 use crate::tenant::{AppState, TenantContext};
-use crate::ui_manage::{Entity, fail, redirect_to, rejected_field, tenant_call, with_status};
+use crate::ui_manage::{
+    Entity, TenantGuard, fail, redirect_to, rejected_field, tenant_guard, with_status,
+};
 use crate::ui_routes::{ROUTES_ELENCO, ROUTES_SCRITTURA};
 use crate::ui_schedules::{convert, from_form};
 use std::collections::HashSet;
@@ -84,7 +86,11 @@ fn reorder_failed(error: ServiceError, entity: Entity) -> ManageError {
 
 pub fn inbound_route_rules(tenant: String, name: String) -> ManageFuture<Option<InboundRulesView>> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, ROUTES_ELENCO).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(ROUTES_ELENCO)).await?;
         let route = match service::get_inbound_route(&state, &context, &name).await {
             Ok(route) => route,
             Err(ServiceError::NotFound) => return Ok(None),
@@ -101,7 +107,11 @@ pub fn inbound_route_rules(tenant: String, name: String) -> ManageFuture<Option<
 
 pub fn inbound_rules_set(tenant: String, name: String, rules: String) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, ROUTES_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(ROUTES_SCRITTURA)).await?;
         let rules: Vec<InboundRule> = from_form(&rules, "rules", INVALID_ROUTE_RULES)?;
         service::set_inbound_rules(&state, &context, &name, &rules)
             .await
@@ -117,7 +127,11 @@ pub fn inbound_rules_set(tenant: String, name: String, rules: String) -> ManageF
 
 pub fn inbound_rules_reorder(tenant: String, name: String, rules: String) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, ROUTES_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(ROUTES_SCRITTURA)).await?;
         let rules: Vec<InboundRule> = from_form(&rules, "rules", INVALID_ROUTE_RULES)?;
         service::reorder_inbound_rules(&state, &context, &name, &rules)
             .await
@@ -137,7 +151,11 @@ pub fn outbound_route_rules(
     name: String,
 ) -> ManageFuture<Option<OutboundRulesView>> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, ROUTES_ELENCO).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(ROUTES_ELENCO)).await?;
         let route = match service::get_outbound_route(&state, &context, &name).await {
             Ok(route) => route,
             Err(ServiceError::NotFound) => return Ok(None),
@@ -169,7 +187,11 @@ pub fn outbound_route_rules(
 
 pub fn outbound_rules_set(tenant: String, name: String, rules: String) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, ROUTES_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(ROUTES_SCRITTURA)).await?;
         let rules: Vec<OutboundRule> = from_form(&rules, "rules", INVALID_ROUTE_RULES)?;
         service::set_outbound_rules(&state, &context, &name, &rules)
             .await
@@ -184,7 +206,11 @@ pub fn outbound_rules_set(tenant: String, name: String, rules: String) -> Manage
 
 pub fn outbound_rules_reorder(tenant: String, name: String, rules: String) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, ROUTES_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(ROUTES_SCRITTURA)).await?;
         let rules: Vec<OutboundRule> = from_form(&rules, "rules", INVALID_ROUTE_RULES)?;
         service::reorder_outbound_rules(&state, &context, &name, &rules)
             .await
@@ -204,7 +230,11 @@ pub fn outbound_fallback_set(
     strategy: String,
 ) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, ROUTES_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(ROUTES_SCRITTURA)).await?;
         let strategy = match strategy.as_str() {
             "ordered" => TrunkStrategy::Ordered,
             "cost" => TrunkStrategy::Cost,

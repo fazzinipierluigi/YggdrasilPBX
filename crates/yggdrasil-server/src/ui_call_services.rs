@@ -8,11 +8,12 @@ use crate::services::{
     ServiceError, classes, extensions as extension_service, paging, parking, secretary,
 };
 use crate::tenant::TenantContext;
-use crate::ui_call_apps::{app_error, choices, from_form, non_empty, parse_payload, to_form};
+use crate::ui_call_apps::{app_error, choices, from_form, parse_payload, to_form};
 use crate::ui_cdr::PERSONAL_DATA_LETTURA;
 use crate::ui_extensions::{EXTENSIONS_ELENCO, EXTENSIONS_SCRITTURA};
 use crate::ui_manage::{
-    Entity, also_allowed, fail, redirect_to, rejected_field, tenant_call, with_status,
+    Entity, TenantGuard, fail, first_rejected, non_empty, redirect_to, rejected_field,
+    tenant_guard, with_status,
 };
 use yggdrasil_acl::{Level, Module, RequiredPermission};
 use yggdrasil_telephony::page_group::{AutoAnswer, PageGroup, PageMode};
@@ -79,14 +80,6 @@ fn service_error(error: ServiceError, field: &'static str) -> ManageError {
     }
 }
 
-/// Il primo errore di validazione condivisa, sul suo campo.
-fn first_rejected(errors: Vec<(&'static str, &'static str)>) -> Result<(), ManageError> {
-    match errors.first() {
-        Some((field, message)) => Err(rejected_field(field, message)),
-        None => Ok(()),
-    }
-}
-
 fn hangup() -> RuleDestination {
     RuleDestination {
         kind: "hangup".to_string(),
@@ -119,7 +112,11 @@ fn lot_form(lot: &ParkingLot) -> ParkingLotForm {
 
 fn parking_lots_list(tenant: String) -> ManageFuture<Vec<CallAppRow>> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, PARKING_ELENCO).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(PARKING_ELENCO)).await?;
         let lots = parking::list(&state, &context)
             .await
             .map_err(|error| service_error(error, "name"))?;
@@ -140,7 +137,11 @@ fn parking_lots_list(tenant: String) -> ManageFuture<Vec<CallAppRow>> {
 
 fn parking_lot_get(tenant: String, name: String) -> ManageFuture<Option<ParkingLotForm>> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, PARKING_ELENCO).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(PARKING_ELENCO)).await?;
         match parking::get(&state, &context, &name).await {
             Ok(lot) => Ok(Some(lot_form(&lot))),
             Err(ServiceError::NotFound) => Ok(None),
@@ -151,8 +152,8 @@ fn parking_lot_get(tenant: String, name: String) -> ManageFuture<Option<ParkingL
 
 fn parking_lot_options(tenant: String) -> ManageFuture<DestinationChoices> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, PARKING_SCRITTURA).await?;
-        choices(&state, &context).await
+        let guard = tenant_guard(&tenant, Some(PARKING_SCRITTURA)).await?;
+        choices(&guard).await
     })
 }
 
@@ -176,7 +177,7 @@ fn lot_input(form: ParkingLotForm) -> Result<(String, parking::ParkingLotInput),
         timeout_s: Some(form.timeout_s),
         on_timeout,
         fallback: from_form(&form.fallback, "fallback")?,
-        music_class: non_empty(form.music_class),
+        music_class: non_empty(&form.music_class),
         announce_slot: Some(form.announce_slot),
     };
     Ok((form.name.trim().to_string(), input))
@@ -184,7 +185,11 @@ fn lot_input(form: ParkingLotForm) -> Result<(String, parking::ParkingLotInput),
 
 fn parking_lot_save(tenant: String, creating: bool, payload: String) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, PARKING_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(PARKING_SCRITTURA)).await?;
         let (name, input) = lot_input(parse_payload(&payload)?)?;
         if creating {
             parking::create(&state, &context, &name, input)
@@ -204,7 +209,11 @@ fn parking_lot_save(tenant: String, creating: bool, payload: String) -> ManageFu
 
 fn parking_lot_delete(tenant: String, name: String) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, PARKING_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(PARKING_SCRITTURA)).await?;
         parking::delete(&state, &context, &name)
             .await
             .map_err(|error| service_error(error, "name"))?;
@@ -228,12 +237,12 @@ fn state_value(state: ParkState) -> &'static str {
 /// gli altri liberi.
 fn parking_live(tenant: String, name: String) -> ManageFuture<ParkingLiveView> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, PARKING_ELENCO).await?;
-        let numbers_visible =
-            also_allowed(&state, context.slug.as_str(), PERSONAL_DATA_LETTURA).await;
+        let guard = tenant_guard(&tenant, Some(PARKING_ELENCO)).await?;
+        let (state, context) = (&guard.state, &guard.ctx);
+        let numbers_visible = guard.allowed(PERSONAL_DATA_LETTURA);
         let bad = |error| service_error(error, "name");
-        let lot = parking::get(&state, &context, &name).await.map_err(bad)?;
-        let live = parking::live(&state, &context, &name, numbers_visible)
+        let lot = parking::get(state, context, &name).await.map_err(bad)?;
+        let live = parking::live(state, context, &name, numbers_visible)
             .await
             .map_err(bad)?;
         let slots = lot
@@ -300,7 +309,11 @@ fn group_form(group: &PageGroup) -> PageGroupForm {
 
 fn page_groups_list(tenant: String) -> ManageFuture<Vec<CallAppRow>> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, PAGING_ELENCO).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(PAGING_ELENCO)).await?;
         let groups = paging::list(&state, &context)
             .await
             .map_err(|error| service_error(error, "name"))?;
@@ -321,7 +334,11 @@ fn page_groups_list(tenant: String) -> ManageFuture<Vec<CallAppRow>> {
 
 fn page_group_get(tenant: String, name: String) -> ManageFuture<Option<PageGroupForm>> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, PAGING_ELENCO).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(PAGING_ELENCO)).await?;
         match paging::get(&state, &context, &name).await {
             Ok(group) => Ok(Some(group_form(&group))),
             Err(ServiceError::NotFound) => Ok(None),
@@ -332,10 +349,11 @@ fn page_group_get(tenant: String, name: String) -> ManageFuture<Option<PageGroup
 
 fn page_group_options(tenant: String) -> ManageFuture<PageGroupChoices> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, PAGING_SCRITTURA).await?;
+        let guard = tenant_guard(&tenant, Some(PAGING_SCRITTURA)).await?;
+        let (state, context) = (&guard.state, &guard.ctx);
         let bad = |error| fail(error, Entity::Settings);
-        let extensions = if also_allowed(&state, context.slug.as_str(), EXTENSIONS_ELENCO).await {
-            let rows = extension_service::list_extensions(&state, &context)
+        let extensions = if guard.allowed(EXTENSIONS_ELENCO) {
+            let rows = extension_service::list_extensions(state, context)
                 .await
                 .map_err(bad)?;
             Some(
@@ -349,7 +367,7 @@ fn page_group_options(tenant: String) -> ManageFuture<PageGroupChoices> {
         } else {
             None
         };
-        let classes = classes::list(&state, &context)
+        let classes = classes::list(state, context)
             .await
             .map_err(bad)?
             .into_iter()
@@ -397,7 +415,11 @@ fn group_input(form: PageGroupForm) -> Result<(String, paging::PageGroupInput), 
 
 fn page_group_save(tenant: String, creating: bool, payload: String) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, PAGING_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(PAGING_SCRITTURA)).await?;
         let (name, input) = group_input(parse_payload(&payload)?)?;
         if creating {
             paging::create(&state, &context, &name, input)
@@ -417,7 +439,11 @@ fn page_group_save(tenant: String, creating: bool, payload: String) -> ManageFut
 
 fn page_group_delete(tenant: String, name: String) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, PAGING_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(PAGING_SCRITTURA)).await?;
         paging::delete(&state, &context, &name)
             .await
             .map_err(|error| service_error(error, "name"))?;
@@ -465,10 +491,10 @@ fn filter_form(filter: &SecretaryFilter, pass_numbers: Vec<String>) -> Secretary
 fn secretary_filter_get(tenant: String, number: String) -> ManageFuture<SecretaryFilterView> {
     Box::pin(async move {
         // Come il follow-me: leggibile con `Extensions: Elenco`.
-        let (state, context) = tenant_call(&tenant, EXTENSIONS_ELENCO).await?;
-        let numbers_visible =
-            also_allowed(&state, context.slug.as_str(), PERSONAL_DATA_LETTURA).await;
-        let Some(filter) = secretary::get(&state, &context, &number)
+        let guard = tenant_guard(&tenant, Some(EXTENSIONS_ELENCO)).await?;
+        let (state, context) = (&guard.state, &guard.ctx);
+        let numbers_visible = guard.allowed(PERSONAL_DATA_LETTURA);
+        let Some(filter) = secretary::get(state, context, &number)
             .await
             .map_err(|error| fail(error, Entity::Extension))?
         else {
@@ -479,7 +505,7 @@ fn secretary_filter_get(tenant: String, number: String) -> ManageFuture<Secretar
             });
         };
         let pass_numbers =
-            shown_pass_numbers(&context, &filter.pass_numbers, numbers_visible).await?;
+            shown_pass_numbers(context, &filter.pass_numbers, numbers_visible).await?;
         Ok(SecretaryFilterView {
             form: Some(filter_form(&filter, pass_numbers)),
             active: filter.active_copy,
@@ -498,7 +524,8 @@ fn trimmed(values: &[String]) -> Vec<String> {
 
 fn secretary_filter_save(tenant: String, number: String, payload: String) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, EXTENSIONS_SCRITTURA).await?;
+        let guard = tenant_guard(&tenant, Some(EXTENSIONS_SCRITTURA)).await?;
+        let (state, context) = (&guard.state, &guard.ctx);
         let form: SecretaryFilterForm = parse_payload(&payload)?;
         let secretaries = trimmed(&form.secretaries);
         first_rejected(filter_form_errors(secretaries.len(), form.ring_seconds))?;
@@ -517,16 +544,15 @@ fn secretary_filter_save(tenant: String, number: String, payload: String) -> Man
         };
         // Chi non vede i numeri completi non li riscrive: restano quelli
         // salvati.
-        let pass_numbers =
-            if also_allowed(&state, context.slug.as_str(), PERSONAL_DATA_LETTURA).await {
-                trimmed(&form.pass_numbers)
-            } else {
-                secretary::get(&state, &context, &number)
-                    .await
-                    .map_err(|error| fail(error, Entity::Extension))?
-                    .map(|current| current.pass_numbers)
-                    .unwrap_or_default()
-            };
+        let pass_numbers = if guard.allowed(PERSONAL_DATA_LETTURA) {
+            trimmed(&form.pass_numbers)
+        } else {
+            secretary::get(state, context, &number)
+                .await
+                .map_err(|error| fail(error, Entity::Extension))?
+                .map(|current| current.pass_numbers)
+                .unwrap_or_default()
+        };
         let input = secretary::SecretaryFilterInput {
             secretaries,
             strategy,
@@ -535,7 +561,7 @@ fn secretary_filter_save(tenant: String, number: String, payload: String) -> Man
             pass_extensions: trimmed(&form.pass_extensions),
             no_answer,
         };
-        secretary::set(&state, &context, &number, Some(input.into_filter(&number)))
+        secretary::set(state, context, &number, Some(input.into_filter(&number)))
             .await
             .map_err(|error| service_error(error, "no_answer"))?;
         redirect_to(&format!(
@@ -548,7 +574,11 @@ fn secretary_filter_save(tenant: String, number: String, payload: String) -> Man
 
 fn secretary_filter_clear(tenant: String, number: String) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, EXTENSIONS_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(EXTENSIONS_SCRITTURA)).await?;
         secretary::set(&state, &context, &number, None)
             .await
             .map_err(|error| service_error(error, "secretaries"))?;
@@ -562,7 +592,11 @@ fn secretary_filter_clear(tenant: String, number: String) -> ManageFuture<()> {
 
 fn secretary_filter_set_active(tenant: String, number: String, active: bool) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, EXTENSIONS_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(EXTENSIONS_SCRITTURA)).await?;
         secretary::toggle(&state, &context, &number, active)
             .await
             .map_err(|error| service_error(error, "active"))

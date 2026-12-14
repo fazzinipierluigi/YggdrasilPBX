@@ -23,11 +23,10 @@ use crate::services::applications::{
 };
 use crate::services::page::PageRequest;
 use crate::services::roles;
-use crate::tenant::{AppState, TenantContext};
 use crate::ui_manage::with_status;
+use crate::ui_manage::{TenantGuard, fail_as, non_empty, tenant_guard, unix_seconds};
 use crate::ui_users::{access_level, grant_entries, module_key};
 use axum::http::StatusCode;
-use mongodb::bson::DateTime;
 use yggdrasil_acl::{Level, Module, RequiredPermission, grantable_to_applications};
 use yggdrasil_ui::applications as texts;
 use yggdrasil_ui::server::{
@@ -62,19 +61,6 @@ pub const BACKEND: ApplicationsBackend = ApplicationsBackend {
 };
 
 // ------------------------------------------------------------- accesso ----
-
-/// Stato, contesto del tenant e chi agisce (con i ruoli assegnati, senza il
-/// breakglass), dopo la guardia con `required`.
-async fn tenant_call(
-    tenant: &str,
-    required: RequiredPermission,
-) -> Result<(AppState, TenantContext, Actor), ManageError> {
-    let (state, context, principal) = crate::ui_auth::require_tenant_principal(tenant, required)
-        .await
-        .map_err(ManageError::from)?;
-    let actor = Actor::tenant(&principal.user_id, &principal.roles);
-    Ok((state, context, actor))
-}
 
 // -------------------------------------------------------------- errori ----
 
@@ -124,15 +110,10 @@ pub(crate) fn manage_error(error: ServiceError, subject: Subject) -> ManageError
 
 /// [`manage_error`] con lo stato HTTP sulla risposta.
 pub(crate) fn fail(error: ServiceError, subject: Subject) -> ManageError {
-    let status = error.status();
-    with_status(status, manage_error(error, subject))
+    fail_as(error, |error| manage_error(error, subject))
 }
 
 // --------------------------------------------------------------- viste ----
-
-fn unix(at: DateTime) -> i64 {
-    at.timestamp_millis().div_euclid(1000)
-}
 
 fn token_state(status: TokenStatus) -> TokenState {
     match status {
@@ -149,11 +130,11 @@ pub(crate) fn token_row(token: TokenView) -> TokenRow {
         label: token.label,
         prefix: token.prefix,
         state: token_state(token.status),
-        created_unix: unix(token.created_at),
+        created_unix: unix_seconds(token.created_at),
         created_by: token.created_by,
-        expires_unix: token.expires_at.map(unix),
-        last_used_unix: token.last_used_at.map(unix),
-        revoked_unix: token.revoked_at.map(unix),
+        expires_unix: token.expires_at.map(unix_seconds),
+        last_used_unix: token.last_used_at.map(unix_seconds),
+        revoked_unix: token.revoked_at.map(unix_seconds),
     }
 }
 
@@ -173,9 +154,9 @@ pub(crate) fn application_row(actor: &Actor, app: &ApplicationView) -> Applicati
             })
             .collect(),
         active_tokens: app.active_tokens,
-        last_used_unix: app.last_used_at.map(unix),
-        created_unix: unix(app.created_at),
-        updated_unix: unix(app.updated_at),
+        last_used_unix: app.last_used_at.map(unix_seconds),
+        created_unix: unix_seconds(app.created_at),
+        updated_unix: unix_seconds(app.updated_at),
         created_by: app.created_by.clone(),
         can_act: applications::can_act_on(actor, app),
     }
@@ -208,16 +189,11 @@ pub(crate) fn modules(actor: &Actor) -> Vec<ModuleView> {
         .collect()
 }
 
-fn non_empty(value: String) -> Option<String> {
-    let trimmed = value.trim();
-    (!trimmed.is_empty()).then(|| trimmed.to_string())
-}
-
 /// Applicazione nuova dai campi del modulo.
 pub(crate) fn new_application(input: ApplicationInput) -> Result<NewApplication, ManageError> {
     Ok(NewApplication {
         name: input.name,
-        description: non_empty(input.description),
+        description: non_empty(&input.description),
         grants: grant_entries(&input.grants)?,
     })
 }
@@ -228,7 +204,7 @@ pub(crate) fn application_patch(
 ) -> Result<ApplicationPatch, ManageError> {
     Ok(ApplicationPatch {
         name: Some(input.name),
-        description: Some(non_empty(input.description)),
+        description: Some(non_empty(&input.description)),
         grants: Some(grant_entries(&input.grants)?),
         active: Some(input.active),
     })
@@ -256,7 +232,7 @@ pub(crate) fn new_token(input: TokenInput) -> Result<NewToken, ManageError> {
         )
     })?;
     Ok(NewToken {
-        label: non_empty(input.label),
+        label: non_empty(&input.label),
         expires_at,
     })
 }
@@ -269,17 +245,23 @@ fn ui_applications_list(
     after: String,
 ) -> ManageFuture<ApplicationsView> {
     Box::pin(async move {
-        let (state, context, actor) = tenant_call(&tenant, APPLICATIONS_ELENCO).await?;
+        let guard = tenant_guard(&tenant, Some(APPLICATIONS_ELENCO)).await?;
+        let actor = guard.actor();
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = guard;
         let page = applications::list_applications(
             &state,
             &context,
             ApplicationFilter {
-                q: non_empty(q),
+                q: non_empty(&q),
                 active: None,
             },
             PageRequest {
                 limit: PAGE_LIMIT,
-                after: non_empty(after),
+                after: non_empty(&after),
             },
         )
         .await
@@ -299,7 +281,13 @@ fn ui_applications_list(
 
 fn ui_applications_get(tenant: String, id: String) -> ManageFuture<ApplicationDetail> {
     Box::pin(async move {
-        let (state, context, actor) = tenant_call(&tenant, APPLICATIONS_LETTURA).await?;
+        let guard = tenant_guard(&tenant, Some(APPLICATIONS_LETTURA)).await?;
+        let actor = guard.actor();
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = guard;
         let app = applications::get_application(&state, &context, &id)
             .await
             .map_err(|error| fail(error, Subject::Application))?;
@@ -309,7 +297,13 @@ fn ui_applications_get(tenant: String, id: String) -> ManageFuture<ApplicationDe
 
 fn ui_applications_create(tenant: String, input: ApplicationInput) -> ManageFuture<ApplicationRow> {
     Box::pin(async move {
-        let (state, context, actor) = tenant_call(&tenant, APPLICATIONS_SCRITTURA).await?;
+        let guard = tenant_guard(&tenant, Some(APPLICATIONS_SCRITTURA)).await?;
+        let actor = guard.actor();
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = guard;
         let app =
             applications::create_application(&state, &context, &actor, new_application(input)?)
                 .await
@@ -324,7 +318,13 @@ fn ui_applications_update(
     input: ApplicationUpdateInput,
 ) -> ManageFuture<ApplicationDetail> {
     Box::pin(async move {
-        let (state, context, actor) = tenant_call(&tenant, APPLICATIONS_SCRITTURA).await?;
+        let guard = tenant_guard(&tenant, Some(APPLICATIONS_SCRITTURA)).await?;
+        let actor = guard.actor();
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = guard;
         let app = applications::update_application(
             &state,
             &context,
@@ -344,7 +344,13 @@ fn ui_applications_set_active(
     active: bool,
 ) -> ManageFuture<ApplicationDetail> {
     Box::pin(async move {
-        let (state, context, actor) = tenant_call(&tenant, APPLICATIONS_SCRITTURA).await?;
+        let guard = tenant_guard(&tenant, Some(APPLICATIONS_SCRITTURA)).await?;
+        let actor = guard.actor();
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = guard;
         let app =
             applications::update_application(&state, &context, &actor, &id, active_patch(active))
                 .await
@@ -355,7 +361,13 @@ fn ui_applications_set_active(
 
 fn ui_applications_delete(tenant: String, id: String) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context, actor) = tenant_call(&tenant, APPLICATIONS_SCRITTURA).await?;
+        let guard = tenant_guard(&tenant, Some(APPLICATIONS_SCRITTURA)).await?;
+        let actor = guard.actor();
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = guard;
         applications::delete_application(&state, &context, &actor, &id)
             .await
             .map_err(|error| fail(error, Subject::Application))
@@ -368,7 +380,13 @@ fn ui_applications_token_create(
     input: TokenInput,
 ) -> ManageFuture<CreatedTokenView> {
     Box::pin(async move {
-        let (state, context, actor) = tenant_call(&tenant, APPLICATIONS_SCRITTURA).await?;
+        let guard = tenant_guard(&tenant, Some(APPLICATIONS_SCRITTURA)).await?;
+        let actor = guard.actor();
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = guard;
         let created = applications::create_token(&state, &context, &actor, &id, new_token(input)?)
             .await
             .map_err(|error| fail(error, Subject::NewToken))?;
@@ -381,7 +399,13 @@ fn ui_applications_token_create(
 
 fn ui_applications_token_revoke(tenant: String, id: String, token_id: String) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context, actor) = tenant_call(&tenant, APPLICATIONS_SCRITTURA).await?;
+        let guard = tenant_guard(&tenant, Some(APPLICATIONS_SCRITTURA)).await?;
+        let actor = guard.actor();
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = guard;
         applications::revoke_token(&state, &context, &actor, &id, &token_id)
             .await
             .map_err(|error| fail(error, Subject::Token))

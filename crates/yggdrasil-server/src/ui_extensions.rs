@@ -15,8 +15,8 @@ use crate::services::extensions::{
 use crate::services::registration::{self, Registration, RegistrationStates};
 use crate::tenant::{AppState, TenantContext};
 use crate::ui_manage::{
-    Entity, also_allowed, fail, fail_delete, names_or_count, redirect_to, rejected_field,
-    request_host, tenant_call,
+    Entity, TenantGuard, fail, fail_delete, names_or_count, redirect_to, rejected_field,
+    request_host, tenant_guard,
 };
 use crate::ui_queues::QUEUES_ELENCO;
 use std::collections::HashMap;
@@ -59,9 +59,10 @@ struct LiveState {
 }
 
 impl LiveState {
-    async fn read(state: &AppState, tenant: &str) -> Self {
+    async fn read(guard: &TenantGuard) -> Self {
+        let (state, tenant) = (&guard.state, guard.ctx.slug.as_str());
         let registration = registration::states(state, tenant).await;
-        let (calls, calls_by_number) = if !also_allowed(state, tenant, ACTIVE_CALLS_ELENCO).await {
+        let (calls, calls_by_number) = if !guard.allowed(ACTIVE_CALLS_ELENCO) {
             (CallsAvailability::Hidden, HashMap::new())
         } else {
             match calls_by_identifier(state, tenant) {
@@ -149,11 +150,12 @@ pub(crate) fn encryption_name(encryption: Encryption) -> String {
 
 pub fn extensions_list(tenant: String) -> ManageFuture<ExtensionList> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, EXTENSIONS_ELENCO).await?;
-        let extensions = service::list_extensions(&state, &context)
+        let guard = tenant_guard(&tenant, Some(EXTENSIONS_ELENCO)).await?;
+        let (state, context) = (&guard.state, &guard.ctx);
+        let extensions = service::list_extensions(state, context)
             .await
             .map_err(|error| fail(error, Entity::Extension))?;
-        let live = LiveState::read(&state, context.slug.as_str()).await;
+        let live = LiveState::read(&guard).await;
         let rows = extensions
             .into_iter()
             .map(|extension| ExtensionRow {
@@ -175,16 +177,17 @@ pub fn extensions_list(tenant: String) -> ManageFuture<ExtensionList> {
 
 pub fn extension_get(tenant: String, number: String) -> ManageFuture<Option<ExtensionDetail>> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, EXTENSIONS_LETTURA).await?;
-        let extension = match service::get_extension(&state, &context, &number).await {
+        let guard = tenant_guard(&tenant, Some(EXTENSIONS_LETTURA)).await?;
+        let (state, context) = (&guard.state, &guard.ctx);
+        let extension = match service::get_extension(state, context, &number).await {
             Ok(extension) => extension,
             Err(crate::services::ServiceError::NotFound) => return Ok(None),
             Err(error) => return Err(fail(error, Entity::Extension)),
         };
-        let devices = devices(&context, &extension.number)
+        let devices = devices(context, &extension.number)
             .await
             .map_err(|error| fail(error, Entity::Extension))?;
-        let user = service::linked_user(&state, &context, &extension.number)
+        let user = service::linked_user(state, context, &extension.number)
             .await
             .map_err(|error| fail(error, Entity::Extension))?
             .map(|user| LinkedUserView {
@@ -192,7 +195,7 @@ pub fn extension_get(tenant: String, number: String) -> ManageFuture<Option<Exte
                 username: user.username,
                 display_name: user.display_name,
             });
-        let live = LiveState::read(&state, context.slug.as_str()).await;
+        let live = LiveState::read(&guard).await;
         Ok(Some(ExtensionDetail {
             user,
             registration: live.registration_of(&extension.number),
@@ -213,18 +216,17 @@ pub fn extension_get(tenant: String, number: String) -> ManageFuture<Option<Exte
 
 pub fn extension_blockers(tenant: String, number: String) -> ManageFuture<ExtensionUsage> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, EXTENSIONS_SCRITTURA).await?;
-        let routes = service::extension_references(&state, &context, &number)
+        let guard = tenant_guard(&tenant, Some(EXTENSIONS_SCRITTURA)).await?;
+        let (state, context) = (&guard.state, &guard.ctx);
+        let routes = service::extension_references(state, context, &number)
             .await
             .map_err(|error| fail(error, Entity::Extension))?;
-        let queues = crate::services::queues::queues_with_member(&state, &context, &number)
+        let queues = crate::services::queues::queues_with_member(state, context, &number)
             .await
             .map_err(|error| fail(error, Entity::Extension))?;
         // Nomi delle rotte e numeri delle code solo a chi vede il modulo.
-        let slug = context.slug.as_str();
-        let blockers = crate::ui_call_apps::split_blockers(&state, slug, routes).await;
-        let (queues, hidden_queues) =
-            names_or_count(queues, also_allowed(&state, slug, QUEUES_ELENCO).await);
+        let blockers = crate::ui_call_apps::split_blockers(&guard, routes);
+        let (queues, hidden_queues) = names_or_count(queues, guard.allowed(QUEUES_ELENCO));
         Ok(ExtensionUsage {
             routes: blockers.routes,
             queues,
@@ -238,7 +240,11 @@ pub fn extension_blockers(tenant: String, number: String) -> ManageFuture<Extens
 
 pub fn extension_create(tenant: String, input: ExtensionInput) -> ManageFuture<SipCredentials> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, EXTENSIONS_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(EXTENSIONS_SCRITTURA)).await?;
         let encryption = encryption_from_form(&input.encryption)?;
         let created = service::create_extension_with_encryption(
             &state,
@@ -258,7 +264,11 @@ pub fn extension_create(tenant: String, input: ExtensionInput) -> ManageFuture<S
 
 pub fn extension_update(tenant: String, input: ExtensionInput) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, EXTENSIONS_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(EXTENSIONS_SCRITTURA)).await?;
         let encryption = encryption_from_form(&input.encryption)?;
         service::update_extension_with_encryption(
             &state,
@@ -278,9 +288,10 @@ pub fn extension_update(tenant: String, input: ExtensionInput) -> ManageFuture<(
 
 pub fn extension_delete(tenant: String, number: String) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, EXTENSIONS_SCRITTURA).await?;
-        if let Err(error) = service::delete_extension(&state, &context, &number).await {
-            return Err(fail_delete(&state, context.slug.as_str(), error, Entity::Extension).await);
+        let guard = tenant_guard(&tenant, Some(EXTENSIONS_SCRITTURA)).await?;
+        let (state, context) = (&guard.state, &guard.ctx);
+        if let Err(error) = service::delete_extension(state, context, &number).await {
+            return Err(fail_delete(&guard, error, Entity::Extension));
         }
         // Il numero esisteva: è un identificatore valido, sicuro nell'URL.
         redirect_to(&format!(
@@ -296,7 +307,11 @@ pub fn extension_regenerate_password(
     number: String,
 ) -> ManageFuture<SipCredentials> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, EXTENSIONS_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(EXTENSIONS_SCRITTURA)).await?;
         let created = service::regenerate_sip_password(&state, &context, &number)
             .await
             .map_err(|error| fail(error, Entity::Extension))?;
@@ -379,7 +394,11 @@ async fn devices(tenant: &TenantContext, number: &str) -> Result<ExtensionDevice
 
 pub fn extension_form_options(tenant: String) -> ManageFuture<ExtensionChoices> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, EXTENSIONS_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(EXTENSIONS_SCRITTURA)).await?;
         let classes = crate::services::classes::list(&state, &context)
             .await
             .map_err(|error| fail(error, Entity::Extension))?;
@@ -462,7 +481,11 @@ fn options_from_form(input: &ExtensionSettingsInput) -> Result<ExtensionOptions,
 
 pub fn extension_save(tenant: String, input: ExtensionSettingsInput) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, EXTENSIONS_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(EXTENSIONS_SCRITTURA)).await?;
         // Prima i controlli che non toccano il database: un CallerID non
         // valido non salva nient'altro.
         let caller_id = input.outbound_caller_id.trim();
@@ -532,7 +555,11 @@ pub fn extension_save(tenant: String, input: ExtensionSettingsInput) -> ManageFu
 /// conserva solo l'hash e gli errori nominano solo il campo.
 pub fn extension_set_pin(tenant: String, number: String, pin: String) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, EXTENSIONS_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(EXTENSIONS_SCRITTURA)).await?;
         service::set_pin(&state, &context, &number, &pin)
             .await
             .map_err(|error| fail(error, Entity::Extension))
@@ -541,7 +568,11 @@ pub fn extension_set_pin(tenant: String, number: String, pin: String) -> ManageF
 
 pub fn extension_clear_pin(tenant: String, number: String) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, EXTENSIONS_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(EXTENSIONS_SCRITTURA)).await?;
         service::clear_pin(&state, &context, &number)
             .await
             .map_err(|error| fail(error, Entity::Extension))
@@ -550,7 +581,11 @@ pub fn extension_clear_pin(tenant: String, number: String) -> ManageFuture<()> {
 
 pub fn desk_login(tenant: String, desk: String, user: String) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, EXTENSIONS_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(EXTENSIONS_SCRITTURA)).await?;
         crate::services::hotdesk::login(&state, &context, &desk, &user)
             .await
             .map_err(|error| fail(error, Entity::Extension))
@@ -559,7 +594,11 @@ pub fn desk_login(tenant: String, desk: String, user: String) -> ManageFuture<()
 
 pub fn desk_logout(tenant: String, desk: String) -> ManageFuture<()> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, EXTENSIONS_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(EXTENSIONS_SCRITTURA)).await?;
         crate::services::hotdesk::logout(&state, &context, &desk)
             .await
             .map_err(|error| fail(error, Entity::Extension))
@@ -570,7 +609,11 @@ pub fn desk_logout(tenant: String, desk: String) -> ManageFuture<()> {
 /// Scrittura`): solo i campi minimi.
 pub fn extension_linkable_users(tenant: String) -> ManageFuture<Vec<LinkableUserView>> {
     Box::pin(async move {
-        let (state, context) = tenant_call(&tenant, EXTENSIONS_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            ..
+        } = tenant_guard(&tenant, Some(EXTENSIONS_SCRITTURA)).await?;
         let users = service::linkable_users(&state, &context)
             .await
             .map_err(|error| fail(error, Entity::Extension))?;
@@ -618,8 +661,11 @@ pub fn extension_link_set(
     user_id: Option<String>,
 ) -> ManageFuture<()> {
     Box::pin(async move {
-        let actor = crate::ui_manage::require_tenant(&tenant, EXTENSIONS_SCRITTURA).await?;
-        let (state, context) = tenant_call(&tenant, EXTENSIONS_SCRITTURA).await?;
+        let TenantGuard {
+            state,
+            ctx: context,
+            principal: actor,
+        } = tenant_guard(&tenant, Some(EXTENSIONS_SCRITTURA)).await?;
         service::set_user_link(
             &state,
             &context,

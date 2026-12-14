@@ -13,11 +13,11 @@ use crate::services::registration::{self, Registration, RegistrationStates};
 use crate::services::{extensions, queues, routes, trunks};
 use crate::tenant::{AppState, TenantContext};
 use crate::ui_auth::STATO_LETTURA;
-use crate::ui_manage::{app_state, require_platform};
+use crate::ui_manage::{TenantGuard, app_state, require_platform, tenant_guard};
 use yggdrasil_telephony::trunk::{TrunkApproval, TrunkAuthMode};
 use yggdrasil_ui::server::{
-    AccessLevel, Counted, ExtensionCounts, ManageError, ManageFuture, PlatformCounts,
-    PlatformTrunkCounts, RouteCounts, TenantCounts, TrunkCounts,
+    AccessLevel, Counted, ExtensionCounts, ManageFuture, PlatformCounts, PlatformTrunkCounts,
+    RouteCounts, TenantCounts, TrunkCounts,
 };
 
 fn count(len: usize) -> u32 {
@@ -110,15 +110,12 @@ async fn call_count(state: &AppState, tenant: Option<&TenantContext>) -> Counted
 
 pub fn tenant_dashboard_counts(tenant: String) -> ManageFuture<TenantCounts> {
     Box::pin(async move {
-        let (user, permissions) =
-            crate::ui_auth::require_tenant_with_permissions(&tenant, STATO_LETTURA)
-                .await
-                .map_err(ManageError::from)?;
-        let state = app_state()?;
-        let context = TenantContext {
-            db: state.mongo.tenant(&user.tenant),
-            slug: user.tenant,
-        };
+        let TenantGuard {
+            state,
+            ctx: context,
+            principal,
+        } = tenant_guard(&tenant, Some(STATO_LETTURA)).await?;
+        let permissions = crate::ui_auth::ui_permissions(&principal.roles, principal.elevated);
         let visible = |level: AccessLevel| level >= AccessLevel::Elenco;
         let extensions = if visible(permissions.extensions) {
             Some(extension_counts(&state, &context).await)
