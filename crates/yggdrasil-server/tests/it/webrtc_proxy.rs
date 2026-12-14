@@ -296,7 +296,8 @@ fn register(cseq: u32, password: Option<&str>) -> String {
         format!("To: <sip:{OWN}@pbx>"),
         "Call-ID: reg-1".to_string(),
         format!("CSeq: {cseq} REGISTER"),
-        "Contact: <sip:x@h.invalid;transport=ws>;expires=120".to_string(),
+        // Ruling T5-a: l'utente del Contact è il dispositivo.
+        format!("Contact: <sip:{OWN}@h.invalid;transport=ws>;expires=120"),
     ];
     if let Some(password) = password {
         headers.push(authorization("REGISTER", "sip:pbx", password));
@@ -712,6 +713,19 @@ async fn open_order_and_codes() {
     set_extension(&s.fx, "166", doc! {"hot_desk": true}).await;
     assert_eq!(refusal(addr, SIP, &base).await, denied);
     set_extension(&s.fx, "166", doc! {"hot_desk": false}).await;
+    // Interno con lettere legato all'utente, col browser scritto a mano in
+    // MongoDB (il servizio lo rifiuta, §8.2): 403.
+    extensions(&s.fx, &["16a"]).await;
+    let lettere = add_user(&s.fx, "lettere", &["cti"]).await;
+    link_user(&s.fx.tenant.db, "16a", Some(&lettere))
+        .await
+        .unwrap();
+    set_extension(&s.fx, "16a", doc! {"webrtc": {"password": "B".repeat(32)}}).await;
+    let lettere_cookie = cookie_of(&s.fx, &lettere).await;
+    assert_eq!(
+        refusal(addr, SIP, &with(&[("cookie", &lettere_cookie)], &sip)).await,
+        denied
+    );
     // Password non valida in MongoDB: spento.
     set_extension(&s.fx, "166", doc! {"webrtc.password": "corta"}).await;
     assert_eq!(refusal(addr, SIP, &base).await, denied);
@@ -1209,4 +1223,135 @@ async fn logs_without_secrets() {
     for secret in secrets {
         assert!(!text.contains(&secret), "«{secret}» nei log:\n{text}");
     }
+}
+
+// ------------------------------------------------------- fix round 1 ----
+
+/// Ruling T5-a: un REGISTER con un Contact che non è il dispositivo chiude
+/// 1008 con `webrtc.refused` `identity` e non arriva ad Asterisk.
+#[tokio::test]
+async fn register_contact_identity_1008() {
+    let s = scene().await;
+    let mut ws = open(&s, &s.mario_cookie).await;
+    let random = register(1, None).replace(
+        &format!("Contact: <sip:{OWN}@h.invalid"),
+        "Contact: <sip:x7d2k1@h.invalid",
+    );
+    send_text(&mut ws, &random).await;
+    assert_eq!(
+        closed(&mut ws).await,
+        (1008, "policy_violation".to_string())
+    );
+    s.fake.wait_closed(1).await;
+    assert!(s.fake.frames().is_empty());
+    assert_eq!(
+        audit(&s.fx, "webrtc.refused").await,
+        vec!["extension 166 ip 127.0.0.1 reason identity".to_string()]
+    );
+}
+
+/// Chiamata in entrata: Asterisk manda l'INVITE con il To uguale al Contact
+/// registrato (utente = dispositivo); la risposta e il BYE del browser, con
+/// quel To come From, passano.
+#[tokio::test]
+async fn incoming_call_bye_forwarded() {
+    let s = scene().await;
+    let mut ws = open(&s, &s.mario_cookie).await;
+    send_text(&mut ws, &register(1, Some(PLACEHOLDER))).await;
+    assert!(recv_text(&mut ws).await.starts_with("SIP/2.0 200 OK"));
+    let contact = format!("<sip:{OWN}@h.invalid;transport=ws>");
+    let incoming = format!(
+        "INVITE sip:{OWN}@h.invalid;transport=ws SIP/2.0\r\n\
+         Via: SIP/2.0/WS 127.0.0.1:8088;branch=z9hG4bKin\r\n\
+         From: <sip:200@pbx>;tag=as1\r\nTo: {contact}\r\nCall-ID: in-1\r\n\
+         CSeq: 10 INVITE\r\nContact: <sip:asterisk@127.0.0.1:8088;transport=ws>\r\n\
+         Content-Length: 0\r\n\r\n"
+    );
+    s.fake.send(Message::text(incoming.clone()));
+    assert_eq!(recv_text(&mut ws).await, incoming);
+    let ok = format!(
+        "SIP/2.0 200 OK\r\nVia: SIP/2.0/WS 127.0.0.1:8088;branch=z9hG4bKin\r\n\
+         From: <sip:200@pbx>;tag=as1\r\nTo: {contact};tag=br1\r\nCall-ID: in-1\r\n\
+         CSeq: 10 INVITE\r\nContact: {contact}\r\nContent-Length: 0\r\n\r\n"
+    );
+    send_text(&mut ws, &ok).await;
+    let bye = format!(
+        "BYE sip:asterisk@127.0.0.1:8088;transport=ws SIP/2.0\r\n\
+         Via: SIP/2.0/WSS h.invalid;branch=z9hG4bKbye\r\n\
+         From: {contact};tag=br1\r\nTo: <sip:200@pbx>;tag=as1\r\nCall-ID: in-1\r\n\
+         CSeq: 1 BYE\r\nContent-Length: 0\r\n\r\n"
+    );
+    send_text(&mut ws, &bye).await;
+    // Il finto Asterisk risponde 200 al BYE: il proxy l'ha inoltrato.
+    assert!(recv_text(&mut ws).await.starts_with("SIP/2.0 200 OK"));
+    let frames = s.fake.frames();
+    assert_eq!(frames[frames.len() - 2..], [ok, bye]);
+    assert!(audit(&s.fx, "webrtc.refused").await.is_empty());
+}
+
+/// La password si legge alla firma: se nel frattempo l'interno non è più
+/// dell'utente (senza avviso né rilettura), 4410 e niente inoltro.
+#[tokio::test]
+async fn closes_4410_on_password_read() {
+    let s = scene().await;
+    let mut ws = open(&s, &s.mario_cookie).await;
+    send_text(&mut ws, &register(1, None)).await;
+    assert!(recv_text(&mut ws).await.starts_with("SIP/2.0 401"));
+    let luca = add_user(&s.fx, "luca", &["cti"]).await;
+    set_extension(&s.fx, "166", doc! {"user_id": &luca}).await;
+    send_text(&mut ws, &register(2, Some(PLACEHOLDER))).await;
+    assert_eq!(closed(&mut ws).await, (4410, "device_gone".to_string()));
+    s.fake.wait_closed(1).await;
+    assert_eq!(s.fake.frames().len(), 1);
+    assert!(s.fake.verified().is_empty());
+}
+
+/// Cinque aperture vere ancora in corso (Asterisk che non completa
+/// l'handshake): la sesta 429.
+#[tokio::test]
+async fn sixth_real_open_429() {
+    let s = scene().await;
+    // Accetta il TCP e non risponde mai: ogni connessione resta nell'attesa
+    // di Asterisk tenendo il suo posto.
+    let silent = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let silent_addr = silent.local_addr().unwrap();
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((stream, _)) = silent.accept().await {
+            held.push(stream);
+        }
+    });
+    let mut state = s.fx.state.clone();
+    state.ari = Some(yggdrasil_ari::AriClient::new(
+        format!("http://{silent_addr}/ari"),
+        "ari",
+        "ari",
+    ));
+    let addr = common::ws_server_from(state, IpAddr::from([127, 0, 0, 1])).await;
+    let mut open_now = Vec::new();
+    for _ in 0..5 {
+        let (ws, protocol) = open_at(addr, &s.mario_cookie, &[]).await;
+        assert_eq!(protocol, "sip");
+        open_now.push(ws);
+    }
+    assert_eq!(
+        refusal(
+            addr,
+            SIP,
+            &[
+                ("cookie", &s.mario_cookie),
+                ("sec-websocket-protocol", "sip")
+            ]
+        )
+        .await,
+        (429, "Troppe connessioni aperte: chiudine una.".to_string())
+    );
+    // Allo scadere dell'attesa (5 s) chiudono 1011 e i posti si liberano.
+    for ws in &mut open_now {
+        assert_eq!(
+            closed_within(ws, Duration::from_secs(10)).await,
+            (1011, "upstream_unavailable".to_string())
+        );
+    }
+    wait_slots_free(&s.fx, &s.mario).await;
 }
