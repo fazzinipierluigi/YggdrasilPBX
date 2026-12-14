@@ -67,7 +67,9 @@ pub struct RequestInfo {
     pub method: String,
     /// Request-URI, com'è scritto.
     pub uri: String,
-    /// `INVITE` senza tag nel `To`: conta nel tetto al minuto.
+    /// `INVITE` senza tag nel `To` e con le credenziali: conta nel tetto al
+    /// minuto. Il primo `INVITE` di una chiamata, senza credenziali, è quello
+    /// che Asterisk sfida e non conta: ogni chiamata ne conta uno solo.
     pub initial_invite: bool,
 }
 
@@ -104,11 +106,13 @@ pub fn inspect(message: &str, own: &DeviceId) -> Result<Checked, Violation> {
         return Err(Violation::Identity);
     }
     let (to, to_params) = split_address(to.value).ok_or(Violation::Identity)?;
-    if method == "REGISTER" && uri_user(to) != Some(own.user.as_str()) {
+    if method == "REGISTER"
+        && (uri_user(to) != Some(own.user.as_str()) || !contacts_are_own(&parsed, own))
+    {
         return Err(Violation::Identity);
     }
-    let initial_invite = method == "INVITE" && !has_tag(to_params);
-    if initial_invite {
+    let initial = method == "INVITE" && !has_tag(to_params);
+    if initial {
         let target = uri_user(uri).ok_or(Violation::Target)?;
         if !valid_target(target) {
             return Err(Violation::Target);
@@ -130,9 +134,64 @@ pub fn inspect(message: &str, own: &DeviceId) -> Result<Checked, Violation> {
         request: Some(RequestInfo {
             method: method.to_string(),
             uri: uri.to_string(),
-            initial_invite,
+            initial_invite: initial && authorization.is_some(),
         }),
     })
+}
+
+/// Ogni `Contact` del `REGISTER` ha per utente il proprio dispositivo
+/// (Ruling T5-a): così Asterisk mette il dispositivo nel `To` delle chiamate
+/// in entrata, e il `From` delle richieste del browser in quei dialoghi
+/// resta il proprio. `*` (togliere tutte le proprie registrazioni) e nessun
+/// `Contact` (sola lettura) passano.
+fn contacts_are_own(parsed: &Parsed<'_>, own: &DeviceId) -> bool {
+    parsed
+        .headers
+        .iter()
+        .filter(|header| header.name == "contact")
+        .all(|header| {
+            header.value == "*"
+                || split_list(header.value).is_some_and(|entries| {
+                    entries.into_iter().all(|entry| {
+                        split_address(entry)
+                            .is_some_and(|(uri, _)| uri_user(uri) == Some(own.user.as_str()))
+                    })
+                })
+        })
+}
+
+/// Le voci di un'intestazione a lista, divise dalle virgole fuori dalle
+/// virgolette e da `<…>`. Una voce vuota o virgolette non chiuse: `None`.
+fn split_list(value: &str) -> Option<Vec<&str>> {
+    let mut entries = Vec::new();
+    let (mut quoted, mut escaped, mut angle) = (false, false, false);
+    let mut start = 0;
+    for (at, c) in value.char_indices() {
+        if quoted {
+            match (escaped, c) {
+                (true, _) => escaped = false,
+                (false, '\\') => escaped = true,
+                (false, '"') => quoted = false,
+                _ => {}
+            }
+            continue;
+        }
+        match c {
+            '"' => quoted = true,
+            '<' => angle = true,
+            '>' => angle = false,
+            ',' if !angle => {
+                entries.push(value[start..at].trim());
+                start = at + 1;
+            }
+            _ => {}
+        }
+    }
+    if quoted {
+        return None;
+    }
+    entries.push(value[start..].trim());
+    (!entries.iter().any(|entry| entry.is_empty())).then_some(entries)
 }
 
 // ---------------------------------------------------------------------------
@@ -894,16 +953,87 @@ mod tests {
         assert_eq!(request_info.method, "REGISTER");
         assert_eq!(request_info.uri, "sip:pbx");
         assert!(!request_info.initial_invite);
-        let initial = inspect(&own_request("INVITE", false), &own())
+        // Il primo INVITE, senza credenziali (quello sfidato), non conta nel
+        // tetto; quello con le credenziali sì.
+        let challenged = inspect(&own_request("INVITE", false), &own())
             .unwrap()
             .request
             .unwrap();
+        assert!(!challenged.initial_invite);
+        let authorized = own_request("INVITE", false).replace(
+            "Content-Length: 0",
+            "Authorization: Digest username=\"acme-166.web\", realm=\"asterisk\", \
+             nonce=\"n\", uri=\"sip:200@pbx\", response=\"0123456789abcdef0123456789abcdef\"\r\n\
+             Content-Length: 0",
+        );
+        let initial = inspect(&authorized, &own()).unwrap().request.unwrap();
         assert!(initial.initial_invite);
         let in_dialog = inspect(&own_request("INVITE", true), &own())
             .unwrap()
             .request
             .unwrap();
         assert!(!in_dialog.initial_invite);
+    }
+
+    /// Ruling T5-a: nel REGISTER ogni Contact ha per utente il proprio
+    /// dispositivo; `*` e nessun Contact passano.
+    #[test]
+    fn check_register_contact() {
+        let register = |contacts: &[&str]| {
+            let mut headers = vec![
+                format!("From: <sip:{OWN}@pbx>;tag=1"),
+                format!("To: <sip:{OWN}@pbx>"),
+            ];
+            headers.extend(contacts.iter().map(|contact| contact.to_string()));
+            let headers: Vec<&str> = headers.iter().map(String::as_str).collect();
+            request("REGISTER sip:pbx SIP/2.0", &headers, "")
+        };
+        for good in [
+            vec![],
+            vec!["Contact: *"],
+            vec!["Contact: <sip:acme-166.web@df7jal23ls0d.invalid;transport=ws>;expires=120"],
+            vec!["m: \"Mario, casa\" <sip:acme-166.web@h.invalid;transport=ws>;+sip.ice"],
+            vec![
+                "Contact: <sip:acme-166.web@a.invalid>, <sip:acme-166.web@b.invalid>",
+                "m: sip:acme-166.web@c.invalid;expires=0",
+            ],
+        ] {
+            assert_eq!(
+                check(&register(&good), &own()).unwrap(),
+                Rewrite::Forward,
+                "{good:?}"
+            );
+        }
+        for bad in [
+            vec!["Contact: <sip:x7d2k1@df7jal23ls0d.invalid;transport=ws>"],
+            vec!["Contact: <sip:acme-216.web@h.invalid>"],
+            vec!["Contact: <sip:acme-166.web@a.invalid>, <sip:altro@b.invalid>"],
+            vec![
+                "Contact: <sip:acme-166.web@a.invalid>",
+                "m: <sip:altro@b.invalid>",
+            ],
+            vec!["Contact: \"<sip:acme-166.web@a>\" <sip:altro@b.invalid>"],
+            vec!["Contact: <tel:166>"],
+            vec!["Contact: <sip:acme-166.web@a.invalid>,"],
+            vec!["Contact: <sip:acme-166.web@a.invalid"],
+        ] {
+            assert_eq!(
+                check(&register(&bad), &own()),
+                Err(Violation::Identity),
+                "{bad:?}"
+            );
+        }
+        // Fuori dal REGISTER il Contact non si guarda (lo sceglie il dialogo).
+        let invite = request(
+            "INVITE sip:200@pbx SIP/2.0",
+            &[
+                &format!("From: <sip:{OWN}@pbx>;tag=1"),
+                "To: <sip:200@pbx>",
+                "Contact: <sip:x7d2k1@h.invalid;transport=ws>",
+            ],
+            "",
+        );
+        assert_eq!(check(&invite, &own()).unwrap(), Rewrite::Forward);
     }
 
     #[test]

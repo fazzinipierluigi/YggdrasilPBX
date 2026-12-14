@@ -176,10 +176,11 @@ fn allow_open(key: &UserKey, now: Instant) -> bool {
     true
 }
 
-/// La connessione `id` diventa quella attiva dell'utente: la precedente, se
-/// c'è, si chiude con 4409. Restituisce il segnale della propria chiusura e
-/// se ha preso il posto di un'altra.
-fn claim(key: &UserKey, id: u64) -> (CancellationToken, bool) {
+/// La connessione `id` diventa quella attiva dell'utente. Restituisce il
+/// segnale della propria chiusura e la connessione precedente, **non**
+/// ancora chiusa: la chiude [`Claim::confirm`], la rimette al suo posto
+/// [`Claim::undo`].
+fn claim(key: &UserKey, id: u64) -> Claim {
     let replaced = CancellationToken::new();
     let previous = ACTIVE
         .lock()
@@ -191,11 +192,44 @@ fn claim(key: &UserKey, id: u64) -> (CancellationToken, bool) {
                 replaced: replaced.clone(),
             },
         );
-    let took_over = previous.is_some_and(|previous| {
-        previous.replaced.cancel();
-        true
-    });
-    (replaced, took_over)
+    Claim { replaced, previous }
+}
+
+/// Una presa in carico in attesa dell'audit.
+struct Claim {
+    replaced: CancellationToken,
+    previous: Option<Active>,
+}
+
+impl Claim {
+    /// Prende il posto di un'altra connessione.
+    fn took_over(&self) -> bool {
+        self.previous.is_some()
+    }
+
+    /// Audit scritto: la precedente chiude con 4409.
+    fn confirm(self) -> CancellationToken {
+        if let Some(previous) = self.previous {
+            previous.replaced.cancel();
+        }
+        self.replaced
+    }
+
+    /// Audit non scritto: la precedente torna la connessione attiva (se
+    /// nel frattempo non ne è arrivata un'altra).
+    fn undo(self, key: &UserKey, id: u64) {
+        let mut active = ACTIVE.lock().unwrap_or_else(PoisonError::into_inner);
+        if active.get(key).is_some_and(|active| active.id == id) {
+            match self.previous {
+                Some(previous) => {
+                    active.insert(key.clone(), previous);
+                }
+                None => {
+                    active.remove(key);
+                }
+            }
+        }
+    }
 }
 
 /// Toglie la connessione `id` dal registro, se è ancora quella attiva.
@@ -434,10 +468,15 @@ impl Connection {
         slot: &mut Option<Upstream>,
     ) -> Result<(), End> {
         let upstream = slot.insert(self.connect().await?);
-        let (replaced, took_over) = claim(&self.key, self.id);
+        // La presa in carico si prepara, l'audit si scrive, e solo dopo la
+        // finestra precedente chiude con 4409: se l'audit non si scrive la
+        // precedente resta la connessione attiva.
+        let claim = claim(&self.key, self.id);
         let subject = format!(
-            "extension {} ip {} replaced {took_over}",
-            self.number, self.ip
+            "extension {} ip {} replaced {}",
+            self.number,
+            self.ip,
+            claim.took_over()
         );
         if audit::record(&self.ctx.db, &self.user_id, WEBRTC_CONNECT, &subject)
             .await
@@ -447,8 +486,11 @@ impl Connection {
                 "SIP del browser: connessione {}: audit dell'apertura non scritto",
                 self.id
             );
-            return Err(Some(Close::INTERNAL));
+            claim.undo(&self.key, self.id);
+            // Come un Asterisk che non risponde: il client ritenta.
+            return Err(Some(UPSTREAM_UNAVAILABLE));
         }
+        let replaced = claim.confirm();
         let shutdown = self.state.shutdown.clone();
         let start = Instant::now();
         let mut last_frame = start;
@@ -590,7 +632,7 @@ impl Connection {
                     "SIP del browser: connessione {}: interno non leggibile",
                     self.id
                 );
-                Err(Some(Close::INTERNAL))
+                Err(Some(UPSTREAM_UNAVAILABLE))
             }
         }
     }
@@ -675,6 +717,26 @@ fn read_error(error: axum::Error) -> End {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Ruling T5-b (M3): l'audit fallito rimette al suo posto la connessione
+    /// precedente, che non riceve il 4409; quello riuscito la chiude.
+    #[test]
+    fn claim_undo_and_confirm() {
+        let key = ("claim-test".to_string(), "u1".to_string());
+        let first = claim(&key, 1).confirm();
+        let failed = claim(&key, 2);
+        assert!(failed.took_over());
+        failed.undo(&key, 2);
+        assert!(!first.is_cancelled());
+        let second = claim(&key, 3);
+        assert!(second.took_over());
+        let second = second.confirm();
+        assert!(first.is_cancelled());
+        assert!(!second.is_cancelled());
+        release(&key, 3);
+        assert!(!claim(&key, 4).took_over());
+        release(&key, 4);
+    }
 
     #[test]
     fn panel_route_declared() {
