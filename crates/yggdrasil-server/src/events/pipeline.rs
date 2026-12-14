@@ -37,31 +37,73 @@ use crate::services::hotdesk::HotDeskEvent;
 /// Tempo massimo per risolvere un evento.
 pub const RESOLVE_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// Evento delle chiamate come lo riceve un consumatore della diramazione:
+/// condiviso (`Arc<CallEvent>`, in servizio: la diramazione clona solo il
+/// puntatore) o proprio (`CallEvent`, comodo nelle prove). Chi lo legge
+/// soltanto usa [`event`](SharedCallEvent::event); chi lo consuma
+/// [`into_event`](SharedCallEvent::into_event), che copia l'evento solo se
+/// un altro consumatore lo tiene ancora.
+pub trait SharedCallEvent: Send + Sync + 'static {
+    /// Una copia per un'uscita della diramazione.
+    fn share(event: &Arc<CallEvent>) -> Self;
+    /// L'evento, per riferimento.
+    fn event(&self) -> &CallEvent;
+    /// L'evento di proprietà.
+    fn into_event(self) -> CallEvent;
+}
+
+impl SharedCallEvent for Arc<CallEvent> {
+    fn share(event: &Arc<CallEvent>) -> Self {
+        Arc::clone(event)
+    }
+
+    fn event(&self) -> &CallEvent {
+        self
+    }
+
+    fn into_event(self) -> CallEvent {
+        Arc::unwrap_or_clone(self)
+    }
+}
+
+impl SharedCallEvent for CallEvent {
+    fn share(event: &Arc<CallEvent>) -> Self {
+        CallEvent::clone(event)
+    }
+
+    fn event(&self) -> &CallEvent {
+        self
+    }
+
+    fn into_event(self) -> CallEvent {
+        self
+    }
+}
+
 /// Manda ogni evento a tutte le uscite, nell'ordine, finché l'ingresso non
 /// si chiude. Non ascolta lo spegnimento: si ferma quando esce chi la
 /// alimenta (le postazioni, che allo spegnimento inoltrano anche gli eventi
 /// rimasti in coda), così nessun evento inoltrato all'ultimo momento manca
-/// al registro chiamate. Un'uscita chiusa non ferma le altre.
-pub async fn fan_out(
+/// al registro chiamate. Un'uscita chiusa non ferma le altre. In servizio le
+/// uscite portano `Arc<CallEvent>`: l'evento non si copia per ogni uscita.
+pub async fn fan_out<O: SharedCallEvent>(
     mut events: UnboundedReceiver<CallEvent>,
-    outputs: Vec<UnboundedSender<CallEvent>>,
+    outputs: Vec<UnboundedSender<O>>,
 ) {
     while let Some(event) = events.recv().await {
-        if let Some((last, rest)) = outputs.split_last() {
-            for output in rest {
-                let _ = output.send(event.clone());
-            }
-            let _ = last.send(event);
+        let event = Arc::new(event);
+        for output in &outputs {
+            let _ = output.send(O::share(&event));
         }
     }
 }
 
 /// Eventi del ciclo di vita delle chiamate: inseguitore, risoluzione con
 /// MongoDB, pubblicazione sul bus.
-pub async fn run_call_events(
+pub async fn run_call_events<E: SharedCallEvent>(
     mongo: Arc<MongoContext>,
     bus: EventBus,
-    events: UnboundedReceiver<CallEvent>,
+    events: UnboundedReceiver<E>,
     shutdown: impl Future<Output = ()>,
 ) {
     let resolver = move |signal: CallSignal| {
@@ -83,9 +125,9 @@ pub async fn run_call_events(
 
 /// Come [`run_call_events`], con la risoluzione e il suo tempo massimo come
 /// parametri (per le prove).
-pub async fn run_call_events_with<R, F>(
+pub async fn run_call_events_with<E: SharedCallEvent, R, F>(
     bus: EventBus,
-    mut events: UnboundedReceiver<CallEvent>,
+    mut events: UnboundedReceiver<E>,
     shutdown: impl Future<Output = ()>,
     resolver: R,
     timeout: Duration,
@@ -101,7 +143,7 @@ pub async fn run_call_events_with<R, F>(
         let event = tokio::select! {
             () = &mut shutdown => break,
             received = events.recv() => match received {
-                Some(event) => event,
+                Some(event) => event.into_event(),
                 None => break,
             },
         };
@@ -232,12 +274,12 @@ pub const RESYNC_MIN: Duration = Duration::from_secs(10);
 /// Un ricevitore del bus rimasto indietro rilegge da MongoDB interni,
 /// postazioni e presenza (non ARI), al più ogni [`RESYNC_MIN`]: una
 /// rilettura chiesta prima si fa allo scadere.
-pub async fn run_extension_states(
+pub async fn run_extension_states<E: SharedCallEvent>(
     mongo: Arc<MongoContext>,
     bus: EventBus,
     endpoints: Arc<dyn EndpointSource>,
     mut calls: watch::Receiver<ActiveCalls>,
-    mut events: UnboundedReceiver<CallEvent>,
+    mut events: UnboundedReceiver<E>,
     shutdown: impl Future<Output = ()>,
 ) {
     // Prima di ogni lettura: nessun cambio resta fra lettura e ascolto.
@@ -269,13 +311,13 @@ pub async fn run_extension_states(
                 }
                 Step::Calls(calls.borrow_and_update().clone())
             }
-            received = events.recv() => match received {
+            received = events.recv() => match received.as_ref().map(SharedCallEvent::event) {
                 None => break,
                 Some(CallEvent::Connected { .. }) => Step::Reload,
                 Some(CallEvent::Event {
                     event: AriCallEvent::EndpointStateChange(endpoint),
                     ..
-                }) => Step::Endpoint(endpoint),
+                }) => Step::Endpoint(endpoint.clone()),
                 Some(CallEvent::Event {
                     event:
                         AriCallEvent::ChannelUserevent {
@@ -284,8 +326,8 @@ pub async fn run_extension_states(
                             userevent,
                         },
                     ..
-                }) => match HotDeskEvent::from_userevent(&eventname, &userevent) {
-                    Some(event) => Step::HotDesk(channel.name, event),
+                }) => match HotDeskEvent::from_userevent(eventname, userevent) {
+                    Some(event) => Step::HotDesk(channel.name.clone(), event),
                     None => continue,
                 },
                 Some(_) => continue,

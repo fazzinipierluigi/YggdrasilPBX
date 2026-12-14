@@ -547,7 +547,7 @@ async fn slow_resolution_does_not_block_cdr() {
     let mut published_rx = bus.subscribe();
 
     let (in_tx, in_rx) = mpsc::unbounded_channel();
-    let (cdr_tx, cdr_rx) = mpsc::unbounded_channel();
+    let (cdr_tx, cdr_rx) = mpsc::unbounded_channel::<std::sync::Arc<CallEvent>>();
     let (events_tx, events_rx) = mpsc::unbounded_channel();
     let fan = tokio::spawn(fan_out(in_rx, vec![cdr_tx, events_tx]));
     let cdr = tokio::spawn(run_cdr(ctx.clone(), cdr_rx, std::future::pending::<()>()));
@@ -649,7 +649,7 @@ async fn hotdesk_last_events_reach_cdr_through_fan_out() {
     let ctx = setup(&mongo).await;
     let (ari_tx, ari_rx) = mpsc::unbounded_channel();
     let (fan_tx, fan_rx) = mpsc::unbounded_channel();
-    let (cdr_tx, cdr_rx) = mpsc::unbounded_channel();
+    let (cdr_tx, cdr_rx) = mpsc::unbounded_channel::<std::sync::Arc<CallEvent>>();
     let (live_tx, mut live_rx) = mpsc::unbounded_channel();
     // Tutta la chiamata è ancora in coda alle postazioni quando arriva lo
     // spegnimento (già chiesto: `async {}`).

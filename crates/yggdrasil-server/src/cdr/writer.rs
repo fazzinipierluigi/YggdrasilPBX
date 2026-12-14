@@ -23,7 +23,7 @@ use mongodb::bson::DateTime;
 use tokio::sync::mpsc::{self, UnboundedReceiver};
 use tokio::task::{JoinHandle, JoinSet};
 use tracing::{debug, error};
-use yggdrasil_ari::{CallEvent, tenant_of};
+use yggdrasil_ari::tenant_of;
 use yggdrasil_db::{MongoContext, TenantSlug, list_tenant_slugs};
 use yggdrasil_telephony::cdr::record::{CdrRecord, Direction, Party, PartyKind, Step};
 use yggdrasil_telephony::cdr::store::insert_record;
@@ -31,6 +31,7 @@ use yggdrasil_telephony::contacts::{ContactStore, caller_label, lookup_keys};
 
 use super::collector::{Collector, CompletedCall, RawStep};
 use super::numbers::{TenantNumbers, push_unique};
+use crate::events::pipeline::SharedCallEvent;
 use crate::recordings::{RecordingPaths, store_call_recordings};
 
 /// Capienza della coda fra collettore e scrittore.
@@ -43,9 +44,9 @@ const WRITER_CONCURRENCY: usize = 32;
 /// Esegue collettore e scrittore finché `shutdown` non si completa o il
 /// canale degli eventi si chiude; poi chiude le chiamate aperte e svuota la
 /// coda di scrittura.
-pub async fn run_cdr(
+pub async fn run_cdr<E: SharedCallEvent>(
     mongo: Arc<MongoContext>,
-    events: UnboundedReceiver<CallEvent>,
+    events: UnboundedReceiver<E>,
     shutdown: impl Future<Output = ()>,
 ) {
     run_cdr_with_recordings(mongo, events, None, shutdown).await;
@@ -53,9 +54,9 @@ pub async fn run_cdr(
 
 /// Come [`run_cdr`], salvando anche i metadati delle registrazioni delle
 /// chiamate concluse (con `paths`: dove stanno i file).
-pub async fn run_cdr_with_recordings(
+pub async fn run_cdr_with_recordings<E: SharedCallEvent>(
     mongo: Arc<MongoContext>,
-    events: UnboundedReceiver<CallEvent>,
+    events: UnboundedReceiver<E>,
     recordings: Option<RecordingPaths>,
     shutdown: impl Future<Output = ()>,
 ) {
@@ -76,8 +77,8 @@ pub async fn run_cdr_with_recordings(
 /// ne parte un altro. Allo spegnimento tutto (eventi rimasti, chiamate
 /// aperte chiuse come interrotte, coda) sta dentro `drain_timeout`: con
 /// MongoDB bloccato e la coda piena lo spegnimento non aspetta oltre.
-async fn run_with<P, F>(
-    mut events: UnboundedReceiver<CallEvent>,
+async fn run_with<E: SharedCallEvent, P, F>(
+    mut events: UnboundedReceiver<E>,
     shutdown: impl Future<Output = ()>,
     process: P,
     drain_timeout: Duration,
@@ -98,7 +99,7 @@ async fn run_with<P, F>(
             }
             received = events.recv() => {
                 let Some(event) = received else { break };
-                for call in collector.apply(event) {
+                for call in collector.apply(event.into_event()) {
                     if let Err(mpsc::error::SendError(call)) = calls_tx.send(call).await {
                         error!("registro chiamate: scrittore terminato in modo inatteso, riavviato");
                         (calls_tx, writer) = spawn_writer(process.clone());
@@ -112,7 +113,7 @@ async fn run_with<P, F>(
     let flush = async {
         // Eventi già in coda quando arriva lo spegnimento.
         while let Ok(event) = events.try_recv() {
-            for call in collector.apply(event) {
+            for call in collector.apply(event.into_event()) {
                 let _ = calls_tx.send(call).await;
             }
         }
@@ -499,7 +500,7 @@ fn named_destination(kind: &str, detail: &str, queues: &HashMap<&str, &str>) -> 
 mod tests {
     use std::sync::Mutex;
 
-    use yggdrasil_ari::parse_call_event;
+    use yggdrasil_ari::{CallEvent, parse_call_event};
 
     use super::*;
 

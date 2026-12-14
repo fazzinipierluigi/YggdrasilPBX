@@ -1081,11 +1081,11 @@ impl KnownTenants {
 /// `YggDnd` nell'ordine di arrivo. A ogni `Connected` (se c'è un backend)
 /// chiede il riallineamento, che gira anche ogni [`PERIODIC_RECONCILE`].
 /// Non fallisce mai: gli errori vanno nel log.
-pub async fn run_presence_events(
+pub async fn run_presence_events<E: crate::events::pipeline::SharedCallEvent>(
     mongo: Arc<MongoContext>,
     hotdesk: HotDesk,
     bus: EventBus,
-    mut events: UnboundedReceiver<CallEvent>,
+    mut events: UnboundedReceiver<E>,
     shutdown: impl Future<Output = ()>,
 ) {
     let requested = Arc::new(tokio::sync::Notify::new());
@@ -1108,7 +1108,7 @@ pub async fn run_presence_events(
                 None => break,
             },
         };
-        let parsed = match &event {
+        let parsed = match event.event() {
             CallEvent::Connected { .. } => {
                 requested.notify_one();
                 None
