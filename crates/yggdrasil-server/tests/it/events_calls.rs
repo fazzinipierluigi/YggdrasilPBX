@@ -1,6 +1,6 @@
 //! Eventi del ciclo di vita delle chiamate (`events::resolve`,
 //! `events::pipeline`): dagli eventi ARI della fixture agli eventi del bus,
-//! con i campi e la censura dello storico. MongoDB con testcontainers.
+//! con i campi e la censura dello storico. MongoDB di test (pool o container).
 
 use crate::common;
 

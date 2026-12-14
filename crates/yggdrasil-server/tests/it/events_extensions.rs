@@ -1,6 +1,6 @@
 //! Stato degli interni (`events::pipeline::run_extension_states`): endpoint
 //! da una sorgente finta, canali da un `watch` scritto dal test, elenco degli
-//! interni dal DB del tenant. MongoDB con testcontainers. Dal pezzo 6 della
+//! interni dal DB del tenant. MongoDB di test (pool o container). Dal pezzo 6 della
 //! Fase 4: non disturbare (copia in MongoDB e `presence.changed` sul bus) e
 //! postazioni occupate (specchio `Extension::occupant` ed eventi
 //! `YggHotDesk`).

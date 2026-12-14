@@ -2,7 +2,7 @@
 //! §9.1, §9.3 e §9.4): solo `127.0.0.1`, chiave solo in `X-Ygg-Key`,
 //! risposta 200 con `Content-Length` o 403 a corpo vuoto, regole di
 //! `caller_name`, tempo massimo lato server, variabili globali via ARI e
-//! statistiche. MongoDB con testcontainers; client HTTP su `127.0.0.1`.
+//! statistiche. MongoDB di test (pool o container); client HTTP su `127.0.0.1`.
 
 use crate::common;
 use crate::common::ui::{add_tenant_with_status, tenant_db};

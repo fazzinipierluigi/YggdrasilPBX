@@ -2,7 +2,7 @@
 //! `/_prov/{token}/dir/{mac}/{name}` e `<mac>-directory.xml` di Poly, passi
 //! di `decide`, intestazioni, `ETag` e 304, riservatezza dei personali,
 //! limiti, REST delle impostazioni, dettaglio del telefono e `/me`.
-//! MongoDB con testcontainers.
+//! MongoDB di test (pool o container).
 
 use crate::common;
 use crate::common::ui::add_tenant_db;

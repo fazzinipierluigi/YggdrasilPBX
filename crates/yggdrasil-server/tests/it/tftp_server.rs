@@ -1,6 +1,6 @@
 //! Server TFTP in sola lettura (Fase 3, pezzo 5, Task 3, spec §8): filtro
 //! d'ingresso, nomi, decisione comune con l'HTTPS, trasferimenti e tetti.
-//! MongoDB con testcontainers; client UDP di prova su `127.0.0.1`.
+//! MongoDB di test (pool o container); client UDP di prova su `127.0.0.1`.
 
 use crate::common;
 use crate::common::ui::add_tenant_db;

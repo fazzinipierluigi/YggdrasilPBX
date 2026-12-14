@@ -1,6 +1,6 @@
 //! Rotta pubblica `/_prov/{token}/{file}` (Fase 3, pezzo 1, Task 7): ordine
 //! delle decisioni, indice dei token, limitatore, telefoni sconosciuti, log
-//! con il token mascherato. MongoDB con testcontainers.
+//! con il token mascherato. MongoDB di test (pool o container).
 
 use crate::common;
 use crate::common::ui::add_tenant_db;

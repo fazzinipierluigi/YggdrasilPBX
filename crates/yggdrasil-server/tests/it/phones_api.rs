@@ -1,7 +1,7 @@
 //! Servizio dei telefoni e REST del provisioning (Fase 3, pezzo 1, Task 8):
 //! codici, permessi, avvisi, anteprima mascherata, impostazioni del tenant e
 //! di piattaforma, rotazione del token, telefoni sconosciuti e audit.
-//! MongoDB con testcontainers: una suite alla volta, sotto `flock`.
+//! MongoDB di test (pool o container): una suite alla volta, sotto `flock`.
 
 use crate::common;
 
