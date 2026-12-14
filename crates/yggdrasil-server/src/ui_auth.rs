@@ -4064,10 +4064,16 @@ mod tests {
             .iter()
             .filter(|function| function.operation.starts_with("ui.cti."))
             .collect();
-        assert_eq!(cti.len(), 15);
+        assert_eq!(cti.len(), 16);
         for function in &cti {
             let action = function.operation.trim_start_matches("ui.cti.");
-            assert_eq!(function.path, format!("/api/ui_cti_{action}"));
+            // `ui_webrtc_config` (12b) non ha il prefisso `ui_cti_`.
+            let expected = if action == "webrtc_config" {
+                "/api/ui_webrtc_config".to_string()
+            } else {
+                format!("/api/ui_cti_{action}")
+            };
+            assert_eq!(function.path, expected);
             assert!(
                 matches!(
                     function.access,
