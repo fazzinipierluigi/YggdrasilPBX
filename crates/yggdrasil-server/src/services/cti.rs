@@ -57,6 +57,10 @@ pub struct OwnExtension {
     /// Il telefono nel browser com'è in MongoDB; `None` se manca o non si
     /// legge. Vale solo con [`OwnExtension::browser_enabled`].
     pub webrtc: Option<WebRtcDevice>,
+    /// «Reti ammesse» dell'interno (vuote: da qualsiasi indirizzo): il proxy
+    /// SIP del telefono nel browser le applica all'IP del client (spec 12
+    /// §11.2 punto 9).
+    pub allowed_networks: Vec<String>,
 }
 
 impl OwnExtension {
@@ -496,6 +500,7 @@ pub async fn own_extension(
             "user_linked_at": 1,
             "hot_desk": 1,
             "webrtc": 1,
+            "allowed_networks": 1,
         })
         .await
         .map_err(ServiceError::internal)?;
@@ -511,6 +516,15 @@ pub async fn own_extension(
             .get_document("webrtc")
             .ok()
             .and_then(|device| mongodb::bson::from_document(device.clone()).ok()),
+        allowed_networks: found
+            .get_array("allowed_networks")
+            .map(|networks| {
+                networks
+                    .iter()
+                    .filter_map(|network| network.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default(),
     }))
 }
 

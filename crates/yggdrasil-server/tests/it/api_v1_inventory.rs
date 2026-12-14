@@ -613,8 +613,9 @@ async fn every_panel_route_exists_and_refuses_bearer() {
         ),
         ("GET /{tenant}/cti/events", StatusCode::BAD_REQUEST),
         // Proxy SIP del telefono nel browser (pezzo 12a): dopo i controlli
-        // d'accesso il gestore provvisorio risponde 503.
-        ("GET /{tenant}/cti/sip", StatusCode::SERVICE_UNAVAILABLE),
+        // d'accesso, senza il sottoprotocollo `sip` 400 (`webrtc_proxy` prova
+        // gli altri punti uno per uno).
+        ("GET /{tenant}/cti/sip", StatusCode::BAD_REQUEST),
     ];
     let mut parametric: Vec<&str> = routes
         .iter()

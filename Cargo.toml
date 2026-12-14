@@ -111,6 +111,9 @@ inventory = "0.3.24"
 # Client WebSocket degli eventi ARI: stessa versione già nel Cargo.lock tramite
 # axum (`cargo tree -i tokio-tungstenite`), solo `ws://` in loopback (nessun TLS).
 tokio-tungstenite = "0.29.0"
+# Digest MD5 (RFC 2617) firmato dal proxy SIP del telefono nel browser: stessa
+# versione già nel Cargo.lock.
+md-5 = "0.11.0"
 # UI web (Leptos 0.8): `cargo info leptos@0.8`, `cargo info leptos_router@0.8`,
 # `cargo info leptos_meta@0.8`, `cargo info leptos_axum@0.8`.
 leptos = "0.8.22"
