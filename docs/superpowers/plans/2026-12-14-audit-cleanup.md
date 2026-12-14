@@ -77,13 +77,13 @@
 - `ui_dashboard`: `count_documents` per code, rotte e trunk (con filtro dove serve), proiezioni sugli interni, `tokio::try_join!` sui riquadri.
 - `ui_platform::platform_ip_trunks`: un'istantanea `HashMap<TenantSlug, Vec<Trunk>>` letta una volta. `trunk::host_holders(snapshot, host) -> Vec<..>` è pura ed estratta da `ensure_host_available`, che la usa a sua volta.
 
-- [ ] **Passo 1:** test d'equivalenza `it::webhooks_delivery::pending_count_matches_per_webhook` (aggregazione e conteggio singolo danno gli stessi numeri su 3 webhook con stati misti), poi indice e `count_pending_many`. Infine S2-09 e S2-10.
-- [ ] **Passo 2:** `TenantNumbers`. I test esistenti `it::cdr_writer` e `it::recordings` restano verdi senza modifiche.
-- [ ] **Passo 3:** segreteria. Test `it::voicemail_notify::rescan_inserts_only_new`: due scansioni sugli stessi 3 messaggi danno 3 insert, non 6 tentativi, contando con il `CommandMonitor`.
-- [ ] **Passo 4:** purge delle registrazioni (i test `it::recordings_purge` restano verdi).
-- [ ] **Passo 5:** `Arc<CallEvent>` (i test `it::events_calls` e `it::cdr_*` restano verdi).
-- [ ] **Passo 6:** dashboard e trunk di piattaforma. Test d'equivalenza `host_holders_matches_ensure_host_available` su 3 tenant con host in conflitto, approvati e no.
-- [ ] **Passo 7:** test filtrati sui moduli toccati, fmt, clippy e commit per passo.
+- [x] **Passo 1:** test d'equivalenza `it::webhooks_delivery::pending_count_matches_per_webhook` (aggregazione e conteggio singolo danno gli stessi numeri su 3 webhook con stati misti), poi indice e `count_pending_many`. Infine S2-09 e S2-10.
+- [x] **Passo 2:** `TenantNumbers`. I test esistenti `it::cdr_writer` e `it::recordings` restano verdi senza modifiche.
+- [x] **Passo 3:** segreteria. Test `it::voicemail_notify::rescan_inserts_only_new`: due scansioni sugli stessi 3 messaggi danno 3 insert, non 6 tentativi, contando con il `CommandMonitor`.
+- [x] **Passo 4:** purge delle registrazioni (i test `it::recordings_purge` restano verdi).
+- [x] **Passo 5:** `Arc<CallEvent>` (i test `it::events_calls` e `it::cdr_*` restano verdi).
+- [x] **Passo 6:** dashboard e trunk di piattaforma. Test d'equivalenza `host_holders_matches_ensure_host_available` su 3 tenant con host in conflitto, approvati e no.
+- [x] **Passo 7:** test filtrati sui moduli toccati, fmt, clippy e commit per passo.
 
 ### Task 3: Rigenerazione della configurazione (T-01, T-02, T-12)
 
