@@ -67,6 +67,7 @@ mod services;
 #[path = "config_gen_voicemail.rs"]
 mod vm;
 
+pub use crate::context_names::{c2c_ring_context, context_name, dial_leg_context};
 pub use apps::{RECORD_APP, refused_exits_for_number, refused_external_identities};
 pub use rec::{FEATURES_CONF, recordings_tenant_dir, render_features_conf};
 pub use sec::{
@@ -153,22 +154,11 @@ pub fn dial_subroutine(slug: &str) -> String {
     format!("tenant-{slug}-sys_dial")
 }
 
-/// Context `tenant-{slug}-sys_dleg` della gamba del server (spec §7.2).
-pub fn dial_leg_context(slug: &str) -> String {
-    format!("tenant-{slug}-sys_dleg")
-}
-
 // Comandi sulle chiamate (Fase 4, pezzo 5, ADR-0006): context del
 // click-to-call e delle chiamate fatte per conto di un interno, variabile del
 // numero da chiamare e marcatori scritti dal server con un evento utente di
 // ARI; valori provati su Asterisk 22.11
 // (`docs/progress/tasks/2026-12-10-prova-comandi-chiamate.md`).
-
-/// Context `tenant-{slug}-sys_c2cring` dello squillo del click-to-call
-/// (exten = numero dell'interno), uno per tenant (spec §6.2).
-pub fn c2c_ring_context(slug: &str) -> String {
-    format!("tenant-{slug}-sys_c2cring")
-}
 
 /// Context `tenant-{slug}-sys_cmd_{number}`: instradamento come l'interno
 /// `number` (`include` delle sue rotte, spec §6.2).
@@ -368,6 +358,7 @@ use crate::class_of_service::{ClassOfService, list_classes_of_service};
 use crate::conference::{ConferenceRoom, list_rooms};
 use crate::config_gen_contacts::{cnam_context, cnam_gosub};
 use crate::contacts::{CallerNameMode, ContactStore, load_contacts_settings};
+use crate::context_names::{MAX_CONTEXT_LEN, hashed_name};
 use crate::error::TelephonyError;
 use crate::extension::{
     EXTENSIONS_COLLECTION, Extension, MAX_DEVICES_RANGE, MOBILE_DELAY_RANGE, MobileMode,
@@ -3571,46 +3562,6 @@ const GENERATED_PREFIX: &str = "; yggdrasil: generato il ";
 
 fn schedule_context(slug: &str, name: &str) -> String {
     context_name(format!("tenant-{slug}-sch_{name}"))
-}
-
-/// Lunghezza massima del nome di un context: Asterisk tronca i nomi più
-/// lunghi (`AST_MAX_CONTEXT`), e due nomi con lo stesso inizio finirebbero
-/// nello stesso context.
-const MAX_CONTEXT_LEN: usize = 79;
-/// Cifre esadecimali (di SHA-1) del suffisso dei nomi accorciati.
-const CONTEXT_HASH_LEN: usize = 20;
-
-/// Il nome del context, oppure, se supera [`MAX_CONTEXT_LEN`], i suoi primi
-/// caratteri, `-` e un suffisso deterministico (SHA-1 del nome intero). I
-/// primi 58 caratteri comprendono sempre `tenant-{slug}-sch_`, `…-in_` o
-/// `from-trunk-{slug}-` (slug di al più 32 caratteri): il tenant e il tipo
-/// restano nel nome. Un nome non accorciato non ha `-` dopo il tipo (gli
-/// identificatori non lo ammettono), quindi un nome accorciato non coincide
-/// mai con uno intero; due nomi accorciati diversi differiscono nel
-/// suffisso, salvo una collisione di SHA-1 su 80 bit.
-fn context_name(name: String) -> String {
-    if name.len() <= MAX_CONTEXT_LEN {
-        return name;
-    }
-    hashed_name(&name)
-}
-
-/// I primi caratteri di `name`, `-` e 20 cifre esadecimali dello SHA-1 di
-/// `name`: [`MAX_CONTEXT_LEN`] caratteri in tutto.
-fn hashed_name(name: &str) -> String {
-    use sha1::{Digest, Sha1};
-    let hash: String = Sha1::digest(name.as_bytes())
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>()
-        .chars()
-        .take(CONTEXT_HASH_LEN)
-        .collect();
-    let prefix: String = name
-        .chars()
-        .take(MAX_CONTEXT_LEN - CONTEXT_HASH_LEN - 1)
-        .collect();
-    format!("{prefix}-{hash}")
 }
 
 /// Context `from-trunk-{slug}-{trunk}` del trunk.

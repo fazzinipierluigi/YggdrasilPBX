@@ -11,6 +11,7 @@ pub mod conference;
 pub mod config_gen;
 pub mod config_gen_contacts;
 pub mod contacts;
+pub mod context_names;
 mod error;
 pub mod extension;
 pub mod follow_me;

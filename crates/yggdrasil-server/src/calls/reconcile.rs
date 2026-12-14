@@ -64,6 +64,7 @@ use yggdrasil_ari::{AriBridge, AriChannel, AriError};
 use yggdrasil_telephony::config_gen::{
     CALLS_APP, DIAL_CAUSE_VAR, MARKER_API_RESUME, SC_HANDLED_VAR, STEP_EVENT,
 };
+use yggdrasil_telephony::context_names::{self, ContextKind, DIAL_LEG_APP};
 
 /// Cosa ha fatto una riconciliazione.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -112,11 +113,15 @@ fn calls_args(channel: &AriChannel) -> Option<(&str, &str)> {
     (parts.next().is_none() && !slug.is_empty()).then_some((kind, slug))
 }
 
-/// Slug dal nome della gamba `Local/{uid}@tenant-{slug}-sys_dleg-…`.
+/// Slug dal nome della gamba `Local/{uid}@tenant-{slug}-sys_dleg-…`
+/// ([`context_names::parse`], anche con il context accorciato).
 fn slug_of_leg_name(name: &str) -> Option<&str> {
-    let rest = name.split_once("@tenant-")?.1;
-    let slug = &rest[..rest.rfind("-sys_dleg")?];
-    (!slug.is_empty()).then_some(slug)
+    let (_, rest) = name.split_once('@')?;
+    let (context, _) = rest.rsplit_once('-')?;
+    match context_names::parse(context)? {
+        ContextKind::App { slug, app, .. } if app == DIAL_LEG_APP => Some(slug),
+        _ => None,
+    }
 }
 
 /// Riconcilia (vedi il commento del modulo); un errore solo se Asterisk

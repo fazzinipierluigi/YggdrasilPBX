@@ -28,6 +28,7 @@ use yggdrasil_db::{MongoContext, TenantSlug, list_tenant_slugs};
 use yggdrasil_telephony::cdr::record::{CdrRecord, Direction, Party, PartyKind, Step};
 use yggdrasil_telephony::cdr::store::insert_record;
 use yggdrasil_telephony::contacts::{ContactStore, caller_label, lookup_keys};
+use yggdrasil_telephony::context_names;
 
 use super::collector::{Collector, CompletedCall, RawStep};
 use super::numbers::{TenantNumbers, push_unique};
@@ -384,9 +385,11 @@ pub async fn to_record(
 fn c2c_tenant_of(name: &str, slugs: &[String]) -> Option<String> {
     let (_, rest) = name.strip_prefix("Local/")?.split_once('@')?;
     let (context, _) = rest.rsplit_once('-')?;
-    let slug = context
-        .strip_prefix("tenant-")?
-        .strip_suffix("-sys_c2cring")?;
+    let kind = context_names::parse(context)?;
+    let slug = kind.slug();
+    if kind.app() != Some(context_names::C2C_RING_APP) {
+        return None;
+    }
     slugs.iter().find(|known| known.as_str() == slug).cloned()
 }
 
@@ -533,6 +536,29 @@ mod tests {
             ("Local/100@tenant-acme-sys_dleg-0000002e;1", None),
             ("Local/100@tenant-acme-sys_cmdas_100-0000002e;1", None),
             ("PJSIP/acme-100-0000002e", None),
+        ] {
+            assert_eq!(c2c_tenant_of(name, &slugs).as_deref(), expected, "{name}");
+        }
+    }
+
+    /// Anche con il context accorciato da `context_name` (`-` e 20 cifre
+    /// esadecimali in coda) il tenant viene dalla gamba d'anello.
+    #[test]
+    fn c2c_tenant_of_hashed_context() {
+        let slugs = vec!["acme".to_string(), "acme-due".to_string()];
+        for (name, expected) in [
+            (
+                "Local/100@tenant-acme-sys_c2cring-0123456789abcdef0123-0000002e;1",
+                Some("acme"),
+            ),
+            (
+                "Local/100@tenant-acme-due-sys_c2cring-0123456789abcdef0123-0000002e;2",
+                Some("acme-due"),
+            ),
+            (
+                "Local/100@tenant-acme-sys_dleg-0123456789abcdef0123-0000002e;1",
+                None,
+            ),
         ] {
             assert_eq!(c2c_tenant_of(name, &slugs).as_deref(), expected, "{name}");
         }

@@ -3,7 +3,11 @@
 
 use yggdrasil_ari::{AriChannel, device_of, endpoint_of, identifier_of};
 
-use super::{C2C_RING_APP, COMMAND_APPS};
+use yggdrasil_telephony::context_names::{
+    self, C2C_RING_APP, ContextKind, DIAL_LEG_APP, TENANT_PREFIX,
+};
+
+use super::COMMAND_APPS;
 
 /// Oggetto di uno squillo: il numero composto (esterno) per un `Dial` verso
 /// `…@{slug}-{trunk}`, altrimenti l'interno del peer senza slug (anche per
@@ -50,22 +54,20 @@ pub(super) fn local_siblings(a: &str, b: &str) -> bool {
     }
 }
 
-/// Ultimo pezzo del context di un canale `Local` di un tenant:
-/// `Local/m1@tenant-acme-rg_vendite-00000001;1` → `rg_vendite`. Un context
-/// accorciato da `context_name` finisce con `-` e 20 cifre esadecimali: conta
-/// il pezzo prima, che comincia ancora con il tipo.
-pub(super) fn local_app_context(name: &str) -> Option<&str> {
-    let rest = local_leg(name)
+/// Context di un canale `Local`: `Local/{exten}@{context}-{seq};{n}` →
+/// `context`.
+fn local_context(name: &str) -> Option<&str> {
+    local_leg(name)
         .and_then(|(base, _)| base.split_once('@'))
         .and_then(|(_, context)| context.rsplit_once('-'))
-        .and_then(|(context, _)| context.strip_prefix("tenant-"))?;
-    let (head, last) = rest.rsplit_once('-')?;
-    let is_hash = last.len() == 20 && last.bytes().all(|byte| byte.is_ascii_hexdigit());
-    if is_hash {
-        head.rsplit_once('-').map(|(_, app)| app)
-    } else {
-        Some(last)
-    }
+        .map(|(context, _)| context)
+}
+
+/// `app` del context di un canale `Local` di un tenant
+/// ([`context_names::parse`]): `Local/m1@tenant-acme-rg_vendite-00000001;1`
+/// → `rg_vendite`, anche con il context accorciato da `context_name`.
+pub(super) fn local_app_context(name: &str) -> Option<&str> {
+    context_names::parse(local_context(name)?)?.app()
 }
 
 /// Gamba interna di ring group, follow-me, uscita esterna, operatore di coda,
@@ -76,7 +78,8 @@ pub(super) fn is_app_leg(name: &str) -> bool {
         app.starts_with("rg_")
             || app.starts_with("fm_")
             || app.starts_with("sf_")
-            || matches!(app, "ext_out" | "sys_agent" | "sys_svcring" | "sys_dleg")
+            || matches!(app, "ext_out" | "sys_agent" | "sys_svcring")
+            || app == DIAL_LEG_APP
     }) || is_c2c_ring_leg(name)
         || is_command_leg(name)
 }
@@ -84,7 +87,7 @@ pub(super) fn is_app_leg(name: &str) -> bool {
 /// Una delle due gambe `Local/{uniqueid}@tenant-{slug}-sys_dleg` con cui il
 /// server (`yggdrasil-calls`) chiama i destinatari di un `Dial()`.
 pub(super) fn is_server_leg(name: &str) -> bool {
-    local_app_context(name) == Some("sys_dleg")
+    local_app_context(name) == Some(DIAL_LEG_APP)
 }
 
 /// Id del canale di chi chiama di una gamba del server: l'exten della gamba
@@ -102,21 +105,10 @@ pub(super) fn server_leg_caller(name: &str) -> Option<&str> {
 /// (anche con il context accorciato da `context_name`, se `-sys_dleg` è
 /// rimasto intero).
 pub(super) fn server_leg_slug(name: &str) -> Option<&str> {
-    let context = local_leg(name)
-        .and_then(|(base, _)| base.split_once('@'))
-        .and_then(|(_, context)| context.rsplit_once('-'))
-        .and_then(|(context, _)| context.strip_prefix("tenant-"))?;
-    let context = match context.rsplit_once('-') {
-        Some((head, last))
-            if last.len() == 20 && last.bytes().all(|byte| byte.is_ascii_hexdigit()) =>
-        {
-            head
-        }
-        _ => context,
-    };
-    context
-        .strip_suffix("-sys_dleg")
-        .filter(|slug| !slug.is_empty())
+    match context_names::parse(local_context(name)?)? {
+        ContextKind::App { slug, app, .. } if app == DIAL_LEG_APP => Some(slug),
+        _ => None,
+    }
 }
 
 /// Interno composto da `YGG_SC_ORIGIN` (`<context>,<exten>`) per la gamba
@@ -127,16 +119,10 @@ pub(super) fn server_leg_slug(name: &str) -> Option<&str> {
 pub(super) fn origin_extension(value: &str, leg: &str) -> Option<String> {
     let (context, exten) = value.rsplit_once(',')?;
     let slug = server_leg_slug(leg)?;
-    let same_tenant = context
-        .strip_prefix("tenant-")
-        .and_then(|rest| rest.strip_prefix(slug))
-        .is_some_and(|rest| {
-            rest.is_empty()
-                || rest
-                    .strip_prefix('-')
-                    .and_then(|kind| kind.split('-').next())
-                    .is_some_and(|kind| kind.contains('_'))
-        });
+    let same_tenant = matches!(
+        context_names::parse(context),
+        Some(ContextKind::Tenant { slug: of } | ContextKind::App { slug: of, .. }) if of == slug
+    );
     (same_tenant && !exten.is_empty() && exten.chars().all(|c| c.is_ascii_digit()))
         .then(|| exten.to_string())
 }
@@ -183,13 +169,10 @@ pub(super) fn is_external_leg(name: &str) -> bool {
 /// Interno proprietario della gamba del canale `Local` verso il cellulare
 /// (`Local/{numero}@tenant-{slug}-mob_{interno}-{seq};{n}`).
 pub(super) fn mobile_owner(name: &str) -> Option<String> {
-    local_leg(name)
-        .and_then(|(base, _)| base.split_once('@'))
-        .and_then(|(_, context)| context.rsplit_once('-'))
-        .and_then(|(context, _)| context.strip_prefix("tenant-"))
-        .and_then(|rest| rest.rsplit_once("-mob_"))
-        .filter(|(slug, extension)| !slug.is_empty() && !extension.is_empty())
-        .map(|(_, extension)| extension.to_string())
+    local_app_context(name)
+        .and_then(|app| app.strip_prefix("mob_"))
+        .filter(|extension| !extension.is_empty())
+        .map(str::to_string)
 }
 
 /// Una delle due gambe del canale `Local` verso il cellulare.
@@ -209,7 +192,7 @@ pub(super) fn dialed_extension(caller: Option<&AriChannel>) -> Option<String> {
         .and_then(|c| c.dialplan.as_ref())
         .filter(|d| {
             d.app_name == "Dial"
-                && d.context.starts_with("tenant-")
+                && d.context.starts_with(TENANT_PREFIX)
                 && !d.exten.is_empty()
                 && d.exten.chars().all(|c| c.is_ascii_digit())
         })
@@ -219,10 +202,7 @@ pub(super) fn dialed_extension(caller: Option<&AriChannel>) -> Option<String> {
 /// Context `tenant-{slug}-sys_dial` della subroutine che sostituisce ogni
 /// `Dial()` del tenant.
 pub(super) fn is_dial_subroutine(context: &str) -> bool {
-    context
-        .strip_prefix("tenant-")
-        .and_then(|rest| rest.strip_suffix("-sys_dial"))
-        .is_some_and(|slug| !slug.is_empty())
+    context_names::parse(context).and_then(|kind| kind.app()) == Some("sys_dial")
 }
 
 /// `LOCAL(ARG4)` e `LOCAL(ARG5)` di un `Gosub`: 4 o 5.
@@ -236,11 +216,12 @@ pub(super) fn gosub_origin_arg(variable: &str) -> Option<u8> {
 
 /// Context `tenant-{slug}-out_{priorità}` di una rotta in uscita.
 pub(super) fn is_outbound_route_context(context: &str) -> bool {
-    context.strip_prefix("tenant-").is_some_and(|rest| {
-        rest.rsplit_once("-out_").is_some_and(|(slug, priority)| {
-            !slug.is_empty() && !priority.is_empty() && priority.chars().all(|c| c.is_ascii_digit())
+    context_names::parse(context)
+        .and_then(|kind| kind.app())
+        .and_then(|app| app.strip_prefix("out_"))
+        .is_some_and(|priority| {
+            !priority.is_empty() && priority.chars().all(|c| c.is_ascii_digit())
         })
-    })
 }
 
 /// Solo cifre e `+`, come `${FILTER(0-9+,…)}` del dialplan.

@@ -123,6 +123,7 @@ use yggdrasil_telephony::config_gen::{
     C2C_TO_VAR, MARKER_API_TRANSFER, MARKER_CLICK_TO_CALL, MARKER_DND, PARK_STEP_VAR,
     REFUSED_NUMBER_CAUSES, SC_ORIGIN_VAR, SERVICES_APP,
 };
+use yggdrasil_telephony::context_names::TENANT_PREFIX;
 
 use crate::call_services::paging::{PAGE_BRIDGE_PREFIX, PAGE_MEMBER_PREFIX};
 use crate::call_services::parking::PARK_BRIDGE_PREFIX;
@@ -173,8 +174,6 @@ const MAX_CALL_CHANNELS: usize = 128;
 const KEPT_RINGS: usize = 16;
 /// Squillo oltre il tetto dei passaggi: non ha un passaggio da aggiornare.
 const NO_STEP: usize = usize::MAX;
-/// Context della gamba d'anello del click-to-call.
-const C2C_RING_APP: &str = "sys_c2cring";
 /// Prefissi dei context delle gambe dei comandi (`{prefisso}{interno}`).
 const COMMAND_APPS: [&str; 3] = ["sys_cmd_", "sys_cmdtr_", "sys_cmdas_"];
 /// Esito del passo `transfer` di un trasferimento dall'API: quello che
@@ -1442,7 +1441,7 @@ impl OpenCall {
                 .gosub_origins
                 .get(&caller.id)
                 .filter(|(context, exten)| {
-                    context.starts_with("tenant-")
+                    context.starts_with(TENANT_PREFIX)
                         && !exten.is_empty()
                         && exten.chars().all(|c| c.is_ascii_digit())
                 })
