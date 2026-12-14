@@ -23,6 +23,19 @@ interna** del pannello nuova (`GET /{tenant}/cti/sip`, WebSocket), 1 prefisso di
 (`/webphone/`), **0 pagine** nuove, **1 server function** nuova, 1 campo nuovo in
 `extension.state`. Task: 7 per 12a, 5 per 12b.
 
+*Nota del 2026-12-14 (12a chiuso, 12b da fare):* i cinque Dubbi della §Dubbi sono andati tutti bene
+al Task 1 e nessun ripiego è stato scritto (nome con il punto, contatto tolto alla chiusura, sfida
+solo MD5, modulo `res_pjsip_transport_websocket`, `ClientScheme` sulla rotta; dettagli in
+`docs/progress/tasks/2026-12-14-prova-webrtc.md`). Scostamenti dalla spec, tutti nel JOURNAL del
+2026-12-14 «Fase 4, pezzo 12a»: password da `generate_web_password` (§8.1); il proxy impone che
+l'utente del `Contact` del `REGISTER` sia `{slug}-{n}.web` (Ruling T5-a, §11.6: il client di 12b deve
+registrare quel `Contact`, per JsSIP con `contact_uri`); presa in carico serializzata per utente
+(§11.7); `credentials_changed` anche alla cancellazione dell'interno. **Per 12b:** il proxy lascia
+passare solo `REGISTER`, `INVITE`, `ACK`, `BYE` e `CANCEL`, quindi JsSIP va configurato con i DTMF
+in RFC 2833 (di default manda `INFO`) e con i session timer spenti (altrimenti manda `UPDATE`); e
+l'avviso `credentials_changed` parte prima della rigenerazione, per cui un `REGISTER` subito dopo
+un'accensione o un cambio di titolare può dare 401/403: il client deve ritentare.
+
 L'utente ha chiesto di andare avanti senza domande: le scelte che le fonti non fissano sono del
 redattore, segnate **[scelta nostra]** e raccolte in fondo (§35) nel formato
 `N. Ruling: <scelta> — <perché> — <costo se sbagliata>`.

@@ -5234,3 +5234,125 @@ nel pezzo):
 - Instabili sotto carico, già note: 16i (copia nella coda a 40 s, PAI del trunk, caso 8b: ha
   fermato il primo giro su alpine-3.22 di questo pezzo), 16l (controlli a tempo delle registrazioni)
   e f4f (hint).
+
+## 2026-12-14 — Fase 4, pezzo 12a: WebRTC lato centralino; prova end-to-end f4n (Task 1-7)
+
+Pezzo 12a della Fase 4 (spec `docs/superpowers/specs/2026-12-14-phase4-webrtc-design.md`, piano
+`docs/superpowers/plans/2026-12-14-phase4-webrtc-a.md`, nessuna ADR, seed 14 invariato, nessuna
+migrazione) completato sul branch `feat/phase4-webrtc-a`: campo `webrtc` dell'interno (v1, pannello,
+TUI), endpoint PJSIP `{slug}-{n}.web` nella configurazione di Asterisk, `device_of` come funzione
+unica per i parser di canali ed endpoint, `extension.state.devices { phone, browser }` con
+`registered = phone || browser`, proxy SIP su WebSocket `GET /{tenant}/cti/sip` con firma del digest
+nel server (il browser non conosce mai la password), sezione f4n (casi 1-14). **Il pezzo 12b**
+(libreria SIP nel browser, client, interfaccia, prova visiva) **è da fare: fino ad allora nessuna
+pagina usa il campo**. Sette task, coppie parallele 2∥3 e 5∥6 in due worktree.
+
+Commit: Task 1 `7beb57c`, `10b05ef` (contratti e prova su Asterisk); Task 2 `7437029`
+(configurazione dell'interno); Task 3 `6f7ad8b` in B, unito `5e2d2c5` (Asterisk); Task 4 `c5db710`
+(eventi, chiamate, storico); Task 5 `4488257`, fix 1 `4f8be34`, fix 2 `5a372ef` (proxy); Task 6
+`a56a686`, `0892497` in B, unito `fe5307c` (f4n); fix wave `e95bbb4` (cancellare l'interno chiude il
+telefono nel browser); Task 7 `0cb25d1` (caso 12) e i documenti. Revisione finale (opus): nessun
+Critical né Important.
+
+Esito dei cinque Dubbi (Task 1, registro `docs/progress/tasks/2026-12-14-prova-webrtc.md`): tutti
+andati bene, nessun ripiego scritto. Nome con il punto (`.web`) valido ovunque; contatto tolto alla
+chiusura del WebSocket in meno di 0,2 s (nessun `REGISTER` di chiusura, nessuna deregistrazione
+firmata); sfida solo MD5; `res_pjsip_transport_websocket` nel tarball (ora fra i moduli richiesti);
+`ClientScheme` e `ClientAddr` letti dalle estensioni, `client_addr_layer` sopra tutto `app_router`.
+
+Decisioni (Ruling del piano, dei task e della revisione finale):
+- P1: `generate_web_password` (32 caratteri `Alphanumeric`); `generate_sip_password` dà base64
+  URL-safe con `-` e `_` e non passerebbe `web_active`.
+- P2: `yggdrasil_ari` riesporta `WEB_DEVICE_SUFFIX`, `Device`, `device_of`, `web_endpoint`;
+  `yggdrasil-telephony` dipende da `yggdrasil-ari`.
+- P3: i test del Task 3 usano il pool MongoDB, quindi solo dal `flock`.
+- P4: `[transport-ws]` sempre in `pjsip_header`; `no_browser_text_unchanged` toglie solo quel blocco.
+- P5: la rotazione al cambio di legame sta nel dominio (`contacts/personal.rs`); `purge_orphans_all`
+  avvisa e rigenera.
+- P6: `notice_on_changes`; `hot_desk: true` su interno acceso dà 422 e nessun avviso.
+- P7: audit con il solo `subject`: `webrtc.connect` `extension <n> ip <ip> replaced true|false`,
+  `webrtc.refused` `extension <n> ip <ip> reason <motivo>`; mai la password.
+- P8/P9: `webrtc` non in `ExtensionOptions`; 422 su `hot_desk` in `apply_options` sullo stato
+  risultante; `ExtensionSettingsInput.webrtc: Option<bool>` (`None` = resta com'è).
+- P10: i test SSR in `yggdrasil-ui/tests/it`.
+- P11: `CtiDevicesView` nella UI (il nome `ExtensionDevices` è già della pagina degli interni).
+- P12: `channel_parsers_inventory` come test unitario con elenco di eccezioni esplicito.
+- P13: hint di `sys_agent` in `config_gen_apps.rs`; `sys_c2cring`, parcheggio e segretaria
+  ereditano da `phone_steps`.
+- P14: `Set(YGG_WEB=…)` prima di `contacts_steps`/`desk_steps`, `${YGG_WEB}` subito dopo il telefono
+  nel `Dial`.
+- P15: la rotta legge `Option<Extension<ClientAddr>>` e `ClientScheme`; senza, «non sicuro».
+- P16: `OwnExtension` con `webrtc`, `hot_desk`, `allowed_networks`; una sola `web_active`.
+- P17: `md-5` nel workspace. P18: filtro `audit_actions_webrtc`. P19: la f4n gira con
+  `E2E_SECTIONS=f4a,f4m,f4n`, «riparte pulita» con `f4n_restore` idempotente nel caso 14. P20: il
+  vincolo UI vale per il markup.
+- T4-a: `services::registration::states` resta solo telefono; il browser è in
+  `extension.state.devices` (una colonna in più nella pagina degli interni è per 12b o backlog).
+- T5-a: nel `REGISTER` l'utente del `Contact` deve essere `{slug}-{n}.web` (altrimenti 1008
+  `identity`): Asterisk mette il dispositivo nel `To` delle chiamate in entrata e il controllo stretto
+  del `From` resta valido. **Il client di 12b registra il Contact con quell'utente** (JsSIP
+  `contact_uri`).
+- T5-b: primo giro di correzione del proxy (`4f8be34`): I1 via T5-a, M1 (il tetto degli `INVITE`
+  conta solo gli iniziali con credenziali), M3 (se l'audit d'apertura fallisce niente 4409 alla
+  connessione vecchia: `claim`/`confirm`/`undo`, chiusura 1011 `upstream_unavailable`), M6 (tre test).
+- Secondo giro (`5a372ef`): la rilettura trovò N1, tre aperture concorrenti dello stesso utente; la
+  presa in carico è `take_over` con un mutex per utente (`TURNS`) su claim, audit e conferma; test
+  `take_over_serialized_three_opens`.
+- F-1: fix wave = solo il Minor 1 della revisione finale (`credentials_changed` alla cancellazione
+  dell'interno, `e95bbb4`); al Task 7 il caso 12 della f4n con `contacts == 0` e la vecchia password
+  non più in `pjsip.conf`, la tabella «Valori» del piano su `generate_web_password`, l'esempio nginx con
+  il proxy dichiarato fidato; il resto qui sotto.
+
+Dopo lo spegnimento ARI può ancora elencare `acme-215.web` (offline, senza contatti): è l'endpoint
+persistente di Stasis, che `res_pjsip` non distrugge al reload. Non è un problema di sicurezza: la
+sezione `auth` sparisce da `pjsip.conf` e la password da MongoDB (`$unset`), l'ACL ammette solo il
+loopback, il proxy rifiuta l'apertura e non firma più. Il caso 12 accetta «offline o assente», con
+`contacts == 0` e la vecchia password non più in `pjsip.conf`.
+
+Cosa deve sapere il pezzo 12b:
+- **Avviso prima della rigenerazione.** `credentials_changed` parte prima di `regenerate_and_reload`
+  (`apply_webrtc`, `set_user_link`): per le chiusure è un vantaggio, ma un browser che apre in quella
+  finestra firma con la password nuova mentre Asterisk ha ancora la vecchia (o nessuna sezione `.web`)
+  e riceve 401/403. Il client di 12b deve **ritentare dopo un `REGISTER` fallito**.
+- **JsSIP e i metodi vietati.** Il proxy lascia passare solo `REGISTER`, `INVITE`, `ACK`, `BYE`,
+  `CANCEL`: JsSIP manda `INFO` per i DTMF e `UPDATE` per i session timer, che chiuderebbero la
+  connessione con 1008 `method`. In 12b servono i DTMF in RFC 2833 e i timer spenti.
+- Il `Contact` del `REGISTER` con utente `{slug}-{n}.web` (T5-a); il valore `;line=` del Request-URI.
+- Prefisso di file statici `/webphone/` nuovo: va aggiunto agli slug riservati (vedi il backlog).
+
+Backlog (dalla revisione finale, dai Task 2-6):
+- Risposte del browser senza tetto (M5): la frequenza conta solo le richieste, le risposte passano
+  oltre i 16 KiB per frame; un secondo contatore (60 ogni 10 s) le limiterebbe.
+- Pong di Asterisk non atteso (M2): un Asterisk bloccato con il TCP vivo non dà 1011 finché una
+  scrittura non va in timeout.
+- Campo `header` di `DigestFields` scritto e mai letto (M4); host del `Contact` libero (sul
+  trasporto WS Asterisk risponde sulla connessione); presa in carico scartata allo spegnimento.
+- Indurimento: rifiutare `;line=` nel Request-URI (`endpoint_identifier_order = line,username,ip`) e
+  `Replaces` negli `INVITE` come `malformed`; oggi non sfruttabili.
+- Audit di accensione e spegnimento solo dalla v1 (il pannello e la TUI non scrivono `config_audit` per
+  il salvataggio dell'interno, come prima); `web_allowed` duplicata in `yggdrasil-ui`
+  (`pages/extensions.rs`).
+- Task 3: ramo `Extension` di `InboundTargets` mai raggiunto, `&PJSIP/<web>` composto a mano in tre
+  punti, `warn` generico sulla password non valida, test citofono e ordine della segretaria.
+- Task 4: inventario dei parser solo sul letterale `rsplit_once('-')`, `enclosing_fn` fragile,
+  `search_extensions` provato in modo indiretto.
+- Task 6: caso 8 senza la destinazione «nessuna risposta», testi 401/404/403 non verificati in
+  italiano nel corpo, testo «riparte pulita», caso 7 per conteggio; la f4n non si rilancia di fila
+  (id deduplicati) e va con la f4a (`f4a,f4n`).
+- **Fuori pezzo:** gli slug `brand` e `app_components` (prefissi di file statici del pannello, come
+  `pkg` e `fonts`) **non** sono in `RESERVED_TENANT_SLUGS` (`yggdrasil-db/src/slug.rs`): un tenant con
+  quello slug si scontrerebbe con la rotta dei file; da riservarli, insieme a `webphone` di 12b.
+- Instabili sotto carico, già note: 16i, 16l e f4f.
+
+Prove: tarball ricostruito con `packaging/build-release.sh`; prova f4n verde (204 verifiche della sezione) su
+debian-12 e alpine-3.22; giri completi verdi senza la 16s: **6605 verifiche su debian-12 e 6606 su
+alpine-3.22** (`E2E_SECTIONS` con tutte le sezioni tranne la 16s). Sul primo giro di alpine-3.22 è
+caduta la 16i («il PAI dell'INVITE è il numero dell'interno 113», instabile sotto carico già nota); il
+giro rifatto per intero è passato. Suite della workspace (`packaging/dev/test.sh --all`): 5034 test
+verdi (1 saltato). `cargo fmt --all --check` e `cargo clippy --workspace --all-targets -- -D warnings`
+puliti.
+
+Esito e dubbi: **16s non provata** (kernel 7.3.5-arch1-1 dell'host e moduli 7.3.8: la prova di
+riavvio dell'Asterisk non è affidabile); `shellcheck` non è installato, quindi gli script nuovi sono
+controllati solo con `bash -n`. Prova visiva: nessuna (nessuna pagina usa il campo prima di 12b).
+Prossima azione: piano del pezzo 12b (Telefono nel browser).

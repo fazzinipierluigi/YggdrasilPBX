@@ -437,7 +437,9 @@ ricevuta per un trasferimento riuscito e non l'hanno ceduta a loro volta): `call
 `answered_by` restano quelli dello storico, e chi è in `transferred_out` non è più una parte
 della chiamata in corso. Senza `PersonalData: Lettura` i numeri esterni escono mascherati, come
 nello storico.
-`extension.state` ha in `data` `extension`, `name`, `registered`, `status` (`offline`, `idle`,
+`extension.state` ha in `data` `extension`, `name`, `registered`, `devices` (`{phone, browser}`: quali
+dispositivi sono online; `registered` è `phone || browser`, vero anche con il solo telefono nel browser,
+pezzo 12a), `status` (`offline`, `idle`,
 `ringing`, `busy`) e `ringing`; `ringing` vale anche con `busy` (una seconda chiamata che
 squilla). Dal pezzo 6 ha anche `dnd` (il non disturbare: non cambia `status`, un interno in non
 disturbare e libero è `idle` con `dnd: true`) e `desk` (la postazione che l'interno occupa,
@@ -1046,9 +1048,62 @@ le 9 rotte dei comandi sulle chiamate e `PATCH /api/v1/presence/{extension}` anc
 Chi ha trasferito una chiamata non ne è più parte e non può comandarla (campi `transferred_out` e
 `transferred_in` in `data.call`, «Eventi in tempo reale», sopra); chi la riceve ne diventa parte.
 
-**Cosa manca fino al pezzo 12.** Il telefono nel browser (WebRTC): la pagina chiama con un clic
-facendo squillare prima il telefono fisico. Backlog nel JOURNAL del 2026-12-14: postazioni
-condivise, nome dell'interno entrato per trasferimento, storico di chi ha trasferito.
+**Cosa manca.** Il telefono nel browser lo prepara il centralino (sezione seguente), ma **fino al
+pezzo 12b nessuna pagina lo usa**: «Il mio telefono» chiama ancora con un clic facendo squillare
+prima il telefono fisico. Backlog nel JOURNAL del 2026-12-14: postazioni condivise, nome
+dell'interno entrato per trasferimento, storico di chi ha trasferito.
+
+### Telefono nel browser
+
+Dalla Fase 4, pezzo 12a (spec `docs/superpowers/specs/2026-12-14-phase4-webrtc-design.md`, nessuna
+ADR) il centralino sa far telefonare un utente dal browser: Asterisk accetta un dispositivo
+WebRTC in più sullo **stesso numero** dell'interno e il server fa da proxy SIP su WebSocket. È il
+lato centralino: la libreria SIP nel browser e la pagina sono del pezzo 12b.
+
+**Chi lo accende.** Chi ha `Extensions: Scrittura` mette `webrtc` a `true` sull'interno
+(`POST /api/v1/extensions`, `PATCH /api/v1/extensions/{numero}`; `Switch` «Telefono nel browser»
+nel pannello; casella nella TUI). `webrtc` è in lettura nella risorsa `Extension`. Solo interni con
+numero di sole cifre e non postazioni: altrimenti 422 sul campo, anche accendendo `hot_desk` su un
+interno con il browser acceso. All'accensione il server genera una password di 32 caratteri
+`[A-Za-z0-9]`, la mette nella sezione `auth` dell'endpoint `{slug}-{n}.web` di `pjsip.conf` e in
+MongoDB; **non esce mai** dal server (né v1, né pannello, né TUI, né log, audit, eventi) e il browser
+non la conosce: il proxy firma lui la sfida digest. La password si rigenera all'accensione, a ogni
+cambio del legame utente-interno e con «Rigenera password SIP» (che rigenera anche quella del
+telefono); allo spegnimento sparisce la sezione.
+
+**Il proxy.** `GET /{tenant}/cti/sip` è un WebSocket (sottoprotocollo `sip`, RFC 7118) con la sola
+sessione del pannello e `WebCti: Scrittura`: stessi controlli del WebSocket degli avvisi (sessione,
+origine, 429 oltre i 5 per utente) più l'interno legato con `webrtc` acceso, le «Reti ammesse»
+dell'interno e il trasporto sicuro. **Requisiti di rete:**
+
+- pannello in **HTTPS** (`direct_tls`, o `behind_proxy` con `X-Forwarded-Proto: https` da un proxy
+  fidato) oppure raggiunto da `localhost`/loopback; altrimenti 403 «Serve il pannello in HTTPS.»;
+- in `behind_proxy` il reverse proxy deve inoltrare `Upgrade` e `Connection` anche per
+  `/{tenant}/cti/sip` (e per `/api/v1/events` e `/{tenant}/cti/events`), per esempio in nginx
+  (esempio completo, con l'avviso sul proxy fidato, in `packaging/README.md`):
+  `location = /api/v1/events` e `location ~ ^/[^/]+/cti/(events|sip)$` con
+  `proxy_http_version 1.1; proxy_set_header Upgrade $http_upgrade; proxy_set_header Connection "upgrade";`;
+- le porte RTP di Asterisk (quelle dei telefoni) raggiungibili dal browser; nessun STUN né TURN
+  (`iceServers: []`): browser e centralino sulla stessa LAN, in VPN o con il centralino su un
+  indirizzo pubblico; centralino dietro NAT con il browser fuori è backlog.
+
+**Cosa succede.** L'endpoint `{slug}-{n}.web` squilla insieme ai telefoni dell'interno (anche in
+ring group, code, follow-me) e un'accettazione del browser fa cadere gli altri squilli; con
+non disturbare attivo non squilla. Il proxy accetta solo `REGISTER`, `INVITE`, `ACK`, `BYE`
+e `CANCEL` (niente `INFO`, `UPDATE`, `OPTIONS`, `MESSAGE`, `NOTIFY`): ogni messaggio che non ha l'identità, il bersaglio o il metodo attesi
+chiude la connessione con 1008 e un audit `webrtc.refused` col motivo. Una sola connessione per
+utente e interno: una seconda apre e la prima chiude con **4409**. Chiusure del proxy: 4401
+sessione persa, 4403 permesso tolto, **4410** campo spento, interno scollegato o cambiato, 1008
+regola violata, 1009 frame oltre 16 KiB, 429 oltre i tetti. Audit: `webrtc.connect` e
+`webrtc.refused`, mai la password né il `nonce`.
+
+**Media.** Il dispositivo negozia SDP WebRTC (DTLS-SRTP, ICE, `rtcp-mux`, solo PCMA/PCMU, nessun
+video); `[transport-ws]` è sempre in `pjsip.conf` e `res_pjsip_transport_websocket` è fra i moduli
+richiesti. Gli interni senza browser hanno lo stesso testo di prima.
+
+**Eventi.** `extension.state` ha un oggetto `devices` con `phone` e `browser` (booleani), e
+`registered` vale `devices.phone || devices.browser` («Eventi in tempo reale», sopra); la riga
+«Telefono» di «Il mio telefono» legge `devices.phone`.
 
 ### Rotte interne del pannello
 

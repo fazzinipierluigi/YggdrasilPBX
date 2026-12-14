@@ -219,6 +219,11 @@ successivo. Un evento vero per questi due casi è nel backlog della Fase 11.
 | `extension` | numero dell'interno |
 | `name` | nome visualizzato dell'interno (come nello storico) |
 | `registered` | l'endpoint `{slug}-{n}` è `online` per Asterisk |
+
+*Nota del 2026-12-14 (pezzo 12a):* `extension.state` ha anche `devices { phone, browser }`;
+`registered` vale ora `devices.phone || devices.browser` (`phone`: l'endpoint `{slug}-{n}` o la
+postazione che l'interno occupa è `online`; `browser`: lo è `{slug}-{n}.web`). La coppia che fa uscire
+un evento diventa (`devices`, `status`) più `ringing`.
 | `status` | `offline`, `idle`, `ringing`, `busy` |
 | `ringing` | un canale dell'interno squilla (anche mentre è occupato) |
 

@@ -630,6 +630,12 @@ Nessun codice del pezzo 12 qui. Restano pronti:
 - le rotte interne della Web CTI stanno sotto `/{tenant}/cti/…`, accanto a cui il pezzo 12 metterà
   la sua configurazione; il SIP su WebSocket sicuro **non** passa da `/{tenant}/cti/events`.
 
+*Nota del 2026-12-14 (pezzo 12a, punto d'aggancio usato):* la rotta del SIP è
+`GET /{tenant}/cti/sip`, in `cti_routes::router` accanto a `/{tenant}/cti/events`, con gli stessi
+controlli di apertura; la riga «Telefono» di `MyExtensionCard` legge `CtiStateView.devices.phone`
+(`CtiDevicesView { phone, browser }`) invece di `registered`, che vale ora `phone || browser`. Il
+bottone «Rispondi», la `Card` «Telefono nel browser» e `ui_webrtc_config` sono di 12b.
+
 ## 17. Server function
 
 Tutte in `crates/yggdrasil-server/src/ui_cti.rs` (backend) e dichiarate in `yggdrasil-ui::server::cti`
