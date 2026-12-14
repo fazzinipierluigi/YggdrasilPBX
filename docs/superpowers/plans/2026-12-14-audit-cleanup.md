@@ -131,12 +131,12 @@
 - V-10: `start_paused`/`time::advance` in `voicemail_notify` e `call_services_conference`, solo dove i timer sono di tokio.
 - V-11: commenti «MongoDB con testcontainers» corretti nei 12 file.
 
-- [ ] **Passo 1:** `AppState::for_tests` e sostituzione dei 169 letterali.
-- [ ] **Passo 2:** `common/ui.rs` e migrazione dei file di `server/tests/it`.
-- [ ] **Passo 3:** testkit (`free_port`, guardia) e i 4 test del supervisore.
-- [ ] **Passo 4:** `common.rs` della TUI.
-- [ ] **Passo 5:** V-10 e V-11.
-- [ ] **Passo 6:** `test.sh -p yggdrasil-tui`, `-p yggdrasil-server ui_`, `-p yggdrasil-server api_v1`, `-p yggdrasil-asterisk-supervisor`, verdi. Fmt, clippy e commit per passo.
+- [x] **Passo 1:** `AppState::for_tests` e sostituzione dei 169 letterali.
+- [x] **Passo 2:** `common/ui.rs` e migrazione dei file di `server/tests/it`.
+- [x] **Passo 3:** testkit (`free_port`, guardia) e i 4 test del supervisore.
+- [x] **Passo 4:** `common.rs` della TUI.
+- [x] **Passo 5:** V-10 e V-11.
+- [x] **Passo 6:** `test.sh -p yggdrasil-tui`, `-p yggdrasil-server ui_`, `-p yggdrasil-server api_v1`, `-p yggdrasil-asterisk-supervisor`, verdi. Fmt, clippy e commit per passo.
 
 ### Task 6: Obsoleti e dipendenze (§4, §5 del report, decisione 4)
 
