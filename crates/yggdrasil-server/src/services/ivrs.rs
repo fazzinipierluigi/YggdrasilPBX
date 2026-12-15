@@ -248,7 +248,9 @@ pub async fn patch(
         return Err(ServiceError::NotFound);
     }
     regenerate_and_reload(state).await?;
-    get(state, tenant, name).await
+    // Il dominio scrive l'IVR così com'è (con il `created_at` letto, lo
+    // stesso di `merged`): niente rilettura.
+    Ok(IvrInfo::from(merged))
 }
 
 /// `InUse` con chi ha l'IVR come destinazione.

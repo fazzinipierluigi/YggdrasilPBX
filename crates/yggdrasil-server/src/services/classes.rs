@@ -211,7 +211,17 @@ pub async fn patch(
         return Err(ServiceError::NotFound);
     }
     regenerate_and_reload(state).await?;
-    get(state, tenant, name).await
+    // Il dominio scrive descrizione e rotte così come sono: niente
+    // rilettura della classe (le rotte esistenti sì, per la vista).
+    let existing = route_names(tenant).await?;
+    Ok(info(
+        ClassOfService {
+            description,
+            allowed_routes,
+            ..current
+        },
+        &existing,
+    ))
 }
 
 /// `InUse` con i numeri degli interni che usano la classe; se nessun

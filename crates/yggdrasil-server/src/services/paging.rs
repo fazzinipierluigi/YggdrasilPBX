@@ -175,7 +175,8 @@ pub async fn patch(
         return Err(ServiceError::NotFound);
     }
     regenerate_and_reload(state).await?;
-    get(state, tenant, name).await
+    // Il dominio scrive il gruppo così com'è: niente rilettura.
+    Ok(merged)
 }
 
 pub async fn delete(

@@ -211,7 +211,13 @@ pub async fn patch(
         return Err(ServiceError::NotFound);
     }
     regenerate_and_reload(state).await?;
-    get(state, tenant, name).await
+    // Il dominio scrive descrizione e regole così come sono: niente
+    // rilettura.
+    Ok(ScheduleInfo::from(Schedule {
+        description,
+        rules,
+        ..current
+    }))
 }
 
 /// `InUse` con i nomi (in ordine alfabetico) delle rotte con una regola che
