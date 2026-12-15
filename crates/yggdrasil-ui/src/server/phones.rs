@@ -156,7 +156,7 @@ pub struct DirectoryFetchRow {
     pub unchanged: bool,
 }
 
-pub use yggdrasil_wire::phone_files::TemplateError;
+pub use yggdrasil_wire::phone_files::{TemplateError, TemplatePreview};
 pub use yggdrasil_wire::phones::{DirectoryUrlView, ExtraLine};
 
 fn no_file_template() -> String {
@@ -397,16 +397,6 @@ impl std::fmt::Debug for FileTemplateEditorView {
 /// Poly). Vuoto: salvato senza avvisi.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct TemplateSaveOutcome {
-    pub errors: Vec<TemplateError>,
-    pub warnings: Vec<String>,
-}
-
-/// Anteprima di un template non salvato: il file come lo riceverebbe il
-/// telefono, con password e token mascherati; con un errore il file
-/// generato e gli errori.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub struct TemplatePreviewView {
-    pub text: String,
     pub errors: Vec<TemplateError>,
     pub warnings: Vec<String>,
 }
@@ -1135,7 +1125,7 @@ pub async fn phone_file_preview(
     mode: String,
     #[server(default)] source: String,
     #[server(default)] mac: String,
-) -> Result<TemplatePreviewView, ManageError> {
+) -> Result<TemplatePreview, ManageError> {
     (phones_backend()?.file_preview)(tenant, vendor, model, mode, source, mac).await
 }
 
@@ -1323,8 +1313,8 @@ mod backend {
         FirmwareRowView, KeyErrorRow, KeyRow, KeyTemplateRow, KeyTemplateView, KeysForm, ModelView,
         PhoneDetailView, PhoneForm, PhoneFormOptions, PhoneKeysView, PhoneRow, PhonesView,
         PlatformProvisioningForm, PlatformProvisioningView, ProvisioningForm,
-        ProvisioningSettingsView, TemplatePreviewView, TemplateSaveOutcome, TftpForm,
-        TftpSettingsView, UnknownPhoneRow,
+        ProvisioningSettingsView, TemplatePreview, TemplateSaveOutcome, TftpForm, TftpSettingsView,
+        UnknownPhoneRow,
     };
     use crate::server::manage::{ManageError, ManageFuture};
 
@@ -1369,7 +1359,7 @@ mod backend {
         /// Tenant, produttore, modello, modo, sorgente e MAC (vuoto: il
         /// telefono di esempio).
         pub file_preview:
-            fn(String, String, String, String, String, String) -> ManageFuture<TemplatePreviewView>,
+            fn(String, String, String, String, String, String) -> ManageFuture<TemplatePreview>,
         pub file_delete: fn(String, String, String) -> ManageFuture<()>,
         pub firmware: fn(String) -> ManageFuture<Vec<FirmwareRowView>>,
         /// Tenant, produttore, modello e valore della scelta.

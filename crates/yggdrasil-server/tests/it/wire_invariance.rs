@@ -3079,7 +3079,7 @@ mod ui_twins {
             ),
             (
                 "preview_ui",
-                pretty(&ui::TemplatePreviewView {
+                pretty(&ui::TemplatePreview {
                     text: "account.1.password = ********".into(),
                     errors,
                     warnings: vec!["Fanvil e Poly".into()],
@@ -3088,7 +3088,7 @@ mod ui_twins {
             ),
             (
                 "preview_default_ui",
-                pretty(&ui::TemplatePreviewView::default()),
+                pretty(&ui::TemplatePreview::default()),
                 "{\n  \"text\": \"\",\n  \"errors\": [],\n  \"warnings\": []\n}",
             ),
         ]);

@@ -41,8 +41,8 @@ use yggdrasil_ui::server::{
     ListenerStatusView, ManageError, ManageFuture, ModelView, OverridesForm, PhoneDetailView,
     PhoneFirmwareView, PhoneForm, PhoneFormOptions, PhoneKeysView, PhoneRow, PhonesBackend,
     PhonesView, PlatformProvisioningForm, PlatformProvisioningView, ProvisioningForm,
-    ProvisioningSettingsView, RefusedRow, TemplateFailureRow, TemplatePreviewView,
-    TemplateSaveOutcome, TftpForm, TftpSettingsView, UnknownPhoneRow,
+    ProvisioningSettingsView, RefusedRow, TemplateFailureRow, TemplatePreview, TemplateSaveOutcome,
+    TftpForm, TftpSettingsView, UnknownPhoneRow,
 };
 
 pub const PHONES_ELENCO: RequiredPermission = RequiredPermission {
@@ -1703,7 +1703,7 @@ fn file_preview(
     mode: String,
     source: String,
     mac: String,
-) -> ManageFuture<TemplatePreviewView> {
+) -> ManageFuture<TemplatePreview> {
     Box::pin(async move {
         let TenantGuard {
             state,
@@ -1720,11 +1720,7 @@ fn file_preview(
         };
         let input = service::FileTemplateInput { mode, source };
         match service::preview_file_template(&state, &context, &vendor, &model, input, mac).await {
-            Ok(preview) => Ok(TemplatePreviewView {
-                text: preview.text,
-                errors: preview.errors,
-                warnings: preview.warnings,
-            }),
+            Ok(preview) => Ok(preview),
             Err(ServiceError::NotFound) => Err(crate::ui_manage::with_status(
                 axum::http::StatusCode::NOT_FOUND,
                 ManageError::at("mac", texts::PREVIEW_PHONE_MISSING),

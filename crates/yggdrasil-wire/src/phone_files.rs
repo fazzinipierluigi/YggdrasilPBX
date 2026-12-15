@@ -173,7 +173,7 @@ impl fmt::Debug for FileTemplateView {
 /// riceverebbe il telefono, con password e token mascherati; con un errore
 /// il file generato e gli errori.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct TemplatePreview {
     pub text: String,
     pub errors: Vec<TemplateError>,
