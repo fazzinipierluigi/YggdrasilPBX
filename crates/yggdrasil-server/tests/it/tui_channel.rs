@@ -5523,7 +5523,7 @@ async fn sip_tls_enable_reload_and_disable_follow_the_rest() {
     assert!(status.enabled);
     assert_eq!(
         status.references,
-        vec![ui::SipTlsUseRow {
+        vec![ui::TenantTlsUse {
             tenant: "acme".into(),
             extensions: 1,
             phones: 0,

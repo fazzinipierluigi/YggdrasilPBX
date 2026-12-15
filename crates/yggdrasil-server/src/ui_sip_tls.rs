@@ -14,8 +14,7 @@ use crate::ui_manage::{
 use crate::ui_security::platform_ctx;
 use yggdrasil_ui::security as texts;
 use yggdrasil_ui::server::{
-    ManageError, ManageFuture, SipTlsBackend, SipTlsCertView, SipTlsErrorView, SipTlsUseRow,
-    SipTlsView,
+    ManageError, ManageFuture, SipTlsBackend, SipTlsCertView, SipTlsErrorView, SipTlsView,
 };
 
 pub const BACKEND: SipTlsBackend = SipTlsBackend {
@@ -65,16 +64,7 @@ pub(crate) fn status_view(status: SipTlsStatus) -> SipTlsView {
         }),
         next_check_unix: status.next_check.as_deref().map(unix),
         ca_bundle: status.ca_bundle,
-        references: status
-            .references
-            .into_iter()
-            .map(|reference| SipTlsUseRow {
-                tenant: reference.tenant,
-                extensions: reference.extensions,
-                phones: reference.phones,
-                trunks: reference.trunks,
-            })
-            .collect(),
+        references: status.references,
         restart_pending: status.restart_pending,
     }
 }

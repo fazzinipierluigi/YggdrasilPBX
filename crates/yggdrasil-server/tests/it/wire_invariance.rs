@@ -2897,7 +2897,7 @@ mod ui_twins {
             ),
             (
                 "tls_use_ui",
-                pretty(&ui::SipTlsUseRow {
+                pretty(&ui::TenantTlsUse {
                     tenant: "acme".into(),
                     extensions: 3,
                     phones: 2,

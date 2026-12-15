@@ -20,7 +20,7 @@ use yggdrasil_ui::security::{
     RESTART_UNCONFIRMED, SIP_TLS_IN_USE,
 };
 use yggdrasil_ui::server::{
-    SERVICE_UNAVAILABLE, SipTlsCertView, SipTlsErrorView, SipTlsUseRow, SipTlsView,
+    SERVICE_UNAVAILABLE, SipTlsCertView, SipTlsErrorView, SipTlsView, TenantTlsUse,
 };
 
 /// Secondi Unix di una data RFC 3339 del servizio; 0 se non si legge.
@@ -62,7 +62,7 @@ pub(super) fn view(status: &SipTlsStatus) -> SipTlsView {
         references: status
             .references
             .iter()
-            .map(|row| SipTlsUseRow {
+            .map(|row| TenantTlsUse {
                 tenant: row.tenant.clone(),
                 extensions: row.extensions,
                 phones: row.phones,

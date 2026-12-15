@@ -15,8 +15,8 @@ use yggdrasil_ui::security::{
 };
 use yggdrasil_ui::server::{
     AccessLevel, ExtensionChoices, ExtensionDetail, ExtensionDevices, ExtensionList, ExtensionRow,
-    ManageError, RegistrationState, RestoreDoneView, SipTlsCertView, SipTlsErrorView, SipTlsUseRow,
-    SipTlsView, TrunkDetail, TrunkInput, TrunkList, TrunkMode, TrunkRow, TrunkStatus,
+    ManageError, RegistrationState, RestoreDoneView, SipTlsCertView, SipTlsErrorView, SipTlsView,
+    TenantTlsUse, TrunkDetail, TrunkInput, TrunkList, TrunkMode, TrunkRow, TrunkStatus,
 };
 
 fn platform() -> App {
@@ -90,15 +90,15 @@ fn active() -> SipTlsView {
     }
 }
 
-fn in_use() -> Vec<SipTlsUseRow> {
+fn in_use() -> Vec<TenantTlsUse> {
     vec![
-        SipTlsUseRow {
+        TenantTlsUse {
             tenant: "acme".into(),
             extensions: 3,
             phones: 2,
             trunks: 0,
         },
-        SipTlsUseRow {
+        TenantTlsUse {
             tenant: "beta".into(),
             extensions: 0,
             phones: 0,
