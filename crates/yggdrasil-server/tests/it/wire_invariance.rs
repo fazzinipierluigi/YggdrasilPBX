@@ -2358,7 +2358,7 @@ mod ui_twins {
     use super::w3::{check, pretty};
     use yggdrasil_asterisk_supervisor::ReloadOutcome as SupervisorReload;
     use yggdrasil_server::services::classes::ClassInfo;
-    use yggdrasil_server::services::contacts::LookupStats;
+    use yggdrasil_server::services::contacts::LookupStatsView;
     use yggdrasil_server::services::cti::{CtiConsultationView, CtiPartyView};
     use yggdrasil_server::services::extensions::LinkedUserView;
     use yggdrasil_server::services::queue_agents::{AgentLive, QueueLive};
@@ -2794,7 +2794,7 @@ mod ui_twins {
             ),
             (
                 "lookup",
-                pretty(&LookupStats {
+                pretty(&LookupStatsView {
                     active: true,
                     hits: 7,
                     misses: 2,
@@ -2818,7 +2818,7 @@ mod ui_twins {
             ),
             (
                 "lookup_default",
-                pretty(&LookupStats::default()),
+                pretty(&LookupStatsView::default()),
                 LOOKUP_NONE,
             ),
             (

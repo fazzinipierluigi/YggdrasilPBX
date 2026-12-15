@@ -22,8 +22,8 @@ use yggdrasil_telephony::contacts::{
 use yggdrasil_ui::contacts as texts;
 use yggdrasil_ui::server::{
     self as ui, ContactDetail, ContactForm, ContactRow, ContactSettingsView, ContactsBackend,
-    ContactsView, DuplicateView, LookupOutcome, LookupStatsView, ManageError, ManageFuture,
-    NumberView, SavedContact, is_manage_message,
+    ContactsView, DuplicateView, LookupOutcome, ManageError, ManageFuture, NumberView,
+    SavedContact, is_manage_message,
 };
 
 const fn permission(level: Level) -> RequiredPermission {
@@ -298,14 +298,7 @@ fn settings_view(view: SettingsView) -> ContactSettingsView {
             CallerNameMode::SeManca => texts::CallerNameMode::SeManca,
             CallerNameMode::Mai => texts::CallerNameMode::Mai,
         },
-        lookup: LookupStatsView {
-            active: view.lookup.active,
-            hits: view.lookup.hits,
-            misses: view.lookup.misses,
-            refused: view.lookup.refused,
-            errors: view.lookup.errors,
-            last_hit: view.lookup.last_hit,
-        },
+        lookup: view.lookup,
     }
 }
 

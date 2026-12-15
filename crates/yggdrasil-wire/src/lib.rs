@@ -8,6 +8,7 @@
 pub mod call_apps;
 pub mod classes;
 pub mod conferences;
+pub mod contacts;
 pub mod cti;
 pub mod extensions;
 pub mod firmware;
