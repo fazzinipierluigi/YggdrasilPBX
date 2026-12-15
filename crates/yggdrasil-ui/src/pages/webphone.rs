@@ -11,7 +11,7 @@
 //! esistono solo nel browser. Si ricrea a ogni cambio dell'elenco, con id
 //! nuovi, e il suo script si avvia con [`arm_scripts`].
 
-use crate::components::ui::alert::{Alert, AlertDescription};
+use crate::components::ui::alert::AlertDescription;
 use crate::components::ui::badge::{Badge, BadgeVariant};
 use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
 use crate::components::ui::card::{Card, CardContent, CardHeader, CardSize, CardTitle};
@@ -23,6 +23,7 @@ use crate::components::ui::select::{
 use crate::components::ui::spinner::Spinner;
 use crate::components::ui::status::{Status, StatusIndactorVariant};
 use crate::cti::{fill, format_duration, other_label};
+use crate::pages::manage::{DestructiveAlert, WarningAlert};
 use crate::pages::manage::{SectionCard, Toast, link_button_class, use_hydrated};
 use crate::pages::{arm_scripts, path_param};
 use crate::server::WebPhoneConfigView;
@@ -40,12 +41,6 @@ const KEYS: [char; 12] = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '*', '0',
 
 /// Classi della barra del telefono: `Card` piccola fissa in basso a destra.
 const BAR_CLASS: &str = "fixed right-4 bottom-4 z-40 w-80 max-w-[calc(100vw-2rem)]";
-
-/// Avviso giallo (collegamento, suoneria, specchio), come quelli della Web
-/// CTI.
-const NOTICE_CLASS: &str = "border-amber-500/60 text-amber-800 dark:text-amber-300";
-/// Avviso d'errore.
-const ERROR_CLASS: &str = "border-destructive/50 text-destructive";
 
 // ------------------------------------------------------------- funzioni ----
 
@@ -261,9 +256,9 @@ pub fn WebPhoneCard(phone: WebPhoneConfigView) -> impl IntoView {
                 }
             });
             view! {
-                <Alert class=ERROR_CLASS attr:role="alert">
+                <DestructiveAlert attr:role="alert">
                     <AlertDescription>{error_text(&error)}</AlertDescription>
-                </Alert>
+                </DestructiveAlert>
                 {action.map(|action| view! { <div>{action}</div> })}
             }
             .into_any()
@@ -289,18 +284,18 @@ fn PhoneNotices(phone: WebPhone, hydrated: ReadSignal<bool>) -> impl IntoView {
     let retrying = move || {
         phone.retrying.get().then(|| {
             view! {
-                <Alert class=NOTICE_CLASS attr:role="status">
+                <WarningAlert attr:role="status">
                     <AlertDescription>{texts::DISCONNECTED}</AlertDescription>
-                </Alert>
+                </WarningAlert>
             }
         })
     };
     let ringer = move || {
         phone.ringer_blocked.get().then(|| {
             view! {
-                <Alert class=NOTICE_CLASS attr:role="status">
+                <WarningAlert attr:role="status">
                     <AlertDescription>{texts::RINGER_BLOCKED}</AlertDescription>
-                </Alert>
+                </WarningAlert>
             }
         })
     };
@@ -309,9 +304,9 @@ fn PhoneNotices(phone: WebPhone, hydrated: ReadSignal<bool>) -> impl IntoView {
         (phone.mirror.get() && phone.state.get() != PhoneState::Error(PhoneError::Replaced)).then(
             || {
                 view! {
-                    <Alert class=NOTICE_CLASS attr:role="status" attr:data-name="WebPhoneMirror">
+                    <WarningAlert attr:role="status" attr:data-name="WebPhoneMirror">
                         <AlertDescription>{texts::MIRROR}</AlertDescription>
-                    </Alert>
+                    </WarningAlert>
                     <div>
                         <Button
                             variant=ButtonVariant::Outline

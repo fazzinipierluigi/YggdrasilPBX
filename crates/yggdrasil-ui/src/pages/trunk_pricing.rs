@@ -8,7 +8,8 @@ use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
 use crate::components::ui::field::{Field, FieldDescription, FieldError, FieldLabel};
 use crate::components::ui::input::{Input, InputType};
 use crate::pages::manage::{
-    DetailItem, ErrorAlert, NoScriptNotice, SectionCard, TextField, field_error, use_hydrated,
+    DetailItem, ErrorAlert, NoScriptNotice, RepeatableRows, RowList, SectionCard, TextField,
+    field_error, use_hydrated,
 };
 use crate::routing::{
     CONCURRENT_CALLS_LABEL, LIMIT_TITLE, NO_LIMIT, NO_TARIFF, TariffDraft, format_amount,
@@ -18,6 +19,7 @@ use crate::server::{TariffLine, TrunkLimitSet, TrunkPricingView, TrunkTariffSet}
 use icons::{Plus, Trash2};
 use leptos::form::ActionForm;
 use leptos::prelude::*;
+use serde::Serialize;
 
 pub const TARIFF_DESCRIPTION: &str = "Costo delle chiamate per prefisso del numero come esce verso il trunk: vale la riga col prefisso più lungo. Serve alla strategia «per costo» delle rotte; un numero senza riga costa 0.";
 pub const LIMIT_DESCRIPTION: &str = "Quante chiamate contemporanee, in entrata e in uscita insieme, può portare il trunk. Raggiunto il limite, le chiamate in uscita passano al trunk successivo del gruppo e quelle in entrata sono rifiutate come occupato.";
@@ -26,33 +28,35 @@ pub const LIMIT_HINT: &str = "Da 1 a 1000; vuoto per nessun limite.";
 /// Una riga del listino nell'editor.
 #[derive(Clone, Copy)]
 struct LineRow {
-    id: usize,
     prefix: RwSignal<String>,
     per_minute: RwSignal<String>,
     setup: RwSignal<String>,
 }
 
 impl LineRow {
-    fn new(id: usize, line: &TariffLine) -> Self {
+    fn new(line: &TariffLine) -> Self {
         let draft = TariffDraft::from_line(line);
         Self {
-            id,
             prefix: RwSignal::new(draft.prefix),
             per_minute: RwSignal::new(draft.per_minute),
             setup: RwSignal::new(draft.setup),
         }
     }
+
+    /// La riga scritta nell'editor, come la legge [`parse_tariff`].
+    fn draft(&self) -> TariffDraft {
+        TariffDraft {
+            prefix: self.prefix.get(),
+            per_minute: self.per_minute.get(),
+            setup: self.setup.get(),
+        }
+    }
 }
 
-/// Le righe scritte nell'editor, come le legge [`parse_tariff`].
-fn drafts(rows: &[LineRow]) -> Vec<TariffDraft> {
-    rows.iter()
-        .map(|row| TariffDraft {
-            prefix: row.prefix.get(),
-            per_minute: row.per_minute.get(),
-            setup: row.setup.get(),
-        })
-        .collect()
+impl Serialize for LineRow {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.draft().serialize(serializer)
+    }
 }
 
 /// Schede «Listino» e «Limite di chiamate».
@@ -127,15 +131,11 @@ fn TariffEditor(tariff: Vec<TariffLine>, trunk: String, tenant: String) -> impl 
     let pending = save.pending();
     let error = Signal::derive(move || save.value().get().and_then(Result::err));
     let initial_json = to_json(&tariff);
-    let next = StoredValue::new(tariff.len());
-    let rows = RwSignal::new(
-        tariff
-            .iter()
-            .enumerate()
-            .map(|(id, line)| LineRow::new(id, line))
-            .collect::<Vec<_>>(),
-    );
-    let parsed = Memo::new(move |_| parse_tariff(&drafts(&rows.get())));
+    let rows = RowList::new(tariff.iter().map(LineRow::new).collect());
+    let parsed = Memo::new(move |_| {
+        let drafts: Vec<TariffDraft> = rows.values().iter().map(LineRow::draft).collect();
+        parse_tariff(&drafts)
+    });
     let json = move || {
         parsed.with(|lines| match lines {
             Ok(lines) => to_json(lines),
@@ -144,14 +144,12 @@ fn TariffEditor(tariff: Vec<TariffLine>, trunk: String, tenant: String) -> impl 
     };
     let local_error = move || parsed.with(|lines| lines.as_ref().err().copied());
     let add = move |_| {
-        let id = next.get_value();
-        next.set_value(id + 1);
         let line = TariffLine {
             prefix: String::new(),
             per_minute: 0,
             setup: 0,
         };
-        rows.update(|rows| rows.push(LineRow::new(id, &line)));
+        rows.add(LineRow::new(&line));
     };
     let message = move || field_error(error.get(), "tariff");
     let general = move || {
@@ -168,12 +166,10 @@ fn TariffEditor(tariff: Vec<TariffLine>, trunk: String, tenant: String) -> impl 
                         <input type="hidden" name="tenant" value=tenant />
                         <input type="hidden" name="name" value=trunk />
                         <input type="hidden" name="tariff" value=initial_json prop:value=json />
-                        <Show when=move || rows.with(Vec::is_empty)>
+                        <Show when=move || rows.is_empty()>
                             <p class="text-sm text-muted-foreground">{NO_TARIFF}</p>
                         </Show>
-                        <For each=move || rows.get() key=|row| row.id let:row>
-                            <TariffRow row=row rows=rows />
-                        </For>
+                        <RepeatableRows list=rows row=move |id, row| view! { <TariffRow id=id row=row rows=rows /> } />
                         {move || local_error().map(|message| view! { <FieldError>{message}</FieldError> })}
                         {move || message().map(|message| view! { <FieldError>{message}</FieldError> })}
                         {move || general().map(|error| view! { <ErrorAlert error=error tenant=alert_tenant.clone() /> })}
@@ -201,9 +197,8 @@ fn TariffEditor(tariff: Vec<TariffLine>, trunk: String, tenant: String) -> impl 
 
 /// Una riga del listino: prefisso, prezzo al minuto, scatto, «Rimuovi».
 #[component]
-fn TariffRow(row: LineRow, rows: RwSignal<Vec<LineRow>>) -> impl IntoView {
-    let id = row.id;
-    let remove = move |_| rows.update(|rows| rows.retain(|other| other.id != id));
+fn TariffRow(id: usize, row: LineRow, rows: RowList<LineRow>) -> impl IntoView {
+    let remove = move |_| rows.remove(id);
     let fields = [
         ("prefix", "Prefisso", "39", row.prefix),
         ("per_minute", "Al minuto", "0,0150", row.per_minute),

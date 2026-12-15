@@ -20,7 +20,7 @@ use crate::pages::contacts::{
 };
 use crate::pages::dashboard::format_restart;
 use crate::pages::manage::{
-    ErrorAlert, Loading, NewButton, NoScriptNotice, SectionCard, Toast, use_hydrated,
+    ErrorAlert, Loading, NewButton, NoScriptNotice, SectionCard, Toast, tab_of, use_hydrated,
 };
 use crate::pages::{PageHeader, TenantShell, path_param};
 use crate::personal_contacts::{self as texts};
@@ -37,24 +37,13 @@ pub const TABS: [(&str, &str); 2] = [
     ("importa", texts::TAB_IMPORT_EXPORT),
 ];
 
-/// La scheda dall'URL (`?scheda=…`); la prima se manca o non è nota.
-pub fn tab_of(value: Option<String>) -> &'static str {
-    value
-        .and_then(|value| {
-            TABS.iter()
-                .find(|(tab, _)| *tab == value)
-                .map(|(tab, _)| *tab)
-        })
-        .unwrap_or(TABS[0].0)
-}
-
 /// Pagina «I miei contatti».
 #[component]
 pub fn PersonalContactsPage() -> impl IntoView {
     let tenant = path_param("tenant");
     let query = use_query_map().read_untracked();
     let notice = contacts_notice(query.get("esito"));
-    let tab = tab_of(query.get("scheda"));
+    let tab = tab_of(&TABS, query.get("scheda").as_deref(), |_| true);
     let initial_q = query.get("q").unwrap_or_default();
     let initial_page = query
         .get("pagina")
@@ -63,7 +52,7 @@ pub fn PersonalContactsPage() -> impl IntoView {
     let search = RwSignal::new(initial_q.clone());
     let me = {
         let tenant = tenant.clone();
-        Resource::new(|| (), move |_| personal_me(tenant.clone()))
+        OnceResource::new(personal_me(tenant.clone()))
     };
     let actions = Some(
         view! { <NewButton href=Scope::Personal.new_path(&tenant) label=texts::NEW_CONTACT /> }
@@ -359,10 +348,7 @@ pub fn PersonalContactDetailPage() -> impl IntoView {
     let id = path_param("id");
     let data = {
         let (tenant, id) = (tenant.clone(), id);
-        Resource::new(
-            || (),
-            move |_| personal_contact_get(tenant.clone(), id.clone()),
-        )
+        OnceResource::new(personal_contact_get(tenant.clone(), id.clone()))
     };
     view! {
         <TenantShell>

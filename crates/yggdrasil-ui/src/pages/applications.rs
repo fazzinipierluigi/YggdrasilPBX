@@ -15,11 +15,8 @@
 //! già come `can_write`, `can_act` e `max_level`.
 
 use crate::applications as texts;
-use crate::components::ui::alert::{Alert, AlertDescription, AlertTitle};
-use crate::components::ui::alert_dialog::{
-    AlertDialog, AlertDialogBody, AlertDialogClose, AlertDialogContent, AlertDialogDescription,
-    AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger,
-};
+use crate::components::ui::alert::{AlertDescription, AlertTitle};
+use crate::components::ui::alert_dialog::AlertDialogTrigger;
 use crate::components::ui::badge::{Badge, BadgeVariant};
 use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
 use crate::components::ui::dialog::{
@@ -27,17 +24,17 @@ use crate::components::ui::dialog::{
     DialogTitle, DialogTrigger,
 };
 use crate::components::ui::field::{Field, FieldDescription, FieldError, FieldLabel};
-use crate::components::ui::input::Input;
 use crate::components::ui::switch::Switch;
 use crate::pages::dashboard::format_restart;
+use crate::pages::manage::WarningAlert;
 use crate::pages::manage::{
     CopyField, DateField, ErrorAlert, GridColumn, InfoNotice, ListGrid, Loading, NoScriptNotice,
-    SearchBox, SectionCard, SuccessNotice, encode_query, field_error, general_error,
-    link_button_class, use_hydrated,
+    SearchBox, SectionCard, SuccessNotice, TextInput, encode_query, field_error, general_error,
+    link_button_class, notice, status_badge, use_hydrated, when,
 };
 use crate::pages::roles::{GrantsEditor, grant_levels, grants_field};
 use crate::pages::users::{RowDialogButton, RowDialogKey, reload_when_closed};
-use crate::pages::{PageHeader, TenantShell, path_param};
+use crate::pages::{ConfirmActionDialog, PageHeader, TenantShell, go, path_param};
 use crate::server::{
     AccessLevel, ApplicationDetail, ApplicationRow, ApplicationsView, ManageError, ModuleView,
     TokenRow, TokenState, current_permissions, ui_applications_create, ui_applications_delete,
@@ -55,23 +52,18 @@ const NOT_GRANTABLE: &[&str] = &["Users", "Applications"];
 
 /// Avviso dell'esito dall'URL (`?esito=…`).
 pub fn applications_notice(outcome: Option<String>) -> Option<&'static str> {
-    Some(match outcome.as_deref()? {
-        "creata" => texts::CREATED,
-        "salvata" => texts::SAVED,
-        "sospesa" => texts::DISABLED,
-        "riattivata" => texts::ENABLED,
-        "eliminata" => texts::DELETED,
-        "revocato" => texts::TOKEN_REVOKED_DONE,
-        "webhook_eliminato" => crate::webhooks::DELETED,
-        _ => return None,
-    })
-}
-
-/// Va alla pagina `path` caricandola dal server.
-fn go(path: &str) {
-    if let Some(window) = web_sys::window() {
-        let _ = window.location().set_href(path);
-    }
+    notice(
+        outcome,
+        &[
+            ("creata", texts::CREATED),
+            ("salvata", texts::SAVED),
+            ("sospesa", texts::DISABLED),
+            ("riattivata", texts::ENABLED),
+            ("eliminata", texts::DELETED),
+            ("revocato", texts::TOKEN_REVOKED_DONE),
+            ("webhook_eliminato", crate::webhooks::DELETED),
+        ],
+    )
 }
 
 fn list_href(tenant: &str, outcome: &str) -> String {
@@ -95,23 +87,6 @@ fn next_page_href(tenant: &str, q: &str, cursor: &str) -> String {
         "/{tenant}/admin/applications?{search}dopo={}",
         encode_query(cursor)
     )
-}
-
-/// Data e ora, o «Mai».
-fn when(unix: Option<i64>, never: &'static str) -> AnyView {
-    match unix {
-        Some(unix) => format_restart(unix).into_any(),
-        None => view! { <span class="text-muted-foreground">{never}</span> }.into_any(),
-    }
-}
-
-fn status_badge(active: bool) -> AnyView {
-    let variant = if active {
-        BadgeVariant::Secondary
-    } else {
-        BadgeVariant::Outline
-    };
-    view! { <Badge variant=variant>{texts::status_label(active)}</Badge> }.into_any()
 }
 
 fn token_badge(state: TokenState) -> AnyView {
@@ -145,10 +120,11 @@ pub fn ApplicationsPage() -> impl IntoView {
     let data = {
         let tenant = tenant.clone();
         // La ricerca dell'URL va al server: l'elenco è a pagine.
-        Resource::new(
-            || (),
-            move |_| ui_applications_list(tenant.clone(), q.clone(), after.clone()),
-        )
+        OnceResource::new(ui_applications_list(
+            tenant.clone(),
+            q.clone(),
+            after.clone(),
+        ))
     };
     view! {
         <TenantShell>
@@ -249,7 +225,7 @@ fn ApplicationsBody(
             }
             .into_any()
         }
-        "status" => status_badge(row.active),
+        "status" => status_badge(row.active, texts::status_label(row.active)),
         "grants" => texts::grants_summary(row.granted_modules()).into_any(),
         "tokens" => row.active_tokens.to_string().into_any(),
         _ => when(row.last_used_unix, texts::NEVER),
@@ -354,36 +330,6 @@ fn ApplicationsBody(
         <div class="-mt-3 h-0" data-name="ApplicationDialogs">{dialogs}</div>
         {grid}
         {next}
-    }
-    .into_any()
-}
-
-/// Campo di testo, con l'errore del campo `field` del server.
-#[component]
-fn TextInput(
-    #[prop(into)] id: String,
-    field: &'static str,
-    label: &'static str,
-    #[prop(optional)] hint: Option<&'static str>,
-    #[prop(optional)] read_only: bool,
-    value: RwSignal<String>,
-    #[prop(into)] error: Signal<Option<ManageError>>,
-) -> impl IntoView {
-    let message = move || field_error(error.get(), field);
-    let invalid = move || if message().is_some() { "true" } else { "false" };
-    view! {
-        <Field class="gap-2" attr:data-invalid=invalid>
-            <FieldLabel html_for=id.clone()>{label}</FieldLabel>
-            <Input
-                id=id
-                readonly=read_only
-                autocomplete="off"
-                bind_value=value
-                attr:aria-invalid=invalid
-            />
-            {hint.map(|hint| view! { <FieldDescription class="text-xs">{hint}</FieldDescription> })}
-            {move || message().map(|message| view! { <FieldError>{message}</FieldError> })}
-        </Field>
     }
     .into_any()
 }
@@ -512,85 +458,51 @@ fn NewApplicationDialog(tenant: String, modules: Vec<ModuleView>) -> impl IntoVi
 /// «Sospendi» o «Riattiva» dall'elenco.
 #[component]
 fn ToggleApplicationDialog(row: ApplicationRow, tenant: String) -> impl IntoView {
-    let hydrated = use_hydrated();
     let activate = !row.active;
     let save = {
-        let (tenant, row) = (tenant.clone(), row.clone());
+        let (tenant, id) = (tenant.clone(), row.id.clone());
         Action::new(move |_: &()| {
-            ui_applications_set_active(tenant.clone(), row.id.clone(), activate)
+            let task = ui_applications_set_active(tenant.clone(), id.clone(), activate);
+            async move { task.await.map(|_| ()) }
         })
     };
-    let pending = save.pending();
-    let error = Signal::derive(move || save.value().get().and_then(Result::err));
     let done_href = list_href(&tenant, if activate { "riattivata" } else { "sospesa" });
-    Effect::new(move |_| {
-        if let Some(Ok(_)) = save.value().get() {
-            go(&done_href);
-        }
-    });
-    let (label, kind, description) = if activate {
-        (texts::ENABLE, "enable", None)
+    let (label, kind, description, variant) = if activate {
+        (texts::ENABLE, "enable", None, ButtonVariant::Default)
     } else {
-        (texts::DISABLE, "disable", Some(texts::DISABLE_DESCRIPTION))
+        (
+            texts::DISABLE,
+            "disable",
+            Some(texts::DISABLE_DESCRIPTION),
+            ButtonVariant::Destructive,
+        )
     };
     let question = format!("{label} {}?", row.name);
     view! {
-        <AlertDialog>
+        <ConfirmActionDialog
+            title=question
+            description=description
+            action=save
+            done_href=done_href
+            tenant=tenant
+            confirm=label
+            variant=variant
+        >
             <RowDialogKey key=marker(kind, &row.id) />
-            <AlertDialogContent class="max-w-lg">
-                <AlertDialogBody>
-                    <AlertDialogHeader>
-                        <AlertDialogTitle>{question}</AlertDialogTitle>
-                        {description.map(|text| view! { <AlertDialogDescription>{text}</AlertDialogDescription> })}
-                    </AlertDialogHeader>
-                    <ActionError error=error tenant=tenant.clone() />
-                    <AlertDialogFooter>
-                        <AlertDialogClose>{texts::CANCEL}</AlertDialogClose>
-                        <Button
-                            variant=if activate { ButtonVariant::Default } else { ButtonVariant::Destructive }
-                            attr:r#type="button"
-                            attr:disabled=move || !hydrated.get() || pending.get()
-                            on:click=move |_| {
-                                save.dispatch(());
-                            }
-                        >
-                            {label}
-                        </Button>
-                    </AlertDialogFooter>
-                </AlertDialogBody>
-            </AlertDialogContent>
-        </AlertDialog>
+        </ConfirmActionDialog>
     }
     .into_any()
-}
-
-/// Errore di un'azione confermata, sotto la domanda.
-#[component]
-fn ActionError(#[prop(into)] error: Signal<Option<ManageError>>, tenant: String) -> impl IntoView {
-    move || {
-        error
-            .get()
-            .map(|error| view! { <ErrorAlert error=error tenant=tenant.clone() /> })
-    }
 }
 
 /// «Elimina» un'applicazione: dalla riga dell'elenco (`in_row`, aperto da
 /// [`RowDialogButton`]) o dall'intestazione della scheda.
 #[component]
 fn DeleteApplicationDialog(row: ApplicationRow, tenant: String, in_row: bool) -> impl IntoView {
-    let hydrated = use_hydrated();
     let delete = {
         let (tenant, id) = (tenant.clone(), row.id.clone());
         Action::new(move |_: &()| ui_applications_delete(tenant.clone(), id.clone()))
     };
-    let pending = delete.pending();
-    let error = Signal::derive(move || delete.value().get().and_then(Result::err));
     let done_href = list_href(&tenant, "eliminata");
-    Effect::new(move |_| {
-        if let Some(Ok(())) = delete.value().get() {
-            go(&done_href);
-        }
-    });
     let question = format!("{} {}?", texts::DELETE, row.name);
     let id = row.id;
     // Costruito dentro il dialogo: il pulsante ne legge il contesto.
@@ -612,31 +524,16 @@ fn DeleteApplicationDialog(row: ApplicationRow, tenant: String, in_row: bool) ->
         }
     };
     view! {
-        <AlertDialog>
+        <ConfirmActionDialog
+            title=question
+            description=Some(texts::DELETE_DESCRIPTION)
+            action=delete
+            done_href=done_href
+            tenant=tenant
+            confirm=texts::DELETE
+        >
             {trigger}
-            <AlertDialogContent class="max-w-lg">
-                <AlertDialogBody>
-                    <AlertDialogHeader>
-                        <AlertDialogTitle>{question}</AlertDialogTitle>
-                        <AlertDialogDescription>{texts::DELETE_DESCRIPTION}</AlertDialogDescription>
-                    </AlertDialogHeader>
-                    <ActionError error=error tenant=tenant.clone() />
-                    <AlertDialogFooter>
-                        <AlertDialogClose>{texts::CANCEL}</AlertDialogClose>
-                        <Button
-                            variant=ButtonVariant::Destructive
-                            attr:r#type="button"
-                            attr:disabled=move || !hydrated.get() || pending.get()
-                            on:click=move |_| {
-                                delete.dispatch(());
-                            }
-                        >
-                            {texts::DELETE}
-                        </Button>
-                    </AlertDialogFooter>
-                </AlertDialogBody>
-            </AlertDialogContent>
-        </AlertDialog>
+        </ConfirmActionDialog>
     }
     .into_any()
 }
@@ -652,10 +549,7 @@ pub fn ApplicationDetailPage() -> impl IntoView {
     let notice = applications_notice(query.get("esito"));
     let data = {
         let tenant = tenant.clone();
-        Resource::new(
-            || (),
-            move |_| ui_applications_get(tenant.clone(), id.clone()),
-        )
+        OnceResource::new(ui_applications_get(tenant.clone(), id.clone()))
     };
     view! {
         <TenantShell>
@@ -864,7 +758,7 @@ fn SettingsForm(
                 <div class="flex items-center gap-3">
                     {switch}
                     <FieldLabel html_for=switch_id>{texts::FIELD_ACTIVE}</FieldLabel>
-                    {status_badge(app.active)}
+                    {status_badge(app.active, texts::status_label(app.active))}
                 </div>
                 <FieldDescription class="text-xs">{texts::FIELD_ACTIVE_HINT}</FieldDescription>
             </Field>
@@ -980,49 +874,26 @@ fn TokenGrid(
 /// «Revoca» di un token, con conferma.
 #[component]
 fn RevokeTokenDialog(app: ApplicationRow, token: TokenRow, tenant: String) -> impl IntoView {
-    let hydrated = use_hydrated();
     let revoke = {
         let (tenant, id, token_id) = (tenant.clone(), app.id.clone(), token.id.clone());
         Action::new(move |_: &()| {
             ui_applications_token_revoke(tenant.clone(), id.clone(), token_id.clone())
         })
     };
-    let pending = revoke.pending();
-    let error = Signal::derive(move || revoke.value().get().and_then(Result::err));
     let done_href = format!("{}?esito=revocato", detail_href(&tenant, &app.id));
-    Effect::new(move |_| {
-        if let Some(Ok(())) = revoke.value().get() {
-            go(&done_href);
-        }
-    });
     let name = token.label.clone().unwrap_or_else(|| token.prefix.clone());
     let question = format!("{} {name}?", texts::REVOKE);
     view! {
-        <AlertDialog>
+        <ConfirmActionDialog
+            title=question
+            description=Some(texts::REVOKE_DESCRIPTION)
+            action=revoke
+            done_href=done_href
+            tenant=tenant
+            confirm=texts::REVOKE
+        >
             <RowDialogKey key=marker("revoke", &token.id) />
-            <AlertDialogContent class="max-w-lg">
-                <AlertDialogBody>
-                    <AlertDialogHeader>
-                        <AlertDialogTitle>{question}</AlertDialogTitle>
-                        <AlertDialogDescription>{texts::REVOKE_DESCRIPTION}</AlertDialogDescription>
-                    </AlertDialogHeader>
-                    <ActionError error=error tenant=tenant.clone() />
-                    <AlertDialogFooter>
-                        <AlertDialogClose>{texts::CANCEL}</AlertDialogClose>
-                        <Button
-                            variant=ButtonVariant::Destructive
-                            attr:r#type="button"
-                            attr:disabled=move || !hydrated.get() || pending.get()
-                            on:click=move |_| {
-                                revoke.dispatch(());
-                            }
-                        >
-                            {texts::REVOKE}
-                        </Button>
-                    </AlertDialogFooter>
-                </AlertDialogBody>
-            </AlertDialogContent>
-        </AlertDialog>
+        </ConfirmActionDialog>
     }
     .into_any()
 }
@@ -1034,11 +905,11 @@ fn RevokeTokenDialog(app: ApplicationRow, token: TokenRow, tenant: String) -> im
 pub(crate) fn TokenShown(value: String, #[prop(into)] close_href: String) -> impl IntoView {
     view! {
         <div class="flex flex-col gap-3" data-name="NewTokenValue">
-            <Alert class="border-amber-500/50 text-amber-800 dark:text-amber-300" attr:role="alert">
+            <WarningAlert attr:role="alert">
                 <TriangleAlert />
                 <AlertTitle>{texts::TOKEN_COPY_NOW}</AlertTitle>
                 <AlertDescription>{texts::TOKEN_USAGE}</AlertDescription>
-            </Alert>
+            </WarningAlert>
             <CopyField label=texts::TOKEN_VALUE_LABEL id="new-token-value" value=value />
         </div>
         <DialogFooter>

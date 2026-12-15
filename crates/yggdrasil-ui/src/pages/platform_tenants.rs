@@ -32,10 +32,10 @@ pub fn PlatformTenantsPage() -> impl IntoView {
     let chosen = query.get("tenant").filter(|slug| !slug.is_empty());
     let notice = users_notice(query.get("esito"));
     let users_search = RwSignal::new(String::new());
-    let tenants = Resource::new(|| (), |_| ui_platform_tenants_list());
+    let tenants = OnceResource::new(ui_platform_tenants_list());
     let users = chosen
         .clone()
-        .map(|slug| Resource::new(|| (), move |_| ui_platform_tenant_users_list(slug.clone())));
+        .map(|slug| OnceResource::new(ui_platform_tenant_users_list(slug.clone())));
     let section = users.map(|users| {
         view! {
             <Suspense fallback=Loading>

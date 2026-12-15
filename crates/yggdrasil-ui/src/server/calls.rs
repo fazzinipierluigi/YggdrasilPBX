@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 /// Che cosa c'è dall'altra parte del canale, per il tenant: uno dei suoi
 /// interni, uno dei suoi trunk, oppure altro (o non si sa).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Hash)]
 pub enum EndpointKind {
     Extension,
     Trunk,
@@ -20,7 +20,7 @@ pub enum EndpointKind {
 }
 
 /// Un canale attivo. Una chiamata fra due parti ha un canale per parte.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
 pub struct CallRow {
     /// Id ARI del canale.
     pub channel_id: String,

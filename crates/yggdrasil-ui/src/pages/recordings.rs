@@ -8,16 +8,17 @@
 //! Numeri e nomi esterni arrivano già censurati dal server, come nel
 //! registro chiamate.
 
-use crate::components::ui::alert::{Alert, AlertDescription};
+use crate::components::ui::alert::AlertDescription;
 use crate::components::ui::badge::{Badge, BadgeVariant};
 use crate::components::ui::button::{Button, ButtonClass, ButtonSize, ButtonVariant};
 use crate::components::ui::field::{Field, FieldError, FieldLabel};
 use crate::components::ui::input::{Input, InputType};
 use crate::pages::destination::{NumberInput, SoundField};
+use crate::pages::manage::WarningAlert;
 use crate::pages::manage::{
     DateField, DetailItem, EmptyState, ErrorAlert, GridColumn, InfoNotice, ListGrid, Loading,
-    PaginationBar, SectionCard, SelectField, SuccessNotice, encode_query, field_error,
-    general_error, use_hydrated,
+    PaginationBar, SectionCard, SelectField, SuccessNotice, field_error, general_error,
+    query_string, use_hydrated,
 };
 use crate::pages::sounds::ListenButton;
 use crate::pages::{PageHeader, TenantShell, path_param};
@@ -60,25 +61,23 @@ fn query_from_url() -> RecordingsQuery {
 /// Collegamento alla pagina `page` con gli stessi filtri (solo quelli non
 /// vuoti).
 pub fn page_href(tenant: &str, query: &RecordingsQuery, page: u32) -> String {
-    let mut parts = Vec::new();
-    for (name, value) in [
-        ("number", &query.number),
-        ("from", &query.from),
-        ("to", &query.to),
-        ("extension", &query.extension),
-        ("origin", &query.origin),
-    ] {
-        if !value.is_empty() {
-            parts.push(format!("{name}={}", encode_query(value)));
-        }
-    }
-    if page > 0 {
-        parts.push(format!("page={page}"));
-    }
-    if parts.is_empty() {
+    let page = if page > 0 {
+        page.to_string()
+    } else {
+        String::new()
+    };
+    let search = query_string(&[
+        ("number", query.number.as_str()),
+        ("from", query.from.as_str()),
+        ("to", query.to.as_str()),
+        ("extension", query.extension.as_str()),
+        ("origin", query.origin.as_str()),
+        ("page", page.as_str()),
+    ]);
+    if search.is_empty() {
         format!("/{tenant}/admin/recordings")
     } else {
-        format!("/{tenant}/admin/recordings?{}", parts.join("&"))
+        format!("/{tenant}/admin/recordings?{search}")
     }
 }
 
@@ -95,21 +94,18 @@ pub fn RecordingsPage() -> impl IntoView {
     let deleted = use_query_map().read_untracked().get("eliminata").is_some();
     let data = {
         let (tenant, query) = (tenant.clone(), query.clone());
-        Resource::new(
-            || (),
-            move |_| {
-                let query = query.clone();
-                recordings_list(
-                    tenant.clone(),
-                    query.number,
-                    query.from,
-                    query.to,
-                    query.extension,
-                    query.origin,
-                    query.page,
-                )
-            },
-        )
+        OnceResource::new({
+            let query = query.clone();
+            recordings_list(
+                tenant.clone(),
+                query.number,
+                query.from,
+                query.to,
+                query.extension,
+                query.origin,
+                query.page,
+            )
+        })
     };
     view! {
         <TenantShell>
@@ -422,7 +418,7 @@ pub fn RecordingSettingsSection(tenant: String) -> impl IntoView {
     let can_write = current_permissions().call_recordings >= AccessLevel::Scrittura;
     let data = {
         let tenant = tenant.clone();
-        Resource::new(|| (), move |_| recording_settings_get(tenant.clone()))
+        OnceResource::new(recording_settings_get(tenant.clone()))
     };
     view! {
         <Transition fallback=Loading>
@@ -452,7 +448,7 @@ pub fn RetentionConfirm(
     retention_confirmation(count).map(|text| {
         view! {
             <div data-name="RetentionConfirm">
-                <Alert class="border-amber-500/60 text-amber-800 dark:text-amber-300" attr:role="alert">
+                <WarningAlert attr:role="alert">
                     <AlertDescription>
                         <div class="flex flex-col gap-3">
                             <p>{text}</p>
@@ -476,7 +472,7 @@ pub fn RetentionConfirm(
                             </div>
                         </div>
                     </AlertDescription>
-                </Alert>
+                </WarningAlert>
             </div>
         }
     })

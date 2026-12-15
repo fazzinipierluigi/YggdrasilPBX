@@ -28,7 +28,7 @@ pub const DEFAULT_TRUNK_PORT: u16 = 5060;
 /// Come il provider riconosce il centralino, come
 /// `yggdrasil_telephony::trunk::TrunkAuthMode` (che non si compila per il
 /// browser). Il valore dei moduli è quello delle API REST.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Hash)]
 pub enum TrunkMode {
     Registration,
     Ip,
@@ -75,7 +75,7 @@ impl TrunkMode {
 /// Stato di un trunk: per quelli con registrazione lo stato dell'endpoint
 /// letto da Asterisk; per quelli per indirizzo IP l'approvazione della
 /// piattaforma.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Hash)]
 pub enum TrunkStatus {
     Registration(RegistrationState),
     /// Per IP, in attesa dell'approvazione.
@@ -105,7 +105,7 @@ impl TrunkStatus {
 }
 
 /// Riga dell'elenco dei trunk.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
 pub struct TrunkRow {
     pub name: String,
     pub display_name: String,

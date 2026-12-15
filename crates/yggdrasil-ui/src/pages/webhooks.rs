@@ -29,7 +29,6 @@ use crate::components::ui::dialog::{
 };
 use crate::components::ui::empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle};
 use crate::components::ui::field::{Field, FieldDescription, FieldError, FieldLabel};
-use crate::components::ui::input::Input;
 use crate::components::ui::sheet::{
     Sheet, SheetBody, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTrigger,
 };
@@ -40,10 +39,12 @@ use crate::components::ui::table::{
 use crate::pages::dashboard::format_restart;
 use crate::pages::manage::{
     CopyField, ErrorAlert, GridColumn, InfoNotice, ListGrid, Loading, NoScriptNotice, SectionCard,
-    SelectField, SuccessNotice, Toast, field_error, general_error, link_button_class, use_hydrated,
+    SelectField, SuccessNotice, TextInput, Toast, field_error, general_error, link_button_class,
+    notice, use_hydrated, when,
 };
+use crate::pages::manage::{DestructiveAlert, WarningAlert};
 use crate::pages::users::reload_when_closed;
-use crate::pages::{PageHeader, TenantShell, path_param};
+use crate::pages::{ActionError, ConfirmActionDialog, PageHeader, TenantShell, go, path_param};
 use crate::server::{
     CreatedSecretView, DeliveriesPage, DeliveryDetailView, DeliveryRow, EventChoice, ManageError,
     PlatformTenantRow, WebhookDetail, WebhookNetworkRow, WebhookRow, WebhooksView,
@@ -63,19 +64,14 @@ const DELIVERY_STATUSES: [&str; 5] = ["pending", "delivered", "failed", "dropped
 
 /// Avviso dell'esito dall'URL (`?esito=…`) della pagina del webhook.
 pub fn webhook_notice(outcome: Option<String>) -> Option<&'static str> {
-    Some(match outcome.as_deref()? {
-        "salvato" => texts::SAVED,
-        "riattivato" => texts::REACTIVATED,
-        "segreto" => texts::SECRET_ROTATED,
-        _ => return None,
-    })
-}
-
-/// Va alla pagina `path` caricandola dal server.
-fn go(path: &str) {
-    if let Some(window) = web_sys::window() {
-        let _ = window.location().set_href(path);
-    }
+    notice(
+        outcome,
+        &[
+            ("salvato", texts::SAVED),
+            ("riattivato", texts::REACTIVATED),
+            ("segreto", texts::SECRET_ROTATED),
+        ],
+    )
 }
 
 fn app_href(tenant: &str, app_id: &str) -> String {
@@ -106,14 +102,6 @@ fn deliveries_href(base: &str, status: &str, after: Option<&str>) -> String {
     }
 }
 
-/// Data e ora, o `never`.
-fn when(unix: Option<i64>, never: &'static str) -> AnyView {
-    match unix {
-        Some(unix) => format_restart(unix).into_any(),
-        None => view! { <span class="text-muted-foreground">{never}</span> }.into_any(),
-    }
-}
-
 fn status_badge(status: &str) -> AnyView {
     let (variant, class) = match status {
         "active" => (BadgeVariant::Secondary, ""),
@@ -136,46 +124,6 @@ fn delivery_badge(status: &str) -> AnyView {
     };
     let label = texts::delivery_status_label(status);
     view! { <Badge variant=variant class=class>{label}</Badge> }.into_any()
-}
-
-/// Errore di un'azione confermata, sotto la domanda.
-#[component]
-fn ActionError(#[prop(into)] error: Signal<Option<ManageError>>, tenant: String) -> impl IntoView {
-    move || {
-        error
-            .get()
-            .map(|error| view! { <ErrorAlert error=error tenant=tenant.clone() /> })
-    }
-}
-
-/// Campo di testo, con l'errore del campo `field` del server.
-#[component]
-fn TextInput(
-    #[prop(into)] id: String,
-    field: &'static str,
-    label: &'static str,
-    #[prop(optional)] hint: Option<&'static str>,
-    #[prop(optional)] read_only: bool,
-    value: RwSignal<String>,
-    #[prop(into)] error: Signal<Option<ManageError>>,
-) -> impl IntoView {
-    let message = move || field_error(error.get(), field);
-    let invalid = move || if message().is_some() { "true" } else { "false" };
-    view! {
-        <Field class="gap-2" attr:data-invalid=invalid>
-            <FieldLabel html_for=id.clone()>{label}</FieldLabel>
-            <Input
-                id=id
-                readonly=read_only
-                autocomplete="off"
-                bind_value=value
-                attr:aria-invalid=invalid
-            />
-            {hint.map(|hint| view! { <FieldDescription class="text-xs">{hint}</FieldDescription> })}
-            {move || message().map(|message| view! { <FieldError>{message}</FieldError> })}
-        </Field>
-    }
-    .into_any()
 }
 
 // ------------------------------------------------------ tipi di evento ----
@@ -301,11 +249,11 @@ fn SecretShown(
 ) -> impl IntoView {
     view! {
         <div class="flex flex-col gap-3" data-name="NewWebhookSecret">
-            <Alert class="border-amber-500/50 text-amber-800 dark:text-amber-300" attr:role="alert">
+            <WarningAlert attr:role="alert">
                 <TriangleAlert />
                 <AlertTitle>{texts::SECRET_COPY_NOW}</AlertTitle>
                 <AlertDescription>{texts::SECRET_USAGE}</AlertDescription>
-            </Alert>
+            </WarningAlert>
             <CopyField label=texts::SECRET_VALUE_LABEL id=id value=created.secret />
         </div>
         <DialogFooter>
@@ -324,10 +272,7 @@ fn SecretShown(
 pub fn WebhooksSection(tenant: String, app_id: String, app_name: String) -> impl IntoView {
     let data = {
         let (tenant, app_id) = (tenant.clone(), app_id.clone());
-        Resource::new(
-            || (),
-            move |_| ui_webhooks_list(tenant.clone(), app_id.clone()),
-        )
+        OnceResource::new(ui_webhooks_list(tenant.clone(), app_id.clone()))
     };
     view! {
         <SectionCard title=texts::SECTION_TITLE description=texts::SECTION_DESCRIPTION>
@@ -613,26 +558,24 @@ pub fn WebhookDetailPage() -> impl IntoView {
     let after = query.get("dopo").unwrap_or_default();
     let detail = {
         let (tenant, app_id, webhook_id) = (tenant.clone(), app_id.clone(), webhook_id.clone());
-        Resource::new(
-            || (),
-            move |_| ui_webhooks_get(tenant.clone(), app_id.clone(), webhook_id.clone()),
-        )
+        OnceResource::new(ui_webhooks_get(
+            tenant.clone(),
+            app_id.clone(),
+            webhook_id.clone(),
+        ))
     };
     let deliveries = {
         let (tenant, app_id, webhook_id) = (tenant.clone(), app_id.clone(), webhook_id);
         let status = status.clone();
-        Resource::new(
-            || (),
-            move |_| {
-                ui_webhooks_deliveries(
-                    tenant.clone(),
-                    app_id.clone(),
-                    webhook_id.clone(),
-                    status.clone(),
-                    after.clone(),
-                )
-            },
-        )
+        OnceResource::new({
+            ui_webhooks_deliveries(
+                tenant.clone(),
+                app_id.clone(),
+                webhook_id.clone(),
+                status.clone(),
+                after.clone(),
+            )
+        })
     };
     view! {
         <TenantShell>
@@ -787,23 +730,22 @@ fn PingButton(tenant: String, app_id: String, webhook_id: String) -> impl IntoVi
 /// «Elimina» il webhook, con conferma.
 #[component]
 fn DeleteWebhookDialog(tenant: String, app_id: String, webhook_id: String) -> impl IntoView {
-    let hydrated = use_hydrated();
     let delete = {
         let (tenant, app_id) = (tenant.clone(), app_id.clone());
         Action::new(move |_: &()| {
             ui_webhooks_delete(tenant.clone(), app_id.clone(), webhook_id.clone())
         })
     };
-    let pending = delete.pending();
-    let error = Signal::derive(move || delete.value().get().and_then(Result::err));
     let done_href = format!("{}?esito=webhook_eliminato", app_href(&tenant, &app_id));
-    Effect::new(move |_| {
-        if let Some(Ok(())) = delete.value().get() {
-            go(&done_href);
-        }
-    });
     view! {
-        <AlertDialog>
+        <ConfirmActionDialog
+            title=format!("{} il webhook?", texts::DELETE)
+            description=Some(texts::DELETE_DESCRIPTION)
+            action=delete
+            done_href=done_href
+            tenant=tenant
+            confirm=texts::DELETE
+        >
             <AlertDialogTrigger
                 variant=ButtonVariant::Destructive
                 size=ButtonSize::Sm
@@ -812,29 +754,7 @@ fn DeleteWebhookDialog(tenant: String, app_id: String, webhook_id: String) -> im
                 <Trash2 />
                 {texts::DELETE}
             </AlertDialogTrigger>
-            <AlertDialogContent class="max-w-lg">
-                <AlertDialogBody>
-                    <AlertDialogHeader>
-                        <AlertDialogTitle>{format!("{} il webhook?", texts::DELETE)}</AlertDialogTitle>
-                        <AlertDialogDescription>{texts::DELETE_DESCRIPTION}</AlertDialogDescription>
-                    </AlertDialogHeader>
-                    <ActionError error=error tenant=tenant.clone() />
-                    <AlertDialogFooter>
-                        <AlertDialogClose>{texts::CANCEL}</AlertDialogClose>
-                        <Button
-                            variant=ButtonVariant::Destructive
-                            attr:r#type="button"
-                            attr:disabled=move || !hydrated.get() || pending.get()
-                            on:click=move |_| {
-                                delete.dispatch(());
-                            }
-                        >
-                            {texts::DELETE}
-                        </Button>
-                    </AlertDialogFooter>
-                </AlertDialogBody>
-            </AlertDialogContent>
-        </AlertDialog>
+        </ConfirmActionDialog>
     }
     .into_any()
 }
@@ -1049,7 +969,7 @@ fn ReactivateAlert(
         }
     });
     view! {
-        <Alert class="border-destructive/50 text-destructive" attr:role="alert" attr:data-name="WebhookSuspended">
+        <DestructiveAlert attr:role="alert" attr:data-name="WebhookSuspended">
             <TriangleAlert />
             <AlertTitle>{texts::SUSPENDED_TITLE}</AlertTitle>
             <AlertDescription>
@@ -1077,7 +997,7 @@ fn ReactivateAlert(
                         })}
                 </span>
             </AlertDescription>
-        </Alert>
+        </DestructiveAlert>
     }
     .into_any()
 }
@@ -1521,8 +1441,8 @@ fn DeliveryDetailBody(
 /// piattaforma.
 #[component]
 pub fn WebhookNetworksSection() -> impl IntoView {
-    let networks = Resource::new(|| (), |_| ui_security_webhook_networks());
-    let tenants = Resource::new(|| (), |_| ui_platform_tenants_list());
+    let networks = OnceResource::new(ui_security_webhook_networks());
+    let tenants = OnceResource::new(ui_platform_tenants_list());
     view! {
         <SectionCard title=texts::NETWORKS_TITLE description=texts::NETWORKS_DESCRIPTION>
             <Suspense fallback=Loading>

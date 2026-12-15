@@ -34,12 +34,13 @@ use crate::components::ui::textarea::Textarea;
 use crate::contacts::{
     self as texts, CallerNameMode, ImportMode, NumberType, caller_name_label, number_type_label,
 };
+use crate::pages::manage::{DESTRUCTIVE_ALERT_CLASS, WarningAlert};
 use crate::pages::manage::{
     EditPageHeader, EmptyState, ErrorAlert, FORM_GRID, GridColumn, ListGrid, Loading, NewButton,
     NoScriptNotice, RowEditButton, SectionCard, TextField, Toast, encode_query, field_error,
-    general_error, link_button_class, use_hydrated,
+    general_error, link_button_class, notice, tab_of, use_hydrated,
 };
-use crate::pages::{PageHeader, TenantShell, path_param};
+use crate::pages::{PageHeader, TenantShell, go, path_param};
 use crate::personal_contacts as personal;
 use crate::server::{
     AccessLevel, ContactDetail, ContactForm, ContactRow, ContactSettingsView, ContactsSettingsSave,
@@ -202,24 +203,15 @@ impl Scope {
     }
 }
 
-/// La scheda dall'URL (`?scheda=…`), fra quelle visibili; la prima se manca.
-pub fn tab_of(value: Option<String>, with_read: bool) -> &'static str {
-    value
-        .and_then(|value| {
-            TABS.iter()
-                .find(|(tab, _)| *tab == value && (with_read || *tab == "contatti"))
-                .map(|(tab, _)| *tab)
-        })
-        .unwrap_or(TABS[0].0)
-}
-
 /// Avviso dell'esito dall'URL (`?esito=…`): solo valori noti, testo fisso.
 pub fn contacts_notice(outcome: Option<String>) -> Option<&'static str> {
-    match outcome.as_deref()? {
-        "salvato" => Some(texts::CONTACT_SAVED),
-        "cancellato" => Some(texts::CONTACT_DELETED),
-        _ => None,
-    }
+    notice(
+        outcome,
+        &[
+            ("salvato", texts::CONTACT_SAVED),
+            ("cancellato", texts::CONTACT_DELETED),
+        ],
+    )
 }
 
 /// Pagina dell'URL (`?pagina=…`, da 1), come indice da 0.
@@ -284,12 +276,14 @@ pub fn ContactsPage() -> impl IntoView {
     let can_write = level >= AccessLevel::Scrittura;
     let query = use_query_map().read_untracked();
     let notice = contacts_notice(query.get("esito"));
-    let tab = tab_of(query.get("scheda"), with_read);
+    let tab = tab_of(&TABS, query.get("scheda").as_deref(), |tab| {
+        with_read || tab == "contatti"
+    });
     let initial_q = query.get("q").unwrap_or_default();
     let initial_page = page_of(query.get("pagina"));
     let settings = with_read.then(|| {
         let tenant = tenant.clone();
-        Resource::new(|| (), move |_| contacts_settings(tenant.clone()))
+        OnceResource::new(contacts_settings(tenant.clone()))
     });
     let actions = can_write.then(|| {
         view! { <NewButton href=format!("/{tenant}/admin/contacts/new") label=texts::NEW_CONTACT /> }
@@ -1102,7 +1096,7 @@ fn ImportReport(summary: ImportSummary, dry_run: bool) -> impl IntoView {
     };
     let counts = texts::report_text(summary.created, summary.updated, summary.deleted);
     let tone = if has_errors {
-        "border-destructive/50 text-destructive"
+        DESTRUCTIVE_ALERT_CLASS
     } else {
         "border-green-600/40 text-green-700 dark:text-green-400"
     };
@@ -1113,12 +1107,12 @@ fn ImportReport(summary: ImportSummary, dry_run: bool) -> impl IntoView {
             .map(|warning| view! { <li>{warning.clone()}</li> })
             .collect_view();
         view! {
-            <Alert class="border-amber-500/60 text-amber-800 dark:text-amber-300" attr:role="status">
+            <WarningAlert attr:role="status">
                 <AlertDescription>
                     <strong>{texts::WARNINGS_TITLE}</strong>
                     <ul class="list-disc pl-5">{items}</ul>
                 </AlertDescription>
-            </Alert>
+            </WarningAlert>
         }
     });
     let error_list = summary.errors.clone();
@@ -1246,9 +1240,9 @@ fn SettingsTab(view: ContactSettingsView, tenant: String, can_write: bool) -> im
     };
     let inactive = (!lookup.active).then(|| {
         view! {
-            <Alert class="border-amber-500/60 text-amber-800 dark:text-amber-300" attr:role="status">
+            <WarningAlert attr:role="status">
                 <AlertDescription>{texts::LOOKUP_INACTIVE_HINT}</AlertDescription>
-            </Alert>
+            </WarningAlert>
         }
     });
     let save_button = can_write.then(|| {
@@ -1427,13 +1421,6 @@ fn form_of(
     }
 }
 
-/// Va alla pagina `path` caricandola dal server.
-fn go(path: &str) {
-    if let Some(window) = web_sys::window() {
-        let _ = window.location().set_href(path);
-    }
-}
-
 /// «Nuovo contatto» (`Contacts: Scrittura`).
 #[component]
 pub fn ContactNewPage() -> impl IntoView {
@@ -1456,7 +1443,7 @@ pub fn ContactDetailPage() -> impl IntoView {
     let can_write = current_permissions().contacts >= AccessLevel::Scrittura;
     let data = {
         let (tenant, id) = (tenant.clone(), id);
-        Resource::new(|| (), move |_| contact_get(tenant.clone(), id.clone()))
+        OnceResource::new(contact_get(tenant.clone(), id.clone()))
     };
     view! {
         <TenantShell>
@@ -1690,7 +1677,7 @@ pub fn ContactFormView(
                     .collect_view();
                 let back = list_path.clone();
                 view! {
-                    <Alert class="border-amber-500/60 text-amber-800 dark:text-amber-300" attr:role="status" attr:data-name="Duplicates">
+                    <WarningAlert attr:role="status" attr:data-name="Duplicates">
                         <AlertDescription>
                             <p>{texts::DUPLICATES_NOTE}</p>
                             <ul class="list-disc pl-5">{items}</ul>
@@ -1698,7 +1685,7 @@ pub fn ContactFormView(
                                 {scope.back_label()}
                             </a>
                         </AlertDescription>
-                    </Alert>
+                    </WarningAlert>
                 }
             })
         }

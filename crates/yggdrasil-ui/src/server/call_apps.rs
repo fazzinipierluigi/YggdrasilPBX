@@ -29,7 +29,7 @@ pub struct DestinationChoices {
 }
 
 /// Stato di un audio.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Hash)]
 pub enum SoundState {
     Uploaded,
     Recorded,
@@ -47,7 +47,7 @@ impl SoundState {
 }
 
 /// Audio della libreria.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
 pub struct SoundRow {
     pub name: String,
     pub description: String,
@@ -130,7 +130,7 @@ pub struct RingGroupDetail {
 }
 
 /// Riga di un elenco di IVR o ring group.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
 pub struct CallAppRow {
     pub name: String,
     pub number: String,

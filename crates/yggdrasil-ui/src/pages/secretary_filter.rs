@@ -13,7 +13,8 @@ use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
 use crate::pages::destination::{ChoiceField, DestinationEditor, NumberInput, TextInput};
 use crate::pages::ivrs::destination_summary;
 use crate::pages::manage::{
-    ErrorAlert, FORM_GRID, SectionCard, SuccessNotice, field_error, use_hydrated,
+    ErrorAlert, FORM_GRID, RepeatableRows, RowList, SectionCard, SuccessNotice, field_error,
+    use_hydrated,
 };
 use crate::pages::queues::{MEMBER_MISSING, NumberPicker, PickerTexts};
 use crate::server::{
@@ -24,6 +25,7 @@ use crate::server::{
 use icons::{Plus, Trash2};
 use leptos::form::ActionForm;
 use leptos::prelude::*;
+use serde::Serialize;
 
 /// Dati della scheda, letti dalla pagina dell'interno.
 #[derive(Debug, Clone)]
@@ -103,12 +105,8 @@ pub fn SecretaryFilterCard(
 }
 
 fn state_badge(active: bool) -> impl IntoView {
-    let (variant, text) = if active {
-        (BadgeVariant::Default, "Attivo")
-    } else {
-        (BadgeVariant::Secondary, "Non attivo")
-    };
-    view! { <span data-name="SecretaryFilterState"><Badge variant=variant>{text}</Badge></span> }
+    let badge = crate::pages::manage::state_badge(active, "Attivo", "Non attivo");
+    view! { <span data-name="SecretaryFilterState">{badge}</span> }
 }
 
 /// Numeri che passano censurati: si leggono, non si scrivono.
@@ -173,8 +171,19 @@ fn SecretaryFilterRead(data: SecretaryFilterView) -> impl IntoView {
 
 #[derive(Clone, Copy)]
 struct PassRow {
-    id: usize,
     value: RwSignal<String>,
+}
+
+impl PassRow {
+    fn number(&self) -> String {
+        self.value.get().trim().to_string()
+    }
+}
+
+impl Serialize for PassRow {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.number().serialize(serializer)
+    }
 }
 
 fn label_options(values: &[&str], label: fn(&str) -> &'static str) -> Vec<(String, String)> {
@@ -248,16 +257,13 @@ fn SecretaryFilterEditor(
     let ring = RwSignal::new(form.ring_seconds.to_string());
     let no_answer = RwSignal::new(form.no_answer.clone());
     let destination = RwSignal::new(form.destination.clone());
-    let next = StoredValue::new(form.pass_numbers.len());
-    let rows = RwSignal::new(
+    let rows = RowList::new(
         form.pass_numbers
             .iter()
-            .enumerate()
-            .map(|(id, value)| PassRow {
-                id,
+            .map(|value| PassRow {
                 value: RwSignal::new(value.clone()),
             })
-            .collect::<Vec<_>>(),
+            .collect(),
     );
     let chosen_secretaries = move || {
         if typed {
@@ -295,12 +301,12 @@ fn SecretaryFilterEditor(
             secretaries: chosen_secretaries(),
             strategy: strategy.get(),
             ring_seconds: ring_n(),
-            pass_numbers: rows.with(|rows| {
-                rows.iter()
-                    .map(|row| row.value.get().trim().to_string())
-                    .filter(|value| !value.is_empty())
-                    .collect()
-            }),
+            pass_numbers: rows
+                .values()
+                .iter()
+                .map(PassRow::number)
+                .filter(|value| !value.is_empty())
+                .collect(),
             pass_extensions: chosen_pass_extensions(),
             no_answer: no_answer.get(),
             destination: destination.get(),
@@ -309,13 +315,8 @@ fn SecretaryFilterEditor(
     };
     let initial = serde_json::to_string(&form).unwrap_or_default();
     let add = move |_| {
-        let id = next.get_value();
-        next.set_value(id + 1);
-        rows.update(|rows| {
-            rows.push(PassRow {
-                id,
-                value: RwSignal::new(String::new()),
-            })
+        rows.add(PassRow {
+            value: RwSignal::new(String::new()),
         });
     };
     let (activate_tenant, activate_number) = (tenant.clone(), number.clone());
@@ -389,9 +390,7 @@ fn SecretaryFilterEditor(
             <div class="flex flex-col gap-2" data-name="PassNumbers">
                 <span class="text-sm font-medium">"Numeri che passano"</span>
                 <p class="text-xs text-muted-foreground">{FILTER_PASS_NUMBERS_DESCRIPTION}</p>
-                <For each=move || rows.get() key=|row| row.id let:row>
-                    <PassNumberRow row=row rows=rows />
-                </For>
+                <RepeatableRows list=rows row=move |id, row| view! { <PassNumberRow id=id row=row rows=rows /> } />
                 {move || field_error(error.get(), "pass_numbers").map(|text| view! { <p class="text-sm text-destructive">{text}</p> })}
                 <div>
                     <Button variant=ButtonVariant::Outline size=ButtonSize::Sm attr:r#type="button" on:click=add>
@@ -448,9 +447,8 @@ fn SecretaryFilterEditor(
 }
 
 #[component]
-fn PassNumberRow(row: PassRow, rows: RwSignal<Vec<PassRow>>) -> impl IntoView {
-    let id = row.id;
-    let remove = move |_| rows.update(|rows| rows.retain(|other| other.id != id));
+fn PassNumberRow(id: usize, row: PassRow, rows: RowList<PassRow>) -> impl IntoView {
+    let remove = move |_| rows.remove(id);
     view! {
         <div class="grid items-end gap-3 sm:grid-cols-[minmax(0,1fr)_auto]" data-name="PassNumberRow">
             <TextInput id=format!("filter-pass-{id}") label="Numero o pattern" value=row.value placeholder="0212345678" />

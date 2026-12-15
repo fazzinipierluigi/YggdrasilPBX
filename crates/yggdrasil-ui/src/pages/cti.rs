@@ -21,7 +21,7 @@
 //! «Il mio interno» ha la riga «Browser»; ogni «Chiama» passa da
 //! [`Cti::place_call`], che usa il telefono nel browser se è pronto.
 
-use crate::components::ui::alert::{Alert, AlertDescription};
+use crate::components::ui::alert::AlertDescription;
 use crate::components::ui::alert_dialog::{
     AlertDialog, AlertDialogBody, AlertDialogClose, AlertDialogContent, AlertDialogFooter,
     AlertDialogHeader, AlertDialogTitle,
@@ -55,6 +55,7 @@ use crate::components::ui::table::{Table, TableBody, TableCell, TableHead, Table
 use crate::components::ui::tabs::{Tabs, TabsContent, TabsList, TabsTrigger, TabsVariant};
 use crate::components::ui::tooltip::{Tooltip, TooltipContent};
 use crate::cti::{self as texts, fill};
+use crate::pages::manage::{DestructiveAlert, WarningAlert};
 use crate::pages::manage::{
     ErrorAlert, Loading, SectionCard, Toast, link_button_class, use_hydrated,
 };
@@ -62,7 +63,7 @@ use crate::pages::presence::PRESENCE_STATUSES;
 use crate::pages::sounds::ListenButton;
 use crate::pages::users::RowDialogKey;
 use crate::pages::webphone::WebPhoneCard;
-use crate::pages::{PageHeader, TenantShell, arm_scripts, path_param};
+use crate::pages::{PageHeader, TenantShell, arm_scripts, go, path_param};
 use crate::server::{
     ACCESS_DENIED, CtiCallView, CtiContactRow, CtiContactsView, CtiHistoryRowView, CtiHistoryView,
     CtiMessageView, CtiOverviewView, CtiPresenceView, CtiVoicemailView, ManageError, OUTCOMES,
@@ -78,6 +79,7 @@ use leptos::leptos_dom::helpers::{
     set_timeout_with_handle,
 };
 use leptos::prelude::*;
+use std::collections::HashMap;
 use std::time::Duration;
 
 /// Chiave del dialogo «Trasferisci la chiamata» (`RowDialogKey`).
@@ -123,13 +125,6 @@ fn browser_now() -> String {
     let unix = (date.get_time() / 1000.0).floor() as i64;
     let offset = -(date.get_timezone_offset() as i64) * 60;
     texts::rfc3339_at(unix, offset)
-}
-
-/// Va a `path` caricando la pagina dal server.
-fn go(path: &str) {
-    if let Some(window) = web_sys::window() {
-        let _ = window.location().set_href(path);
-    }
 }
 
 /// Ricarica la pagina (l'interno legato è cambiato: §8.9).
@@ -253,17 +248,14 @@ pub fn CtiPage() -> impl IntoView {
     let tenant = path_param("tenant");
     let data = {
         let tenant = tenant.clone();
-        Resource::new(
-            || (),
-            move |_| {
-                let tenant = tenant.clone();
-                async move {
-                    let overview = ui_cti_overview(tenant.clone()).await?;
-                    let phone = ui_webrtc_config(tenant).await?;
-                    Ok::<_, ManageError>((overview, phone))
-                }
-            },
-        )
+        OnceResource::new({
+            let tenant = tenant.clone();
+            async move {
+                let overview = ui_cti_overview(tenant.clone()).await?;
+                let phone = ui_webrtc_config(tenant).await?;
+                Ok::<_, ManageError>((overview, phone))
+            }
+        })
     };
     view! {
         <TenantShell>
@@ -427,9 +419,9 @@ pub fn CtiBody(
             when=move || !forbidden.get()
             fallback=|| {
                 view! {
-                    <Alert class="border-destructive/50 text-destructive" attr:role="alert" attr:data-name="CtiForbidden">
+                    <DestructiveAlert attr:role="alert" attr:data-name="CtiForbidden">
                         <AlertDescription>{texts::ERR_NO_ACCESS}</AlertDescription>
-                    </Alert>
+                    </DestructiveAlert>
                 }
             }
         >
@@ -480,9 +472,9 @@ fn LinkAlert(cti: Cti) -> impl IntoView {
             Link::Open | Link::Forbidden => return None,
         };
         Some(view! {
-            <Alert class="border-amber-500/60 text-amber-800 dark:text-amber-300" attr:role="status" attr:data-name="CtiLinkAlert">
+            <WarningAlert attr:role="status" attr:data-name="CtiLinkAlert">
                 <AlertDescription>{text}</AlertDescription>
-            </Alert>
+            </WarningAlert>
         })
     }
 }
@@ -2090,6 +2082,24 @@ fn VoicemailTab(cti: Cti, open: RwSignal<bool>) -> impl IntoView {
                 .unwrap_or_default()
         })
     };
+    // «Nuovo» di ogni messaggio per id, calcolato una volta per lettura e
+    // condiviso dalle righe. Ogni lettura avvisa le righe, anche se uguale
+    // alla precedente: riallinea quelle cambiate solo nel client.
+    let news: Memo<HashMap<String, bool>> = Memo::new_with_compare(
+        move |_| {
+            data.with(|view| {
+                view.as_ref()
+                    .map(|view| {
+                        view.messages
+                            .iter()
+                            .map(|message| (message.id.clone(), message.new))
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            })
+        },
+        |_, _| true,
+    );
     let body = move || {
         let (enabled, is_empty) = shape.get()?;
         if !enabled {
@@ -2108,7 +2118,7 @@ fn VoicemailTab(cti: Cti, open: RwSignal<bool>) -> impl IntoView {
                 each=messages
                 key=|message| message.id.clone()
                 children=move |message| {
-                    view! { <MessageRow message=message cti=cti act=act deleting=deleting data=data tenant=tenant.clone() /> }
+                    view! { <MessageRow message=message cti=cti act=act deleting=deleting news=news tenant=tenant.clone() /> }
                 }
             />
         };
@@ -2178,7 +2188,7 @@ fn MessageRow(
     cti: Cti,
     act: Action<MessageAction, (Done, Result<(), ManageError>)>,
     deleting: RwSignal<String>,
-    data: RwSignal<Option<CtiVoicemailView>>,
+    news: Memo<HashMap<String, bool>>,
     tenant: String,
 ) -> impl IntoView {
     let from = match &message.caller {
@@ -2198,14 +2208,7 @@ fn MessageRow(
     {
         let id = message.id.clone();
         Effect::new(move |_| {
-            let current = data.with(|view| {
-                view.as_ref().and_then(|view| {
-                    view.messages
-                        .iter()
-                        .find(|row| row.id == id)
-                        .map(|row| row.new)
-                })
-            });
+            let current = news.with(|news| news.get(&id).copied());
             if let Some(current) = current {
                 is_new.set(current);
             }

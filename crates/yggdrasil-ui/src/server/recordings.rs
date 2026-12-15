@@ -28,7 +28,7 @@ pub struct RecordingsQuery {
 
 /// Una registrazione nell'elenco. `caller` e `called` sono già nella forma
 /// che l'utente può vedere.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
 pub struct RecordingRow {
     pub id: String,
     /// Chiamata del registro a cui appartiene.

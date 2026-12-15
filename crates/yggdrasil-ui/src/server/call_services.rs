@@ -28,7 +28,7 @@ pub struct ParkingLotForm {
 
 /// Uno slot nella vista dal vivo, liberi compresi. `state`: `free`,
 /// `reserved`, `parked`, `connected`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
 pub struct ParkingSlotRow {
     pub slot: u32,
     pub state: String,

@@ -6,13 +6,14 @@
 //! server function, che risponde con un redirect. Un errore torna alla
 //! pagina nell'URL (`__err`) e `ServerAction` lo legge già nell'SSR.
 
-use crate::components::ui::alert::{Alert, AlertDescription};
+use crate::components::ui::alert::AlertDescription;
 use crate::components::ui::button::Button;
 use crate::components::ui::card::{Card, CardContent, CardDescription, CardHeader, CardTitle};
 use crate::components::ui::field::{Field, FieldGroup, FieldLabel};
 use crate::components::ui::input::{Input, InputType};
 use crate::components::ui::theme_toggle::ThemeToggle;
 use crate::layout::{BrandMark, PRODUCT_NAME};
+use crate::pages::manage::DestructiveAlert;
 use crate::server::{PlatformLogin, TenantLogin, error_message};
 use leptos::form::ActionForm;
 use leptos::prelude::*;
@@ -136,9 +137,9 @@ fn LoginError(value: Signal<Option<Result<(), ServerFnError>>>) -> impl IntoView
     move || {
         value.get().and_then(Result::err).map(|error| {
             view! {
-                <Alert class="border-destructive/50 text-destructive" attr:role="alert">
+                <DestructiveAlert attr:role="alert">
                     <AlertDescription>{error_message(&error)}</AlertDescription>
-                </Alert>
+                </DestructiveAlert>
             }
         })
     }

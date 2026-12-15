@@ -251,6 +251,8 @@ pub fn use_hydrated() -> ReadSignal<bool> {
 pub struct Polled<T: Send + Sync + 'static> {
     pub resource: Resource<Result<T, ManageError>>,
     pub last_valid: RwSignal<Option<T>>,
+    /// Giri di aggiornamento: 0 è la lettura con la pagina.
+    refresh: RwSignal<u32>,
 }
 
 impl<T: Send + Sync + 'static> Clone for Polled<T> {
@@ -260,6 +262,44 @@ impl<T: Send + Sync + 'static> Clone for Polled<T> {
 }
 
 impl<T: Send + Sync + 'static> Copy for Polled<T> {}
+
+impl<T: Clone + Send + Sync + 'static> Polled<T> {
+    /// Il valore da mostrare: l'ultimo arrivato o, se l'aggiornamento è
+    /// fallito, l'ultimo valido.
+    pub fn current(&self) -> Signal<Option<T>> {
+        let (resource, last_valid) = (self.resource, self.last_valid);
+        Signal::derive(move || {
+            resource
+                .with(|outcome| match outcome {
+                    Some(Ok(value)) => Some(value.clone()),
+                    _ => None,
+                })
+                .or_else(|| last_valid.get())
+        })
+    }
+
+    /// Rilegge subito (dopo un'azione), come un giro dell'aggiornamento.
+    pub fn reload(&self) {
+        self.refresh.update(|round| *round = round.wrapping_add(1));
+    }
+}
+
+impl<T: Clone + Send + Sync + 'static> Polled<Option<T>> {
+    /// Come [`Polled::current`], per i dati che possono mancare (un interno
+    /// eliminato): un `None` appena arrivato non copre l'ultimo valore
+    /// valido.
+    pub fn current_some(&self) -> Signal<Option<T>> {
+        let (resource, last_valid) = (self.resource, self.last_valid);
+        Signal::derive(move || {
+            resource
+                .with(|outcome| match outcome {
+                    Some(Ok(Some(value))) => Some(value.clone()),
+                    _ => None,
+                })
+                .or_else(|| last_valid.get().flatten())
+        })
+    }
+}
 
 /// Vedi [`Polled`].
 pub fn polled<T, Fut>(fetch: impl Fn() -> Fut + Send + Sync + 'static) -> Polled<T>
@@ -279,19 +319,162 @@ where
     T: Clone + Send + Sync + Serialize + DeserializeOwned + 'static,
     Fut: Future<Output = Result<T, ManageError>> + Send + 'static,
 {
+    polled_rounds(move |_| fetch(), period)
+}
+
+/// Come [`polled`], ma `fetch` riceve il giro: 0 è la lettura con la
+/// pagina (che può riusare dati già letti), gli altri sono gli
+/// aggiornamenti e le riletture di [`Polled::reload`].
+pub fn polled_from<T, Fut>(fetch: impl Fn(u32) -> Fut + Send + Sync + 'static) -> Polled<T>
+where
+    T: Clone + Send + Sync + Serialize + DeserializeOwned + 'static,
+    Fut: Future<Output = Result<T, ManageError>> + Send + 'static,
+{
+    polled_rounds(fetch, Duration::from_secs(POLL_SECONDS))
+}
+
+fn polled_rounds<T, Fut>(
+    fetch: impl Fn(u32) -> Fut + Send + Sync + 'static,
+    period: Duration,
+) -> Polled<T>
+where
+    T: Clone + Send + Sync + Serialize + DeserializeOwned + 'static,
+    Fut: Future<Output = Result<T, ManageError>> + Send + 'static,
+{
     let refresh = RwSignal::new(0u32);
     let stopped = RwSignal::new(false);
     let last_valid: RwSignal<Option<T>> = RwSignal::new(None);
-    let resource = Resource::new(move || refresh.get(), move |_| fetch());
-    Effect::new(move |_| match resource.get() {
-        Some(Ok(value)) => last_valid.set(Some(value)),
-        Some(Err(error)) if is_session_error(&error) => stopped.set(true),
-        _ => {}
+    let resource = Resource::new(move || refresh.get(), fetch);
+    Effect::new(move |_| {
+        // Una sola copia del valore, quella che resta in `last_valid`.
+        let (fresh, session_ended) = resource.with(|outcome| match outcome {
+            Some(Ok(value)) => (Some(value.clone()), false),
+            Some(Err(error)) => (None, is_session_error(error)),
+            None => (None, false),
+        });
+        if let Some(value) = fresh {
+            last_valid.set(Some(value));
+        }
+        if session_ended {
+            stopped.set(true);
+        }
     });
     refresh_every(refresh, stopped, period);
     Polled {
         resource,
         last_valid,
+        refresh,
+    }
+}
+
+/// Righe ripetibili di un editor (passi, membri, opzioni, regole): ogni
+/// riga ha un id stabile per il `<For>`, assegnato in ordine dalla prima.
+/// `T` è la riga con i suoi segnali; la sua serializzazione è quella che va
+/// al server.
+pub struct RowList<T: Send + Sync + 'static> {
+    rows: RwSignal<Vec<(usize, T)>>,
+    next: StoredValue<usize>,
+    initial: StoredValue<String>,
+}
+
+impl<T: Send + Sync + 'static> Clone for RowList<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T: Send + Sync + 'static> Copy for RowList<T> {}
+
+impl<T: Clone + Serialize + Send + Sync + 'static> RowList<T> {
+    /// Le righe di partenza, con gli id da 0.
+    pub fn new(initial: Vec<T>) -> Self {
+        let next = initial.len();
+        let payload = untrack(|| to_payload(initial.iter()));
+        Self {
+            rows: RwSignal::new(initial.into_iter().enumerate().collect()),
+            next: StoredValue::new(next),
+            initial: StoredValue::new(payload),
+        }
+    }
+
+    /// Aggiunge `row` in fondo, con l'id successivo.
+    pub fn add(&self, row: T) {
+        let id = self.next.get_value();
+        self.next.set_value(id + 1);
+        self.rows.update(|rows| rows.push((id, row)));
+    }
+
+    /// Toglie la riga `id`.
+    pub fn remove(&self, id: usize) {
+        self.rows
+            .update(|rows| rows.retain(|(other, _)| *other != id));
+    }
+
+    /// Posizione della riga `id` da 1 (0 se non c'è più).
+    pub fn number(&self, id: usize) -> usize {
+        self.rows
+            .with(|rows| rows.iter().position(|(other, _)| *other == id))
+            .map_or(0, |index| index + 1)
+    }
+
+    /// Gli id, nell'ordine delle righe.
+    pub fn ids(&self) -> Vec<usize> {
+        self.rows
+            .with(|rows| rows.iter().map(|(id, _)| *id).collect())
+    }
+
+    /// Nessuna riga.
+    pub fn is_empty(&self) -> bool {
+        self.rows.with(Vec::is_empty)
+    }
+
+    /// Le righe con il loro id, nell'ordine.
+    pub fn rows(&self) -> Vec<(usize, T)> {
+        self.rows.get()
+    }
+
+    /// Le righe, nell'ordine.
+    pub fn values(&self) -> Vec<T> {
+        self.rows
+            .with(|rows| rows.iter().map(|(_, row)| row.clone()).collect())
+    }
+
+    /// Le righe come JSON (un array).
+    pub fn payload(&self) -> String {
+        self.rows
+            .with(|rows| to_payload(rows.iter().map(|(_, row)| row)))
+    }
+
+    /// Le righe sono cambiate rispetto a quelle di partenza (valori, numero
+    /// o ordine).
+    pub fn changed(&self) -> Signal<bool> {
+        let list = *self;
+        Signal::derive(move || {
+            list.initial
+                .with_value(|initial| list.payload() != *initial)
+        })
+    }
+}
+
+/// Le righe `rows` come array JSON.
+fn to_payload<'a, T: Serialize + 'a>(rows: impl Iterator<Item = &'a T>) -> String {
+    serde_json::to_string(&rows.collect::<Vec<_>>()).unwrap_or_default()
+}
+
+/// Le righe di `list`, una per id: `row` riceve l'id e la riga.
+#[component]
+pub fn RepeatableRows<T, F, V>(list: RowList<T>, row: F) -> impl IntoView
+where
+    T: Clone + Serialize + Send + Sync + 'static,
+    F: Fn(usize, T) -> V + Clone + Send + Sync + 'static,
+    V: IntoView + 'static,
+{
+    view! {
+        <For
+            each=move || list.rows()
+            key=|(id, _)| *id
+            children=move |(id, item)| row(id, item)
+        />
     }
 }
 
@@ -319,7 +502,7 @@ pub fn ErrorAlert(error: ManageError, #[prop(into)] tenant: String) -> impl Into
     let error = error.sanitized();
     let login = (error.message == SESSION_MISSING).then(|| format!("/{tenant}/login"));
     view! {
-        <Alert class="border-destructive/50 text-destructive" attr:role="alert">
+        <DestructiveAlert attr:role="alert">
             <AlertDescription>
                 {error.message}
                 {login
@@ -332,7 +515,7 @@ pub fn ErrorAlert(error: ManageError, #[prop(into)] tenant: String) -> impl Into
                         }
                     })}
             </AlertDescription>
-        </Alert>
+        </DestructiveAlert>
     }
     .into_any()
 }
@@ -468,6 +651,31 @@ pub fn InfoNotice(#[prop(into)] message: String) -> impl IntoView {
         </Alert>
     }
     .into_any()
+}
+
+/// Classi dell'`Alert` di avvertimento (ambra).
+pub const WARNING_ALERT_CLASS: &str = "border-amber-500/60 text-amber-800 dark:text-amber-300";
+
+/// Classi dell'`Alert` di errore o pericolo.
+pub const DESTRUCTIVE_ALERT_CLASS: &str = "border-destructive/60 text-destructive";
+
+/// `Alert` di avvertimento (ambra). Ruolo e `data-name` si passano con
+/// `attr:`, come all'`Alert`.
+#[component]
+pub fn WarningAlert(#[prop(optional, into)] class: String, children: Children) -> impl IntoView {
+    let class = tw_merge::tw_merge!(WARNING_ALERT_CLASS, class);
+    view! { <Alert class=class>{children()}</Alert> }
+}
+
+/// `Alert` di errore o pericolo. Ruolo e `data-name` si passano con
+/// `attr:`, come all'`Alert`.
+#[component]
+pub fn DestructiveAlert(
+    #[prop(optional, into)] class: String,
+    children: Children,
+) -> impl IntoView {
+    let class = tw_merge::tw_merge!(DESTRUCTIVE_ALERT_CLASS, class);
+    view! { <Alert class=class>{children()}</Alert> }
 }
 
 /// Avviso per chi ha JavaScript disattivato: le modifiche lo richiedono.
@@ -622,6 +830,101 @@ pub fn encode_query(value: &str) -> String {
             }
         })
         .collect()
+}
+
+/// Query dell'URL (senza `?`) con i parametri non vuoti di `params`, nel
+/// loro ordine e con i valori codificati; vuota se lo sono tutti.
+pub fn query_string(params: &[(&str, &str)]) -> String {
+    params
+        .iter()
+        .filter(|(_, value)| !value.is_empty())
+        .map(|(name, value)| format!("{name}={}", encode_query(value)))
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+/// Avviso dell'esito dall'URL (`?esito=…`): solo i valori di `table`, con
+/// il loro testo fisso, perché l'URL lo può scrivere chiunque.
+pub fn notice(outcome: Option<String>, table: &[(&str, &'static str)]) -> Option<&'static str> {
+    let outcome = outcome?;
+    table
+        .iter()
+        .find(|(value, _)| *value == outcome)
+        .map(|(_, text)| *text)
+}
+
+/// La scheda dall'URL (`?scheda=…`) fra le `tabs` (valore dell'URL ed
+/// etichetta) per cui `allowed` è vera; la prima se manca, non è nota o non
+/// è permessa.
+pub fn tab_of(
+    tabs: &[(&'static str, &'static str)],
+    value: Option<&str>,
+    allowed: impl Fn(&str) -> bool,
+) -> &'static str {
+    let first = tabs.first().map_or("", |(tab, _)| *tab);
+    value
+        .and_then(|value| tabs.iter().find(|(tab, _)| *tab == value && allowed(tab)))
+        .map_or(first, |(tab, _)| *tab)
+}
+
+/// Data e ora, o `never`.
+pub fn when(unix: Option<i64>, never: &'static str) -> AnyView {
+    match unix {
+        Some(unix) => crate::pages::dashboard::format_restart(unix).into_any(),
+        None => view! { <span class="text-muted-foreground">{never}</span> }.into_any(),
+    }
+}
+
+/// `Badge` di un interruttore: `on_label` pieno se acceso, `off_label`
+/// secondario se spento.
+pub fn state_badge(on: bool, on_label: &'static str, off_label: &'static str) -> AnyView {
+    let (variant, text) = if on {
+        (BadgeVariant::Default, on_label)
+    } else {
+        (BadgeVariant::Secondary, off_label)
+    };
+    view! { <Badge variant=variant>{text}</Badge> }.into_any()
+}
+
+/// `Badge` dello stato di un'applicazione o di un token: secondario se
+/// attivo, con il contorno altrimenti.
+pub fn status_badge(active: bool, label: &'static str) -> AnyView {
+    let variant = if active {
+        BadgeVariant::Secondary
+    } else {
+        BadgeVariant::Outline
+    };
+    view! { <Badge variant=variant>{label}</Badge> }.into_any()
+}
+
+/// Campo di testo, con l'errore del campo `field` del server.
+#[component]
+pub fn TextInput(
+    #[prop(into)] id: String,
+    field: &'static str,
+    label: &'static str,
+    #[prop(optional)] hint: Option<&'static str>,
+    #[prop(optional)] read_only: bool,
+    value: RwSignal<String>,
+    #[prop(into)] error: Signal<Option<ManageError>>,
+) -> impl IntoView {
+    let message = move || field_error(error.get(), field);
+    let invalid = move || if message().is_some() { "true" } else { "false" };
+    view! {
+        <Field class="gap-2" attr:data-invalid=invalid>
+            <FieldLabel html_for=id.clone()>{label}</FieldLabel>
+            <Input
+                id=id
+                readonly=read_only
+                autocomplete="off"
+                bind_value=value
+                attr:aria-invalid=invalid
+            />
+            {hint.map(|hint| view! { <FieldDescription class="text-xs">{hint}</FieldDescription> })}
+            {move || message().map(|message| view! { <FieldError>{message}</FieldError> })}
+        </Field>
+    }
+    .into_any()
 }
 
 /// Stato di registrazione come `Badge`: registrato, non registrato, non
@@ -1240,12 +1543,12 @@ pub fn CredentialsPanel(credentials: SipCredentials) -> impl IntoView {
     );
     view! {
         <div data-name="SipCredentials" class="@container flex flex-col gap-3">
-            <Alert class="border-amber-500/60 text-amber-800 dark:text-amber-300" attr:role="alert">
+            <WarningAlert attr:role="alert">
                 <AlertTitle>"Copia ora la password"</AlertTitle>
                 <AlertDescription>
                     "La password SIP non verrà più mostrata. Se la perdi dovrai rigenerarla, e il telefono andrà riconfigurato."
                 </AlertDescription>
-            </Alert>
+            </WarningAlert>
             // Due colonne solo se il contenitore è largo (anche nella colonna
             // stretta della pagina dell'interno).
             <div class="grid gap-3 @lg:grid-cols-2">
@@ -1534,11 +1837,12 @@ fn toggles_row(event: &leptos::ev::MouseEvent) -> bool {
     !on_control && !selecting
 }
 
-/// Impronta del contenuto di una riga: una riga cambiata si ridisegna, una
-/// uguale resta com'è agli aggiornamenti periodici.
-fn fingerprint<R: Debug>(row: &R) -> u64 {
+/// Impronta del contenuto di una riga (l'hash dei suoi campi): una riga
+/// cambiata si ridisegna, una uguale resta com'è agli aggiornamenti
+/// periodici.
+fn fingerprint<R: Hash>(row: &R) -> u64 {
     let mut hasher = DefaultHasher::new();
-    format!("{row:?}").hash(&mut hasher);
+    row.hash(&mut hasher);
     hasher.finish()
 }
 
@@ -1595,7 +1899,7 @@ pub fn ListGrid<R>(
     unbounded: bool,
 ) -> impl IntoView
 where
-    R: Clone + Debug + Send + Sync + 'static,
+    R: Clone + Hash + Send + Sync + 'static,
 {
     let state = state.unwrap_or_else(|| GridState::new(&columns));
     let has_expand = expand.is_some();
@@ -2314,4 +2618,96 @@ pub fn DateField(
         </Field>
     }
     .into_any()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Riga di prova: un campo a segnale, serializzato come il suo testo.
+    #[derive(Clone, Copy)]
+    struct Line {
+        text: RwSignal<String>,
+    }
+
+    impl Serialize for Line {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            self.text.get().serialize(serializer)
+        }
+    }
+
+    fn line(text: &str) -> Line {
+        Line {
+            text: RwSignal::new(text.to_string()),
+        }
+    }
+
+    #[test]
+    fn row_list_numbers_rows_and_keeps_ids_stable() {
+        let owner = Owner::new();
+        owner.set();
+        let list = RowList::new(vec![line("a"), line("b")]);
+        assert_eq!(list.ids(), vec![0, 1]);
+        list.add(line("c"));
+        assert_eq!(list.ids(), vec![0, 1, 2]);
+        list.remove(1);
+        assert_eq!(list.ids(), vec![0, 2]);
+        assert_eq!(list.number(2), 2);
+        assert_eq!(list.number(1), 0);
+        list.add(line("d"));
+        assert_eq!(list.ids(), vec![0, 2, 3]);
+        assert!(!list.is_empty());
+        assert_eq!(list.values().len(), 3);
+    }
+
+    #[test]
+    fn row_list_payload_and_changed_follow_the_rows() {
+        let owner = Owner::new();
+        owner.set();
+        let list = RowList::new(vec![line("a"), line("b")]);
+        let changed = list.changed();
+        assert_eq!(list.payload(), r#"["a","b"]"#);
+        assert!(!changed.get_untracked());
+        let first = list.values()[0];
+        first.text.set("x".to_string());
+        assert_eq!(list.payload(), r#"["x","b"]"#);
+        assert!(changed.get_untracked());
+        first.text.set("a".to_string());
+        assert!(!changed.get_untracked());
+        list.remove(0);
+        assert_eq!(list.payload(), r#"["b"]"#);
+        assert!(changed.get_untracked());
+        list.remove(1);
+        assert!(list.is_empty());
+        assert_eq!(list.payload(), "[]");
+    }
+
+    const TABS: [(&str, &str); 3] = [("uno", "Uno"), ("due", "Due"), ("tre", "Tre")];
+
+    #[test]
+    fn query_string_keeps_only_filled_values_encoded_and_in_order() {
+        assert_eq!(
+            query_string(&[("q", "mario rossi"), ("vuoto", ""), ("page", "2")]),
+            "q=mario%20rossi&page=2"
+        );
+        assert_eq!(query_string(&[("q", ""), ("page", "")]), "");
+        assert_eq!(query_string(&[]), "");
+    }
+
+    #[test]
+    fn notice_takes_only_known_outcomes() {
+        let table = [("salvato", "Salvato."), ("eliminato", "Eliminato.")];
+        assert_eq!(notice(Some("eliminato".into()), &table), Some("Eliminato."));
+        assert_eq!(notice(Some("<b>x</b>".into()), &table), None);
+        assert_eq!(notice(None, &table), None);
+    }
+
+    #[test]
+    fn tab_of_falls_back_to_the_first_allowed_or_known_tab() {
+        assert_eq!(tab_of(&TABS, Some("due"), |_| true), "due");
+        assert_eq!(tab_of(&TABS, Some("altro"), |_| true), "uno");
+        assert_eq!(tab_of(&TABS, None, |_| true), "uno");
+        assert_eq!(tab_of(&TABS, Some("tre"), |tab| tab == "uno"), "uno");
+        assert_eq!(tab_of(&[], Some("uno"), |_| true), "");
+    }
 }

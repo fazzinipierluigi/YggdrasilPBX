@@ -5,6 +5,7 @@
 //! gestiscono con `Routes: Scrittura`.
 
 use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
+use crate::components::ui::card::{Card, CardSize};
 use crate::components::ui::checkbox::Checkbox;
 use crate::components::ui::dialog::use_dialog_trigger_id;
 use crate::components::ui::field::{FieldDescription, FieldError, FieldLegend, FieldLegendVariant};
@@ -99,7 +100,7 @@ pub fn ClassesPage() -> impl IntoView {
     // periodico.
     let data = {
         let tenant = tenant.clone();
-        Resource::new(|| (), move |_| classes_list(tenant.clone()))
+        OnceResource::new(classes_list(tenant.clone()))
     };
     let new_href = format!("/{tenant}/admin/classes/new");
     let actions = can_write
@@ -392,7 +393,7 @@ fn RoutesPicker(
             <span class="text-sm" data-name="RoutesCount">{count}</span>
             {if has_options {
                 view! {
-                    <div class="flex flex-col gap-2 rounded-md border p-2">
+                    <Card size=CardSize::Sm class="gap-2 rounded-md p-2 shadow-none">
                         <div class="flex flex-wrap items-center gap-2">
                             <Button
                                 variant=ButtonVariant::Outline
@@ -412,7 +413,7 @@ fn RoutesPicker(
                             </Button>
                         </div>
                         <ul class="grid max-h-64 overflow-auto sm:grid-cols-2 xl:grid-cols-3">{list}</ul>
-                    </div>
+                    </Card>
                 }
                     .into_any()
             } else {
@@ -439,7 +440,7 @@ pub fn ClassNewPage() -> impl IntoView {
     let tenant = path_param("tenant");
     let options = {
         let tenant = tenant.clone();
-        Resource::new(|| (), move |_| class_route_options(tenant.clone()))
+        OnceResource::new(class_route_options(tenant.clone()))
     };
     view! {
         <TenantShell>
@@ -522,11 +523,11 @@ pub fn ClassDetailPage() -> impl IntoView {
     let title = format!("Classe {name}");
     let detail = {
         let (tenant, name) = (tenant.clone(), name.clone());
-        Resource::new(|| (), move |_| class_get(tenant.clone(), name.clone()))
+        OnceResource::new(class_get(tenant.clone(), name.clone()))
     };
     let options = can_write.then(|| {
         let tenant = tenant.clone();
-        Resource::new(|| (), move |_| class_route_options(tenant.clone()))
+        OnceResource::new(class_route_options(tenant.clone()))
     });
     view! {
         <TenantShell>

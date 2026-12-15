@@ -8,6 +8,7 @@
 //! modulo non vede mai il dato completo di chi non lo può vedere.
 
 use super::manage::ManageError;
+use crate::utils::clock;
 use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -49,7 +50,7 @@ pub struct CdrQuery {
 /// Chi chiama o chi riceve. `number` è già nella forma che l'utente può
 /// vedere (censurata senza `PersonalData: Lettura`); `name` è `•••` se
 /// censurato.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
 pub struct CdrPartyRow {
     pub number: String,
     pub name: Option<String>,
@@ -63,7 +64,7 @@ pub struct CdrPartyRow {
 
 /// Passaggio del percorso. `kind` è aperto (vedi [`step_sentence`]);
 /// `subject` è già censurato se è un numero esterno (`external`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
 pub struct CdrStepRow {
     /// Tempo dall'inizio della chiamata.
     pub offset_ms: i64,
@@ -82,7 +83,7 @@ pub struct CdrStepRow {
 }
 
 /// Una chiamata del registro.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
 pub struct CdrRow {
     /// Identificatore della chiamata (`linkedid` di Asterisk).
     pub id: String,
@@ -188,16 +189,6 @@ fn label(table: &[(&str, &str)], value: &str) -> String {
 /// Secondi interi di `ms` (negativi come 0).
 fn whole_seconds(ms: i64) -> i64 {
     ms.max(0) / 1000
-}
-
-/// `m:ss`, oppure `h:mm:ss` da un'ora in su.
-fn clock(seconds: i64) -> String {
-    let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
-    if hours > 0 {
-        format!("{hours}:{minutes:02}:{seconds:02}")
-    } else {
-        format!("{minutes}:{seconds:02}")
-    }
 }
 
 /// Durata breve: `20s` sotto il minuto, altrimenti come [`format_duration`].

@@ -13,7 +13,7 @@ use crate::components::ui::badge::{Badge, BadgeVariant};
 use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
 use crate::pages::manage::{
     EmptyState, ErrorAlert, GridColumn, InfoNotice, ListGrid, Loading, SectionCard, SuccessNotice,
-    link_button_class, use_hydrated,
+    link_button_class, state_badge, use_hydrated,
 };
 use crate::pages::sounds::ListenButton;
 use crate::pages::{PageHeader, TenantShell, path_param};
@@ -34,7 +34,7 @@ pub fn VoicemailPage() -> impl IntoView {
     let tenant = path_param("tenant");
     let data = {
         let tenant = tenant.clone();
-        Resource::new(|| (), move |_| voicemail_boxes_list(tenant.clone()))
+        OnceResource::new(voicemail_boxes_list(tenant.clone()))
     };
     view! {
         <TenantShell>
@@ -53,15 +53,6 @@ pub fn VoicemailPage() -> impl IntoView {
         </TenantShell>
     }
     .into_any()
-}
-
-fn state_badge(enabled: bool) -> AnyView {
-    let (variant, text) = if enabled {
-        (BadgeVariant::Default, "Attiva")
-    } else {
-        (BadgeVariant::Secondary, "Spenta")
-    };
-    view! { <Badge variant=variant>{text}</Badge> }.into_any()
 }
 
 #[component]
@@ -90,7 +81,7 @@ fn BoxesGrid(rows: Vec<VoicemailBoxRow>, tenant: String) -> impl IntoView {
     ];
     let cell = Arc::new(|row: &VoicemailBoxRow, column: &'static str| match column {
         "extension" => row.extension.clone().into_any(),
-        "state" => state_badge(row.enabled),
+        "state" => state_badge(row.enabled, "Attiva", "Spenta"),
         _ => message_counts_label(row.new, row.old).into_any(),
     });
     let href = move |row: &VoicemailBoxRow| format!("/{tenant}/admin/voicemail/{}", row.extension);
@@ -127,10 +118,7 @@ pub fn VoicemailBoxPage() -> impl IntoView {
     };
     let data = {
         let (tenant, number) = (tenant.clone(), number.clone());
-        Resource::new(
-            || (),
-            move |_| voicemail_messages(tenant.clone(), number.clone()),
-        )
+        OnceResource::new(voicemail_messages(tenant.clone(), number.clone()))
     };
     let title = format!("Casella {number}");
     let description = format!("I messaggi lasciati all'interno {number}, prima i nuovi.");

@@ -8,10 +8,11 @@
 //! sopravvive alla navigazione. [`StatusView`] disegna i dati ed è
 //! indipendente dalla server function.
 
-use crate::components::ui::alert::{Alert, AlertDescription};
+use crate::components::ui::alert::AlertDescription;
 use crate::components::ui::card::{Card, CardContent, CardHeader, CardSize, CardTitle};
 use crate::components::ui::status::{Status, StatusIndactorVariant};
 use crate::pages::extensions::registered_label;
+use crate::pages::manage::DestructiveAlert;
 use crate::pages::manage::{DetailItem, ErrorAlert, Loading, polled};
 use crate::server::{
     ACCESS_DENIED, AsteriskState, Counted, ExtensionCounts, PlatformCounts, PlatformTrunkCounts,
@@ -81,12 +82,11 @@ pub fn SystemStatusPanel(tenant: Option<String>) -> impl IntoView {
                             };
                             view! {
                                 <div class="flex flex-col gap-4">
-                                    <Alert
-                                        class="border-destructive/50 text-destructive"
+                                    <DestructiveAlert
                                         attr:role="alert"
                                     >
                                         <AlertDescription>{error_message(&error)}</AlertDescription>
-                                    </Alert>
+                                    </DestructiveAlert>
                                     {previous.map(|status| view! { <StatusView status=status /> })}
                                 </div>
                             }

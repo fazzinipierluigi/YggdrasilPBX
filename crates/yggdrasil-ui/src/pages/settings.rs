@@ -64,26 +64,26 @@ pub fn TenantSettingsPage() -> impl IntoView {
     let can_write = current_permissions().cdr >= AccessLevel::Scrittura;
     let data = {
         let tenant = tenant.clone();
-        Resource::new(|| (), move |_| tenant_settings_get(tenant.clone()))
+        OnceResource::new(tenant_settings_get(tenant.clone()))
     };
     let views = {
         let tenant = tenant.clone();
-        Resource::new(|| (), move |_| cdr_view_settings(tenant.clone()))
+        OnceResource::new(cdr_view_settings(tenant.clone()))
     };
     let view_tenant = tenant.clone();
     let timezone = {
         let tenant = tenant.clone();
-        Resource::new(|| (), move |_| tenant_timezone_get(tenant.clone()))
+        OnceResource::new(tenant_timezone_get(tenant.clone()))
     };
     let timezone_tenant = tenant.clone();
     let language = {
         let tenant = tenant.clone();
-        Resource::new(|| (), move |_| tenant_language_get(tenant.clone()))
+        OnceResource::new(tenant_language_get(tenant.clone()))
     };
     let language_tenant = tenant.clone();
     let email = {
         let tenant = tenant.clone();
-        Resource::new(|| (), move |_| email_settings_get(tenant.clone()))
+        OnceResource::new(email_settings_get(tenant.clone()))
     };
     let email_tenant = tenant.clone();
     let recordings = (current_permissions().call_recordings >= AccessLevel::Lettura)

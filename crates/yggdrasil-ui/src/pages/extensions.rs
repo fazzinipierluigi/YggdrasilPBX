@@ -3,7 +3,7 @@
 //! mostrate una sola volta; dettaglio con modifica, rigenerazione della
 //! password SIP ed eliminazione.
 
-use crate::components::ui::alert::{Alert, AlertDescription};
+use crate::components::ui::alert::AlertDescription;
 use crate::components::ui::alert_dialog::{
     AlertDialog, AlertDialogBody, AlertDialogClose, AlertDialogContent, AlertDialogDescription,
     AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger,
@@ -24,13 +24,14 @@ use crate::components::ui::tooltip::{Tooltip, TooltipContent};
 use crate::pages::encryption::EncryptionChoice;
 use crate::pages::extension_link::LinkedUserCard;
 use crate::pages::follow_me::{FollowMeCard, FollowMeData};
+use crate::pages::manage::WarningAlert;
 use crate::pages::manage::{
     CheckField, CopyField, CredentialsPanel, DeleteCard, DetailItem, EditPageHeader, EmptyState,
     ErrorAlert, FORM_GRID, GridColumn, InfoNotice, ListGrid, Loading, NewButton, NoScriptNotice,
     Polled, ReadOnlyField, RegistrationBadge, RowEditButton, SearchBox, SectionCard, SelectField,
     Sort, SortColumn, SuccessNotice, TextField, clear_search_href, field_error, general_error,
-    grid_sort, link_button_class, matches_search, notice_identifier, polled, shown_label,
-    use_hydrated,
+    grid_sort, link_button_class, matches_search, notice_identifier, polled, polled_from,
+    shown_label, use_hydrated,
 };
 use crate::pages::presence::{DndBadge, PresenceCard};
 use crate::pages::record_option::{RecordKind, RecordOptionCard};
@@ -41,9 +42,10 @@ use crate::security::{ENCRYPTION_LABEL, encryption_label};
 use crate::server::{
     AccessLevel, CallsAvailability, DeskLogin, DeskLogout, ExtensionChoices, ExtensionClearPin,
     ExtensionCreate, ExtensionDelete, ExtensionDetail, ExtensionDevices, ExtensionList,
-    ExtensionRegeneratePassword, ExtensionRow, ExtensionSave, ExtensionSetPin, ExtensionUsage,
-    INVALID_WEBRTC, MOBILE_TOGETHER, ManageError, RegistrationState, current_permissions,
-    extension_blockers, extension_form_options, extension_get, extensions_list,
+    ExtensionRegeneratePassword, ExtensionRow, ExtensionSave, ExtensionSetPin, ExtensionStatus,
+    ExtensionUsage, INVALID_WEBRTC, MOBILE_TOGETHER, ManageError, RegistrationState,
+    current_permissions, extension_blockers, extension_form_options, extension_get,
+    extension_status, extensions_list,
 };
 use crate::server::{
     follow_me_get, follow_me_options, presence_list, secretary_filter_get, voicemail_box_get,
@@ -137,24 +139,20 @@ pub fn ExtensionsPage() -> impl IntoView {
         let Some(presence) = presence else {
             return Vec::new();
         };
-        match presence.resource.get() {
-            Some(Ok(rows)) => Some(rows),
-            _ => presence.last_valid.get(),
-        }
-        .map(|rows| {
-            rows.into_iter()
-                .filter(|row| row.dnd)
-                .map(|row| row.extension)
-                .collect()
-        })
-        .unwrap_or_default()
+        presence
+            .current()
+            .get()
+            .map(|rows| {
+                rows.into_iter()
+                    .filter(|row| row.dnd)
+                    .map(|row| row.extension)
+                    .collect()
+            })
+            .unwrap_or_default()
     });
     // L'ultimo elenco letto: quello appena arrivato o, se l'aggiornamento è
     // fallito, l'ultimo valido.
-    let list = Signal::derive(move || match data.resource.get() {
-        Some(Ok(list)) => Some(list),
-        _ => data.last_valid.get(),
-    });
+    let list = data.current();
     let new_href = format!("/{tenant}/admin/extensions/new");
     let actions = can_write
         .then(|| view! { <NewButton href=new_href.clone() label="Nuovo interno" /> }.into_any());
@@ -561,25 +559,30 @@ pub fn ExtensionDetailPage() -> impl IntoView {
     let title = format!("Interno {number}");
     let detail = {
         let (tenant, number) = (tenant.clone(), number.clone());
-        Resource::new(
-            || (),
-            move |_| extension_get(tenant.clone(), number.clone()),
-        )
+        OnceResource::new(extension_get(tenant.clone(), number.clone()))
     };
     let blockers = can_write.then(|| {
         let (tenant, number) = (tenant.clone(), number.clone());
-        Resource::new(
-            || (),
-            move |_| extension_blockers(tenant.clone(), number.clone()),
-        )
+        OnceResource::new(extension_blockers(tenant.clone(), number.clone()))
     });
     let form_options = can_write.then(|| {
         let tenant = tenant.clone();
-        Resource::new(|| (), move |_| extension_form_options(tenant.clone()))
+        OnceResource::new(extension_form_options(tenant.clone()))
     });
+    // Lo stato si rilegge ogni pochi secondi; il primo valore è quello del
+    // dettaglio letto con la pagina, senza una seconda chiamata.
     let status = {
         let (tenant, number) = (tenant.clone(), number.clone());
-        polled(move || extension_get(tenant.clone(), number.clone()))
+        polled_from(move |round| {
+            let (tenant, number) = (tenant.clone(), number.clone());
+            async move {
+                if round == 0 {
+                    detail.await.map(|detail| detail.map(ExtensionStatus::from))
+                } else {
+                    extension_status(tenant, number).await
+                }
+            }
+        })
     };
     let follow_notice = match use_query_map().read_untracked().get("follow_me").as_deref() {
         Some("salvato") => Some("Follow-me salvato."),
@@ -588,14 +591,11 @@ pub fn ExtensionDetailPage() -> impl IntoView {
     };
     let follow_view = {
         let (tenant, number) = (tenant.clone(), number.clone());
-        Resource::new(
-            || (),
-            move |_| follow_me_get(tenant.clone(), number.clone()),
-        )
+        OnceResource::new(follow_me_get(tenant.clone(), number.clone()))
     };
     let follow_choices = can_write.then(|| {
         let tenant = tenant.clone();
-        Resource::new(|| (), move |_| follow_me_options(tenant.clone()))
+        OnceResource::new(follow_me_options(tenant.clone()))
     });
     let filter_notice = match use_query_map().read_untracked().get("filtro").as_deref() {
         Some("salvato") => Some("Filtro segretaria salvato."),
@@ -604,10 +604,7 @@ pub fn ExtensionDetailPage() -> impl IntoView {
     };
     let filter_view = {
         let (tenant, number) = (tenant.clone(), number.clone());
-        Resource::new(
-            || (),
-            move |_| secretary_filter_get(tenant.clone(), number.clone()),
-        )
+        OnceResource::new(secretary_filter_get(tenant.clone(), number.clone()))
     };
     let permissions = current_permissions();
     let box_notice = match use_query_map().read_untracked().get("casella").as_deref() {
@@ -618,10 +615,7 @@ pub fn ExtensionDetailPage() -> impl IntoView {
     // La casella si legge con `Extensions: Lettura`, come la sua rotta REST.
     let box_view = (permissions.extensions >= AccessLevel::Lettura).then(|| {
         let (tenant, number) = (tenant.clone(), number.clone());
-        Resource::new(
-            || (),
-            move |_| voicemail_box_get(tenant.clone(), number.clone()),
-        )
+        OnceResource::new(voicemail_box_get(tenant.clone(), number.clone()))
     });
     view! {
         <TenantShell>
@@ -721,7 +715,7 @@ pub fn ExtensionEditor(
     blockers: Option<Result<ExtensionUsage, ManageError>>,
     tenant: String,
     can_write: bool,
-    status: Polled<Option<ExtensionDetail>>,
+    status: Polled<Option<ExtensionStatus>>,
     /// Classi e interni per il modulo: `Some` solo con `Scrittura`.
     #[prop(optional_no_strip)]
     form_options: Option<Result<ExtensionChoices, ManageError>>,
@@ -741,16 +735,11 @@ pub fn ExtensionEditor(
     // dall'aggiornamento periodico, all'inizio quello della pagina.
     let current = {
         let initial = detail.devices.clone();
+        let polled = status.current_some();
         Signal::derive(move || {
-            match status.resource.get() {
-                Some(Ok(Some(detail))) => Some(detail.devices),
-                _ => status
-                    .last_valid
-                    .get()
-                    .flatten()
-                    .map(|detail| detail.devices),
-            }
-            .unwrap_or_else(|| initial.clone())
+            polled
+                .get()
+                .map_or_else(|| initial.clone(), |status| status.devices)
         })
     };
     let options = form_options.and_then(Result::ok).unwrap_or_default();
@@ -807,7 +796,7 @@ pub fn ExtensionEditor(
     };
     let side = view! {
         <div class="flex flex-col gap-3 xl:col-start-2 xl:row-span-2 xl:row-start-1">
-            <StatusCard status=status initial=detail.clone() />
+            <StatusCard status=status initial=ExtensionStatus::from(detail.clone()) />
             {devices_side}
             <SipCard detail=detail.clone() tenant=tenant.clone() can_write=can_write />
             {(current_permissions().phones >= AccessLevel::Elenco)
@@ -900,14 +889,9 @@ pub fn ExtensionEditor(
 
 /// Stato di registrazione e chiamate in corso, aggiornati periodicamente.
 #[component]
-fn StatusCard(status: Polled<Option<ExtensionDetail>>, initial: ExtensionDetail) -> impl IntoView {
-    let current = move || {
-        match status.resource.get() {
-            Some(Ok(Some(detail))) => Some(detail),
-            _ => status.last_valid.get().flatten(),
-        }
-        .unwrap_or_else(|| initial.clone())
-    };
+fn StatusCard(status: Polled<Option<ExtensionStatus>>, initial: ExtensionStatus) -> impl IntoView {
+    let polled = status.current_some();
+    let current = move || polled.get().unwrap_or_else(|| initial.clone());
     view! {
         <SectionCard title="Stato" description="Si aggiorna da solo ogni pochi secondi.">
             <Transition fallback=Loading>
@@ -976,7 +960,7 @@ fn ExtensionEditCard(
     classes: Vec<String>,
     tls_available: bool,
     current: Signal<ExtensionDevices>,
-    status: Polled<Option<ExtensionDetail>>,
+    status: Polled<Option<ExtensionStatus>>,
 ) -> impl IntoView {
     let pending = update.pending();
     // Nome inviato, applicato al sottotitolo quando il salvataggio riesce;
@@ -992,7 +976,7 @@ fn ExtensionEditCard(
             if let Some(saved) = sent.get_value() {
                 name.set(saved);
             }
-            status.resource.refetch();
+            status.reload();
         }
     });
     let error = Signal::derive(move || update.value().get().and_then(Result::err));
@@ -1335,9 +1319,9 @@ fn MobileWarning(current: Signal<ExtensionDevices>) -> impl IntoView {
         mobile_warning(&current.get()).map(|text| {
             view! {
                 <div data-name="MobileWarning">
-                    <Alert class="border-amber-500/60 text-amber-800 dark:text-amber-300" attr:role="alert">
+                    <WarningAlert attr:role="alert">
                         <AlertDescription>{text}</AlertDescription>
-                    </Alert>
+                    </WarningAlert>
                 </div>
             }
         })
@@ -1662,7 +1646,7 @@ fn PinCard(
     tenant: String,
     can_write: bool,
     current: Signal<ExtensionDevices>,
-    status: Polled<Option<ExtensionDetail>>,
+    status: Polled<Option<ExtensionStatus>>,
 ) -> impl IntoView {
     let has_pin = Signal::derive(move || current.get().has_pin);
     let badge = move || {
@@ -1716,7 +1700,7 @@ fn PinCommands(
     number: String,
     tenant: String,
     has_pin: Signal<bool>,
-    status: Polled<Option<ExtensionDetail>>,
+    status: Polled<Option<ExtensionStatus>>,
 ) -> impl IntoView {
     let set = ServerAction::<ExtensionSetPin>::new();
     let clear = ServerAction::<ExtensionClearPin>::new();
@@ -1731,12 +1715,12 @@ fn PinCommands(
             if let Some(form) = form.get() {
                 form.reset();
             }
-            status.resource.refetch();
+            status.reload();
         }
     });
     Effect::new(move |_| {
         if matches!(clear.value().get(), Some(Ok(()))) {
-            status.resource.refetch();
+            status.reload();
         }
     });
     let done = move || match last.get() {
@@ -1824,7 +1808,7 @@ fn DeskCard(
     /// Interni che possono entrare.
     users: Vec<crate::server::MemberOption>,
     current: Signal<ExtensionDevices>,
-    status: Polled<Option<ExtensionDetail>>,
+    status: Polled<Option<ExtensionStatus>>,
 ) -> impl IntoView {
     let occupied = Signal::derive(move || current.get().occupant.is_some());
     let link = current_permissions().extensions >= AccessLevel::Lettura;
@@ -1885,7 +1869,7 @@ fn DeskCommands(
     tenant: String,
     users: Vec<crate::server::MemberOption>,
     occupied: Signal<bool>,
-    status: Polled<Option<ExtensionDetail>>,
+    status: Polled<Option<ExtensionStatus>>,
 ) -> impl IntoView {
     let login = ServerAction::<DeskLogin>::new();
     let logout = ServerAction::<DeskLogout>::new();
@@ -1899,12 +1883,12 @@ fn DeskCommands(
     });
     Effect::new(move |_| {
         if matches!(login.value().get(), Some(Ok(()))) {
-            status.resource.refetch();
+            status.reload();
         }
     });
     Effect::new(move |_| {
         if matches!(logout.value().get(), Some(Ok(()))) {
-            status.resource.refetch();
+            status.reload();
         }
     });
     // L'avviso (e il toast) dell'ultimo comando, derivato dal suo esito.

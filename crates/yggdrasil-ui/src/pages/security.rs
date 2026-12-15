@@ -22,14 +22,15 @@ use crate::components::ui::alert_dialog::{
 };
 use crate::components::ui::badge::{Badge, BadgeVariant};
 use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
+use crate::components::ui::card::{Card, CardSize};
 use crate::components::ui::dialog::use_dialog_trigger_id;
 use crate::components::ui::empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle};
 use crate::components::ui::input::InputType;
 use crate::components::ui::tabs::{Tabs, TabsContent, TabsList, TabsTrigger, TabsVariant};
 use crate::pages::dashboard::format_restart;
 use crate::pages::manage::{
-    CheckField, ErrorAlert, GridColumn, ListGrid, Loading, NoScriptNotice, SectionCard,
-    SelectField, SuccessNotice, TextField, general_error, link_button_class, use_hydrated,
+    self, CheckField, ErrorAlert, GridColumn, ListGrid, Loading, NoScriptNotice, SectionCard,
+    SelectField, SuccessNotice, TextField, general_error, link_button_class, notice, use_hydrated,
 };
 use crate::pages::{PageHeader, PlatformShell};
 use crate::security::{
@@ -69,28 +70,32 @@ pub const TABS: [(&str, &str); 4] = [
 /// Avviso dell'esito dall'URL (`?esito=…`): solo valori noti, il testo è
 /// fisso, perché l'URL lo può scrivere chiunque.
 pub fn security_notice(outcome: Option<String>) -> Option<&'static str> {
-    let text = match outcome.as_deref()? {
-        "rete_aggiunta" => "Rete aggiunta: la configurazione è già stata aggiornata.",
-        "rete_tolta" => "Rete tolta: la configurazione è già stata aggiornata.",
-        "accesso_cambiato" => "Accesso al servizio cambiato.",
-        "blocco_messo" => "IP bloccato.",
-        "blocco_tolto" => "Blocco tolto: l'IP può di nuovo accedere.",
-        "impostazioni_salvate" => "Impostazioni del rilevamento salvate.",
-        "reti_webhook" => crate::webhooks::NETWORKS_SAVED,
-        _ => return None,
-    };
-    Some(text)
+    notice(
+        outcome,
+        &[
+            (
+                "rete_aggiunta",
+                "Rete aggiunta: la configurazione è già stata aggiornata.",
+            ),
+            (
+                "rete_tolta",
+                "Rete tolta: la configurazione è già stata aggiornata.",
+            ),
+            ("accesso_cambiato", "Accesso al servizio cambiato."),
+            ("blocco_messo", "IP bloccato."),
+            ("blocco_tolto", "Blocco tolto: l'IP può di nuovo accedere."),
+            (
+                "impostazioni_salvate",
+                "Impostazioni del rilevamento salvate.",
+            ),
+            ("reti_webhook", crate::webhooks::NETWORKS_SAVED),
+        ],
+    )
 }
 
 /// La scheda scelta dall'URL (`?scheda=…`); le Reti se manca o non è nota.
 pub fn tab_of(value: Option<String>) -> &'static str {
-    value
-        .and_then(|value| {
-            TABS.iter()
-                .find(|(tab, _)| *tab == value)
-                .map(|(tab, _)| *tab)
-        })
-        .unwrap_or(TABS[0].0)
+    manage::tab_of(&TABS, value.as_deref(), |_| true)
 }
 
 /// Sicurezza della piattaforma (sessione di piattaforma).
@@ -99,10 +104,10 @@ pub fn SecurityPage() -> impl IntoView {
     let query = use_query_map().read_untracked();
     let notice = security_notice(query.get("esito"));
     let tab = tab_of(query.get("scheda"));
-    let networks = Resource::new(|| (), |_| platform_security_networks());
-    let bans = Resource::new(|| (), |_| platform_security_bans());
-    let events = Resource::new(|| (), |_| platform_security_events());
-    let check = Resource::new(|| (), |_| platform_security_check());
+    let networks = OnceResource::new(platform_security_networks());
+    let bans = OnceResource::new(platform_security_bans());
+    let events = OnceResource::new(platform_security_events());
+    let check = OnceResource::new(platform_security_check());
     view! {
         <PlatformShell>
             <div class="flex flex-col gap-3">
@@ -308,7 +313,7 @@ fn ConfirmDialog(
 // --- Reti -------------------------------------------------------------------
 
 /// Un servizio con il suo accesso, per la griglia dell'accesso.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct AccessRow {
     service: &'static str,
     label: &'static str,
@@ -892,32 +897,34 @@ fn RuleFields(
         ),
     };
     view! {
-        <div class="flex flex-col gap-3 rounded-md border p-3" data-name="RuleFields">
-            <CheckField name=enabled_name label=label description=description checked=enabled />
-            <div class="mt-auto grid gap-4 sm:grid-cols-2">
-                <TextField
-                    name=threshold_name
-                    label=THRESHOLD_LABEL
-                    value=threshold.to_string()
-                    required=true
-                    input_type=InputType::Number
-                    min="1"
-                    max="1000"
-                    hint="Eventi che fanno scattare il blocco, da 1 a 1000."
-                    error=error
-                />
-                <TextField
-                    name=window_name
-                    label=WINDOW_LABEL
-                    value=window.to_string()
-                    required=true
-                    input_type=InputType::Number
-                    min="1"
-                    max="1440"
-                    hint="Per quanti minuti si contano, da 1 a 1440."
-                    error=error
-                />
-            </div>
+        <div data-name="RuleFields">
+            <Card size=CardSize::Sm class="gap-3 rounded-md p-3 shadow-none">
+                <CheckField name=enabled_name label=label description=description checked=enabled />
+                <div class="mt-auto grid gap-4 sm:grid-cols-2">
+                    <TextField
+                        name=threshold_name
+                        label=THRESHOLD_LABEL
+                        value=threshold.to_string()
+                        required=true
+                        input_type=InputType::Number
+                        min="1"
+                        max="1000"
+                        hint="Eventi che fanno scattare il blocco, da 1 a 1000."
+                        error=error
+                    />
+                    <TextField
+                        name=window_name
+                        label=WINDOW_LABEL
+                        value=window.to_string()
+                        required=true
+                        input_type=InputType::Number
+                        min="1"
+                        max="1440"
+                        hint="Per quanti minuti si contano, da 1 a 1440."
+                        error=error
+                    />
+                </div>
+            </Card>
         </div>
     }
     .into_any()

@@ -7,12 +7,13 @@
 //! nascosto `rules`.
 
 use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
+use crate::components::ui::card::{Card, CardSize};
 use crate::components::ui::checkbox::Checkbox;
 use crate::components::ui::field::{
     Field, FieldDescription, FieldError, FieldLabel, FieldLegend, FieldLegendVariant,
 };
 use crate::components::ui::input::Input;
-use crate::pages::manage::field_error;
+use crate::pages::manage::{RepeatableRows, RowList, field_error};
 use crate::pages::route_rules::{ChoiceSelect, schedule_choices};
 use crate::routing::{
     EXCLUDE_LABEL, FIX_RULE_FIELDS, NO_SCHEDULE_REF, RULE_FIELD_TEXTS, RULE_SENTENCE_LABEL,
@@ -21,6 +22,7 @@ use crate::routing::{
 use crate::server::{ManageError, ScheduleRule};
 use icons::{Plus, Trash2};
 use leptos::prelude::*;
+use serde::Serialize;
 
 /// Spiegazione dell'editor.
 pub const RULES_HINT: &str = "L'orario vale quando vale almeno una regola normale e nessuna regola di esclusione. In una regola i campi compilati valgono tutti insieme; un campo vuoto non limita.";
@@ -64,7 +66,6 @@ fn SyntaxGuide() -> impl IntoView {
 /// campo.
 #[derive(Clone, Copy)]
 struct DraftRow {
-    id: usize,
     exclude: RwSignal<bool>,
     times: RwSignal<String>,
     weekdays: RwSignal<String>,
@@ -78,9 +79,8 @@ struct DraftRow {
 }
 
 impl DraftRow {
-    fn new(id: usize, draft: RuleDraft) -> Self {
+    fn new(draft: RuleDraft) -> Self {
         Self {
-            id,
             exclude: RwSignal::new(draft.exclude),
             times: RwSignal::new(draft.times),
             weekdays: RwSignal::new(draft.weekdays),
@@ -124,6 +124,12 @@ impl DraftRow {
     }
 }
 
+impl Serialize for DraftRow {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.draft().serialize(serializer)
+    }
+}
+
 /// Editor delle regole: il campo nascosto `rules` segue le regole scritte;
 /// `valid` è falso finché un campo non si legge (il pulsante Salva aspetta).
 /// `others` sono gli altri orari che una regola può richiamare.
@@ -135,16 +141,14 @@ pub fn ScheduleRulesEditor(
     error: Signal<Option<ManageError>>,
 ) -> impl IntoView {
     let initial_json = to_json(&initial);
-    let next = StoredValue::new(initial.len());
-    let rows = RwSignal::new(
+    let rows = RowList::new(
         initial
             .iter()
-            .enumerate()
-            .map(|(id, rule)| DraftRow::new(id, RuleDraft::from_rule(rule)))
-            .collect::<Vec<_>>(),
+            .map(|rule| DraftRow::new(RuleDraft::from_rule(rule)))
+            .collect(),
     );
     let parsed = Memo::new(move |_| {
-        rows.get()
+        rows.values()
             .iter()
             .map(|row| row.draft().to_rule())
             .collect::<Result<Vec<_>, _>>()
@@ -157,11 +161,7 @@ pub fn ScheduleRulesEditor(
         })
     };
     let others = StoredValue::new(others);
-    let add = move |_| {
-        let id = next.get_value();
-        next.set_value(id + 1);
-        rows.update(|rows| rows.push(DraftRow::new(id, RuleDraft::default())));
-    };
+    let add = move |_| rows.add(DraftRow::new(RuleDraft::default()));
     let message = move || field_error(error.get(), "rules");
     view! {
         <fieldset class="flex flex-col gap-3" data-name="ScheduleRulesEditor">
@@ -170,14 +170,12 @@ pub fn ScheduleRulesEditor(
             <input type="hidden" name="rules" value=initial_json prop:value=json />
             <FieldDescription class="text-xs">{RULES_HINT}</FieldDescription>
             <SyntaxGuide />
-            <Show when=move || rows.with(Vec::is_empty)>
+            <Show when=move || rows.is_empty()>
                 <p class="text-sm text-muted-foreground">
                     "Nessuna regola: l'orario non vale mai. Aggiungi una regola, per esempio lun-ven dalle 09:00 alle 18:00."
                 </p>
             </Show>
-            <For each=move || rows.get() key=|row| row.id let:row>
-                <RuleCard row=row rows=rows others=others.get_value() />
-            </For>
+            <RepeatableRows list=rows row=move |id, row| view! { <RuleCard id=id row=row rows=rows others=others.get_value() /> } />
             <div>
                 <Button variant=ButtonVariant::Outline size=ButtonSize::Sm attr:r#type="button" on:click=add>
                     <Plus />
@@ -192,18 +190,19 @@ pub fn ScheduleRulesEditor(
 
 /// Scheda di una regola: numero, esclusione, «Rimuovi», i campi e la frase.
 #[component]
-fn RuleCard(row: DraftRow, rows: RwSignal<Vec<DraftRow>>, others: Vec<String>) -> impl IntoView {
-    let id = row.id;
-    let number = move || {
-        rows.with(|rows| rows.iter().position(|other| other.id == id))
-            .map_or(0, |index| index + 1)
-    };
+fn RuleCard(
+    id: usize,
+    row: DraftRow,
+    rows: RowList<DraftRow>,
+    others: Vec<String>,
+) -> impl IntoView {
+    let number = move || rows.number(id);
     let outcome = Memo::new(move |_| row.draft().to_rule());
     let sentence = move || match outcome.get() {
         Ok(rule) => schedule_rule_sentence(&rule),
         Err(_) => FIX_RULE_FIELDS.to_string(),
     };
-    let remove = move |_| rows.update(|rows| rows.retain(|other| other.id != id));
+    let remove = move |_| rows.remove(id);
     let fields = RULE_FIELD_TEXTS
         .iter()
         .map(|spec| {
@@ -258,37 +257,39 @@ fn RuleCard(row: DraftRow, rows: RwSignal<Vec<DraftRow>>, others: Vec<String>) -
     let exclude_id = format!("rule-{id}-exclude");
     let exclude_label = exclude_id.clone();
     view! {
-        <div data-name="ScheduleRuleCard" class="flex flex-col gap-3 rounded-md border p-3">
-            <div class="flex flex-wrap items-center justify-between gap-2">
-                <span class="text-sm font-semibold">{move || format!("Regola {}", number())}</span>
-                <div class="flex flex-wrap items-center gap-3">
-                    <label for=exclude_label class="flex cursor-pointer items-center gap-2 text-sm">
-                        <Checkbox
-                            attr:id=exclude_id
-                            attr:data-field="exclude"
-                            aria_label="Regola di esclusione"
-                            checked=Signal::derive(move || row.exclude.get())
-                            on_checked_change=Callback::new(move |on: bool| row.exclude.set(on))
-                        />
-                        {EXCLUDE_LABEL}
-                    </label>
-                    <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm attr:r#type="button" on:click=remove>
-                        <Trash2 />
-                        "Rimuovi"
-                    </Button>
+        <div data-name="ScheduleRuleCard">
+            <Card size=CardSize::Sm class="gap-3 rounded-md p-3 shadow-none">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <span class="text-sm font-semibold">{move || format!("Regola {}", number())}</span>
+                    <div class="flex flex-wrap items-center gap-3">
+                        <label for=exclude_label class="flex cursor-pointer items-center gap-2 text-sm">
+                            <Checkbox
+                                attr:id=exclude_id
+                                attr:data-field="exclude"
+                                aria_label="Regola di esclusione"
+                                checked=Signal::derive(move || row.exclude.get())
+                                on_checked_change=Callback::new(move |on: bool| row.exclude.set(on))
+                            />
+                            {EXCLUDE_LABEL}
+                        </label>
+                        <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm attr:r#type="button" on:click=remove>
+                            <Trash2 />
+                            "Rimuovi"
+                        </Button>
+                    </div>
                 </div>
-            </div>
-            <div class="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-                {fields}
-                <Field class="gap-1.5" attr:data-field="schedule_ref">
-                    <FieldLabel html_for=ref_id.clone()>{SCHEDULE_REF_LABEL}</FieldLabel>
-                    <ChoiceSelect id=ref_id choices=ref_choices value=row.schedule_ref />
-                </Field>
-            </div>
-            <p data-name="RuleSentence" class="text-sm text-muted-foreground">
-                <span class="font-medium text-foreground">{RULE_SENTENCE_LABEL}</span>
-                {sentence}
-            </p>
+                <div class="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+                    {fields}
+                    <Field class="gap-1.5" attr:data-field="schedule_ref">
+                        <FieldLabel html_for=ref_id.clone()>{SCHEDULE_REF_LABEL}</FieldLabel>
+                        <ChoiceSelect id=ref_id choices=ref_choices value=row.schedule_ref />
+                    </Field>
+                </div>
+                <p data-name="RuleSentence" class="text-sm text-muted-foreground">
+                    <span class="font-medium text-foreground">{RULE_SENTENCE_LABEL}</span>
+                    {sentence}
+                </p>
+            </Card>
         </div>
     }
     .into_any()

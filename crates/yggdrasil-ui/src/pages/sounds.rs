@@ -58,7 +58,7 @@ pub fn SoundsPage() -> impl IntoView {
     let deleted = notice_identifier(query.get("eliminato"));
     let data = {
         let tenant = tenant.clone();
-        Resource::new(|| (), move |_| sounds_list(tenant.clone()))
+        OnceResource::new(sounds_list(tenant.clone()))
     };
     let new_href = format!("/{tenant}/admin/sounds/new");
     let actions = can_write
@@ -219,7 +219,7 @@ pub fn SoundDetailPage() -> impl IntoView {
     };
     let detail = {
         let (tenant, name) = (tenant.clone(), name.clone());
-        Resource::new(|| (), move |_| sound_get(tenant.clone(), name.clone()))
+        OnceResource::new(sound_get(tenant.clone(), name.clone()))
     };
     view! {
         <TenantShell>

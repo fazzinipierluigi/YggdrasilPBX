@@ -34,6 +34,7 @@ use crate::pages::manage::{
     CellFn, EmptyState, ErrorAlert, GridColumn, ListGrid, Loading, NoScriptNotice, SectionCard,
     SuccessNotice, general_error, link_button_class, use_hydrated,
 };
+use crate::pages::manage::{DestructiveAlert, WarningAlert};
 use crate::pages::phones::model_label;
 use crate::pages::{PageHeader, TenantShell, path_param};
 use crate::phones::{
@@ -321,7 +322,7 @@ pub fn FirmwareTab(rows: Vec<FirmwareRowView>, tenant: String, can_write: bool) 
 
 /// Avviso dell'esito dall'URL dell'editor.
 pub fn file_notice(outcome: Option<String>) -> Option<&'static str> {
-    (outcome.as_deref() == Some("file_salvato")).then_some(crate::phones::FILE_SAVED)
+    crate::pages::manage::notice(outcome, &[("file_salvato", crate::phones::FILE_SAVED)])
 }
 
 /// Editor del file personalizzato (`Phones: Scrittura`).
@@ -334,10 +335,7 @@ pub fn FileEditorPage() -> impl IntoView {
     let title = file_editor_title(&model_label(&vendor, &model));
     let data = {
         let (tenant, vendor, model) = (tenant.clone(), vendor.clone(), model.clone());
-        Resource::new(
-            || (),
-            move |_| phone_file(tenant.clone(), vendor.clone(), model.clone()),
-        )
+        OnceResource::new(phone_file(tenant.clone(), vendor.clone(), model.clone()))
     };
     let back = format!("/{tenant}/admin/phones?scheda=file");
     view! {
@@ -510,10 +508,10 @@ fn FileEditor(
             date_label(failure.at_unix)
         );
         view! {
-            <Alert class="border-amber-500/60 text-amber-800 dark:text-amber-300" attr:role="status" attr:data-name="TemplateLastError">
+            <WarningAlert attr:role="status" attr:data-name="TemplateLastError">
                 <AlertTitle>{title}</AlertTitle>
                 <AlertDescription class="font-mono text-xs break-words">{failure.message}</AlertDescription>
-            </Alert>
+            </WarningAlert>
         }
     });
     // Dopo il primo salvataggio con avvisi la pagina non si ricarica: il
@@ -547,10 +545,10 @@ fn FileEditor(
                         .map(|error| view! { <li>{template_error_text(error)}</li> })
                         .collect_view();
                     view! {
-                        <Alert class="border-destructive/50 text-destructive">
+                        <DestructiveAlert>
                             <AlertTitle>{TEMPLATE_ERRORS_TITLE}</AlertTitle>
                             <ul class="list-disc pl-4 text-sm">{items}</ul>
-                        </Alert>
+                        </DestructiveAlert>
                     }
                 });
                 let warnings = result
@@ -558,9 +556,9 @@ fn FileEditor(
                     .into_iter()
                     .map(|text| {
                         view! {
-                            <Alert class="border-amber-500/60 text-amber-800 dark:text-amber-300" attr:role="status">
+                            <WarningAlert attr:role="status">
                                 <AlertDescription>{text}</AlertDescription>
-                            </Alert>
+                            </WarningAlert>
                         }
                     })
                     .collect_view();
@@ -598,10 +596,10 @@ fn FileEditor(
                             .collect_view();
                         view! {
                             <SuccessNotice message=crate::phones::FILE_SAVED />
-                            <Alert class="border-amber-500/60 text-amber-800 dark:text-amber-300" attr:role="status" attr:data-name="TemplateWarnings">
+                            <WarningAlert attr:role="status" attr:data-name="TemplateWarnings">
                                 <AlertTitle>{TEMPLATE_WARNINGS_TITLE}</AlertTitle>
                                 <ul class="list-disc pl-4 text-sm">{items}</ul>
-                            </Alert>
+                            </WarningAlert>
                         }
                     })
             }}

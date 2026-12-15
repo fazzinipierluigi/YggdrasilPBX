@@ -23,6 +23,7 @@ use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
 use crate::components::ui::dialog::use_dialog_trigger_id;
 use crate::components::ui::switch::Switch;
 use crate::pages::dashboard::format_restart;
+use crate::pages::manage::DestructiveAlert;
 use crate::pages::manage::{
     CellFn, DetailItem, EmptyState, ErrorAlert, GridColumn, ListGrid, Loading, NoScriptNotice,
     RowFn, SectionCard, SuccessNotice, general_error, use_hydrated,
@@ -61,20 +62,21 @@ const EXPIRES_LABEL: &str = "Scadenza";
 
 /// Avviso dell'esito dall'URL (`?esito=…`): solo valori noti, testo fisso.
 pub fn sip_tls_notice(outcome: Option<String>) -> Option<&'static str> {
-    let text = match outcome.as_deref()? {
-        "acceso" => ENABLED_TOAST,
-        "spento" => DISABLED_TOAST,
-        "ricaricato" => RELOADED_TOAST,
-        _ => return None,
-    };
-    Some(text)
+    crate::pages::manage::notice(
+        outcome,
+        &[
+            ("acceso", ENABLED_TOAST),
+            ("spento", DISABLED_TOAST),
+            ("ricaricato", RELOADED_TOAST),
+        ],
+    )
 }
 
 /// Pagina «SIP cifrato» (sessione di piattaforma).
 #[component]
 pub fn SipTlsPage() -> impl IntoView {
     let notice = sip_tls_notice(use_query_map().read_untracked().get("esito"));
-    let data = Resource::new(|| (), |_| platform_sip_tls());
+    let data = OnceResource::new(platform_sip_tls());
     view! {
         <PlatformShell>
             <div class="flex w-full min-w-0 flex-col gap-3">
@@ -141,21 +143,21 @@ fn SipTlsSections(view: SipTlsView) -> impl IntoView {
                 .restart_pending
                 .then(|| {
                     view! {
-                        <Alert class="border-destructive/50 text-destructive" attr:role="alert" attr:data-name="RestartPending">
+                        <DestructiveAlert attr:role="alert" attr:data-name="RestartPending">
                             <AlertTitle>{RESTART_PENDING_TITLE}</AlertTitle>
                             <AlertDescription>{RESTART_PENDING_TEXT}</AlertDescription>
-                        </Alert>
+                        </DestructiveAlert>
                     }
                 })}
             {last_error
                 .map(|last| {
                     view! {
-                        <Alert class="border-destructive/50 text-destructive" attr:role="alert" attr:data-name="LastError">
+                        <DestructiveAlert attr:role="alert" attr:data-name="LastError">
                             <AlertTitle>{LAST_ERROR_TITLE}</AlertTitle>
                             <AlertDescription>
                                 {format!("{} — {}", format_restart(last.at_unix), last.message)}
                             </AlertDescription>
-                        </Alert>
+                        </DestructiveAlert>
                     }
                 })}
             {move || {

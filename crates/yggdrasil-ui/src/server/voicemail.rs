@@ -66,7 +66,7 @@ pub struct VoicemailBoxView {
 }
 
 /// Una casella nell'elenco.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
 pub struct VoicemailBoxRow {
     pub extension: String,
     pub enabled: bool,
@@ -76,7 +76,7 @@ pub struct VoicemailBoxRow {
 
 /// Un messaggio; la riga si indica con `folder` (`inbox`, `old`), `index` e
 /// `id`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
 pub struct VoicemailMessageRow {
     pub id: String,
     pub folder: String,
@@ -128,7 +128,7 @@ pub struct ConferenceRoomDetail {
 }
 
 /// Una sala nell'elenco.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
 pub struct ConferenceRoomRow {
     pub number: String,
     pub name: String,
@@ -136,7 +136,7 @@ pub struct ConferenceRoomRow {
 }
 
 /// Chi è in sala. `role`: `admin`, `user`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
 pub struct ConferenceParticipantRow {
     pub channel: String,
     /// Censurato senza `PersonalData: Lettura` (numero esterno); `None` se

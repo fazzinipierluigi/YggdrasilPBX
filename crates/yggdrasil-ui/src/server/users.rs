@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 
 /// Azioni che chi guarda può fare su un utente (calcolate dal servizio con
 /// le regole di §6.3-§6.6): le altre non compaiono.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Hash)]
 pub struct UserActionsView {
     /// Nome ed email.
     pub edit: bool,
@@ -35,7 +35,7 @@ pub struct UserActionsView {
 }
 
 /// Un utente del tenant come lo mostrano elenco e TUI.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
 pub struct UserRow {
     pub id: String,
     pub username: String,
@@ -157,7 +157,7 @@ impl std::fmt::Debug for PasswordResetView {
 
 /// Livello di un modulo in un ruolo (`module` come nell'API: `Users`,
 /// `Extensions`, …).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
 pub struct GrantView {
     pub module: String,
     pub level: AccessLevel,
@@ -176,7 +176,7 @@ pub struct ModuleView {
 }
 
 /// Un ruolo del tenant.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
 pub struct RoleRow {
     pub slug: String,
     pub name: String,
@@ -220,7 +220,7 @@ pub struct RoleInput {
 // --------------------------------------------------------- piattaforma ----
 
 /// Un tenant visto dalla piattaforma.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
 pub struct PlatformTenantRow {
     pub slug: String,
     pub display_name: String,

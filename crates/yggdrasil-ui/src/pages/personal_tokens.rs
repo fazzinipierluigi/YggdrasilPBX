@@ -16,10 +16,6 @@
 //! già come `can_create`, `can_revoke` e `max_level`.
 
 use crate::components::ui::alert::{Alert, AlertDescription, AlertTitle};
-use crate::components::ui::alert_dialog::{
-    AlertDialog, AlertDialogBody, AlertDialogClose, AlertDialogContent, AlertDialogDescription,
-    AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
-};
 use crate::components::ui::badge::{Badge, BadgeVariant};
 use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
 use crate::components::ui::checkbox::Checkbox;
@@ -39,11 +35,11 @@ use crate::pages::dashboard::format_restart;
 use crate::pages::manage::{
     CheckField, EmptyState, ErrorAlert, GridColumn, ListGrid, Loading, NoScriptNotice, SectionCard,
     SelectField, SuccessNotice, encode_query, field_error, general_error, link_button_class,
-    use_hydrated,
+    notice, status_badge, use_hydrated, when,
 };
 use crate::pages::roles::{grant_levels, grants_field};
 use crate::pages::users::{RowDialogButton, RowDialogKey, reload_when_closed};
-use crate::pages::{PageHeader, TenantShell, path_param};
+use crate::pages::{ConfirmActionDialog, PageHeader, TenantShell, path_param};
 use crate::personal_tokens as texts;
 use crate::server::{
     AccessLevel, ManageError, ModuleView, MyTokensPage as MyTokensView, PersonalTokenDetailView,
@@ -58,17 +54,7 @@ use std::sync::Arc;
 
 /// Avviso dell'esito dall'URL (`?esito=…`).
 pub fn personal_tokens_notice(outcome: Option<String>) -> Option<&'static str> {
-    Some(match outcome.as_deref()? {
-        "revocato" => texts::TOKEN_REVOKED_DONE,
-        _ => return None,
-    })
-}
-
-/// Va alla pagina `path` caricandola dal server.
-fn go(path: &str) {
-    if let Some(window) = web_sys::window() {
-        let _ = window.location().set_href(path);
-    }
+    notice(outcome, &[("revocato", texts::TOKEN_REVOKED_DONE)])
 }
 
 fn mine_href(tenant: &str) -> String {
@@ -98,24 +84,6 @@ fn admin_next_href(tenant: &str, user: &str, status: &str, cursor: &str) -> Stri
         admin_href(tenant),
         encode_query(cursor)
     )
-}
-
-/// Data e ora, o «Mai».
-fn when(unix: Option<i64>) -> AnyView {
-    match unix {
-        Some(unix) => format_restart(unix).into_any(),
-        None => view! { <span class="text-muted-foreground">{texts::NEVER}</span> }.into_any(),
-    }
-}
-
-fn status_badge(status: &str) -> AnyView {
-    let variant = if status == "active" {
-        BadgeVariant::Secondary
-    } else {
-        BadgeVariant::Outline
-    };
-    let text = texts::status_label(status);
-    view! { <Badge variant=variant>{text}</Badge> }.into_any()
 }
 
 fn label_cell(label: &Option<String>) -> AnyView {
@@ -151,7 +119,7 @@ pub fn MyTokensPage() -> impl IntoView {
     let after = query.get("dopo").unwrap_or_default();
     let data = {
         let tenant = tenant.clone();
-        Resource::new(|| (), move |_| ui_my_tokens(tenant.clone(), after.clone()))
+        OnceResource::new(ui_my_tokens(tenant.clone(), after.clone()))
     };
     view! {
         <TenantShell>
@@ -231,8 +199,8 @@ fn MyTokensBody(view: MyTokensView, tenant: String, notice: Option<&'static str>
             "grants" => row.grants_label.clone().into_any(),
             "me_access" => texts::yes_no(row.me_access).into_any(),
             "expires" => format_restart(row.expires_at).into_any(),
-            "last_used" => when(row.last_used_at),
-            _ => status_badge(&row.status),
+            "last_used" => when(row.last_used_at, texts::NEVER),
+            _ => status_badge(row.status == "active", texts::status_label(&row.status)),
         },
     );
     let any = view.items.iter().any(revocable);
@@ -308,7 +276,6 @@ fn MyTokensBody(view: MyTokensView, tenant: String, notice: Option<&'static str>
 /// dell'amministratore.
 #[component]
 fn RevokeTokenDialog(token: PersonalTokenRow, tenant: String, admin: bool) -> impl IntoView {
-    let hydrated = use_hydrated();
     let revoke = {
         let (tenant, id) = (tenant.clone(), token.id.clone());
         Action::new(move |_: &()| {
@@ -322,19 +289,12 @@ fn RevokeTokenDialog(token: PersonalTokenRow, tenant: String, admin: bool) -> im
             }
         })
     };
-    let pending = revoke.pending();
-    let error = Signal::derive(move || revoke.value().get().and_then(Result::err));
     let base = if admin {
         admin_href(&tenant)
     } else {
         mine_href(&tenant)
     };
     let done_href = format!("{base}?esito=revocato");
-    Effect::new(move |_| {
-        if let Some(Ok(())) = revoke.value().get() {
-            go(&done_href);
-        }
-    });
     let name = token.label.clone().unwrap_or_else(|| token.prefix.clone());
     let question = format!("{} {name}?", texts::REVOKE);
     let description = if admin {
@@ -342,37 +302,17 @@ fn RevokeTokenDialog(token: PersonalTokenRow, tenant: String, admin: bool) -> im
     } else {
         texts::REVOKE_DESCRIPTION
     };
-    let error_tenant = tenant;
     view! {
-        <AlertDialog>
+        <ConfirmActionDialog
+            title=question
+            description=Some(description)
+            action=revoke
+            done_href=done_href
+            tenant=tenant
+            confirm=texts::REVOKE
+        >
             <RowDialogKey key=revoke_key(&token.id) />
-            <AlertDialogContent class="max-w-lg">
-                <AlertDialogBody>
-                    <AlertDialogHeader>
-                        <AlertDialogTitle>{question}</AlertDialogTitle>
-                        <AlertDialogDescription>{description}</AlertDialogDescription>
-                    </AlertDialogHeader>
-                    {move || {
-                        error
-                            .get()
-                            .map(|error| view! { <ErrorAlert error=error tenant=error_tenant.clone() /> })
-                    }}
-                    <AlertDialogFooter>
-                        <AlertDialogClose>{texts::CANCEL}</AlertDialogClose>
-                        <Button
-                            variant=ButtonVariant::Destructive
-                            attr:r#type="button"
-                            attr:disabled=move || !hydrated.get() || pending.get()
-                            on:click=move |_| {
-                                revoke.dispatch(());
-                            }
-                        >
-                            {texts::REVOKE}
-                        </Button>
-                    </AlertDialogFooter>
-                </AlertDialogBody>
-            </AlertDialogContent>
-        </AlertDialog>
+        </ConfirmActionDialog>
     }
     .into_any()
 }
@@ -605,12 +545,9 @@ pub fn PersonalTokensPage() -> impl IntoView {
     let filters = (user.clone(), status.clone());
     let data = {
         let tenant = tenant.clone();
-        Resource::new(
-            || (),
-            move |_| {
-                ui_personal_tokens(tenant.clone(), user.clone(), status.clone(), after.clone())
-            },
-        )
+        OnceResource::new({
+            ui_personal_tokens(tenant.clone(), user.clone(), status.clone(), after.clone())
+        })
     };
     view! {
         <TenantShell>
@@ -709,9 +646,9 @@ fn PersonalTokensBody(
             "user" => crate::users::user_label(&row.display_name, &row.username).into_any(),
             "label" => label_cell(&row.label),
             "prefix" => prefix_cell(row.prefix.clone()),
-            "status" => status_badge(&row.status),
+            "status" => status_badge(row.status == "active", texts::status_label(&row.status)),
             "expires" => format_restart(row.expires_at).into_any(),
-            _ => when(row.last_used_at),
+            _ => when(row.last_used_at, texts::NEVER),
         },
     );
     let row_key = Arc::new(|row: &PersonalTokenRow| row.id.clone());
@@ -913,11 +850,11 @@ fn TokenDetail(view: PersonalTokenDetailView) -> impl IntoView {
                     </DetailField>
                     <DetailField label=texts::COL_LABEL>{label_cell(&row.label)}</DetailField>
                     <DetailField label=texts::COL_PREFIX>{prefix_cell(row.prefix.clone())}</DetailField>
-                    <DetailField label=texts::COL_STATUS>{status_badge(&row.status)}</DetailField>
+                    <DetailField label=texts::COL_STATUS>{status_badge(row.status == "active", texts::status_label(&row.status))}</DetailField>
                     <DetailField label=texts::COL_GRANTS>{row.grants_label.clone()}</DetailField>
                     <DetailField label=texts::COL_ME_ACCESS>{texts::yes_no(row.me_access)}</DetailField>
                     <DetailField label=texts::COL_EXPIRES>{format_restart(row.expires_at)}</DetailField>
-                    <DetailField label=texts::COL_LAST_USED>{when(row.last_used_at)}</DetailField>
+                    <DetailField label=texts::COL_LAST_USED>{when(row.last_used_at, texts::NEVER)}</DetailField>
                 </div>
             </SectionCard>
             <SectionCard title=texts::DETAIL_USABLE>{usable}</SectionCard>

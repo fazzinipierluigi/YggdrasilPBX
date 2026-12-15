@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 /// Strategia di distribuzione delle chiamate fra i membri della coda, come
 /// `yggdrasil_telephony::queue::QueueStrategy` (che non si compila per il
 /// browser). Il valore dei moduli è quello delle API REST (`ring_all`, …).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Hash)]
 pub enum Strategy {
     RingAll,
     LeastRecent,
@@ -96,7 +96,7 @@ impl Strategy {
 }
 
 /// Riga dell'elenco delle code.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
 pub struct QueueRow {
     pub number: String,
     pub display_name: String,

@@ -24,6 +24,7 @@ use crate::pages::manage::{
     clear_search_href, field_error, general_error, grid_sort, matches_search, notice_identifier,
     polled, shown_label, use_hydrated,
 };
+use crate::pages::manage::{DestructiveAlert, WarningAlert};
 use crate::pages::trunk_pricing::TrunkPricingCards;
 use crate::pages::{PageHeader, TenantShell, path_param};
 use crate::security::{
@@ -140,10 +141,7 @@ pub fn TrunksPage() -> impl IntoView {
     };
     // L'ultimo elenco letto: quello appena arrivato o, se l'aggiornamento è
     // fallito, l'ultimo valido.
-    let list = Signal::derive(move || match data.resource.get() {
-        Some(Ok(list)) => Some(list),
-        _ => data.last_valid.get(),
-    });
+    let list = data.current();
     let new_href = format!("/{tenant}/admin/trunks/new");
     let actions = can_write
         .then(|| view! { <NewButton href=new_href.clone() label="Nuovo trunk" /> }.into_any());
@@ -507,10 +505,10 @@ fn TrunkFields(
             class="md:col-span-2"
             class:hidden=move || registration() || approved_ip
         >
-            <Alert class="border-amber-500/60 text-amber-800 dark:text-amber-300">
+            <WarningAlert>
                 <AlertTitle>"Serve l'approvazione della piattaforma"</AlertTitle>
                 <AlertDescription>{IP_APPROVAL_EXPLANATION}</AlertDescription>
-            </Alert>
+            </WarningAlert>
         </div>
         <TextField
             name="host"
@@ -729,15 +727,15 @@ pub fn TrunkDetailPage() -> impl IntoView {
     let title = format!("Trunk {name}");
     let detail = {
         let (tenant, name) = (tenant.clone(), name.clone());
-        Resource::new(|| (), move |_| trunk_get(tenant.clone(), name.clone()))
+        OnceResource::new(trunk_get(tenant.clone(), name.clone()))
     };
     let blockers = can_write.then(|| {
         let (tenant, name) = (tenant.clone(), name.clone());
-        Resource::new(|| (), move |_| trunk_blockers(tenant.clone(), name.clone()))
+        OnceResource::new(trunk_blockers(tenant.clone(), name.clone()))
     });
     let pricing = {
         let (tenant, name) = (tenant.clone(), name.clone());
-        Resource::new(|| (), move |_| trunk_pricing(tenant.clone(), name.clone()))
+        OnceResource::new(trunk_pricing(tenant.clone(), name.clone()))
     };
     let choices = can_write.then(|| {
         let tenant = tenant.clone();
@@ -949,16 +947,15 @@ fn TrunkStateCard(detail: TrunkDetail, tenant: String, can_write: bool) -> impl 
             .into_any()
         }
         TrunkStatus::Pending => view! {
-            <Alert
+            <WarningAlert
                 attr:data-name="ApprovalState"
-                class="border-amber-500/60 text-amber-800 dark:text-amber-300"
                 attr:role="status"
             >
                 <AlertTitle>"In attesa di approvazione"</AlertTitle>
                 <AlertDescription>
                     "La piattaforma deve approvare questo trunk prima che riceva o invii chiamate: finché è in attesa, le rotte che lo usano non instradano. Non serve fare altro: quando sarà approvato, lo stato cambierà qui."
                 </AlertDescription>
-            </Alert>
+            </WarningAlert>
         }
         .into_any(),
         TrunkStatus::Approved => view! {
@@ -989,7 +986,7 @@ fn TrunkStateCard(detail: TrunkDetail, tenant: String, can_write: bool) -> impl 
                 view! { <RequestApprovalForm name=detail.name.clone() tenant=tenant.clone() /> }
             });
             view! {
-                <Alert attr:data-name="ApprovalState" class="border-destructive/50 text-destructive" attr:role="status">
+                <DestructiveAlert attr:data-name="ApprovalState" attr:role="status">
                     <AlertTitle>"Rifiutato"</AlertTitle>
                     <div class="flex flex-col gap-2 text-sm">
                         {reason}
@@ -998,7 +995,7 @@ fn TrunkStateCard(detail: TrunkDetail, tenant: String, can_write: bool) -> impl 
                         </p>
                         {request}
                     </div>
-                </Alert>
+                </DestructiveAlert>
             }
             .into_any()
         }

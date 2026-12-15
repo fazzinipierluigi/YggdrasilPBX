@@ -118,7 +118,7 @@ pub fn PlatformTrunksPage() -> impl IntoView {
     let query = use_query_map().read_untracked();
     let notice = platform_notice(query.get("esito"), query.get("tenant"), query.get("trunk"));
     let search = RwSignal::new(query.get("q").unwrap_or_default());
-    let rows = Resource::new(|| (), |_| platform_ip_trunks());
+    let rows = OnceResource::new(platform_ip_trunks());
     view! {
         <PlatformShell>
             <div class="flex flex-col gap-3">

@@ -13,9 +13,10 @@
 //! dallo stesso numero. Per questo la griglia mostra i canali, ciascuno con
 //! chiamante e chiamato, e lo spiega.
 
-use crate::components::ui::alert::{Alert, AlertDescription, AlertTitle};
+use crate::components::ui::alert::{AlertDescription, AlertTitle};
 use crate::components::ui::badge::{Badge, BadgeVariant};
 use crate::pages::dashboard::refresh_every;
+use crate::pages::manage::WarningAlert;
 use crate::pages::manage::{
     EmptyState, ErrorAlert, GridColumn, ListGrid, Loading, SearchBox, count_label,
     is_session_error, matches_search, polled_every, shown_label,
@@ -57,13 +58,7 @@ pub fn call_duration(since: i64, now: i64) -> i64 {
 
 /// Durata come "m:ss" sotto l'ora, "h:mm:ss" da un'ora in su.
 pub fn format_duration(seconds: i64) -> String {
-    let seconds = seconds.max(0);
-    let (hours, minutes, seconds) = (seconds / 3600, seconds % 3600 / 60, seconds % 60);
-    if hours > 0 {
-        format!("{hours}:{minutes:02}:{seconds:02}")
-    } else {
-        format!("{minutes}:{seconds:02}")
-    }
+    crate::utils::clock(seconds)
 }
 
 /// L'endpoint a parole: "Interno 100", "Trunk sede", oppure l'endpoint
@@ -336,12 +331,12 @@ pub fn CallsView(
                 (!available())
                     .then(|| {
                         view! {
-                            <Alert class="border-amber-500/60 text-amber-800 dark:text-amber-300" attr:role="status">
+                            <WarningAlert attr:role="status">
                                 <AlertTitle>"Chiamate attive non disponibili"</AlertTitle>
                                 <AlertDescription>
                                     "Asterisk non risponde: le chiamate in corso non si possono leggere. La pagina riprova da sola ogni 2 secondi."
                                 </AlertDescription>
-                            </Alert>
+                            </WarningAlert>
                         }
                     })
             }}

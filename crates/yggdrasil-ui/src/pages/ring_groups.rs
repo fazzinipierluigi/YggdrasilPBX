@@ -7,6 +7,7 @@ use crate::call_apps::{
     ring_strategy_label,
 };
 use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
+use crate::components::ui::card::{Card, CardSize};
 use crate::components::ui::dialog::use_dialog_trigger_id;
 use crate::pages::destination::{
     ChoiceField, DestinationEditor, ExternalClassField, NumberInput, RefusedExitsNotice, TextInput,
@@ -15,8 +16,8 @@ use crate::pages::destination::{
 use crate::pages::ivrs::{CallAppGrid, destination_summary};
 use crate::pages::manage::{
     DeleteCard, EditPageHeader, EmptyState, ErrorAlert, FORM_GRID, Loading, NewButton,
-    NoScriptNotice, SectionCard, Sort, SuccessNotice, field_error, general_error,
-    notice_identifier, use_hydrated,
+    NoScriptNotice, RepeatableRows, RowList, SectionCard, Sort, SuccessNotice, field_error,
+    general_error, notice_identifier, use_hydrated,
 };
 use crate::pages::{PageHeader, TenantShell, path_param};
 use crate::server::RefusedExit;
@@ -29,6 +30,7 @@ use icons::{Plus, Trash2};
 use leptos::form::ActionForm;
 use leptos::prelude::*;
 use leptos_router::hooks::use_query_map;
+use serde::Serialize;
 
 const FORM: &str = "ring-group-form";
 const FIELDS: &[&str] = &[
@@ -51,7 +53,7 @@ pub fn RingGroupsPage() -> impl IntoView {
     let deleted = notice_identifier(query.get("eliminato"));
     let data = {
         let tenant = tenant.clone();
-        Resource::new(|| (), move |_| ring_groups_list(tenant.clone()))
+        OnceResource::new(ring_groups_list(tenant.clone()))
     };
     let new_href = format!("/{tenant}/admin/ring-groups/new");
     let actions = can_write
@@ -99,7 +101,7 @@ pub fn RingGroupNewPage() -> impl IntoView {
     let tenant = path_param("tenant");
     let options = {
         let tenant = tenant.clone();
-        Resource::new(|| (), move |_| ring_group_options(tenant.clone()))
+        OnceResource::new(ring_group_options(tenant.clone()))
     };
     view! {
         <TenantShell>
@@ -130,11 +132,11 @@ pub fn RingGroupDetailPage() -> impl IntoView {
     let saved = use_query_map().read_untracked().get("salvato").is_some();
     let detail = {
         let (tenant, name) = (tenant.clone(), name.clone());
-        Resource::new(|| (), move |_| ring_group_get(tenant.clone(), name.clone()))
+        OnceResource::new(ring_group_get(tenant.clone(), name.clone()))
     };
     let options = can_write.then(|| {
         let tenant = tenant.clone();
-        Resource::new(|| (), move |_| ring_group_options(tenant.clone()))
+        OnceResource::new(ring_group_options(tenant.clone()))
     });
     view! {
         <TenantShell>
@@ -193,9 +195,23 @@ pub fn RingGroupDetailPage() -> impl IntoView {
 
 #[derive(Clone, Copy)]
 struct MemberRow {
-    id: usize,
     kind: RwSignal<String>,
     number: RwSignal<String>,
+}
+
+impl MemberRow {
+    fn form(&self) -> RingMemberForm {
+        RingMemberForm {
+            external: self.kind.get() == MEMBER_EXTERNAL,
+            number: self.number.get().trim().to_string(),
+        }
+    }
+}
+
+impl Serialize for MemberRow {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.form().serialize(serializer)
+    }
 }
 
 const MEMBER_EXTENSION: &str = "extension";
@@ -230,13 +246,10 @@ fn RingGroupEditor(
     let confirm = RwSignal::new(form.confirm_external);
     let no_answer = RwSignal::new(form.no_answer.clone());
     let class = RwSignal::new(form.external_class.clone());
-    let next = StoredValue::new(form.members.len());
-    let rows = RwSignal::new(
+    let rows = RowList::new(
         form.members
             .iter()
-            .enumerate()
-            .map(|(id, member)| MemberRow {
-                id,
+            .map(|member| MemberRow {
                 kind: RwSignal::new(
                     if member.external {
                         MEMBER_EXTERNAL
@@ -247,11 +260,9 @@ fn RingGroupEditor(
                 ),
                 number: RwSignal::new(member.number.clone()),
             })
-            .collect::<Vec<_>>(),
+            .collect(),
     );
     let add = move |_| {
-        let id = next.get_value();
-        next.set_value(id + 1);
         // Senza l'elenco l'interno si scrive; con un elenco vuoto resta il
         // numero esterno.
         let (first, kind) = extensions.with_value(|list| match list {
@@ -261,17 +272,17 @@ fn RingGroupEditor(
                 None => (None, MEMBER_EXTERNAL),
             },
         });
-        rows.update(|rows| {
-            rows.push(MemberRow {
-                id,
-                kind: RwSignal::new(kind.to_string()),
-                number: RwSignal::new(first.unwrap_or_default()),
-            })
+        rows.add(MemberRow {
+            kind: RwSignal::new(kind.to_string()),
+            number: RwSignal::new(first.unwrap_or_default()),
         });
     };
     let external = Signal::derive(move || {
         no_answer.with(|d| d.kind == DestinationType::External.value())
-            || rows.with(|rows| rows.iter().any(|row| row.kind.get() == MEMBER_EXTERNAL))
+            || rows
+                .values()
+                .iter()
+                .any(|row| row.kind.get() == MEMBER_EXTERNAL)
     });
     let class_missing = Signal::derive(move || external.get() && class.with(String::is_empty));
     let payload = move || {
@@ -279,14 +290,7 @@ fn RingGroupEditor(
             name: name.get().trim().to_string(),
             number: number.get().trim().to_string(),
             strategy: strategy.get(),
-            members: rows.with(|rows| {
-                rows.iter()
-                    .map(|row| RingMemberForm {
-                        external: row.kind.get() == MEMBER_EXTERNAL,
-                        number: row.number.get().trim().to_string(),
-                    })
-                    .collect()
-            }),
+            members: rows.values().iter().map(MemberRow::form).collect(),
             ring_s: ring.get().trim().parse().unwrap_or(0),
             no_answer: no_answer.get(),
             cid_prefix: prefix.get(),
@@ -340,9 +344,7 @@ fn RingGroupEditor(
                 </SectionCard>
                 <SectionCard title="Membri" description=RING_MEMBERS_DESCRIPTION>
                     <div class="flex flex-col gap-3" data-name="RingMembers">
-                        <For each=move || rows.get() key=|row| row.id let:row>
-                            <RingMemberRow row=row rows=rows extensions=extensions />
-                        </For>
+                        <RepeatableRows list=rows row=move |id, row| view! { <RingMemberRow id=id row=row rows=rows extensions=extensions /> } />
                         {move || members_message.get().map(|text| view! { <p class="text-sm text-destructive">{text}</p> })}
                         <div>
                             <Button variant=ButtonVariant::Outline size=ButtonSize::Sm attr:r#type="button" on:click=add>
@@ -366,16 +368,16 @@ fn RingGroupEditor(
 
 #[component]
 fn RingMemberRow(
+    id: usize,
     row: MemberRow,
-    rows: RwSignal<Vec<MemberRow>>,
+    rows: RowList<MemberRow>,
     extensions: StoredValue<Option<Vec<(String, String)>>>,
 ) -> impl IntoView {
-    let id = row.id;
     let kinds = vec![
         (MEMBER_EXTENSION.to_string(), "Interno".to_string()),
         (MEMBER_EXTERNAL.to_string(), "Numero esterno".to_string()),
     ];
-    let remove = move |_| rows.update(|rows| rows.retain(|other| other.id != id));
+    let remove = move |_| rows.remove(id);
     let number_id = format!("ring-member-{id}-number");
     let target = move || {
         if row.kind.get() == MEMBER_EXTERNAL {
@@ -391,13 +393,15 @@ fn RingMemberRow(
         }
     };
     view! {
-        <div class="grid items-end gap-3 rounded-md border p-3 sm:grid-cols-[11rem_minmax(0,1fr)_auto]" data-name="RingMemberRow">
-            <ChoiceField id=format!("ring-member-{id}-kind") label="Tipo" value=row.kind options=kinds />
-            <div class="min-w-0">{target}</div>
-            <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm attr:r#type="button" on:click=remove>
-                <Trash2 />
-                "Rimuovi"
-            </Button>
+        <div data-name="RingMemberRow">
+            <Card size=CardSize::Sm class="grid items-end gap-3 rounded-md p-3 shadow-none sm:grid-cols-[11rem_minmax(0,1fr)_auto]">
+                <ChoiceField id=format!("ring-member-{id}-kind") label="Tipo" value=row.kind options=kinds />
+                <div class="min-w-0">{target}</div>
+                <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm attr:r#type="button" on:click=remove>
+                    <Trash2 />
+                    "Rimuovi"
+                </Button>
+            </Card>
         </div>
     }
 }

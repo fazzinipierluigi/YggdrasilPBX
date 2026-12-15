@@ -7,6 +7,7 @@
 //! `crate::route_preview`).
 
 use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
+use crate::components::ui::card::{Card, CardSize};
 use crate::components::ui::collapsible::{Collapsible, CollapsibleContent, CollapsibleTrigger};
 use crate::components::ui::dialog::use_dialog_trigger_id;
 use crate::components::ui::field::{Field, FieldDescription, FieldError, FieldLabel};
@@ -323,7 +324,7 @@ fn NoOutboundRoutes(new_href: String, can_write: bool) -> impl IntoView {
 
 /// Riga della griglia: la rotta con la sua posizione nell'ordine di
 /// valutazione (da 1) su `total`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct OutboundGridRow {
     pub position: usize,
     pub total: usize,
@@ -771,7 +772,7 @@ pub fn PatternHelp() -> impl IntoView {
                     "Come si scrive un pattern"
                 </CollapsibleTrigger>
                 <CollapsibleContent>
-                    <div class="mt-2 grid gap-3 rounded-md border p-3 lg:grid-cols-2">
+                    <Card size=CardSize::Sm class="mt-2 grid gap-3 rounded-md p-3 shadow-none lg:grid-cols-2">
                         <div class="flex flex-col gap-2">
                             <p>
                                 "Senza _ iniziale il pattern prende solo quel numero esatto. Con _ iniziale le cifre valgono per sé e questi simboli valgono per gruppi di cifre:"
@@ -782,7 +783,7 @@ pub fn PatternHelp() -> impl IntoView {
                             <p>"Esempi:"</p>
                             <dl class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1">{examples}</dl>
                         </div>
-                    </div>
+                    </Card>
                 </CollapsibleContent>
             </Collapsible>
         </div>
@@ -1240,7 +1241,7 @@ pub fn OutboundRouteNewPage() -> impl IntoView {
     let tenant = path_param("tenant");
     let options = {
         let tenant = tenant.clone();
-        Resource::new(|| (), move |_| outbound_route_options(tenant.clone()))
+        OnceResource::new(outbound_route_options(tenant.clone()))
     };
     view! {
         <TenantShell>
@@ -1359,25 +1360,19 @@ pub fn OutboundRouteDetailPage() -> impl IntoView {
     let title = format!("Rotta in uscita {name}");
     let detail = {
         let (tenant, name) = (tenant.clone(), name.clone());
-        Resource::new(
-            || (),
-            move |_| outbound_route_get(tenant.clone(), name.clone()),
-        )
+        OnceResource::new(outbound_route_get(tenant.clone(), name.clone()))
     };
     let options = can_write.then(|| {
         let tenant = tenant.clone();
-        Resource::new(|| (), move |_| outbound_route_options(tenant.clone()))
+        OnceResource::new(outbound_route_options(tenant.clone()))
     });
     let rules = {
         let (tenant, name) = (tenant.clone(), name.clone());
-        Resource::new(
-            || (),
-            move |_| outbound_route_rules(tenant.clone(), name.clone()),
-        )
+        OnceResource::new(outbound_route_rules(tenant.clone(), name.clone()))
     };
     let schedules = can_write.then(|| {
         let tenant = tenant.clone();
-        Resource::new(|| (), move |_| schedules_list(tenant.clone()))
+        OnceResource::new(schedules_list(tenant.clone()))
     });
     view! {
         <TenantShell>

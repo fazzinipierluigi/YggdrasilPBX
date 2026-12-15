@@ -5,18 +5,20 @@ use crate::call_apps::{
     CALL_APP_NAME_HINT, DestinationContext, IVR_DELETE_DESCRIPTION, IVR_DIRECT_HINT,
     IVR_NUMBER_HINT, IVR_OPTIONS_DESCRIPTION, ivr_digit_overlaps, ivr_duplicate_keys,
 };
-use crate::components::ui::alert::{Alert, AlertDescription};
+use crate::components::ui::alert::AlertDescription;
 use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
+use crate::components::ui::card::{Card, CardSize};
 use crate::components::ui::dialog::use_dialog_trigger_id;
 use crate::pages::destination::{
     ChoiceField, DestinationEditor, ExternalClassField, NumberInput, RefusedExitsNotice,
     SoundField, TextInput, ToggleField, UsedByList,
 };
+use crate::pages::manage::WarningAlert;
 use crate::pages::manage::{
     DeleteCard, EditPageHeader, EmptyState, ErrorAlert, FORM_GRID, GridColumn, ListGrid, Loading,
-    NewButton, NoScriptNotice, RowEditButton, SearchBox, SectionCard, Sort, SortColumn,
-    SuccessNotice, field_error, general_error, grid_sort, matches_search, notice_identifier,
-    shown_label, use_hydrated,
+    NewButton, NoScriptNotice, RepeatableRows, RowEditButton, RowList, SearchBox, SectionCard,
+    Sort, SortColumn, SuccessNotice, field_error, general_error, grid_sort, matches_search,
+    notice_identifier, shown_label, use_hydrated,
 };
 use crate::pages::{PageHeader, TenantShell, path_param};
 use crate::server::RefusedExit;
@@ -29,6 +31,7 @@ use icons::{Plus, Trash2, Workflow};
 use leptos::form::ActionForm;
 use leptos::prelude::*;
 use leptos_router::hooks::use_query_map;
+use serde::Serialize;
 use std::sync::Arc;
 
 const FORM: &str = "ivr-form";
@@ -135,7 +138,7 @@ pub fn IvrsPage() -> impl IntoView {
     let deleted = notice_identifier(query.get("eliminato"));
     let data = {
         let tenant = tenant.clone();
-        Resource::new(|| (), move |_| ivrs_list(tenant.clone()))
+        OnceResource::new(ivrs_list(tenant.clone()))
     };
     let new_href = format!("/{tenant}/admin/ivrs/new");
     let actions = can_write
@@ -190,7 +193,7 @@ pub fn IvrNewPage() -> impl IntoView {
     let tenant = path_param("tenant");
     let options = {
         let tenant = tenant.clone();
-        Resource::new(|| (), move |_| ivr_options(tenant.clone()))
+        OnceResource::new(ivr_options(tenant.clone()))
     };
     view! {
         <TenantShell>
@@ -221,11 +224,11 @@ pub fn IvrDetailPage() -> impl IntoView {
     let saved = use_query_map().read_untracked().get("salvato").is_some();
     let detail = {
         let (tenant, name) = (tenant.clone(), name.clone());
-        Resource::new(|| (), move |_| ivr_get(tenant.clone(), name.clone()))
+        OnceResource::new(ivr_get(tenant.clone(), name.clone()))
     };
     let options = can_write.then(|| {
         let tenant = tenant.clone();
-        Resource::new(|| (), move |_| ivr_options(tenant.clone()))
+        OnceResource::new(ivr_options(tenant.clone()))
     });
     view! {
         <TenantShell>
@@ -300,9 +303,23 @@ fn IvrReadCard(detail: IvrDetail) -> impl IntoView {
 /// Riga del modulo: un tasto e la sua destinazione.
 #[derive(Clone, Copy)]
 struct OptionRow {
-    id: usize,
     key: RwSignal<String>,
     destination: RwSignal<RuleDestination>,
+}
+
+impl OptionRow {
+    fn form(&self) -> IvrOptionForm {
+        IvrOptionForm {
+            key: self.key.get(),
+            destination: self.destination.get(),
+        }
+    }
+}
+
+impl Serialize for OptionRow {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.form().serialize(serializer)
+    }
 }
 
 #[component]
@@ -337,41 +354,36 @@ fn IvrEditor(
     let invalid = RwSignal::new(form.invalid.clone());
     let direct = RwSignal::new(form.direct_dial);
     let class = RwSignal::new(form.external_class.clone());
-    let next = StoredValue::new(form.options.len());
-    let rows = RwSignal::new(
+    let rows = RowList::new(
         form.options
             .iter()
-            .enumerate()
-            .map(|(id, option)| OptionRow {
-                id,
+            .map(|option| OptionRow {
                 key: RwSignal::new(option.key.clone()),
                 destination: RwSignal::new(option.destination.clone()),
             })
-            .collect::<Vec<_>>(),
+            .collect(),
     );
     let add = move |_| {
-        let used: Vec<String> = rows.with(|rows| rows.iter().map(|row| row.key.get()).collect());
+        let used: Vec<String> = rows.values().iter().map(|row| row.key.get()).collect();
         let Some(free) = IVR_KEYS
             .iter()
             .find(|key| !used.iter().any(|other| other == *key))
         else {
             return;
         };
-        let id = next.get_value();
-        next.set_value(id + 1);
-        rows.update(|rows| {
-            rows.push(OptionRow {
-                id,
-                key: RwSignal::new((*free).to_string()),
-                destination: RwSignal::new(hangup()),
-            })
+        rows.add(OptionRow {
+            key: RwSignal::new((*free).to_string()),
+            destination: RwSignal::new(hangup()),
         });
     };
     let external = Signal::derive(move || {
         let is_external = |d: &RuleDestination| d.kind == DestinationType::External.value();
         no_input.with(is_external)
             || invalid.with(is_external)
-            || rows.with(|rows| rows.iter().any(|row| row.destination.with(is_external)))
+            || rows
+                .values()
+                .iter()
+                .any(|row| row.destination.with(is_external))
     });
     let class_missing = Signal::derive(move || external.get() && class.with(String::is_empty));
     let payload = move || {
@@ -379,14 +391,7 @@ fn IvrEditor(
             name: name.get().trim().to_string(),
             number: number.get().trim().to_string(),
             greeting: greeting.get(),
-            options: rows.with(|rows| {
-                rows.iter()
-                    .map(|row| IvrOptionForm {
-                        key: row.key.get(),
-                        destination: row.destination.get(),
-                    })
-                    .collect()
-            }),
+            options: rows.values().iter().map(OptionRow::form).collect(),
             timeout_s: timeout.get().trim().parse().unwrap_or(0),
             timeout_repeats: repeats.get().trim().parse().unwrap_or(0),
             no_input: no_input.get(),
@@ -400,7 +405,7 @@ fn IvrEditor(
     };
     let initial = serde_json::to_string(&form).unwrap_or_default();
     let overlaps = move || {
-        let keys: Vec<String> = rows.with(|rows| rows.iter().map(|row| row.key.get()).collect());
+        let keys: Vec<String> = rows.values().iter().map(|row| row.key.get()).collect();
         ivr_digit_overlaps(&keys, &extension_numbers, direct.get())
     };
     let title = if creating {
@@ -410,7 +415,7 @@ fn IvrEditor(
     };
     let alert_tenant = tenant.clone();
     let duplicated = Signal::derive(move || {
-        let keys: Vec<String> = rows.with(|rows| rows.iter().map(|row| row.key.get()).collect());
+        let keys: Vec<String> = rows.values().iter().map(|row| row.key.get()).collect();
         !ivr_duplicate_keys(&keys).is_empty()
     });
     let options_message = Signal::derive(move || {
@@ -454,17 +459,15 @@ fn IvrEditor(
                             let warnings = overlaps();
                             (!warnings.is_empty()).then(|| view! {
                                 <div data-name="IvrOverlap">
-                                    <Alert class="border-amber-500/60 text-amber-800 dark:text-amber-300">
+                                    <WarningAlert>
                                         <AlertDescription>
                                             {format!("{}: l'IVR aspetterà le cifre successive prima di decidere.", warnings.join("; "))}
                                         </AlertDescription>
-                                    </Alert>
+                                    </WarningAlert>
                                 </div>
                             })
                         }}
-                        <For each=move || rows.get() key=|row| row.id let:row>
-                            <IvrOptionRow row=row rows=rows choices=choices class_missing=class_missing />
-                        </For>
+                        <RepeatableRows list=rows row=move |id, row| view! { <IvrOptionRow id=id row=row rows=rows choices=choices class_missing=class_missing /> } />
                         {move || options_message.get().map(|text| view! { <p class="text-sm text-destructive">{text}</p> })}
                         <div>
                             <Button variant=ButtonVariant::Outline size=ButtonSize::Sm attr:r#type="button" on:click=add>
@@ -503,36 +506,38 @@ fn IvrEditor(
 
 #[component]
 fn IvrOptionRow(
+    id: usize,
     row: OptionRow,
-    rows: RwSignal<Vec<OptionRow>>,
+    rows: RowList<OptionRow>,
     choices: StoredValue<DestinationChoices>,
     class_missing: Signal<bool>,
 ) -> impl IntoView {
-    let id = row.id;
     let keys: Vec<(String, String)> = IVR_KEYS
         .iter()
         .map(|key| ((*key).to_string(), format!("Tasto {key}")))
         .collect();
-    let remove = move |_| rows.update(|rows| rows.retain(|other| other.id != id));
+    let remove = move |_| rows.remove(id);
     view! {
-        <div class="flex flex-col gap-3 rounded-md border p-3" data-name="IvrOptionRow">
-            <div class="flex items-end justify-between gap-2">
-                <div class="w-36">
-                    <ChoiceField id=format!("ivr-option-{id}-key") label="Tasto" value=row.key options=keys />
+        <div data-name="IvrOptionRow">
+            <Card size=CardSize::Sm class="gap-3 rounded-md p-3 shadow-none">
+                <div class="flex items-end justify-between gap-2">
+                    <div class="w-36">
+                        <ChoiceField id=format!("ivr-option-{id}-key") label="Tasto" value=row.key options=keys />
+                    </div>
+                    <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm attr:r#type="button" on:click=remove>
+                        <Trash2 />
+                        "Rimuovi"
+                    </Button>
                 </div>
-                <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm attr:r#type="button" on:click=remove>
-                    <Trash2 />
-                    "Rimuovi"
-                </Button>
-            </div>
-            <DestinationEditor
-                id=format!("ivr-option-{id}")
-                label="Va a"
-                context=DestinationContext::Ivr
-                value=row.destination
-                choices=choices
-                class_missing=class_missing
-            />
+                <DestinationEditor
+                    id=format!("ivr-option-{id}")
+                    label="Va a"
+                    context=DestinationContext::Ivr
+                    value=row.destination
+                    choices=choices
+                    class_missing=class_missing
+                />
+            </Card>
         </div>
     }
 }

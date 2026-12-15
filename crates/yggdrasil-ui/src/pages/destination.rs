@@ -7,13 +7,14 @@ use crate::call_apps::{
     EXTERNAL_CLASS_HINT, GREETING_KEPT, SOUND_NO_LIST, VOICEMAIL_GREETINGS, destination_kinds,
     greeting_label, refused_exit_text,
 };
-use crate::components::ui::alert::{Alert, AlertTitle};
+use crate::components::ui::alert::AlertTitle;
 use crate::components::ui::field::{
     Field, FieldContent, FieldDescription, FieldError, FieldLabel, FieldVariant,
 };
 use crate::components::ui::input::{Input, InputType};
 use crate::components::ui::select_native::SelectNative;
 use crate::components::ui::switch::Switch;
+use crate::pages::manage::WarningAlert;
 use crate::server::{
     DestinationChoices, DestinationOption, DestinationType, EXTERNAL_CLASS_REQUIRED, RefusedExit,
     RuleDestination,
@@ -343,10 +344,10 @@ pub fn RefusedExitsNotice(refused: Vec<RefusedExit>) -> impl IntoView {
             .collect_view();
         view! {
             <div data-name="RefusedExits">
-                <Alert class="border-amber-500/60 text-amber-800 dark:text-amber-300" attr:role="alert">
+                <WarningAlert attr:role="alert">
                     <AlertTitle>"Uscite esterne che verranno rifiutate"</AlertTitle>
                     <ul class="col-start-2 flex list-disc flex-col gap-1 pl-5 text-sm">{items}</ul>
-                </Alert>
+                </WarningAlert>
             </div>
         }
     })

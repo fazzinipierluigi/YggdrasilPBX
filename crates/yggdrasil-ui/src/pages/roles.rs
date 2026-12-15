@@ -6,10 +6,6 @@
 //! vedono in sola lettura; le regole (§6.2) le decide il servizio, qui
 //! arrivano già come `editable`, `deletable` e `max_level`.
 
-use crate::components::ui::alert_dialog::{
-    AlertDialog, AlertDialogBody, AlertDialogClose, AlertDialogContent, AlertDialogDescription,
-    AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
-};
 use crate::components::ui::badge::{Badge, BadgeVariant};
 use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
 use crate::components::ui::dialog::{
@@ -21,10 +17,10 @@ use crate::components::ui::input::{Input, InputType};
 use crate::components::ui::select_native::SelectNative;
 use crate::pages::manage::{
     ErrorAlert, GridColumn, ListGrid, Loading, NoScriptNotice, SuccessNotice, field_error,
-    general_error, use_hydrated,
+    general_error, notice, use_hydrated,
 };
 use crate::pages::users::{RowDialogButton, RowDialogKey};
-use crate::pages::{PageHeader, TenantShell, path_param};
+use crate::pages::{ConfirmActionDialog, PageHeader, TenantShell, go, path_param};
 use crate::server::{
     AccessLevel, GrantView, ManageError, ModuleView, RoleRow, RolesView, ui_roles_create,
     ui_roles_delete, ui_roles_list, ui_roles_update,
@@ -37,19 +33,14 @@ use std::sync::Arc;
 
 /// Avviso dell'esito dall'URL (`?esito=…`).
 pub fn roles_notice(outcome: Option<String>) -> Option<&'static str> {
-    Some(match outcome.as_deref()? {
-        "creato" => texts::ROLE_CREATED,
-        "salvato" => texts::ROLE_SAVED,
-        "eliminato" => texts::ROLE_DELETED,
-        _ => return None,
-    })
-}
-
-/// Va alla pagina `path` caricandola dal server.
-fn go(path: &str) {
-    if let Some(window) = web_sys::window() {
-        let _ = window.location().set_href(path);
-    }
+    notice(
+        outcome,
+        &[
+            ("creato", texts::ROLE_CREATED),
+            ("salvato", texts::ROLE_SAVED),
+            ("eliminato", texts::ROLE_DELETED),
+        ],
+    )
 }
 
 /// Pagina «Ruoli» del tenant.
@@ -60,7 +51,7 @@ pub fn RolesPage() -> impl IntoView {
     let notice = roles_notice(query.get("esito"));
     let data = {
         let tenant = tenant.clone();
-        Resource::new(|| (), move |_| ui_roles_list(tenant.clone()))
+        OnceResource::new(ui_roles_list(tenant.clone()))
     };
     view! {
         <TenantShell>
@@ -598,51 +589,23 @@ fn RoleDialog(
 /// «Elimina» di un ruolo personalizzato.
 #[component]
 fn DeleteRoleDialog(row: RoleRow, tenant: String) -> impl IntoView {
-    let hydrated = use_hydrated();
     let delete = {
         let (tenant, slug) = (tenant.clone(), row.slug.clone());
         Action::new(move |_: &()| ui_roles_delete(tenant.clone(), slug.clone()))
     };
-    let pending = delete.pending();
     let done_href = format!("/{tenant}/admin/roles?esito=eliminato");
-    Effect::new(move |_| {
-        if let Some(Ok(())) = delete.value().get() {
-            go(&done_href);
-        }
-    });
     let question = format!("{} {}?", texts::DELETE_ROLE, row.name);
     view! {
-        <AlertDialog>
+        <ConfirmActionDialog
+            title=question
+            description=Some(texts::DELETE_ROLE_DESCRIPTION)
+            action=delete
+            done_href=done_href
+            tenant=tenant
+            confirm=texts::DELETE_ROLE
+        >
             <RowDialogKey key=format!("delete-role:{}", row.slug) />
-            <AlertDialogContent class="max-w-lg">
-                <AlertDialogBody>
-                    <AlertDialogHeader>
-                        <AlertDialogTitle>{question}</AlertDialogTitle>
-                        <AlertDialogDescription>{texts::DELETE_ROLE_DESCRIPTION}</AlertDialogDescription>
-                    </AlertDialogHeader>
-                    {move || {
-                        delete
-                            .value()
-                            .get()
-                            .and_then(Result::err)
-                            .map(|error| view! { <ErrorAlert error=error tenant=tenant.clone() /> })
-                    }}
-                    <AlertDialogFooter>
-                        <AlertDialogClose>{texts::CANCEL}</AlertDialogClose>
-                        <Button
-                            variant=ButtonVariant::Destructive
-                            attr:r#type="button"
-                            attr:disabled=move || !hydrated.get() || pending.get()
-                            on:click=move |_| {
-                                delete.dispatch(());
-                            }
-                        >
-                            {texts::DELETE_ROLE}
-                        </Button>
-                    </AlertDialogFooter>
-                </AlertDialogBody>
-            </AlertDialogContent>
-        </AlertDialog>
+        </ConfirmActionDialog>
     }
     .into_any()
 }

@@ -18,6 +18,7 @@ use crate::pages::manage::{
     CheckField, DetailItem, ErrorAlert, FORM_GRID, Loading, NoScriptNotice, SectionCard,
     SuccessNotice, TextField, general_error, use_hydrated,
 };
+use crate::pages::manage::{DestructiveAlert, WarningAlert};
 use crate::pages::{PageHeader, PlatformShell};
 use crate::phones::{
     MULTI_ADDRESS_NOTE, NOT_CONFIGURED, PLAIN_HTTP_LABEL, PLAIN_HTTP_WARNING, PLATFORM_SAVED,
@@ -62,8 +63,8 @@ pub fn ProvisioningPage() -> impl IntoView {
     } else {
         PLATFORM_SAVED
     };
-    let data = Resource::new(|| (), |_| platform_provisioning());
-    let tftp = Resource::new(|| (), |_| platform_tftp());
+    let data = OnceResource::new(platform_provisioning());
+    let tftp = OnceResource::new(platform_tftp());
     view! {
         <PlatformShell>
             <div class="flex flex-col gap-3">
@@ -126,9 +127,9 @@ pub fn ProvisioningForms(view: PlatformProvisioningView) -> impl IntoView {
     let card = view! { <PlainHttpCard view=view.clone() /> };
     let status = view.public_url.is_empty().then(|| {
         view! {
-            <Alert class="border-amber-500/60 text-amber-800 dark:text-amber-300" attr:role="status">
+            <WarningAlert attr:role="status">
                 <AlertDescription>{NOT_CONFIGURED}</AlertDescription>
-            </Alert>
+            </WarningAlert>
         }
     });
     view! {
@@ -184,10 +185,10 @@ fn PlainHttpCard(view: PlatformProvisioningView) -> impl IntoView {
     let error = Signal::derive(move || save.value().get().and_then(Result::err));
     let (public_url, sip_host) = (view.public_url.clone(), view.sip_host.clone());
     let warning = view! {
-        <Alert class="border-destructive/60 text-destructive" attr:role="alert" attr:data-name="PlainHttpWarning">
+        <DestructiveAlert attr:role="alert" attr:data-name="PlainHttpWarning">
             <AlertTitle>"Password leggibili sulla rete"</AlertTitle>
             <AlertDescription>{PLAIN_HTTP_WARNING}</AlertDescription>
-        </Alert>
+        </DestructiveAlert>
     };
     let action = if view.allow_plain_http {
         view! {
@@ -215,9 +216,9 @@ fn PlainHttpCard(view: PlatformProvisioningView) -> impl IntoView {
                                 "Vale solo per i telefoni nelle reti fidate della pagina Sicurezza; gli altri continuano a ricevere 403 in HTTP."
                             </AlertDialogDescription>
                         </AlertDialogHeader>
-                        <Alert class="border-destructive/60 text-destructive" attr:role="alert">
+                        <DestructiveAlert attr:role="alert">
                             <AlertDescription>{PLAIN_HTTP_WARNING}</AlertDescription>
-                        </Alert>
+                        </DestructiveAlert>
                         <AlertDialogFooter>
                             <AlertDialogClose>"Annulla"</AlertDialogClose>
                             <ActionForm action=save>
@@ -289,10 +290,10 @@ pub fn TftpTab(view: TftpSettingsView) -> impl IntoView {
     });
     let bind_error = status.error.clone().map(|text| {
         view! {
-            <Alert class="border-destructive/60 text-destructive" attr:role="alert" attr:data-name="TftpError">
+            <DestructiveAlert attr:role="alert" attr:data-name="TftpError">
                 <AlertTitle>{TFTP_ERROR_TITLE}</AlertTitle>
                 <AlertDescription>{text}</AlertDescription>
-            </Alert>
+            </DestructiveAlert>
         }
     });
     view! {

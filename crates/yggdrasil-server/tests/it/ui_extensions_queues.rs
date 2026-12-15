@@ -346,6 +346,15 @@ async fn extension_list_shows_only_the_tenant_and_marks_unavailable_states() {
     let reply = call(&router, "extension_get", "tenant=acme&number=200", &reader).await;
     // `Elenco` non basta per il dettaglio.
     assert_eq!(reply.status, StatusCode::FORBIDDEN, "{}", reply.body);
+    // Né per lo stato che la pagina del dettaglio rilegge.
+    let reply = call(
+        &router,
+        "extension_status",
+        "tenant=acme&number=100",
+        &reader,
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::FORBIDDEN, "{}", reply.body);
 
     let writer = user_with(
         state,
@@ -367,6 +376,34 @@ async fn extension_list_shows_only_the_tenant_and_marks_unavailable_states() {
     let reply = call(&router, "extension_get", "tenant=acme&number=200", &writer).await;
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
     assert_eq!(reply.json(), serde_json::Value::Null);
+    let reply = call(
+        &router,
+        "extension_status",
+        "tenant=acme&number=200",
+        &writer,
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(reply.json(), serde_json::Value::Null);
+    // Lo stato dell'interno: registrazione, chiamate e dispositivi, senza i
+    // dati del modulo.
+    let reply = call(
+        &router,
+        "extension_status",
+        "tenant=acme&number=100",
+        &writer,
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let status = reply.json();
+    let detail = call(&router, "extension_get", "tenant=acme&number=100", &writer)
+        .await
+        .json();
+    for field in ["registration", "calls", "active_calls", "devices"] {
+        assert_eq!(status[field], detail[field], "{field}: {status}");
+    }
+    assert!(status["devices"].is_object(), "{status}");
+    assert!(status.get("display_name").is_none(), "{status}");
 }
 
 #[tokio::test]
@@ -588,6 +625,16 @@ async fn sip_password_appears_only_in_create_and_regenerate_responses() {
         (
             "dati dettaglio",
             call(&router, "extension_get", "tenant=acme&number=100", &writer).await,
+        ),
+        (
+            "dati stato",
+            call(
+                &router,
+                "extension_status",
+                "tenant=acme&number=100",
+                &writer,
+            )
+            .await,
         ),
     ] {
         assert_eq!(reply.status, StatusCode::OK, "{label}: {}", reply.body);

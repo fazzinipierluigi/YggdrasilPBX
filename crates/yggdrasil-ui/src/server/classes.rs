@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 /// Riga dell'elenco delle classi di servizio. `allowed_routes` contiene solo
 /// le rotte in uscita che esistono ancora.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
 pub struct ClassRow {
     pub name: String,
     pub description: Option<String>,

@@ -73,7 +73,7 @@ fn row_line(row: &RecordingRow) -> Line<'static> {
     Line::raw(format!(
         "{} {} {} {} {}",
         fit(&received_label(row.started_ms), 11),
-        fit(&seconds_label(u64::from(row.duration_s)), 5),
+        fit(&seconds_label(u64::from(row.duration_s)), 7),
         fit(&origin_label(&row.origin), 20),
         fit(or_dash(&row.caller), 15),
         if row.missing { FILE_MISSING } else { "" },
@@ -183,7 +183,7 @@ impl Kind for Recordings {
         format!(
             "{} {} {} {} File",
             fit("Data UTC", 11),
-            fit("Durata", 5),
+            fit("Durata", 7),
             fit("Origine", 20),
             fit("Chiamante", 15),
         )
@@ -452,6 +452,26 @@ mod tests {
     fn size_is_human_with_a_comma() {
         assert_eq!(size_label(512), "512 B");
         assert_eq!(size_label(1_500_000), "1,5 MB");
+    }
+
+    #[test]
+    fn long_duration_is_shown_whole() {
+        let row = RecordingRow {
+            id: "r1".into(),
+            linkedid: "call-r1".into(),
+            origin: serde_json::json!({"kind": "queue", "id": "q", "name": "Vendite"}),
+            started_ms: 1_764_000_000_000,
+            ended_ms: 1_764_003_725_000,
+            duration_s: 3725,
+            size_bytes: 1,
+            caller: "101".into(),
+            called: "500".into(),
+            extensions: vec![],
+            missing: false,
+        };
+        let line = row_line(&row).to_string();
+        assert!(line.contains(" 1:02:05 "), "{line}");
+        assert!(!line.contains('…'), "{line}");
     }
 
     #[test]

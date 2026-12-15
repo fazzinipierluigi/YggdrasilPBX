@@ -412,7 +412,7 @@ pub fn parse_date_range(from: &str, to: &str) -> ParseResult<Option<DateRange>> 
 /// Campi di testo di una regola dell'orario, come li mostra l'editor (web e
 /// TUI). Ogni campo porta il nome del campo della regola che legge
 /// (`SCHEDULE_RULE_FIELDS`); l'intervallo di date ha due campi.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
 pub struct RuleDraft {
     pub exclude: bool,
     pub times: String,
@@ -789,7 +789,7 @@ pub const INVALID_TARIFF_PREFIX: &str =
 
 /// Una riga del listino come si scrive: prefisso e importi in unità della
 /// valuta (vedi [`parse_amount`]).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
 pub struct TariffDraft {
     pub prefix: String,
     pub per_minute: String,
@@ -902,7 +902,7 @@ pub fn inbound_rule_gap(rule: &InboundRule) -> Option<&'static str> {
 
 /// Campi di testo di una regola in uscita, come li mostra l'editor (web e
 /// TUI); il gruppo si sceglie a parte.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
 pub struct OutboundRuleDraft {
     /// Vuoto: qualsiasi momento.
     pub schedule: String,

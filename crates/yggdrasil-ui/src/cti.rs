@@ -277,15 +277,11 @@ pub fn reconnect_delay_s(attempt: u32) -> u32 {
     }
 }
 
-/// Durata in minuti e secondi (`m:ss`, i minuti oltre l'ora continuano a
-/// crescere); [`NO_DURATION`] senza durata (chiamata non ancora risposta).
-/// Un valore negativo (orologio del browser indietro) vale zero.
+/// Durata come orologio ([`crate::utils::clock`]: `m:ss`, `h:mm:ss` da
+/// un'ora in su); [`NO_DURATION`] senza durata (chiamata non ancora
+/// risposta). Un valore negativo (orologio del browser indietro) vale zero.
 pub fn format_duration(seconds: Option<i64>) -> String {
-    let Some(seconds) = seconds else {
-        return NO_DURATION.to_string();
-    };
-    let seconds = seconds.max(0);
-    format!("{}:{:02}", seconds / 60, seconds % 60)
+    seconds.map_or_else(|| NO_DURATION.to_string(), crate::utils::clock)
 }
 
 /// Secondi dal 1970-01-01 e scostamento dal tempo universale (in secondi)
@@ -572,8 +568,8 @@ mod tests {
         assert_eq!(format_duration(Some(5)), "0:05");
         assert_eq!(format_duration(Some(65)), "1:05");
         assert_eq!(format_duration(Some(600)), "10:00");
-        // Oltre l'ora restano minuti e secondi.
-        assert_eq!(format_duration(Some(3725)), "62:05");
+        // Da un'ora in su: ore, minuti e secondi (U-11).
+        assert_eq!(format_duration(Some(3725)), "1:02:05");
         // Un orologio del browser indietro rispetto al server: mai negativo.
         assert_eq!(format_duration(Some(-3)), "0:00");
     }

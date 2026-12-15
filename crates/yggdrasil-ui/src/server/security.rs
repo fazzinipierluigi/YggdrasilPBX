@@ -14,7 +14,7 @@ use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 
 /// Una rete dell'elenco modificabile. `zone`: `fidata` o `bloccata`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
 pub struct NetworkRow {
     pub network: String,
     pub zone: String,
@@ -22,7 +22,7 @@ pub struct NetworkRow {
 }
 
 /// Una zona implicita, in sola lettura, con il motivo.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
 pub struct ImplicitRow {
     pub network: String,
     pub reason: String,
@@ -49,7 +49,7 @@ pub struct NetworksView {
 }
 
 /// Un blocco. `start_unix` e `end_unix` in secondi Unix.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
 pub struct BanRow {
     pub id: String,
     pub ip: String,
@@ -105,7 +105,7 @@ pub struct DetectionSettings {
 }
 
 /// Una riga della scheda «Eventi»: mai l'account.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
 pub struct EventView {
     pub at_unix: i64,
     /// `sip` o `web`.
@@ -147,7 +147,7 @@ pub struct BanInput {
 
 /// Una rete interna aperta ai webhook (Fase 4, pezzo 9): `tenants` a `None`
 /// vale per tutti i tenant.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
 pub struct WebhookNetworkRow {
     pub network: String,
     pub tenants: Option<Vec<String>>,
