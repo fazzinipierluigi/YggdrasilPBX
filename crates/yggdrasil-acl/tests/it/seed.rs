@@ -725,3 +725,71 @@ async fn builtin_roles_know_web_cti() {
         Level::Nessuno
     );
 }
+
+/// Fissa numero e descrizione di ogni passo del seed: il refactoring dei
+/// passi (T-04) non deve cambiarli, perché `_migrations` li registra.
+#[test]
+fn seed_versions_unchanged() {
+    const EXPECTED: [(u32, &str); 14] = [
+        (1, "seed ruoli built-in tenant-admin e privacy-admin"),
+        (
+            2,
+            "modulo Stato: Lettura a tenant-admin, Nessuno a privacy-admin",
+        ),
+        (
+            3,
+            "moduli Routes e ActiveCalls: Scrittura e Lettura a tenant-admin, Nessuno a privacy-admin",
+        ),
+        (
+            4,
+            "moduli Sounds, Ivr e RingGroups: Scrittura a tenant-admin, Nessuno a privacy-admin",
+        ),
+        (
+            5,
+            "moduli Parking e Paging: Scrittura a tenant-admin, Nessuno a privacy-admin",
+        ),
+        (
+            6,
+            "moduli Voicemail e Conferences: Scrittura a tenant-admin, Nessuno a privacy-admin",
+        ),
+        (
+            7,
+            "modulo Phones: Scrittura a tenant-admin, Nessuno a privacy-admin",
+        ),
+        (
+            8,
+            "modulo Contacts: Scrittura a tenant-admin, Nessuno a privacy-admin",
+        ),
+        (
+            9,
+            "modulo Users: Scrittura a tenant-admin, Nessuno a privacy-admin; nome dei ruoli unico",
+        ),
+        (
+            10,
+            "modulo Applications: Scrittura a tenant-admin, Nessuno a privacy-admin",
+        ),
+        (
+            11,
+            "modulo CallControl: Scrittura a tenant-admin, Nessuno a privacy-admin",
+        ),
+        (
+            12,
+            "modulo Presence: Scrittura a tenant-admin, Nessuno a privacy-admin",
+        ),
+        (
+            13,
+            "modulo PersonalTokens: Scrittura a tenant-admin, Nessuno a privacy-admin",
+        ),
+        (
+            14,
+            "modulo WebCti: Scrittura a tenant-admin, Nessuno a privacy-admin",
+        ),
+    ];
+    assert_eq!(SEED_MIGRATIONS.owner, "yggdrasil-acl");
+    let got: Vec<(u32, &str)> = SEED_MIGRATIONS
+        .steps
+        .iter()
+        .map(|step| (step.version, step.description))
+        .collect();
+    assert_eq!(got, EXPECTED);
+}
