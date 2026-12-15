@@ -19,7 +19,7 @@ pub use model::{
     ContactsSettings, FieldError, ImportMode, NumberType, RowError, StoredNumber,
 };
 pub use personal::{
-    LinkError, LinkableUser, LinkedExtension, MAX_PERSONAL_CONTACTS, MAX_PERSONAL_IMPORT_BYTES,
+    LinkError, LinkableUserView, LinkedExtension, MAX_PERSONAL_CONTACTS, MAX_PERSONAL_IMPORT_BYTES,
     MAX_PERSONAL_IMPORT_ROWS, PERSONAL_CONTACTS_COLLECTION, PERSONAL_SETTINGS_COLLECTION,
     PersonalRekey, PersonalSettings, PurgeReport, extension_of, link_user, linkable_users,
     linked_user, load_personal_settings, purge_orphans, purge_user_data, save_personal_settings,

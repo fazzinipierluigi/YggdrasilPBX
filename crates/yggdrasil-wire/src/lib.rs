@@ -9,6 +9,7 @@ pub mod call_apps;
 pub mod classes;
 pub mod conferences;
 pub mod cti;
+pub mod extensions;
 pub mod firmware;
 pub mod mac;
 pub mod phone_files;

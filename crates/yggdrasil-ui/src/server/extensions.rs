@@ -138,23 +138,7 @@ impl From<ExtensionDetail> for ExtensionStatus {
     }
 }
 
-/// L'utente collegato a un interno: mai email, ruoli o password.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LinkedUserView {
-    pub id: String,
-    pub username: String,
-    pub display_name: String,
-}
-
-/// Un utente che si può collegare a un interno; `extension` è l'interno a
-/// cui è già collegato (la voce non è selezionabile).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LinkableUserView {
-    pub id: String,
-    pub username: String,
-    pub display_name: String,
-    pub extension: Option<String>,
-}
+pub use yggdrasil_wire::extensions::{LinkableUserView, LinkedUserView};
 
 /// Dispositivi e reperibilità di un interno (sezione della pagina
 /// dell'interno): mai il PIN né il suo hash, solo se è impostato.

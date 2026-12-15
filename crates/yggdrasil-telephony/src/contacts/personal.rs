@@ -60,16 +60,7 @@ pub struct LinkedExtension {
     pub display_name: String,
 }
 
-/// Un utente che l'amministratore può legare a un interno: solo i campi
-/// minimi, mai email, ruoli o password.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LinkableUser {
-    pub id: String,
-    pub username: String,
-    pub display_name: String,
-    /// Interno a cui è già legato, se c'è.
-    pub extension: Option<String>,
-}
+pub use yggdrasil_wire::extensions::LinkableUserView;
 
 /// Perché un legame non si può fare.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -172,7 +163,7 @@ pub async fn extension_of(
 }
 
 /// Gli utenti legabili, ordinati per `username`.
-pub async fn linkable_users(db: &Database) -> Result<Vec<LinkableUser>, TelephonyError> {
+pub async fn linkable_users(db: &Database) -> Result<Vec<LinkableUserView>, TelephonyError> {
     let users: Vec<Document> = db
         .collection::<Document>(USERS_COLLECTION)
         .find(doc! {})
@@ -201,7 +192,7 @@ pub async fn linkable_users(db: &Database) -> Result<Vec<LinkableUser>, Telephon
         .iter()
         .filter_map(|user| {
             let id = user.get_str("_id").ok()?.to_string();
-            Some(LinkableUser {
+            Some(LinkableUserView {
                 username: user.get_str("username").unwrap_or_default().to_string(),
                 display_name: user.get_str("display_name").unwrap_or_default().to_string(),
                 extension: linked.get(&id).cloned(),

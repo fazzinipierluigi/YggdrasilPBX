@@ -2360,7 +2360,7 @@ mod ui_twins {
     use yggdrasil_server::services::classes::ClassInfo;
     use yggdrasil_server::services::contacts::LookupStats;
     use yggdrasil_server::services::cti::{CtiConsultationView, CtiPartyView};
-    use yggdrasil_server::services::extensions::LinkedUser;
+    use yggdrasil_server::services::extensions::LinkedUserView;
     use yggdrasil_server::services::queue_agents::{AgentLive, QueueLive};
     use yggdrasil_server::services::security::ImplicitRow;
     use yggdrasil_server::services::settings::SmtpTestOutcome;
@@ -2368,7 +2368,7 @@ mod ui_twins {
     use yggdrasil_server::services::voicemail::BoxSummary;
     use yggdrasil_server::services::webhooks::WebhookNetworkRow;
     use yggdrasil_server::voicemail::spool::Greetings;
-    use yggdrasil_telephony::contacts::{LinkableUser, LinkedExtension};
+    use yggdrasil_telephony::contacts::{LinkableUserView, LinkedExtension};
     use yggdrasil_telephony::security::RuleSettings;
     use yggdrasil_telephony::sip_tls::TenantTlsUse;
     use yggdrasil_ui::server as ui;
@@ -2736,7 +2736,7 @@ mod ui_twins {
             ),
             (
                 "linkable",
-                pretty(&LinkableUser {
+                pretty(&LinkableUserView {
                     id: "u1".into(),
                     username: "anna".into(),
                     display_name: "Anna Rossi".into(),
@@ -2756,7 +2756,7 @@ mod ui_twins {
             ),
             (
                 "linkable_none",
-                pretty(&LinkableUser {
+                pretty(&LinkableUserView {
                     id: "u2".into(),
                     username: "bruno".into(),
                     display_name: "Bruno".into(),
@@ -2776,7 +2776,7 @@ mod ui_twins {
             ),
             (
                 "linked",
-                pretty(&LinkedUser {
+                pretty(&LinkedUserView {
                     id: "u1".into(),
                     username: "anna".into(),
                     display_name: "Anna Rossi".into(),

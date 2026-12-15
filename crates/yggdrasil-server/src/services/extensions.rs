@@ -182,19 +182,13 @@ pub async fn list_extensions(
     Ok(extensions.into_iter().map(ExtensionInfo::from).collect())
 }
 
-/// L'utente legato a un interno, con i soli campi minimi.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct LinkedUser {
-    pub id: String,
-    pub username: String,
-    pub display_name: String,
-}
+pub use yggdrasil_wire::extensions::LinkedUserView;
 
 /// Gli utenti che si possono legare a un interno, per `username`.
 pub async fn linkable_users(
     _state: &AppState,
     tenant: &TenantContext,
-) -> Result<Vec<yggdrasil_telephony::contacts::LinkableUser>, ServiceError> {
+) -> Result<Vec<yggdrasil_telephony::contacts::LinkableUserView>, ServiceError> {
     yggdrasil_telephony::contacts::linkable_users(&tenant.db)
         .await
         .map_err(ServiceError::internal)
@@ -206,7 +200,7 @@ pub async fn linked_user(
     _state: &AppState,
     tenant: &TenantContext,
     number: &str,
-) -> Result<Option<LinkedUser>, ServiceError> {
+) -> Result<Option<LinkedUserView>, ServiceError> {
     use mongodb::bson::{Document, doc};
     if domain::find_extension(&tenant.db, number)
         .await
@@ -228,7 +222,7 @@ pub async fn linked_user(
         .projection(doc! { "username": 1, "display_name": 1 })
         .await
         .map_err(ServiceError::internal)?;
-    Ok(user.map(|user| LinkedUser {
+    Ok(user.map(|user| LinkedUserView {
         username: user.get_str("username").unwrap_or_default().to_string(),
         display_name: user.get_str("display_name").unwrap_or_default().to_string(),
         id,
