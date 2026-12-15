@@ -39,6 +39,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::net::TcpListener;
 
+#[path = "fake_asterisk/conf.rs"]
 mod conf;
 
 use conf::{ari_credentials, conf_value, config_dir};
