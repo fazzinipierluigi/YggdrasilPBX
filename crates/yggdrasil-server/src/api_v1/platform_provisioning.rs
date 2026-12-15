@@ -348,14 +348,7 @@ pub struct FirmwareListQuery {
 // --- Aiuti ---
 
 fn vendor_of(text: &str) -> Option<Vendor> {
-    serde_json::from_value(serde_json::Value::String(text.to_string())).ok()
-}
-
-fn vendor_name(vendor: Vendor) -> String {
-    match serde_json::to_value(vendor) {
-        Ok(serde_json::Value::String(name)) => name,
-        _ => format!("{vendor:?}").to_lowercase(),
-    }
+    text.parse().ok()
 }
 
 fn firmware_not_found() -> ApiError {
@@ -380,7 +373,7 @@ fn firmware_error(error: ServiceError) -> ApiError {
 fn entry_key(entry: &EntryRow) -> String {
     format!(
         "{}\0{}\0{}",
-        vendor_name(entry.vendor),
+        entry.vendor.as_str(),
         entry.version,
         entry.sha256
     )

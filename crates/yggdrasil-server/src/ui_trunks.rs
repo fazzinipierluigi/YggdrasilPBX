@@ -70,28 +70,15 @@ fn port_from_form(value: &str) -> Result<u16, ManageError> {
 fn tls_from_form(input: &TrunkInput) -> Result<TrunkTls, ManageError> {
     let transport = match input.transport.as_str() {
         "" => None,
-        "udp" => Some(TrunkTransport::Udp),
-        "tls" => Some(TrunkTransport::Tls),
-        _ => {
-            return Err(rejected_field(
-                "transport",
-                yggdrasil_ui::security::INVALID_TRUNK_TRANSPORT,
-            ));
-        }
+        other => Some(other.parse::<TrunkTransport>().map_err(|_| {
+            rejected_field("transport", yggdrasil_ui::security::INVALID_TRUNK_TRANSPORT)
+        })?),
     };
     let encryption = crate::ui_extensions::encryption_from_form(&input.encryption)?;
     Ok(TrunkTls {
         transport,
         encryption,
     })
-}
-
-fn transport_name(transport: TrunkTransport) -> String {
-    match transport {
-        TrunkTransport::Udp => "udp",
-        TrunkTransport::Tls => "tls",
-    }
-    .to_string()
 }
 
 pub fn trunk_form_options(tenant: String) -> ManageFuture<ui::TrunkFormChoices> {
@@ -256,7 +243,7 @@ pub fn trunk_get(tenant: String, name: String) -> ManageFuture<Option<TrunkDetai
             rejection_reason: info.rejection_reason,
             password_set,
             used_by,
-            transport: transport_name(info.transport),
+            transport: info.transport.as_str().to_string(),
             encryption: crate::ui_extensions::encryption_name(info.encryption),
         }))
     })

@@ -69,7 +69,7 @@ use axum::response::Response;
 use axum::routing::get;
 use futures::StreamExt;
 use std::time::Instant;
-use yggdrasil_telephony::provisioning::{FirmwareEntry, Vendor, is_valid_file_name};
+use yggdrasil_telephony::provisioning::{FirmwareEntry, is_valid_file_name};
 use yggdrasil_telephony::security::{Verdict, canonical_ip, verdict};
 
 /// Percorso della rotta pubblica.
@@ -272,11 +272,6 @@ pub(crate) async fn answer(
     }
 }
 
-/// Nome del produttore come nel JSON (`yealink`).
-fn vendor_name(vendor: Vendor) -> String {
-    format!("{vendor:?}").to_lowercase()
-}
-
 /// File del firmware assente o illeggibile: 404 (contato dal limitatore)
 /// e un `error` nel log, mai un 500 (spec §9.3, Review Focus 5).
 async fn firmware_missing(
@@ -287,7 +282,7 @@ async fn firmware_missing(
 ) -> Response {
     tracing::error!(
         "firmware {} {} (sha256:{}): file non leggibile nella libreria: {error}",
-        vendor_name(entry.vendor),
+        entry.vendor.as_str(),
         entry.version,
         entry.short_id
     );
@@ -348,7 +343,7 @@ async fn serve_firmware(
     };
     tracing::info!(
         "firmware {} {} scaricato da {}",
-        vendor_name(entry.vendor),
+        entry.vendor.as_str(),
         entry.version,
         asked.ip
     );

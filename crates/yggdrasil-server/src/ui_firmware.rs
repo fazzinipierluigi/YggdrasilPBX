@@ -35,13 +35,6 @@ fn done(outcome: &str) {
     redirect_to(&format!("/platform/admin/firmware?esito={outcome}"));
 }
 
-fn vendor_name(vendor: Vendor) -> String {
-    match serde_json::to_value(vendor) {
-        Ok(serde_json::Value::String(name)) => name,
-        _ => format!("{vendor:?}").to_lowercase(),
-    }
-}
-
 /// Testo di un riferimento, come il 409 della REST.
 pub(crate) fn reference_text(reference: &FirmwareReference) -> String {
     match reference {
@@ -94,7 +87,7 @@ pub(crate) async fn library_view(
             uploaded_at_unix: unix(&row.uploaded_at),
             short_id: row.short_id,
             sha256: row.sha256,
-            vendor: vendor_name(row.vendor),
+            vendor: row.vendor.as_str().to_string(),
             models: row.models,
             version: row.version,
             file_name: row.file_name,
@@ -108,7 +101,7 @@ pub(crate) async fn library_view(
     let rows = receivers
         .clone()
         .filter_map(|info| {
-            let vendor = vendor_name(info.vendor);
+            let vendor = info.vendor.as_str().to_string();
             let available: Vec<String> = entries
                 .iter()
                 .filter(|e| e.vendor == vendor && e.models.iter().any(|m| m == info.model))

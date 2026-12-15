@@ -14,6 +14,11 @@ pub enum TimeFormat {
     H12,
 }
 
+crate::wire_name::wire_names!(TimeFormat {
+    H24 => "h24",
+    H12 => "h12",
+});
+
 /// `Default`: il file non scrive la suoneria e il telefono tiene la sua.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -27,6 +32,15 @@ pub enum Ringtone {
     Ring4,
     Ring5,
 }
+
+crate::wire_name::wire_names!(Ringtone {
+    Default => "default",
+    Ring1 => "ring1",
+    Ring2 => "ring2",
+    Ring3 => "ring3",
+    Ring4 => "ring4",
+    Ring5 => "ring5",
+});
 
 /// Valori propri del telefono; ogni campo assente vuol dire «come il tenant».
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]

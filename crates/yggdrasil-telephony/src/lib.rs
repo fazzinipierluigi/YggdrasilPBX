@@ -17,6 +17,7 @@ pub mod extension;
 pub mod follow_me;
 pub mod ivr;
 mod migrations;
+pub mod wire_name;
 pub mod page_group;
 pub mod parking;
 pub mod presence;
