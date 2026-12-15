@@ -101,6 +101,7 @@ pub mod ui_trunks;
 pub mod ui_users;
 pub mod ui_voicemail;
 pub mod ui_webhooks;
+mod util;
 pub mod voicemail;
 pub mod voicemail_watch;
 pub mod webhooks;

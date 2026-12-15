@@ -21,6 +21,7 @@ use yggdrasil_server::services::applications::{
     TokenStatus,
 };
 use yggdrasil_server::services::page::PageRequest;
+use yggdrasil_server::services::personal_tokens::{self, NewPersonalToken};
 use yggdrasil_server::services::{ServiceError, audit};
 
 fn grant(module: Module, level: Level) -> GrantEntry {
@@ -1456,4 +1457,54 @@ async fn events_notice_on_revoke_update_delete() {
         .unwrap();
     assert_eq!(notices.try_recv().unwrap(), "acme");
     assert!(notices.try_recv().is_err());
+}
+
+/// Una regola sola per l'etichetta dei due tipi di token (decisione 6 della
+/// revisione): presente e vuota dopo il `trim` è 422 `validation` su
+/// `label`, per le applicazioni come per i token personali.
+#[tokio::test]
+async fn empty_label_rejected_for_both() {
+    let fx = fixture().await;
+    let admin = admin(&fx).await;
+    let app = applications::create_application(
+        &fx.state,
+        &fx.tenant,
+        &admin,
+        new_app("Gestionale", vec![]),
+    )
+    .await
+    .unwrap();
+    for label in ["", "   "] {
+        let app_result = applications::create_token(
+            &fx.state,
+            &fx.tenant,
+            &admin,
+            &app.id,
+            NewToken {
+                label: Some(label.to_string()),
+                expires_at: None,
+            },
+        )
+        .await;
+        match app_result {
+            Err(ServiceError::Invalid { field, .. }) => assert_eq!(field, "label"),
+            other => panic!("applicazione, etichetta {label:?}: {other:?}"),
+        }
+        let personal_result = personal_tokens::create_token(
+            &fx.state,
+            &fx.tenant,
+            &admin,
+            NewPersonalToken {
+                label: Some(label.to_string()),
+                expires_at: in_secs(30 * 86_400),
+                grants: None,
+                me_access: true,
+            },
+        )
+        .await;
+        match personal_result {
+            Err(ServiceError::Invalid { field, .. }) => assert_eq!(field, "label"),
+            other => panic!("token personale, etichetta {label:?}: {other:?}"),
+        }
+    }
 }

@@ -56,6 +56,7 @@ pub mod settings;
 pub mod sip_tls;
 pub mod sounds;
 pub mod tftp;
+pub(crate) mod tokens_common;
 pub mod trunks;
 pub mod users;
 pub mod voicemail;

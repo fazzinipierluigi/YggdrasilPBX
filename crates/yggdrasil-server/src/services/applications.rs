@@ -13,6 +13,7 @@
 
 use super::actor::Actor;
 use super::page::{Page, PageRequest};
+use super::tokens_common::{self, BearerRejection, authenticate_bearer, validate_label};
 use super::users::{is_duplicate, literal_regex, record_audit, with_admin_lock};
 use super::{ServiceError, audit};
 use crate::tenant::{AppState, TenantContext};
@@ -21,13 +22,12 @@ use mongodb::bson::{self, DateTime, Document, doc};
 use mongodb::{Collection, Database};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::time::Instant;
 use yggdrasil_acl::{GrantEntry, Level, Module, grantable_to_applications, grants_within};
 use yggdrasil_auth::app_token::{
-    APP_TOKENS_COLLECTION, APPLICATIONS_COLLECTION, AppTokenDoc, ApplicationDoc, generate_token,
-    parse_token, token_prefix,
+    APP_TOKENS_COLLECTION, APPLICATIONS_COLLECTION, AppTokenDoc, ApplicationDoc, TokenKind,
+    generate_token, token_prefix,
 };
-use yggdrasil_db::{TenantSlug, TenantStatus, get_tenant};
+use yggdrasil_db::TenantSlug;
 
 /// Stato di un token nella risorsa.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -153,8 +153,6 @@ pub const MAX_ACTIVE_TOKENS: u64 = 5;
 const MAX_NAME: usize = 60;
 /// Lunghezza massima della descrizione.
 const MAX_DESCRIPTION: usize = 200;
-/// Lunghezza massima dell'etichetta di un token.
-const MAX_LABEL: usize = 60;
 
 // ---------------------------------------------------------------------------
 // Regole (spec §6)
@@ -263,16 +261,6 @@ fn validate_grants(grants: Vec<GrantEntry>) -> Result<Vec<GrantEntry>, ServiceEr
         .into_iter()
         .filter(|grant| grant.level != Level::Nessuno)
         .collect())
-}
-
-/// Etichetta facoltativa (vuota vale assente), al più 60 caratteri.
-fn validate_label(label: Option<String>) -> Result<Option<String>, ServiceError> {
-    match super::non_empty(label.map(|text| text.trim().to_string())) {
-        Some(text) if text.chars().count() > MAX_LABEL => {
-            Err(invalid("label", "etichetta di al più 60 caratteri"))
-        }
-        label => Ok(label),
-    }
 }
 
 /// Scadenza facoltativa, nel futuro.
@@ -762,7 +750,7 @@ pub async fn create_token(
     new: NewToken,
 ) -> Result<CreatedToken, ServiceError> {
     let own = require_writer(actor)?;
-    let label = validate_label(new.label)?;
+    let label = validate_label(new.label.as_deref())?;
     let expires_at = validate_expires_at(new.expires_at)?;
     let (app_name, doc, value) = with_admin_lock(&tenant.db, async {
         let app = find_app(&tenant.db, app_id).await?;
@@ -878,6 +866,17 @@ fn internal_rejection(error: impl std::fmt::Display) -> TokenRejection {
     TokenRejection::Internal
 }
 
+impl From<BearerRejection> for TokenRejection {
+    fn from(rejection: BearerRejection) -> Self {
+        match rejection {
+            BearerRejection::Unknown => TokenRejection::Unknown,
+            BearerRejection::Revoked { token_id } => TokenRejection::Revoked { token_id },
+            BearerRejection::Expired { token_id } => TokenRejection::Expired { token_id },
+            BearerRejection::Internal => TokenRejection::Internal,
+        }
+    }
+}
+
 /// Tenant e applicazione di un Bearer (forma, slug, tenant attivo,
 /// documento, hash, poi revoca, scadenza, applicazione esistente e attiva).
 /// `Expired`, `Revoked` e `Disabled` solo con il segreto giusto; ogni altro
@@ -886,29 +885,13 @@ pub async fn authenticate_token(
     state: &AppState,
     raw: &str,
 ) -> Result<(TenantContext, AppPrincipal), TokenRejection> {
-    let parsed = parse_token(raw).ok_or(TokenRejection::Unknown)?;
-    let slug = TenantSlug::parse(parsed.slug).map_err(|_| TokenRejection::Unknown)?;
-    let tenant = get_tenant(&state.mongo, &slug)
-        .await
-        .map_err(internal_rejection)?;
-    if tenant.is_none_or(|tenant| tenant.status != TenantStatus::Active) {
-        return Err(TokenRejection::Unknown);
-    }
-    let db = state.mongo.tenant(&slug);
-    let token = tokens(&db)
-        .find_one(doc! { "_id": parsed.id })
-        .await
-        .map_err(internal_rejection)?
-        .ok_or(TokenRejection::Unknown)?;
-    if !parsed.matches(&token.secret_hash) {
-        return Err(TokenRejection::Unknown);
-    }
-    if token.revoked_at.is_some() {
-        return Err(TokenRejection::Revoked { token_id: token.id });
-    }
-    if token.expires_at.is_some_and(|at| at <= DateTime::now()) {
-        return Err(TokenRejection::Expired { token_id: token.id });
-    }
+    let (slug, db, token) = authenticate_bearer::<AppTokenDoc>(
+        state,
+        raw,
+        TokenKind::Application,
+        "delle applicazioni",
+    )
+    .await?;
     let app = applications(&db)
         .find_one(doc! { "_id": &token.app_id })
         .await
@@ -936,20 +919,5 @@ pub async fn authenticate_token(
 /// più una volta al minuto (§8.5). Un errore resta nel log: la richiesta
 /// non fallisce per questo.
 pub async fn touch_last_used(state: &AppState, tenant: &TenantContext, token_id: &str) {
-    let due = match state.security.api_limits.lock() {
-        Ok(mut limits) => limits.should_touch(token_id, Instant::now()),
-        Err(poisoned) => poisoned.into_inner().should_touch(token_id, Instant::now()),
-    };
-    if !due {
-        return;
-    }
-    if let Err(error) = tokens(&tenant.db)
-        .update_one(
-            doc! { "_id": token_id },
-            doc! { "$set": { "last_used_at": DateTime::now() } },
-        )
-        .await
-    {
-        tracing::warn!("ultimo uso del token {token_id} non scritto: {error}");
-    }
+    tokens_common::touch_last_used(state, tokens(&tenant.db), token_id, token_id, "").await;
 }
