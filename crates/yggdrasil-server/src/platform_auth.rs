@@ -10,9 +10,7 @@ use axum::response::{IntoResponse, Response};
 use axum_extra::extract::cookie::{Cookie, CookieJar, SignedCookieJar};
 use std::time::Duration;
 use yggdrasil_auth::platform_admin::find_platform_admin_by_username;
-use yggdrasil_auth::session::{
-    PLATFORM_SESSIONS_COLLECTION, Session, create_session, delete_session,
-};
+use yggdrasil_auth::session::{PLATFORM_SESSIONS_COLLECTION, Session, create_session};
 use yggdrasil_auth::verify_password;
 
 pub const PLATFORM_SESSION_COOKIE_NAME: &str = "ygg_platform_session";
@@ -128,21 +126,15 @@ pub async fn ui_platform_login(
 /// piattaforma (la verifica anche la guardia), la cancella, rimuove il
 /// cookie e rimanda a `/platform/login`.
 pub async fn ui_platform_logout() -> Result<(), leptos::prelude::ServerFnError> {
-    crate::ui_auth::require_platform().await?;
-    let login = crate::ui_auth::LoginPage::Platform;
-    let (state, jar) = crate::ui_auth::server_fn_request(login).await?;
-    if let Some(cookie) = jar.get(PLATFORM_SESSION_COOKIE_NAME) {
-        delete_session(
-            &state.mongo.control(),
-            PLATFORM_SESSIONS_COLLECTION,
-            cookie.value(),
-        )
-        .await
-        .map_err(|error| login::login_failure(login::internal(error), login))?;
-    }
-    crate::ui_auth::set_response_cookies(
-        jar.remove(Cookie::build(PLATFORM_SESSION_COOKIE_NAME).path("/")),
-    );
-    crate::ui_auth::redirect_after("/platform/login");
-    Ok(())
+    let (state, jar) = crate::ui_auth::platform_request().await?;
+    login::end_session(
+        &state.mongo.control(),
+        PLATFORM_SESSIONS_COLLECTION,
+        jar,
+        PLATFORM_SESSION_COOKIE_NAME,
+        |value| value,
+        crate::ui_auth::LoginPage::Platform,
+        "/platform/login",
+    )
+    .await
 }

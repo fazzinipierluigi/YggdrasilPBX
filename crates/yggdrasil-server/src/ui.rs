@@ -72,11 +72,14 @@ pub fn leptos_options() -> LeptosOptions {
 /// senza pagine: è quello che serve in modalità setup.
 pub fn assets_router() -> Router {
     Router::new()
-        .route("/pkg/{*path}", get(pkg_asset))
-        .route("/fonts/{*path}", get(font_asset))
-        .route("/app_components/{*path}", get(app_component_asset))
-        .route("/brand/{*path}", get(brand_asset))
-        .route("/webphone/{*path}", get(webphone_asset))
+        .route("/pkg/{*path}", get(embedded_asset("pkg")))
+        .route("/fonts/{*path}", get(embedded_asset("fonts")))
+        .route(
+            "/app_components/{*path}",
+            get(embedded_asset("app_components")),
+        )
+        .route("/brand/{*path}", get(embedded_asset("brand")))
+        .route("/webphone/{*path}", get(embedded_asset("webphone")))
 }
 
 /// Asset del sito più le pagine di [`yggdrasil_ui::App`], renderizzate da
@@ -225,24 +228,15 @@ fn platform_logout_backend() -> BackendFuture {
     Box::pin(crate::platform_auth::ui_platform_logout())
 }
 
-async fn pkg_asset(Path(path): Path<String>, headers: HeaderMap) -> Response {
-    serve_asset(&format!("pkg/{path}"), &headers)
-}
-
-async fn font_asset(Path(path): Path<String>, headers: HeaderMap) -> Response {
-    serve_asset(&format!("fonts/{path}"), &headers)
-}
-
-async fn app_component_asset(Path(path): Path<String>, headers: HeaderMap) -> Response {
-    serve_asset(&format!("app_components/{path}"), &headers)
-}
-
-async fn brand_asset(Path(path): Path<String>, headers: HeaderMap) -> Response {
-    serve_asset(&format!("brand/{path}"), &headers)
-}
-
-async fn webphone_asset(Path(path): Path<String>, headers: HeaderMap) -> Response {
-    serve_asset(&format!("webphone/{path}"), &headers)
+/// Handler dei file incorporati sotto `prefix` (`pkg`, `fonts`, …): la
+/// coda del percorso della rotta `/{prefix}/{*path}`.
+fn embedded_asset(
+    prefix: &'static str,
+) -> impl Fn(Path<String>, HeaderMap) -> std::future::Ready<Response> + Clone + Send + Sync + 'static
+{
+    move |Path(path): Path<String>, headers: HeaderMap| {
+        std::future::ready(serve_asset(&format!("{prefix}/{path}"), &headers))
+    }
 }
 
 /// Risposta con il file incorporato `path`. I nomi non contengono un hash
