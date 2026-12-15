@@ -1,9 +1,9 @@
-//! Segreteria: le caselle e i messaggi come li manda il servizio al
-//! pannello e alla TUI.
+//! Segreteria: le caselle, i messaggi, i saluti e la prova di invio come li
+//! manda il servizio al pannello e alla TUI.
 //!
 //! Non sono corpi della REST (la v1 ha le sue viste, `BoxSummary` e
-//! `VoicemailMessage` di `api_v1::voicemail`). `Folder` invece sì: lo usa
-//! anche la v1.
+//! `VoicemailMessage` di `api_v1::voicemail`). `Folder` e `Greetings`
+//! invece sì: li usa anche la v1.
 
 use serde::{Deserialize, Serialize};
 
@@ -17,8 +17,8 @@ pub enum Folder {
 }
 
 /// Una casella nell'elenco delle caselle.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BoxSummary {
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct VoicemailBoxRow {
     pub extension: String,
     pub enabled: bool,
     pub new: usize,
@@ -41,4 +41,22 @@ pub struct MessageRow {
     /// Ricezione, in millisecondi Unix.
     pub received_ms: i64,
     pub duration_s: u32,
+}
+
+/// Saluti della casella registrati dal telefono (file `unavail.*`,
+/// `busy.*` e `greet.*` di `app_voicemail` nella cartella della casella).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct Greetings {
+    pub unavailable: bool,
+    pub busy: bool,
+    pub name: bool,
+}
+
+/// Esito della prova di invio: `error` dice il tipo (e il codice SMTP), mai
+/// il testo della risposta del server né gli indirizzi.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SmtpTestView {
+    pub sent: bool,
+    pub error: Option<String>,
 }

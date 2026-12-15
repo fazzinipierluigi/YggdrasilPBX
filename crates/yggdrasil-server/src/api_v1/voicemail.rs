@@ -25,7 +25,7 @@ use super::{ApiError, V1Route, v1_permission};
 use crate::services::ServiceError;
 use crate::services::config_audit::ConfigAction;
 use crate::services::voicemail::{
-    self as service, AudioUse, BoxPatch, BoxStatus, BoxSummary as ServiceBoxSummary, MessageRow,
+    self as service, AudioUse, BoxPatch, BoxStatus, MessageRow, VoicemailBoxRow,
 };
 use crate::tenant::AppState;
 use crate::voicemail::spool::{Folder, Greetings};
@@ -287,8 +287,8 @@ pub struct BoxSummary {
     pub old: usize,
 }
 
-impl From<ServiceBoxSummary> for BoxSummary {
-    fn from(summary: ServiceBoxSummary) -> Self {
+impl From<VoicemailBoxRow> for BoxSummary {
+    fn from(summary: VoicemailBoxRow) -> Self {
         Self {
             extension: summary.extension,
             enabled: summary.enabled,

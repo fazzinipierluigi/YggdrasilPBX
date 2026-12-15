@@ -21,7 +21,7 @@ use crate::ui::confirm::{Confirm, Then};
 use crate::ui::layout::{KeyHint, muted_style};
 use crate::ui::manage::{DetailKey, Kind, Opened, PERIOD, fit, heading, item};
 use crate::ui::shell::Section;
-use yggdrasil_wire::voicemail::{BoxSummary, Folder, MessageRow};
+use yggdrasil_wire::voicemail::{Folder, MessageRow, VoicemailBoxRow};
 
 #[derive(Debug, Clone)]
 pub struct Voicemail;
@@ -104,8 +104,8 @@ fn chosen<'a>(opened: &'a Opened<Voicemail>) -> Option<&'a MessageRow> {
 }
 
 impl Kind for Voicemail {
-    type List = Vec<BoxSummary>;
-    type Row = BoxSummary;
+    type List = Vec<VoicemailBoxRow>;
+    type Row = VoicemailBoxRow;
     type Detail = Vec<MessageRow>;
     type Extra = ();
 
@@ -137,13 +137,13 @@ impl Kind for Voicemail {
         }
     }
 
-    fn rows(list: &Vec<BoxSummary>) -> &[BoxSummary] {
+    fn rows(list: &Vec<VoicemailBoxRow>) -> &[VoicemailBoxRow] {
         list
     }
 
-    fn visible(list: &Vec<BoxSummary>, query: &str) -> Vec<BoxSummary> {
+    fn visible(list: &Vec<VoicemailBoxRow>, query: &str) -> Vec<VoicemailBoxRow> {
         let query = query.trim();
-        let mut rows: Vec<BoxSummary> = list
+        let mut rows: Vec<VoicemailBoxRow> = list
             .iter()
             .filter(|row| row.extension.contains(query))
             .cloned()
@@ -152,11 +152,11 @@ impl Kind for Voicemail {
         rows
     }
 
-    fn key(row: &BoxSummary) -> &str {
+    fn key(row: &VoicemailBoxRow) -> &str {
         &row.extension
     }
 
-    fn header(_list: &Vec<BoxSummary>) -> String {
+    fn header(_list: &Vec<VoicemailBoxRow>) -> String {
         format!(
             "{} {} {} {}",
             fit("Interno", 10),
@@ -166,7 +166,7 @@ impl Kind for Voicemail {
         )
     }
 
-    fn row_line(row: &BoxSummary, _list: &Vec<BoxSummary>) -> Line<'static> {
+    fn row_line(row: &VoicemailBoxRow, _list: &Vec<VoicemailBoxRow>) -> Line<'static> {
         Line::raw(format!(
             "{} {} {} {}",
             fit(&row.extension, 10),
@@ -289,7 +289,7 @@ impl Kind for Voicemail {
         Err(ManageError::general(EDIT_ELSEWHERE))
     }
 
-    fn edit_form(_row: &BoxSummary, _fetched: Vec<Value>) -> Result<FormOverlay, ManageError> {
+    fn edit_form(_row: &VoicemailBoxRow, _fetched: Vec<Value>) -> Result<FormOverlay, ManageError> {
         Err(ManageError::general(EDIT_ELSEWHERE))
     }
 }

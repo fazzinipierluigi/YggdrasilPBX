@@ -78,7 +78,7 @@ pub struct BoxStatus {
     pub old: usize,
 }
 
-pub use yggdrasil_wire::voicemail::{BoxSummary, MessageRow};
+pub use yggdrasil_wire::voicemail::{MessageRow, VoicemailBoxRow};
 
 /// Una riga dell'elenco dei messaggi su cui agire.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -420,7 +420,7 @@ pub async fn patch_box(
 pub async fn list_boxes(
     state: &AppState,
     tenant: &TenantContext,
-) -> Result<Vec<BoxSummary>, ServiceError> {
+) -> Result<Vec<VoicemailBoxRow>, ServiceError> {
     let boxes = domain::list_boxes(&tenant.db)
         .await
         .map_err(ServiceError::internal)?;
@@ -430,7 +430,7 @@ pub async fn list_boxes(
             Ok(spool_box) => counts(&blocking(move || spool::list(&spool_box)).await?),
             Err(_) => (0, 0),
         };
-        result.push(BoxSummary {
+        result.push(VoicemailBoxRow {
             extension: mailbox.extension,
             enabled: mailbox.enabled,
             new,

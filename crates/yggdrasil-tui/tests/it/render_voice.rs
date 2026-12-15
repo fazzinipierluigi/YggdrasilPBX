@@ -12,7 +12,7 @@ use yggdrasil_tui::{
 };
 use yggdrasil_ui::server::AccessLevel;
 use yggdrasil_wire::conferences::{ConferenceLive, ConferenceRoomView, LiveParticipant, Role};
-use yggdrasil_wire::voicemail::{BoxSummary, Folder, MessageRow};
+use yggdrasil_wire::voicemail::{Folder, MessageRow, VoicemailBoxRow};
 
 fn tenant(level: AccessLevel) -> App {
     let mut app = App::new(env(false));
@@ -56,8 +56,8 @@ fn messages() -> Vec<MessageRow> {
     ]
 }
 
-fn box_row(extension: &str, enabled: bool, new: usize, old: usize) -> BoxSummary {
-    BoxSummary {
+fn box_row(extension: &str, enabled: bool, new: usize, old: usize) -> VoicemailBoxRow {
+    VoicemailBoxRow {
         extension: extension.into(),
         enabled,
         new,

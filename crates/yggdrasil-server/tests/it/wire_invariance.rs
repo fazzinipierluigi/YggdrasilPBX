@@ -1836,7 +1836,7 @@ mod voicemail {
 }"#;
 
     use super::w3::{check, pretty};
-    use yggdrasil_server::services::voicemail::{BoxSummary, MessageRow};
+    use yggdrasil_server::services::voicemail::{MessageRow, VoicemailBoxRow};
     use yggdrasil_server::voicemail::spool::Folder;
 
     fn message_full() -> MessageRow {
@@ -1868,7 +1868,7 @@ mod voicemail {
         check(&[
             (
                 "box_enabled",
-                pretty(&BoxSummary {
+                pretty(&VoicemailBoxRow {
                     extension: "101".into(),
                     enabled: true,
                     new: 2,
@@ -1878,7 +1878,7 @@ mod voicemail {
             ),
             (
                 "box_disabled",
-                pretty(&BoxSummary {
+                pretty(&VoicemailBoxRow {
                     extension: "102".into(),
                     enabled: false,
                     new: 0,
@@ -2363,9 +2363,9 @@ mod ui_twins {
     use yggdrasil_server::services::extensions::LinkedUserView;
     use yggdrasil_server::services::queue_agents::{AgentLive, QueueLive};
     use yggdrasil_server::services::security::ImplicitRow;
-    use yggdrasil_server::services::settings::SmtpTestOutcome;
+    use yggdrasil_server::services::settings::SmtpTestView;
     use yggdrasil_server::services::users::UserActions;
-    use yggdrasil_server::services::voicemail::BoxSummary;
+    use yggdrasil_server::services::voicemail::VoicemailBoxRow;
     use yggdrasil_server::services::webhooks::WebhookNetworkRow;
     use yggdrasil_server::voicemail::spool::Greetings;
     use yggdrasil_telephony::contacts::{LinkableUserView, PersonalExtensionView};
@@ -2907,7 +2907,7 @@ mod ui_twins {
             ),
             (
                 "smtp",
-                pretty(&SmtpTestOutcome {
+                pretty(&SmtpTestView {
                     sent: false,
                     error: Some("connessione rifiutata".into()),
                 }),
@@ -2923,7 +2923,7 @@ mod ui_twins {
             ),
             (
                 "smtp_sent",
-                pretty(&SmtpTestOutcome {
+                pretty(&SmtpTestView {
                     sent: true,
                     error: None,
                 }),
@@ -2982,7 +2982,7 @@ mod ui_twins {
             ),
             (
                 "box",
-                pretty(&BoxSummary {
+                pretty(&VoicemailBoxRow {
                     extension: "101".into(),
                     enabled: true,
                     new: 2,
@@ -3011,7 +3011,7 @@ mod ui_twins {
             ),
             (
                 "greetings_ui",
-                pretty(&ui::VoicemailGreetings {
+                pretty(&ui::Greetings {
                     unavailable: true,
                     busy: false,
                     name: true,

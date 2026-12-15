@@ -621,14 +621,7 @@ pub fn delete_at(
     delete_of(mailbox, Target::At(folder, index, id))
 }
 
-/// Saluti della casella registrati dal telefono (file `unavail.*`,
-/// `busy.*` e `greet.*` di `app_voicemail` nella cartella della casella).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
-pub struct Greetings {
-    pub unavailable: bool,
-    pub busy: bool,
-    pub name: bool,
-}
+pub use yggdrasil_wire::voicemail::Greetings;
 
 /// Quali saluti ha la casella; casella assente: nessuno.
 pub fn greetings(mailbox: &Mailbox) -> Result<Greetings, SpoolError> {

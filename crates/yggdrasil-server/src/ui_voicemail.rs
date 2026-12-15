@@ -34,7 +34,7 @@ use yggdrasil_ui::server::{
     self as ui, ConferenceLiveView, ConferenceParticipantRow, ConferenceRoomDetail,
     ConferenceRoomForm, ConferenceRoomRow, EmailSettingsView, ManageError, ManageFuture, SmtpForm,
     SmtpTestView, VoicemailBackend, VoicemailBoxForm, VoicemailBoxRow, VoicemailBoxView,
-    VoicemailGreetings, VoicemailMessageRow, VoicemailMessagesView,
+    VoicemailMessageRow, VoicemailMessagesView,
 };
 
 const fn permission(module: Module, level: Level) -> RequiredPermission {
@@ -200,11 +200,7 @@ fn box_view(status: voicemail::BoxStatus) -> VoicemailBoxView {
             ring_seconds: status.fallbacks.ring_seconds,
         },
         pin_set: mailbox.pin_set,
-        greetings: VoicemailGreetings {
-            unavailable: status.greetings.unavailable,
-            busy: status.greetings.busy,
-            name: status.greetings.name,
-        },
+        greetings: status.greetings,
         new: status.new,
         old: status.old,
     }
@@ -330,17 +326,9 @@ fn voicemail_boxes_list(tenant: String) -> ManageFuture<Vec<VoicemailBoxRow>> {
             ctx: context,
             ..
         } = tenant_guard(&tenant, Some(VOICEMAIL_ELENCO)).await?;
-        Ok(voicemail::list_boxes(&state, &context)
+        voicemail::list_boxes(&state, &context)
             .await
-            .map_err(|error| service_error(error, Area::Messages))?
-            .into_iter()
-            .map(|row| VoicemailBoxRow {
-                extension: row.extension,
-                enabled: row.enabled,
-                new: row.new,
-                old: row.old,
-            })
-            .collect())
+            .map_err(|error| service_error(error, Area::Messages))
     })
 }
 
@@ -800,13 +788,9 @@ fn smtp_test(tenant: String) -> ManageFuture<SmtpTestView> {
             ctx: context,
             ..
         } = tenant_guard(&tenant, Some(CDR_SCRITTURA)).await?;
-        let outcome = settings::smtp_test(&state, &context)
+        settings::smtp_test(&state, &context)
             .await
-            .map_err(|error| service_error(error, Area::Smtp))?;
-        Ok(SmtpTestView {
-            sent: outcome.sent,
-            error: outcome.error,
-        })
+            .map_err(|error| service_error(error, Area::Smtp))
     })
 }
 
