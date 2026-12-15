@@ -40,6 +40,21 @@ jobs:
           . packaging/versions.env
           rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component rustfmt --component clippy
           rustup default "$RUST_TOOLCHAIN"
+      # Registro e sorgenti delle dipendenze in ~/.cargo e artefatti in target/.
+      # La chiave cambia con la toolchain (packaging/versions.env) e con
+      # Cargo.lock; senza corrispondenza esatta si riparte dall'ultima cache
+      # della stessa toolchain.
+      - name: Cache di cargo
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: cargo-${{ runner.os }}-${{ hashFiles('packaging/versions.env') }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-${{ hashFiles('packaging/versions.env') }}-
       - name: Formattazione
         run: cargo fmt --all --check
       - name: Sito della UI web
@@ -49,7 +64,9 @@ jobs:
       - name: cargo-nextest
         run: |
           set -euo pipefail
-          curl -LsSf https://get.nexte.st/latest/linux | tar zxf - -C "${CARGO_HOME:-$HOME/.cargo}/bin"
+          . packaging/versions.env
+          curl -LsSf "https://get.nexte.st/$NEXTEST_VERSION/linux" | tar zxf - -C "${CARGO_HOME:-$HOME/.cargo}/bin"
+          cargo nextest --version
       # Pool MongoDB dei test (packaging/dev/mongo-pool.sh) e nextest, come in
       # sviluppo: un processo per test, timeout per test in .config/nextest.toml.
       - name: Test
