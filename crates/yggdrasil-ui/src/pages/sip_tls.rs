@@ -164,7 +164,7 @@ fn SipTlsSections(view: SipTlsView) -> impl IntoView {
             }}
             <StateCard view=view.clone() set=set reload=reload />
             <CertCard active=view.active.clone() />
-            <ReferencesCard rows=view.references.clone() />
+            <ReferencesCard rows=view.references />
             <p class="text-xs text-muted-foreground" data-name="SipTlsLimits">
                 {MANDATORY_LIMIT_NOTE} " " {HANDSHAKE_LIMIT_NOTE}
             </p>

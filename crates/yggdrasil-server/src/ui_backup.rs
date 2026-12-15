@@ -225,7 +225,7 @@ mod tests {
                     safety_backup: safety.clone(),
                 }
                 .to_string(),
-                (RESTORE_STUCK, Some(safety.clone())),
+                (RESTORE_STUCK, Some(safety)),
             ),
         ];
         for (domain, expected) in cases {

@@ -108,11 +108,6 @@ pub fn delete_all_done(count: u64) -> String {
     }
 }
 
-/// Contatti usati sul totale ammesso, sotto l'elenco.
-pub fn usage_text(count: u64) -> String {
-    format!("{count} di {MAX_PERSONAL_CONTACTS} contatti")
-}
-
 pub const CONTACT_SAVED: &str = "Contatto salvato";
 pub const CONTACT_DELETED: &str = "Contatto cancellato";
 

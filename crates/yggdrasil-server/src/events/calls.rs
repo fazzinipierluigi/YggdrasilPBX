@@ -958,9 +958,9 @@ mod tests {
             "channelvars": {"CHANNEL(linkedid)": "db1"}
         });
         let all = vec![
-            event("ChannelCreated", 0, json!({"channel": astdb.clone()})),
-            event("ChannelStateChange", 1, json!({"channel": astdb.clone()})),
-            event("ChannelHold", 1, json!({"channel": astdb.clone()})),
+            event("ChannelCreated", 0, json!({"channel": astdb})),
+            event("ChannelStateChange", 1, json!({"channel": astdb})),
+            event("ChannelHold", 1, json!({"channel": astdb})),
             destroyed(2, astdb.clone()),
         ];
         assert!(feed(&mut tracker, all).is_empty());

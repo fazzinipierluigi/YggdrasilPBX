@@ -75,8 +75,8 @@ pub use setup::{
 };
 pub use sip_tls::*;
 pub use status::{
-    AsteriskState, AsteriskStatus, ReloadOutcome, SystemStatus, platform_system_status,
-    tenant_system_status,
+    AsteriskState, AsteriskStatus, RegenerationOutcome, ReloadOutcome, SystemStatus,
+    platform_system_status, tenant_system_status,
 };
 pub use trunks::*;
 pub use users::*;

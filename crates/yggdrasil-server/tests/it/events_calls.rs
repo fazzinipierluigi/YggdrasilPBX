@@ -172,9 +172,9 @@ async fn masked_view_matches_cdr_censor() {
             let masked = &resolved.event.masked["call"];
             let full = &resolved.event.full["call"];
             assert_eq!(masked["caller"], party(hidden.caller.clone()));
-            assert_eq!(masked["callee"], party(hidden.callee.clone()));
+            assert_eq!(masked["callee"], party(hidden.callee));
             assert_eq!(full["caller"], party(shown.caller.clone()));
-            assert_eq!(full["callee"], party(shown.callee.clone()));
+            assert_eq!(full["callee"], party(shown.callee));
             assert_eq!(resolved.open_masked, *masked);
             assert_eq!(resolved.open_full, *full);
             assert_eq!(masked["id"], "1793348042.10");

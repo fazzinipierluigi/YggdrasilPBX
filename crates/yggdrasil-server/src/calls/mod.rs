@@ -118,7 +118,8 @@ impl CallRegistry {
         calls
     }
 
-    /// Chiamata con il `linkedid` dato.
+    /// Chiamata con il `linkedid` dato (solo per i test).
+    #[cfg(any(test, feature = "test-fixtures"))]
     pub fn by_linkedid(&self, linkedid: &str) -> Option<CallHandle> {
         self.read()
             .values()
@@ -211,16 +212,17 @@ impl CallControlLink {
     }
 }
 
-/// Aspetta la risposta di una sessione al più [`REPLY_TIMEOUT`]: oltre,
-/// o se la sessione è sparita senza rispondere, `Unavailable`. Il
-/// ricevitore resta a chi chiama: una risposta tardiva (comando iniziato
-/// prima della scadenza) si può ancora leggere, per l'audit.
-pub async fn wait_reply<T>(
+/// Aspetta la risposta della sessione al più [`REPLY_TIMEOUT`]. Oltre,
+/// `Err(None)`: il ricevitore resta a chi chiama per la risposta tardiva.
+/// Una sessione sparita senza rispondere vale `Unavailable`.
+pub async fn reply_within<T>(
     reply: &mut oneshot::Receiver<Result<T, CommandError>>,
-) -> Result<T, CommandError> {
+) -> Result<T, Option<CommandError>> {
     match tokio::time::timeout(REPLY_TIMEOUT, reply).await {
-        Ok(Ok(result)) => result,
-        Ok(Err(_)) | Err(_) => Err(CommandError::Unavailable),
+        Ok(Ok(Ok(value))) => Ok(value),
+        Ok(Ok(Err(error))) => Err(Some(error)),
+        Ok(Err(_)) => Err(Some(CommandError::Unavailable)),
+        Err(_) => Err(None),
     }
 }
 

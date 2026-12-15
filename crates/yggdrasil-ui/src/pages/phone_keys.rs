@@ -17,8 +17,8 @@ use crate::components::ui::alert::{Alert, AlertDescription, AlertTitle};
 use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
 use crate::components::ui::dialog::use_dialog_trigger_id;
 use crate::components::ui::field::{
-    Field, FieldContent, FieldDescription, FieldError, FieldLabel, FieldLegend, FieldLegendVariant,
-    FieldSet, FieldTitle, FieldVariant,
+    Field, FieldContent, FieldDescription, FieldLabel, FieldLegend, FieldLegendVariant, FieldSet,
+    FieldTitle, FieldVariant,
 };
 use crate::components::ui::input::Input;
 use crate::components::ui::radio_button::{RadioGroup, RadioGroupItem};
@@ -254,7 +254,6 @@ pub fn KeysEditor(
     let all_lines = StoredValue::new(lines.clone());
     let initial_payload = serde_json::to_string(&keys).unwrap_or_else(|_| "[]".to_string());
     let payload = {
-        let outside = outside.clone();
         move || {
             let mut rows: Vec<KeyRow> = all_lines
                 .get_value()
@@ -291,7 +290,6 @@ pub fn KeysEditor(
     let choices = Arc::new(choices);
     let cell = {
         let model = model.clone();
-        let choices = choices.clone();
         Arc::new(move |line: &KeyLine, column: &'static str| -> AnyView {
             let line = *line;
             let id = format!("key-{}-{}", line.module, line.index);
@@ -344,7 +342,6 @@ pub fn KeysEditor(
                 "value" if editable => {
                     let model = model.clone();
                     let choices = choices.clone();
-                    let id = id.clone();
                     (move || {
                         let kind = line.kind.get();
                         let name = format!(
@@ -566,7 +563,7 @@ pub fn KeyWarnings(warnings: Vec<KeyWarningRow>) -> impl IntoView {
                 <Alert
                     class="border-amber-500/60 text-amber-800 dark:text-amber-300"
                     attr:role="status"
-                    attr:data-warning=w.kind.clone()
+                    attr:data-warning=w.kind
                 >
                     <AlertDescription>{text}</AlertDescription>
                 </Alert>
@@ -756,7 +753,7 @@ pub fn KeysTab(
                     <NoScriptNotice />
                 </div>
             </SectionCard>
-            <EffectiveKeys rows=view.effective.clone() />
+            <EffectiveKeys rows=view.effective />
         </div>
     }
     .into_any()
@@ -899,7 +896,7 @@ fn TemplateDeleteCard(tenant: String, vendor: String, model: String) -> impl Int
     let error = Signal::derive(move || delete.value().get().and_then(Result::err));
     let shown = model_label(&vendor, &model);
     let confirm = {
-        let (tenant, vendor, model) = (tenant.clone(), vendor.clone(), model.clone());
+        let (tenant, vendor, model) = (tenant.clone(), vendor, model);
         move || {
             view! {
                 <ActionForm action=delete>
@@ -930,26 +927,6 @@ fn TemplateDeleteCard(tenant: String, vendor: String, model: String) -> impl Int
             confirm=confirm
             error=error
         />
-    }
-    .into_any()
-}
-
-/// Etichetta di un campo con il suo aiuto (per i campi senza `name` nel
-/// modulo, come le righe delle linee in più).
-#[component]
-pub fn PlainField(
-    label: &'static str,
-    #[prop(optional)] hint: Option<&'static str>,
-    #[prop(optional_no_strip)] error: Option<String>,
-    children: Children,
-) -> impl IntoView {
-    view! {
-        <Field class="gap-2">
-            <FieldLabel>{label}</FieldLabel>
-            {children()}
-            {hint.map(|hint| view! { <FieldDescription class="text-xs">{hint}</FieldDescription> })}
-            {error.map(|error| view! { <FieldError>{error}</FieldError> })}
-        </Field>
     }
     .into_any()
 }

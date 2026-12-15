@@ -166,7 +166,7 @@ fn modules_conf_enables_autoload() {
 fn working_directories_are_created() {
     let tmp = tempfile::tempdir().unwrap();
     let config_dir = tmp.path().join("etc");
-    let config = test_config(config_dir.clone());
+    let config = test_config(config_dir);
 
     generate_minimal_config(&config).unwrap();
 
@@ -189,7 +189,7 @@ fn working_directories_are_created() {
 fn working_directories_are_private_even_if_they_already_existed() {
     let tmp = tempfile::tempdir().unwrap();
     let config_dir = tmp.path().join("etc");
-    let config = test_config(config_dir.clone());
+    let config = test_config(config_dir);
 
     let var = tmp.path().join("asterisk-var");
     for dir in [

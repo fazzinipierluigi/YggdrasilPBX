@@ -31,11 +31,6 @@ fn file(body: String) -> GeneratedFile {
     }
 }
 
-/// Master con i file di configurazione in `CONFIG_FILES`: nessun dato del tenant.
-pub fn master_file(config_files: &str) -> GeneratedFile {
-    master_with_firmware(config_files, "", &[])
-}
-
 /// Master con `APP_FILE_PATH` e gli `APP_FILE_PATH_<modello>` (nome e valore)
 /// subito dopo. I firmware sono nomi relativi alla cartella di provisioning
 /// (`fw-<short_id>-<file_name>`): il master non porta mai il token (Ruling 28,

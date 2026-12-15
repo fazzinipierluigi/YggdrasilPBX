@@ -164,9 +164,13 @@ async fn lead_generations(state: AppState, key: FlightKey) {
                 tracing::error!("rigenerazione della configurazione interrotta: {error}");
                 Err(ServiceError::Internal)
             });
+        let pending = state.regeneration.begin(&outcome);
         for waiter in waiting {
-            let _ = waiter.send(outcome.clone());
+            let _ = waiter.send(outcome.clone().map(|_| ()));
         }
+        // L'esito per lo stato del sistema aspetta il reload senza fermare
+        // né i chiamanti né la generazione seguente.
+        tokio::spawn(settle_regeneration(state.clone(), pending));
     }
 }
 
@@ -186,8 +190,8 @@ impl Drop for Leader {
 }
 
 /// Una generazione: reload se un file è cambiato, poi l'allineamento di
-/// AstDB.
-async fn generate_once(state: AppState) -> Result<(), ServiceError> {
+/// AstDB. `Ok(true)`: un file è cambiato e il reload è stato chiesto.
+async fn generate_once(state: AppState) -> Result<bool, ServiceError> {
     let changed = match yggdrasil_telephony::config_gen::generate_config(
         &state.mongo,
         &state.asterisk_config_dir,
@@ -202,11 +206,160 @@ async fn generate_once(state: AppState) -> Result<(), ServiceError> {
         }
     };
     if changed {
+        // I file sono scritti: li carica al più tardi il reload che inizia
+        // dopo questo punto. Il conteggio va letto prima della notifica.
+        let started = state.asterisk_status.borrow().reloads_started;
+        state.regeneration.expect_reload(started.saturating_add(1));
         state.asterisk_reload.notify_one();
     }
     // Follow-me e operatori: la semina di AstDB segue ogni generazione.
     state.hotdesk.state_sync.notify_one();
-    Ok(())
+    Ok(changed)
+}
+
+/// Esito dell'ultima rigenerazione della configurazione, nello stato del
+/// sistema (`asterisk.last_regeneration`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RegenerationOutcome {
+    /// Secondi Unix in cui l'esito è stato registrato: dopo la scrittura
+    /// dei file e, se c'era, dopo il reload.
+    pub at_unix: i64,
+    /// File scritti e, se un reload era atteso (di questa generazione o di
+    /// una precedente non ancora concluso), reload riuscito.
+    pub ok: bool,
+    /// Un file è cambiato e la generazione ha chiesto il reload.
+    pub reloaded: bool,
+}
+
+/// Rigenerazioni della configurazione: l'esito dell'ultima generazione
+/// iniziata (registrato quando il suo eventuale reload è concluso, nessuno
+/// finché non lo è) e il reload atteso. Lo stesso valore è condiviso da tutti i cloni di
+/// `AppState`.
+#[derive(Debug, Default)]
+pub struct RegenerationShared {
+    inner: std::sync::Mutex<RegenerationInner>,
+}
+
+#[derive(Debug, Default)]
+struct RegenerationInner {
+    /// Esito dell'ultima generazione iniziata quando fu registrato, con il
+    /// suo numero.
+    last: Option<(u64, RegenerationOutcome)>,
+    /// Numero dell'ultima generazione iniziata.
+    started: u64,
+    /// Valore di `reloads` del supervisore che conclude il reload atteso,
+    /// `None` se nessun reload è in sospeso.
+    reload_target: Option<u32>,
+}
+
+/// Una generazione finita il cui esito aspetta l'eventuale reload.
+#[derive(Debug, Clone, Copy)]
+struct PendingRegeneration {
+    seq: u64,
+    files_ok: bool,
+    reloaded: bool,
+    reload_target: Option<u32>,
+}
+
+/// Attesa massima del reload prima di registrare la rigenerazione come
+/// non applicata.
+const RELOAD_SETTLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
+impl RegenerationShared {
+    /// L'esito dell'ultima generazione iniziata, `None` prima della prima
+    /// rigenerazione e mentre l'ultima aspetta ancora il suo esito (il
+    /// reload): un esito più vecchio, magari dello stesso secondo, farebbe
+    /// credere applicata una configurazione che Asterisk non ha ancora.
+    pub fn last(&self) -> Option<RegenerationOutcome> {
+        let inner = self.lock();
+        inner
+            .last
+            .filter(|(seq, _)| *seq == inner.started)
+            .map(|(_, outcome)| outcome)
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, RegenerationInner> {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn expect_reload(&self, target: u32) {
+        let mut inner = self.lock();
+        inner.reload_target = Some(inner.reload_target.map_or(target, |old| old.max(target)));
+    }
+
+    fn begin(&self, outcome: &Result<bool, ServiceError>) -> PendingRegeneration {
+        let mut inner = self.lock();
+        inner.started += 1;
+        PendingRegeneration {
+            seq: inner.started,
+            files_ok: outcome.is_ok(),
+            reloaded: matches!(outcome, Ok(true)),
+            reload_target: inner.reload_target,
+        }
+    }
+
+    fn finish(&self, pending: PendingRegeneration, outcome: RegenerationOutcome) {
+        let mut inner = self.lock();
+        if pending.reload_target.is_some() && inner.reload_target == pending.reload_target {
+            inner.reload_target = None;
+        }
+        // Solo la generazione più recente: un esito più vecchio che arriva
+        // dopo direbbe «applicata» mentre una più nuova aspetta il reload.
+        if pending.seq == inner.started {
+            inner.last = Some((pending.seq, outcome));
+        }
+    }
+}
+
+/// Registra l'esito di una generazione: con un reload atteso, dopo che il
+/// supervisore lo ha concluso (o ha smesso di girare, o dopo
+/// [`RELOAD_SETTLE_TIMEOUT`]).
+async fn settle_regeneration(state: AppState, pending: PendingRegeneration) {
+    let ok = match (pending.files_ok, pending.reload_target) {
+        (false, _) => false,
+        (true, None) => true,
+        (true, Some(target)) => reload_reached(&state, target).await,
+    };
+    let at_unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
+        });
+    state.regeneration.finish(
+        pending,
+        RegenerationOutcome {
+            at_unix,
+            ok,
+            reloaded: pending.reloaded,
+        },
+    );
+}
+
+/// Il supervisore ha contato `target` reload e l'ultimo è riuscito. Il
+/// reload arriva solo con il processo vivo (`Starting`, prima del primo
+/// health check, o `Running`): negli altri stati `false` subito.
+async fn reload_reached(state: &AppState, target: u32) -> bool {
+    use yggdrasil_asterisk_supervisor::AsteriskState;
+    let mut status = state.asterisk_status.clone();
+    let settled = tokio::time::timeout(
+        RELOAD_SETTLE_TIMEOUT,
+        status.wait_for(|current| {
+            current.reloads >= target
+                || !matches!(
+                    current.state,
+                    AsteriskState::Starting | AsteriskState::Running
+                )
+        }),
+    )
+    .await;
+    match settled {
+        Ok(Ok(current)) => {
+            current.reloads >= target && current.last_reload.as_ref().is_some_and(|last| last.ok)
+        }
+        _ => false,
+    }
 }
 
 /// `None` per un campo facoltativo vuoto.
@@ -318,5 +471,44 @@ mod tests {
         .await;
         assert_eq!(result, Err(ServiceError::Internal));
         assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    }
+}
+
+#[cfg(test)]
+mod regeneration_tests {
+    use super::{RegenerationOutcome, RegenerationShared};
+
+    fn outcome(at_unix: i64) -> RegenerationOutcome {
+        RegenerationOutcome {
+            at_unix,
+            ok: true,
+            reloaded: false,
+        }
+    }
+
+    #[test]
+    fn last_is_none_while_the_newest_generation_is_pending() {
+        let shared = RegenerationShared::default();
+        assert_eq!(shared.last(), None);
+        let first = shared.begin(&Ok(false));
+        assert_eq!(shared.last(), None);
+        shared.finish(first, outcome(10));
+        assert_eq!(shared.last(), Some(outcome(10)));
+        // Una generazione nuova nasconde l'esito vecchio finché non ha il suo.
+        let second = shared.begin(&Ok(true));
+        assert_eq!(shared.last(), None);
+        shared.finish(second, outcome(11));
+        assert_eq!(shared.last(), Some(outcome(11)));
+    }
+
+    #[test]
+    fn an_older_outcome_settling_late_is_not_reported() {
+        let shared = RegenerationShared::default();
+        let older = shared.begin(&Ok(true));
+        let newer = shared.begin(&Ok(false));
+        shared.finish(older, outcome(10));
+        assert_eq!(shared.last(), None);
+        shared.finish(newer, outcome(11));
+        assert_eq!(shared.last(), Some(outcome(11)));
     }
 }

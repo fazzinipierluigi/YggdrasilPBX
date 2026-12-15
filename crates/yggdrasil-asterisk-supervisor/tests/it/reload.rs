@@ -167,6 +167,8 @@ async fn reload_uses_ari_and_does_not_restart() {
     assert!(outcome.ok);
     assert!(outcome.at_unix > 0);
     assert_eq!(after.reloads, 1);
+    // Iniziato prima delle richieste ARI, quindi già contato alla fine.
+    assert_eq!(after.reloads_started, 1);
     let now = running.status.borrow().clone();
     assert_eq!(now.restarts, 0);
     assert_eq!(now.state, AsteriskState::Running);

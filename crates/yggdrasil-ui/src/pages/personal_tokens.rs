@@ -342,7 +342,7 @@ fn RevokeTokenDialog(token: PersonalTokenRow, tenant: String, admin: bool) -> im
     } else {
         texts::REVOKE_DESCRIPTION
     };
-    let error_tenant = tenant.clone();
+    let error_tenant = tenant;
     view! {
         <AlertDialog>
             <RowDialogKey key=revoke_key(&token.id) />

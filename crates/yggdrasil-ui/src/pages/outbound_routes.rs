@@ -264,7 +264,7 @@ pub fn OutboundRoutesPage() -> impl IntoView {
         view! { <NewButton href=new_href.clone() label="Nuova rotta in uscita" /> }.into_any()
     });
     let move_error = Signal::derive(move || moves.value().get().and_then(Result::err));
-    let (error_tenant, move_tenant, grid_tenant) = (tenant.clone(), tenant.clone(), tenant.clone());
+    let (error_tenant, move_tenant, grid_tenant) = (tenant.clone(), tenant.clone(), tenant);
     view! {
         <TenantShell>
             <div class="flex flex-col gap-3">
@@ -564,7 +564,7 @@ fn MoveButtons(
         }
     };
     let down = {
-        let (tenant, name) = (tenant.clone(), name.clone());
+        let (tenant, name) = (tenant, name.clone());
         move |_| {
             moves.dispatch(OutboundRouteMove {
                 tenant: tenant.clone(),
@@ -1498,13 +1498,13 @@ pub fn OutboundRouteEditor(
                 {error.map(|error| view! { <ErrorAlert error=error tenant=tenant.clone() /> })}
                 {warning}
                 <div class=EDIT_LAYOUT>
-                    <OutboundReadCard route=route.clone() />
+                    <OutboundReadCard route=route />
                     <div class=SIDE_COLUMN>
                         <PreviewCard pattern=pattern strip=strip prepend=prepend />
                     </div>
                     <div class="flex flex-col gap-3 xl:col-start-1">
                         {routing_cards(None, tenant.clone(), name.clone())}
-                        <RecordOptionCard kind=RecordKind::OutboundRoute tenant=tenant.clone() name=name.clone() can_write=false />
+                        <RecordOptionCard kind=RecordKind::OutboundRoute tenant=tenant name=name can_write=false />
                     </div>
                 </div>
             }
@@ -1527,7 +1527,7 @@ pub fn OutboundRouteEditor(
         strip: route.strip,
         prepend: route.prepend.clone(),
         trunk: route.trunk.clone(),
-        caller_id: route.caller_id.clone().unwrap_or_default(),
+        caller_id: route.caller_id.unwrap_or_default(),
     };
     let inputs = PreviewInputs::new(&values);
     let (form_tenant, fields_tenant) = (tenant.clone(), tenant.clone());
@@ -1575,7 +1575,7 @@ pub fn OutboundRouteEditor(
             <div class="flex flex-col gap-3 xl:col-start-1">
                 {routing_cards}
                 <RecordOptionCard kind=RecordKind::OutboundRoute tenant=tenant.clone() name=name.clone() can_write=true />
-                <OutboundDeleteCard name=name.clone() tenant=tenant.clone() />
+                <OutboundDeleteCard name=name tenant=tenant />
             </div>
         </div>
     }

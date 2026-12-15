@@ -174,7 +174,7 @@ pub fn InboundRoutesPage() -> impl IntoView {
     let actions = can_write.then(|| {
         view! { <NewButton href=new_href.clone() label="Nuova rotta in entrata" /> }.into_any()
     });
-    let (error_tenant, grid_tenant) = (tenant.clone(), tenant.clone());
+    let (error_tenant, grid_tenant) = (tenant.clone(), tenant);
     view! {
         <TenantShell>
             <div class="flex flex-col gap-3">
@@ -421,7 +421,7 @@ fn DidField(initial: String, error: Signal<Option<ManageError>>) -> impl IntoVie
     view! {
         <fieldset class="flex flex-col gap-3" data-name="DidField">
             <FieldLegend variant=FieldLegendVariant::Label class="mb-1">"Numero chiamato (DID)"</FieldLegend>
-            <input type="hidden" name="did" value=initial.clone() prop:value=value />
+            <input type="hidden" name="did" value=initial prop:value=value />
             <Field variant=FieldVariant::Horizontal class="items-start gap-3">
                 <span class="flex pt-0.5" on:click=move |_| any.update(|any| *any = !*any)>
                     <Switch id="field-did-any" checked=initially_any aria_label="Qualsiasi numero" />
@@ -844,9 +844,9 @@ pub fn InboundRouteEditor(
                 {error.map(|error| view! { <ErrorAlert error=error tenant=tenant.clone() /> })}
                 {warning}
                 {refused_notice}
-                <InboundReadCard route=route.clone() tenant=tenant.clone() />
+                <InboundReadCard route=route tenant=tenant.clone() />
                 {rules_card(None, tenant.clone(), name.clone())}
-                <RecordOptionCard kind=RecordKind::InboundRoute tenant=tenant.clone() name=name.clone() can_write=false />
+                <RecordOptionCard kind=RecordKind::InboundRoute tenant=tenant name=name can_write=false />
             }
             .into_any();
         }
@@ -876,7 +876,7 @@ pub fn InboundRouteEditor(
         destination_type: route.destination_type,
         destination_number: route.destination_number.clone(),
         destination_priority: route.destination_priority,
-        external_class: route.external_class.clone().unwrap_or_default(),
+        external_class: route.external_class.unwrap_or_default(),
     };
     let (form_tenant, fields_tenant) = (tenant.clone(), tenant.clone());
     view! {
@@ -911,7 +911,7 @@ pub fn InboundRouteEditor(
         </ActionForm>
         {rules_card}
         <RecordOptionCard kind=RecordKind::InboundRoute tenant=tenant.clone() name=name.clone() can_write=true />
-        <InboundDeleteCard name=name.clone() tenant=tenant.clone() />
+        <InboundDeleteCard name=name tenant=tenant />
     }
     .into_any()
 }

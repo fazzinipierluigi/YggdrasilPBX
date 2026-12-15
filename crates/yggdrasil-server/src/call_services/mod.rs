@@ -498,7 +498,8 @@ impl ServicesShared {
         self.link.set(Some(ari));
     }
 
-    /// L'applicazione ARI è collegata.
+    /// L'applicazione ARI è collegata (solo per i test).
+    #[cfg(any(test, feature = "test-fixtures"))]
     pub fn is_attached(&self) -> bool {
         self.link.get().is_some()
     }

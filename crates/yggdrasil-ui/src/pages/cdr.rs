@@ -249,7 +249,7 @@ pub fn CdrFilters(
                 name="outcome"
                 label="Esito"
                 options=choices("Tutti", &OUTCOMES)
-                selected=query.outcome.clone()
+                selected=query.outcome
                 error=message("outcome")
             />
             <div class="col-span-2 flex items-center gap-3 lg:col-span-1 lg:pt-7">
@@ -324,7 +324,7 @@ pub fn CdrResults(
     #[prop(into)] view: Signal<PathViewChoice>,
 ) -> impl IntoView {
     let href: Rc<dyn Fn(u32) -> String> = {
-        let (tenant, query) = (tenant.clone(), query.clone());
+        let (tenant, query) = (tenant.clone(), query);
         Rc::new(move |index| page_href(&tenant, &query, index))
     };
     let pagination = (page.page > 0 || page.has_more).then(|| {
@@ -352,7 +352,7 @@ pub fn CdrResults(
         ];
         let rows = Signal::stored(page.rows);
         let expand_tenant = tenant.clone();
-        let cell_tenant = tenant.clone();
+        let cell_tenant = tenant;
         // Il pulsante di ascolto solo a chi ha `CallRecordings: Lettura`.
         let listen_allowed = current_permissions().call_recordings >= AccessLevel::Lettura;
         view! {

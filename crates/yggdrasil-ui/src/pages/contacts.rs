@@ -299,7 +299,7 @@ pub fn ContactsPage() -> impl IntoView {
     let body = match settings {
         None => view! {
             <ContactsTab
-                tenant=tenant.clone()
+                tenant=tenant
                 can_write=can_write
                 initial_q=initial_q
                 initial_page=initial_page
@@ -307,31 +307,28 @@ pub fn ContactsPage() -> impl IntoView {
             />
         }
         .into_any(),
-        Some(settings) => {
-            let tenant = tenant.clone();
-            view! {
-                <Suspense fallback=Loading>
-                    {move || {
-                        let (tenant, initial_q) = (tenant.clone(), initial_q.clone());
-                        Suspend::new(async move {
-                            let settings = settings.await;
-                            view! {
-                                <ContactsTabs
-                                    tab=tab
-                                    tenant=tenant
-                                    can_write=can_write
-                                    initial_q=initial_q
-                                    initial_page=initial_page
-                                    search=search
-                                    settings=settings
-                                />
-                            }
-                        })
-                    }}
-                </Suspense>
-            }
-            .into_any()
+        Some(settings) => view! {
+            <Suspense fallback=Loading>
+                {move || {
+                    let (tenant, initial_q) = (tenant.clone(), initial_q.clone());
+                    Suspend::new(async move {
+                        let settings = settings.await;
+                        view! {
+                            <ContactsTabs
+                                tab=tab
+                                tenant=tenant
+                                can_write=can_write
+                                initial_q=initial_q
+                                initial_page=initial_page
+                                search=search
+                                settings=settings
+                            />
+                        }
+                    })
+                }}
+            </Suspense>
         }
+        .into_any(),
     };
     view! {
         <TenantShell>
@@ -608,7 +605,7 @@ pub fn ContactsTab(
             </AlertDialog>
         }
     });
-    let grid_tenant = tenant.clone();
+    let grid_tenant = tenant;
     view! {
         <div class="flex w-full min-w-0 flex-col gap-3" data-name="ContactsTab">
             {move || toast.get().map(|message| view! { <Toast message=message /> })}
@@ -700,7 +697,6 @@ fn ContactsList(
         Signal::derive(move || selected.with(|chosen| ids.iter().all(|id| chosen.contains(id))))
     };
     let toggle_all = {
-        let ids = ids.clone();
         Callback::new(move |on: bool| {
             selected.update(|chosen| {
                 for id in &ids {
@@ -713,10 +709,7 @@ fn ContactsList(
             });
         })
     };
-    let detail = {
-        let tenant = tenant.clone();
-        move |row: &ContactRow| scope.detail_path(&tenant, &row.id)
-    };
+    let detail = { move |row: &ContactRow| scope.detail_path(&tenant, &row.id) };
     let row_href = {
         let detail = detail.clone();
         Arc::new(move |row: &ContactRow| can_open.then(|| detail(row)))
@@ -728,10 +721,7 @@ fn ContactsList(
     let cell = Arc::new(move |row: &ContactRow, column: &'static str| match column {
         "select" => {
             let id = row.id.clone();
-            let checked = {
-                let id = id.clone();
-                Signal::derive(move || selected.with(|chosen| chosen.contains(&id)))
-            };
+            let checked = { Signal::derive(move || selected.with(|chosen| chosen.contains(&id))) };
             let id = row.id.clone();
             view! {
                 <Checkbox
@@ -1079,7 +1069,7 @@ pub fn ImportExportTab(
             </SectionCard>
         }
     });
-    let export_tenant = tenant.clone();
+    let export_tenant = tenant;
     view! {
         <div class="flex w-full min-w-0 flex-col gap-3" data-name="ImportExportTab">
             {import_card}
@@ -1228,7 +1218,7 @@ fn SettingsTab(view: ContactSettingsView, tenant: String, can_write: bool) -> im
         })
         .collect_view()
     };
-    let lookup = view.lookup.clone();
+    let lookup = view.lookup;
     let stats = [
         (texts::LOOKUP_HITS, lookup.hits),
         (texts::LOOKUP_MISSES, lookup.misses),
@@ -1317,7 +1307,7 @@ pub fn LookupTest(tenant: String, #[prop(default = Scope::Shared)] scope: Scope)
     let run = move || {
         lookup.dispatch((run_tenant.clone(), number.get_untracked()));
     };
-    let run_submit = run.clone();
+    let run_submit = run;
     let result = move || {
         lookup.value().get().map(|result| match result {
             Err(error) => view! { <ErrorAlert error=error tenant=tenant.clone() /> }.into_any(),
@@ -1465,7 +1455,7 @@ pub fn ContactDetailPage() -> impl IntoView {
     let id = path_param("id");
     let can_write = current_permissions().contacts >= AccessLevel::Scrittura;
     let data = {
-        let (tenant, id) = (tenant.clone(), id.clone());
+        let (tenant, id) = (tenant.clone(), id);
         Resource::new(|| (), move |_| contact_get(tenant.clone(), id.clone()))
     };
     view! {

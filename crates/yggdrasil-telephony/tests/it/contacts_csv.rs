@@ -304,7 +304,7 @@ fn plan_aggiungi_and_sostituisci() {
     );
     assert!(plan.errors.is_empty());
     assert_eq!((plan.create.len(), plan.update.len()), (1, 1));
-    let mut gone = plan.delete.clone();
+    let mut gone = plan.delete;
     gone.sort();
     let mut expected = vec![b, c];
     expected.sort();

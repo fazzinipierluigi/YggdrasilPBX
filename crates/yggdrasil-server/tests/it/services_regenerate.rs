@@ -1,7 +1,8 @@
 //! Rigenerazione accorpata della configurazione (revisione del codice,
 //! T-01): le richieste che arrivano mentre una generazione gira aspettano
 //! la successiva, che parte una volta sola per tutte e legge le loro
-//! scritture.
+//! scritture. Ogni rigenerazione lascia il suo esito in
+//! `AppState.regeneration` (`asterisk.last_regeneration`).
 
 use crate::common;
 
@@ -11,8 +12,12 @@ use mongodb::options::ClientOptions;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
+use yggdrasil_asterisk_supervisor::{AsteriskState, AsteriskStatus, ReloadOutcome};
 use yggdrasil_db::{TenantDocument, TenantSlug, TenantStatus};
-use yggdrasil_server::services::extensions::{NewExtension, create_extension};
+use yggdrasil_server::services::RegenerationOutcome;
+use yggdrasil_server::services::extensions::{
+    ExtensionChanges, NewExtension, create_extension, update_extension,
+};
 use yggdrasil_server::{AppState, TenantContext};
 
 /// Richieste concorrenti della prova.
@@ -131,5 +136,108 @@ async fn concurrent_requests_coalesce() {
     assert!(
         (1..=2).contains(&generated),
         "{generated} generazioni per {REQUESTS} richieste"
+    );
+}
+
+/// Un supervisore finto ancora in `Starting` (come prima del primo health
+/// check, quando i reload arrivano già): a ogni notifica di reload conta un
+/// reload riuscito.
+fn fake_supervisor(state: &AppState) -> tokio::sync::watch::Sender<AsteriskStatus> {
+    let (status, _) = yggdrasil_asterisk_supervisor::status_channel();
+    assert_eq!(status.borrow().state, AsteriskState::Starting);
+    let reload = state.asterisk_reload.clone();
+    let publisher = status.clone();
+    tokio::spawn(async move {
+        loop {
+            reload.notified().await;
+            publisher.send_modify(|current| {
+                current.reloads_started += 1;
+                current.reloads += 1;
+                current.last_reload = Some(ReloadOutcome {
+                    at_unix: 1,
+                    ok: true,
+                });
+            });
+        }
+    });
+    status
+}
+
+/// Aspetta un esito di rigenerazione diverso da `previous`.
+async fn next_regeneration(
+    state: &AppState,
+    previous: Option<RegenerationOutcome>,
+) -> RegenerationOutcome {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(outcome) = state.regeneration.last()
+            && Some(outcome) != previous
+        {
+            return outcome;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "nessuna rigenerazione registrata"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// `last_regeneration`: una rigenerazione con un file cambiato chiede il
+/// reload (reloaded, ok dopo il reload, `reloads` + 1); una senza file
+/// cambiati è registrata (ok, non reloaded) e non tocca `reloads`.
+#[tokio::test]
+async fn regeneration_outcome_with_and_without_changes() {
+    let mongo = common::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (base, _) = state(&mongo, dir.path()).await;
+    let status = fake_supervisor(&base);
+    let state = AppState {
+        asterisk_status: status.subscribe(),
+        ..base
+    };
+    let acme = tenant(&state).await;
+    assert_eq!(state.regeneration.last(), None);
+
+    create_extension(
+        &state,
+        &acme,
+        NewExtension {
+            number: "101".to_string(),
+            display_name: "Interno 101".to_string(),
+            outbound_caller_id: None,
+        },
+    )
+    .await
+    .unwrap();
+    let changed = next_regeneration(&state, None).await;
+    assert!(changed.reloaded && changed.ok, "{changed:?}");
+    let reloads = status.borrow().reloads;
+    assert_eq!(reloads, 1);
+
+    // Stessi dati: i file non cambiano.
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    update_extension(
+        &state,
+        &acme,
+        "101",
+        ExtensionChanges {
+            display_name: "Interno 101".to_string(),
+            outbound_caller_id: None,
+        },
+    )
+    .await
+    .unwrap();
+    let unchanged = next_regeneration(&state, Some(changed)).await;
+    assert!(!unchanged.reloaded && unchanged.ok, "{unchanged:?}");
+    assert!(
+        unchanged.at_unix > changed.at_unix,
+        "{unchanged:?} {changed:?}"
+    );
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(
+        status.borrow().reloads,
+        reloads,
+        "nessun reload senza file cambiati"
     );
 }

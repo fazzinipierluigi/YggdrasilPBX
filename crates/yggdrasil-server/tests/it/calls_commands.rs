@@ -25,8 +25,8 @@ use yggdrasil_server::calls::runner::{marker_vars, resolve_party};
 use yggdrasil_server::calls::session::{CallSession, Input};
 use yggdrasil_server::calls::{
     CallControlLink, CallOrigin, CallRegistry, Command, CommandError, ControlMessage,
-    ControlRequest, ControlState, OriginateRequest, REQUEST_TTL, TransferMode, run_calls,
-    wait_reply,
+    ControlRequest, ControlState, OriginateRequest, REQUEST_TTL, TransferMode, reply_within,
+    run_calls,
 };
 use yggdrasil_server::services::astdb::{AstDb, AstDbFuture};
 use yggdrasil_server::sound_recorder::AriFuture;
@@ -564,7 +564,7 @@ async fn harness() -> Harness {
     let (control, control_rx) = tokio::sync::mpsc::unbounded_channel();
     shared.attach_call_control(Some(CallControlLink::new(control)));
     let dyn_ari: Arc<dyn ServicesAri> = ari.clone();
-    let dyn_astdb: Arc<dyn AstDb> = astdb.clone();
+    let dyn_astdb: Arc<dyn AstDb> = astdb;
     tokio::spawn(run_calls(
         mongo,
         dyn_ari,
@@ -717,18 +717,18 @@ impl Harness {
     }
 
     /// Comando su `LINKEDID` di `acme` per conto di `extension`.
-    async fn command(&self, extension: &str, command: Command) -> Result<(), CommandError> {
+    async fn command(&self, extension: &str, command: Command) -> Result<(), Option<CommandError>> {
         let mut receiver = self.request(
             "acme",
             Some(extension),
             command,
             Instant::now() + REQUEST_TTL,
         );
-        wait_reply(&mut receiver).await
+        reply_within(&mut receiver).await
     }
 
     /// Click-to-call di `extension` verso [`EXTERNAL`]: l'`id`.
-    async fn click_to_call(&self, extension: &str) -> Result<String, CommandError> {
+    async fn click_to_call(&self, extension: &str) -> Result<String, Option<CommandError>> {
         let (reply, mut receiver) = oneshot::channel();
         self.link
             .send(ControlMessage::Originate(OriginateRequest {
@@ -739,7 +739,7 @@ impl Harness {
                 reply,
             }))
             .unwrap();
-        wait_reply(&mut receiver).await
+        reply_within(&mut receiver).await
     }
 
     /// Ogni marcatore va all'app degli eventi, con variabili note e senza
@@ -947,7 +947,10 @@ async fn other_tenant_not_found() {
         Command::Hangup,
         Instant::now() + REQUEST_TTL,
     );
-    assert_eq!(wait_reply(&mut receiver).await, Err(CommandError::NotFound));
+    assert_eq!(
+        reply_within(&mut receiver).await,
+        Err(Some(CommandError::NotFound))
+    );
     h.settle().await;
     assert_eq!(h.ari.actions(), before);
     assert!(h.registry.by_linkedid(LINKEDID).is_some());
@@ -963,7 +966,10 @@ async fn prefix_slug_not_found() {
         .await;
     let before = h.ari.actions();
     let mut receiver = h.request("acme", None, Command::Hangup, Instant::now() + REQUEST_TTL);
-    assert_eq!(wait_reply(&mut receiver).await, Err(CommandError::NotFound));
+    assert_eq!(
+        reply_within(&mut receiver).await,
+        Err(Some(CommandError::NotFound))
+    );
     h.settle().await;
     assert_eq!(h.ari.actions(), before);
 }
@@ -987,7 +993,7 @@ async fn phone_call_registered_while_ringing() {
     // Prima della risposta l'attesa non vale.
     assert_eq!(
         h.command("100", Command::Hold).await,
-        Err(CommandError::NotFound)
+        Err(Some(CommandError::NotFound))
     );
 }
 
@@ -1075,7 +1081,10 @@ async fn click_to_call_extension_no_answer_unregisters() {
 async fn click_to_call_originate_refused() {
     let h = harness().await;
     h.ari.fail("originate_to_app", 400, 1);
-    assert_eq!(h.click_to_call("100").await, Err(CommandError::Unavailable));
+    assert_eq!(
+        h.click_to_call("100").await,
+        Err(Some(CommandError::Unavailable))
+    );
     assert!(h.registry.calls_of("acme").is_empty());
 }
 
@@ -1105,11 +1114,11 @@ async fn hold_resume_with_fake() {
     assert_eq!(h.command("100", Command::Hold).await, Ok(()));
     assert_eq!(
         h.command("101", Command::Hold).await,
-        Err(CommandError::AlreadyHeld)
+        Err(Some(CommandError::AlreadyHeld))
     );
     assert_eq!(
         h.command("107", Command::Hold).await,
-        Err(CommandError::NotAParty)
+        Err(Some(CommandError::NotAParty))
     );
 
     // Ripresa dall'altro lato: al contrario, musica fermata prima.
@@ -1131,7 +1140,7 @@ async fn hold_resume_with_fake() {
     assert_eq!(h.registry.by_linkedid(LINKEDID).unwrap().held_by, None);
     assert_eq!(
         h.command("101", Command::Resume).await,
-        Err(CommandError::NotHeld)
+        Err(Some(CommandError::NotHeld))
     );
     // Seconda attesa: il bridge d'attesa c'è già.
     assert_eq!(h.command("101", Command::Hold).await, Ok(()));
@@ -1245,7 +1254,7 @@ async fn attended_transfer_complete_with_fake() {
     };
     assert_eq!(
         h.command("100", again).await,
-        Err(CommandError::TransferInProgress)
+        Err(Some(CommandError::TransferInProgress))
     );
     h.answered(CNS);
     h.wait_until(
@@ -1337,7 +1346,7 @@ async fn complete_without_extension_acts_for_holder() {
         Command::Complete,
         Instant::now() + REQUEST_TTL,
     );
-    assert_eq!(wait_reply(&mut receiver).await, Ok(()));
+    assert_eq!(reply_within(&mut receiver).await, Ok(()));
     assert_eq!(
         h.marker("api_transfer").1,
         vars(&[
@@ -1363,7 +1372,7 @@ async fn cancel_acts_for_holder_whoever_asks() {
             Command::Cancel,
             Instant::now() + REQUEST_TTL,
         );
-        assert_eq!(wait_reply(&mut receiver).await, Ok(()), "{extension:?}");
+        assert_eq!(reply_within(&mut receiver).await, Ok(()), "{extension:?}");
         assert!(h.ari.has(&format!("hangup {CNS}")));
         assert_eq!(
             h.marker("api_resume").1,
@@ -1424,7 +1433,7 @@ async fn ari_error_mid_command_never_isolates() {
     h.ari.fail("add_to_bridge", 500, 1);
     assert_eq!(
         h.command("100", Command::Hold).await,
-        Err(CommandError::Unavailable)
+        Err(Some(CommandError::Unavailable))
     );
     // Il lato torna nel bridge principale; nessuna musica rimasta accesa.
     assert_eq!(h.ari.bridge(BRIDGE).unwrap(), [U, LEG]);
@@ -1445,10 +1454,7 @@ async fn session_reply_timeout() {
     h.ari.block("remove_from_bridge");
     tokio::time::pause();
     let started = Instant::now();
-    assert_eq!(
-        h.command("100", Command::Hold).await,
-        Err(CommandError::Unavailable)
-    );
+    assert_eq!(h.command("100", Command::Hold).await, Err(None));
     assert!(started.elapsed() >= Duration::from_secs(5));
 }
 
@@ -1473,8 +1479,11 @@ async fn expired_command_skipped() {
     );
     tokio::time::sleep(Duration::from_millis(200)).await;
     h.ari.unblock("remove_from_bridge");
-    assert_eq!(wait_reply(&mut slow).await, Ok(()));
-    assert_eq!(wait_reply(&mut late).await, Err(CommandError::Unavailable));
+    assert_eq!(reply_within(&mut slow).await, Ok(()));
+    assert_eq!(
+        reply_within(&mut late).await,
+        Err(Some(CommandError::Unavailable))
+    );
     h.settle().await;
     assert!(!h.ari.has(&format!("hangup {U}")));
     assert!(!h.ari.has(&format!("hangup {LEG}")));
@@ -1495,8 +1504,8 @@ async fn expired_command_makes_no_ari_calls() {
         Instant::now() - Duration::from_millis(1),
     );
     assert_eq!(
-        wait_reply(&mut receiver).await,
-        Err(CommandError::Unavailable)
+        reply_within(&mut receiver).await,
+        Err(Some(CommandError::Unavailable))
     );
     h.settle().await;
     assert_eq!(h.ari.actions(), before);
@@ -1803,7 +1812,7 @@ async fn logs_have_no_numbers() {
     h.ari.fail("add_to_bridge", 500, 1);
     assert_eq!(
         h.command("100", Command::Resume).await,
-        Err(CommandError::Unavailable)
+        Err(Some(CommandError::Unavailable))
     );
     let blind = Command::Transfer {
         to: EXTERNAL.to_string(),

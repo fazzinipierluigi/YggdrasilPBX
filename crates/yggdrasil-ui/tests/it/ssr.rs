@@ -628,6 +628,7 @@ fn status(
             last_health_ok: health,
             reloads: 0,
             last_reload: None,
+            last_regeneration: None,
         },
         mongo_ok,
     }

@@ -267,7 +267,7 @@ pub async fn resolve(
     let open_masked = json_value(&masked.call, &tenant, &linkedid)?;
     let event_full = json_value(&full, &tenant, &linkedid)?;
     let event_masked = json_value(&masked, &tenant, &linkedid)?;
-    let call_id = full.call.id.clone();
+    let call_id = full.call.id;
     let snapshot = if ended {
         SnapshotChange::EndCall {
             id: call_id.clone(),

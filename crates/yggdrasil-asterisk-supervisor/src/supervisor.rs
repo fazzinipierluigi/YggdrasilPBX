@@ -346,6 +346,12 @@ async fn run_supervised(
                         }
                         outcome = async {
                             coalesce_reload_notifications(&reload).await;
+                            // Da qui le notifiche restano per il reload
+                            // seguente: chi scrive i file vede quale reload
+                            // li leggerà (`reloads_started`).
+                            publish(status, |current| {
+                                current.reloads_started = current.reloads_started.saturating_add(1);
+                            });
                             reload_modules(&ari).await
                         } => outcome,
                     };

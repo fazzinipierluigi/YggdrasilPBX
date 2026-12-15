@@ -20,7 +20,6 @@ pub const SESSION_COOKIE_NAME: &str = "ygg_session";
 pub const PASSWORD_CHANGE_ROUTES: &[&str] = &[
     "POST /api/v1/me/password",
     "GET /api/v1/me",
-    "POST /{tenant}/logout",
     "GET /{tenant}/password",
     "POST /api/ui_change_password",
     "POST /api/tenant_logout",

@@ -69,7 +69,7 @@ pub fn PersonalContactsPage() -> impl IntoView {
         view! { <NewButton href=Scope::Personal.new_path(&tenant) label=texts::NEW_CONTACT /> }
             .into_any(),
     );
-    let body_tenant = tenant.clone();
+    let body_tenant = tenant;
     view! {
         <TenantShell>
             <div class="flex w-full min-w-0 flex-col gap-3">
@@ -358,7 +358,7 @@ pub fn PersonalContactDetailPage() -> impl IntoView {
     let tenant = path_param("tenant");
     let id = path_param("id");
     let data = {
-        let (tenant, id) = (tenant.clone(), id.clone());
+        let (tenant, id) = (tenant.clone(), id);
         Resource::new(
             || (),
             move |_| personal_contact_get(tenant.clone(), id.clone()),

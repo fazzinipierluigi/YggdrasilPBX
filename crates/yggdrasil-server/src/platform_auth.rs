@@ -1,12 +1,13 @@
+//! Autenticazione di piattaforma: guardia delle rotte protette, login e
+//! logout (server function della UI).
+
 use crate::login::{self, LoginError};
 use crate::tenant::AppState;
-use axum::Form;
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum_extra::extract::cookie::{Cookie, CookieJar, SignedCookieJar};
-use serde::Deserialize;
 use std::time::Duration;
 use yggdrasil_auth::platform_admin::find_platform_admin_by_username;
 use yggdrasil_auth::session::{
@@ -64,12 +65,6 @@ pub async fn authenticate_platform_admin(
     }
 }
 
-#[derive(Debug, Deserialize)]
-pub struct PlatformLoginForm {
-    pub username: String,
-    pub password: String,
-}
-
 /// Verifica `username`/`password` nella collezione `platform_admins` di
 /// `control` (il database di controllo) e, se valide, crea la sessione di
 /// piattaforma. Con un amministratore inesistente esegue comunque la
@@ -104,58 +99,6 @@ pub async fn create_platform_session(
     )
     .await
     .map_err(login::internal)
-}
-
-/// `POST /platform/login` (form, fuori dalla guardia della UI). Un POST da
-/// un'altra origine riceve 403 senza cookie (login CSRF), come per le server
-/// function ([`crate::ui_auth::cross_site_request`]).
-pub async fn platform_login(
-    State(state): State<AppState>,
-    client: Option<axum::extract::Extension<crate::ClientAddr>>,
-    jar: SignedCookieJar,
-    headers: axum::http::HeaderMap,
-    uri: axum::http::Uri,
-    Form(form): Form<PlatformLoginForm>,
-) -> Result<Response, StatusCode> {
-    if crate::ui_auth::cross_site_headers(&headers, &uri) {
-        tracing::warn!("login della piattaforma da un'altra origine: rifiutato");
-        return Ok(crate::ui_auth::forbidden_response());
-    }
-    let session = create_platform_session(&state.mongo.control(), &form.username, &form.password)
-        .await
-        .map_err(|error| {
-            login::report_failure(
-                &state,
-                error,
-                client.map(|axum::extract::Extension(client)| client.0),
-            );
-            login::status_of(error)
-        })?;
-    let jar = jar.add(login::session_cookie(
-        PLATFORM_SESSION_COOKIE_NAME,
-        session.token,
-    ));
-    Ok((jar, StatusCode::OK).into_response())
-}
-
-pub async fn platform_logout(
-    State(state): State<AppState>,
-    jar: SignedCookieJar,
-) -> Result<Response, StatusCode> {
-    if let Some(cookie) = jar.get(PLATFORM_SESSION_COOKIE_NAME) {
-        delete_session(
-            &state.mongo.control(),
-            PLATFORM_SESSIONS_COLLECTION,
-            cookie.value(),
-        )
-        .await
-        .map_err(|error| {
-            tracing::error!("errore interno: {error}");
-            StatusCode::INTERNAL_SERVER_ERROR
-        })?;
-    }
-    let jar = jar.remove(Cookie::build(PLATFORM_SESSION_COOKIE_NAME).path("/"));
-    Ok((jar, StatusCode::OK).into_response())
 }
 
 /// Server function `platform_login` della UI: [`create_platform_session`],

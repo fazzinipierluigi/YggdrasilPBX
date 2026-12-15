@@ -1215,7 +1215,7 @@ async fn a_fixed_member_pause_survives_a_restart() {
 
     // Dopo il riavvio la coda non ha la pausa, AstDB sì.
     let mut entering = incoming();
-    entering.queue_members = members.clone();
+    entering.queue_members = members;
     entering.db = paused.db.clone();
     let restored = run(&generated.contexts, TRUNK_CONTEXT, DID, &entering);
     assert!(

@@ -35,8 +35,6 @@ pub fn origin_text(kind: &str, subject: &str) -> String {
 /// Giorni di conservazione ammessi.
 pub const RETENTION_MIN_DAYS: u32 = 1;
 pub const RETENTION_MAX_DAYS: u32 = 3650;
-/// Conservazione predefinita del tenant.
-pub const RETENTION_DEFAULT_DAYS: u32 = 30;
 
 /// Errore del campo dei giorni di conservazione.
 pub const INVALID_RETENTION_DAYS: &str = "Conservazione non valida: da 1 a 3650 giorni";

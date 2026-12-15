@@ -303,8 +303,7 @@ fn SoundEditor(row: SoundRow, tenant: String, notice: Option<&'static str>) -> i
             </ActionForm>
         }
     });
-    let (delete_name, delete_tenant, delete_used) =
-        (name.clone(), tenant.clone(), row.used_by.clone());
+    let (delete_name, delete_tenant, delete_used) = (name, tenant.clone(), row.used_by.clone());
     let delete = can_write.then(move || {
         view! { <SoundDeleteCard name=delete_name tenant=delete_tenant used_by=delete_used /> }
     });
@@ -312,11 +311,11 @@ fn SoundEditor(row: SoundRow, tenant: String, notice: Option<&'static str>) -> i
         {header}
         {notice.map(|message| view! { <SuccessNotice message=message /> })}
         {form}
-        <SoundFileCard row=row.clone() tenant=tenant.clone() can_write=can_write />
+        <SoundFileCard row=row.clone() tenant=tenant can_write=can_write />
         <SectionCard title="Registra dal telefono">
             <p class="text-sm text-muted-foreground" data-name="PhoneInstructions">{instructions}</p>
         </SectionCard>
-        <UsedByList names=row.used_by.clone() />
+        <UsedByList names=row.used_by />
         {delete}
     }
     .into_any()

@@ -1682,7 +1682,6 @@ where
     };
 
     let row_view = {
-        let columns = columns.clone();
         let row_key = row_key.clone();
         let row_hidden = row_hidden.clone();
         move |row: R| {

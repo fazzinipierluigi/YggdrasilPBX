@@ -363,7 +363,7 @@ mod tests {
                 "chiave di un altro certificato",
                 SipTlsPair {
                     cert_pem: good.cert_pem.clone(),
-                    key_pem: other.key_pem.clone(),
+                    key_pem: other.key_pem,
                 },
                 "La chiave non corrisponde al certificato",
             ),

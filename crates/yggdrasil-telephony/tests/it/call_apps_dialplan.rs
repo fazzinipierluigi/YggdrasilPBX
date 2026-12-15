@@ -515,7 +515,7 @@ async fn ring_group_memory_starts_after_the_last_answer() {
         Some("1")
     );
     let mut call = incoming(&[]);
-    call.db = first.db.clone();
+    call.db = first.db;
     let second = from_trunk(&generated, &call);
     assert_eq!(second.endpoints(), ["acme-101"]);
     assert_eq!(

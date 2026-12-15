@@ -272,7 +272,7 @@ fn on_demand_step_is_one_per_segment() {
     // Due marcatori (X del chiamante, x del chiamato): i tratti vanno al
     // primo, come in `store_call_recordings`; il secondo resta senza tratti
     // e il suo passo sparisce.
-    let mut steps = vec![ring.clone(), key("201"), key("202")];
+    let mut steps = vec![ring, key("201"), key("202")];
     expand_on_demand_steps(
         &mut steps,
         call_start_ms,

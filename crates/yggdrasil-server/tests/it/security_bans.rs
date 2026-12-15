@@ -5,7 +5,6 @@ use crate::common;
 
 use axum::Router;
 use axum::http::{StatusCode, header};
-use axum::routing::post;
 use mongodb::bson::DateTime;
 use std::net::IpAddr;
 use std::path::Path;
@@ -14,15 +13,13 @@ use tower::ServiceExt;
 use yggdrasil_auth::platform_admin::create_platform_admin;
 use yggdrasil_auth::user::create_user;
 use yggdrasil_db::{TenantDocument, TenantSlug, TenantStatus};
-use yggdrasil_server::login::tenant_login;
-use yggdrasil_server::platform_auth::platform_login;
 use yggdrasil_server::security::acl_refresh::run_acl_refresh;
 use yggdrasil_server::security::trunk_dns::refresh_trunk_ips;
 use yggdrasil_server::security::{
     Observation, Outcome, SecEvent, SecEventKind, apply_ban, lift_ban, rebuild_snapshot,
     run_ban_expiry,
 };
-use yggdrasil_server::{AppState, ClientAddr, mount_with_tenant_prefix, resolve_tenant, ui};
+use yggdrasil_server::{AppState, ClientAddr, ui};
 use yggdrasil_telephony::config_gen::ResolvedHosts;
 use yggdrasil_telephony::security::{
     Ban, BanRule, BanScope, Cidr, NetworkEntry, SecuritySettings, Zone, active_bans, insert_ban,
@@ -560,16 +557,6 @@ async fn login_fixture() -> Fixture {
     fx
 }
 
-fn rest_router(state: AppState) -> Router {
-    let tenant = mount_with_tenant_prefix(Router::new().route("/login", post(tenant_login))).layer(
-        axum::middleware::from_fn_with_state(state.clone(), resolve_tenant),
-    );
-    Router::new()
-        .merge(tenant)
-        .route("/platform/login", post(platform_login))
-        .with_state(state)
-}
-
 fn form_request(
     path: &str,
     body: &str,
@@ -617,71 +604,65 @@ async fn failed_logins_are_reported_with_the_client_ip() {
     let fx = login_fixture().await;
     let state = &fx.state;
     let client = "198.51.100.77";
-    let rest = || rest_router(state.clone());
-    let server_fn = |path: &str, body: &str| {
-        let request = form_request(path, body, Some(client));
+    let server_fn = |path: &str, body: &str, client: Option<&str>| {
+        let request = form_request(path, body, client);
         let router = ui::router(state.clone());
         async move { status_of(router, request).await }
     };
-
-    // Form dei tenant e della piattaforma (handler POST).
-    let wrong_tenant = form_request(
-        "/acme/login",
-        "username=mrossi&password=sbagliata",
-        Some(client),
-    );
-    assert_eq!(
-        status_of(rest(), wrong_tenant).await,
-        StatusCode::UNAUTHORIZED
-    );
-    wait_for_web_events(state, client, 1).await;
-    let wrong_platform = form_request(
-        "/platform/login",
-        "username=root&password=sbagliata",
-        Some(client),
-    );
-    assert_eq!(
-        status_of(rest(), wrong_platform).await,
-        StatusCode::UNAUTHORIZED
-    );
-    wait_for_web_events(state, client, 2).await;
 
     // Server function della UI: tenant, piattaforma e tenant inesistente.
     assert_eq!(
         server_fn(
             "/api/tenant_login",
-            "tenant=acme&username=mrossi&password=sbagliata"
+            "tenant=acme&username=mrossi&password=sbagliata",
+            Some(client)
+        )
+        .await,
+        StatusCode::UNAUTHORIZED
+    );
+    wait_for_web_events(state, client, 1).await;
+    assert_eq!(
+        server_fn(
+            "/api/platform_login",
+            "username=root&password=sbagliata",
+            Some(client)
+        )
+        .await,
+        StatusCode::UNAUTHORIZED
+    );
+    wait_for_web_events(state, client, 2).await;
+    assert_eq!(
+        server_fn(
+            "/api/tenant_login",
+            "tenant=nessuno&username=mrossi&password=sbagliata",
+            Some(client)
         )
         .await,
         StatusCode::UNAUTHORIZED
     );
     wait_for_web_events(state, client, 3).await;
-    assert_eq!(
-        server_fn("/api/platform_login", "username=root&password=sbagliata").await,
-        StatusCode::UNAUTHORIZED
-    );
-    wait_for_web_events(state, client, 4).await;
+
+    // Il login giusto non conta, e senza `ClientAddr` non c'è nessun IP.
     assert_eq!(
         server_fn(
             "/api/tenant_login",
-            "tenant=nessuno&username=mrossi&password=sbagliata"
+            "tenant=acme&username=mrossi&password=password123",
+            Some(client)
+        )
+        .await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        server_fn(
+            "/api/tenant_login",
+            "tenant=acme&username=mrossi&password=sbagliata",
+            None
         )
         .await,
         StatusCode::UNAUTHORIZED
     );
-    wait_for_web_events(state, client, 5).await;
-
-    // Il login giusto non conta, e senza `ClientAddr` non c'è nessun IP.
-    let right = form_request(
-        "/acme/login",
-        "username=mrossi&password=password123",
-        Some(client),
-    );
-    assert_eq!(status_of(rest(), right).await, StatusCode::OK);
-    let anonymous = form_request("/acme/login", "username=mrossi&password=sbagliata", None);
-    assert_eq!(status_of(rest(), anonymous).await, StatusCode::UNAUTHORIZED);
     tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(state.security.recent_events().len(), 5);
+    assert_eq!(state.security.recent_events().len(), 3);
 }
 
 #[tokio::test]
@@ -691,12 +672,12 @@ async fn ten_failed_web_logins_ban_the_ip_for_web_only() {
     let client = "198.51.100.78";
     for attempt in 1..=10 {
         let request = form_request(
-            "/acme/login",
-            "username=mrossi&password=sbagliata",
+            "/api/tenant_login",
+            "tenant=acme&username=mrossi&password=sbagliata",
             Some(client),
         );
         assert_eq!(
-            status_of(rest_router(state.clone()), request).await,
+            status_of(ui::router(state.clone()), request).await,
             StatusCode::UNAUTHORIZED
         );
         wait_for_web_events(state, client, attempt).await;

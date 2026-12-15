@@ -619,7 +619,7 @@ pub fn WebhookDetailPage() -> impl IntoView {
         )
     };
     let deliveries = {
-        let (tenant, app_id, webhook_id) = (tenant.clone(), app_id.clone(), webhook_id.clone());
+        let (tenant, app_id, webhook_id) = (tenant.clone(), app_id.clone(), webhook_id);
         let status = status.clone();
         Resource::new(
             || (),
@@ -716,18 +716,18 @@ fn WebhookBody(
         Ok(page) => view! {
             <DeliveriesCard
                 page=page
-                tenant=tenant.clone()
-                app_id=app_id.clone()
-                webhook_id=webhook_id.clone()
+                tenant=tenant
+                app_id=app_id
+                webhook_id=webhook_id
                 status=status
                 can_act=can_act
             />
         }
         .into_any(),
-        Err(error) => view! { <ErrorAlert error=error tenant=tenant.clone() /> }.into_any(),
+        Err(error) => view! { <ErrorAlert error=error tenant=tenant /> }.into_any(),
     };
     view! {
-        <PageHeader title=detail.row.url_display.clone() description=texts::DETAIL_DESCRIPTION actions=Some(actions) />
+        <PageHeader title=detail.row.url_display description=texts::DETAIL_DESCRIPTION actions=Some(actions) />
         {notice.map(|message| view! { <SuccessNotice message=message /> })}
         {note.map(|message| view! { <InfoNotice message=message /> })}
         <NoScriptNotice />
@@ -940,7 +940,7 @@ fn SettingsForm(detail: WebhookDetail, tenant: String, app_id: String) -> impl I
         }
     });
     let fields = ["url", "description", "events", "enabled"];
-    let error_tenant = tenant.clone();
+    let error_tenant = tenant;
     let footer = (!read_only).then(|| {
         view! {
             <div class="flex justify-end">
@@ -1259,7 +1259,7 @@ fn DeliveriesCard(
         })
     };
     let retry = {
-        let (tenant, app_id, webhook_id) = (tenant.clone(), app_id.clone(), webhook_id.clone());
+        let (tenant, app_id, webhook_id) = (tenant.clone(), app_id, webhook_id);
         Action::new(move |id: &String| {
             ui_webhooks_delivery_retry(
                 tenant.clone(),

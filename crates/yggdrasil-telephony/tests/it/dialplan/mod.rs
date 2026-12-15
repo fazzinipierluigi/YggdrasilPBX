@@ -789,7 +789,7 @@ fn execute(
                 let queue = args.split(',').next().unwrap().to_string();
                 shared
                     .queues
-                    .push((args.clone(), machine.vars.get("QUEUE_PRIO").cloned()));
+                    .push((args, machine.vars.get("QUEUE_PRIO").cloned()));
                 match machine.call.queue_status.get(&queue) {
                     Some(status) => {
                         machine
@@ -1133,7 +1133,7 @@ fn dial(
                         vars,
                         inherit: HashSet::new(),
                         groups: HashMap::new(),
-                        callee: Some(callee.clone()),
+                        callee: Some(callee),
                     };
                     execute(contexts, &context, "s", &mut callee_machine, shared, true);
                     callee_machine.vars.get("GOSUB_RESULT").map(String::as_str) != Some("ABORT")

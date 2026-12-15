@@ -132,10 +132,7 @@ pub fn FilesTab(rows: Vec<FileTemplateRowView>, tenant: String, can_write: bool)
             _ => row.phones.to_string().into_any(),
         },
     );
-    let href = {
-        let tenant = tenant.clone();
-        move |row: &FileTemplateRowView| file_href(&tenant, &row.vendor, &row.model)
-    };
+    let href = { move |row: &FileTemplateRowView| file_href(&tenant, &row.vendor, &row.model) };
     let row_href = {
         let href = href.clone();
         Arc::new(move |row: &FileTemplateRowView| can_write.then(|| href(row)))
@@ -228,7 +225,7 @@ pub fn FirmwareTab(rows: Vec<FirmwareRowView>, tenant: String, can_write: bool) 
         GridColumn::new("phones", PHONES_COUNT_LABEL, 100).class("tabular-nums"),
         GridColumn::new("outdated", OUTDATED_LABEL, 130).class("tabular-nums"),
     ];
-    let cell_tenant = tenant.clone();
+    let cell_tenant = tenant;
     let cell: CellFn<FirmwareRowView> = Arc::new(
         move |row: &FirmwareRowView, column: &'static str| match column {
             "model" => model_label(&row.vendor, &row.model).into_any(),

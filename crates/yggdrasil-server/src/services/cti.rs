@@ -949,7 +949,7 @@ mod tests {
 
         // Chi è chiamato trasferisce chi chiama: chi chiama vede la
         // destinazione e resta in uscita.
-        let mut back = plain.clone();
+        let mut back = plain;
         back["transferred_out"] = json!(["213"]);
         back["transferred_in"] = json!(["214"]);
         assert_eq!(sides(&back, "212").0, CtiDirection::Out);

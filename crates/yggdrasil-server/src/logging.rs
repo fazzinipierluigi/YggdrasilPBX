@@ -299,7 +299,7 @@ mod tests {
             })
             .collect();
 
-        let reopen_writer = writer.clone();
+        let reopen_writer = writer;
         let reopen_handle = std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(5));
             reopen_writer.reopen().unwrap();
@@ -398,7 +398,7 @@ mod tests {
 
         let bootstrap_buffer = SharedBuffer::default();
         let (layer, handle) = build_bootstrap_layer_with_writer(
-            bootstrap_buffer.clone(),
+            bootstrap_buffer,
             tracing::level_filters::LevelFilter::INFO,
         );
         let subscriber = tracing_subscriber::registry().with(layer);

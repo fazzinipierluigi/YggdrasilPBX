@@ -1936,6 +1936,26 @@ session_cookie() {
 }
 login_form=(-X POST -H 'Content-Type: application/x-www-form-urlencoded'
     -H 'Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8')
+# platform_login_request <nome> <password>: login di root con la server
+# function /api/platform_login, come il form senza JavaScript (303 e cookie
+# ygg_platform_session; credenziali sbagliate: 303 verso il login con
+# l'errore, contato dal rilevamento). Stampa il codice HTTP.
+platform_login_request() {
+    ui_request "$1" "${login_form[@]}" --data "username=root&password=$2" "$ui_base/api/platform_login"
+}
+# tenant_login_request <nome> <tenant> <utente> <password>: login con la
+# server function /api/tenant_login, come il form (303 e cookie
+# ygg_session). Stampa il codice HTTP.
+tenant_login_request() {
+    ui_request "$1" "${login_form[@]}" --data "tenant=$2&username=$3&password=$4" "$ui_base/api/tenant_login"
+}
+# tenant_logout_request <nome> <cookie> <origine>: logout del tenant
+# $tenant_slug con la server function /api/tenant_logout, come il client
+# (200). Stampa il codice HTTP.
+tenant_logout_request() {
+    ui_request "$1" -X POST -H 'Content-Type: application/x-www-form-urlencoded' -H 'Accept: application/json' \
+        -H "Cookie: $2" -H "Origin: $3" --data "tenant=$tenant_slug" "$ui_base/api/tenant_logout"
+}
 
 ui_status=$(ui_request login-page "$ui_base/$tenant_slug/login")
 check "GET /$tenant_slug/login -> 200 (stato $ui_status)" test "$ui_status" = "200"
@@ -2152,9 +2172,12 @@ status_field() {
     platform_status
     json_get /root/ui-stato-piattaforma.body "$1"
 }
-# Reload riuscito finito non prima del secondo Unix $1.
+# Rigenerazione applicata non prima del secondo Unix $1: l'ultima
+# generazione ha scritto i file e, se un file è cambiato, il reload è
+# riuscito (asterisk.last_regeneration). Una scrittura che non cambia i
+# file non porta reload. Chi vuole proprio un reload usa reloads_above.
 reload_ok_since() {
-    [ "$(status_field 'd["asterisk"]["last_reload"]["ok"] and d["asterisk"]["last_reload"]["at_unix"] >= '"$1")" = "True" ]
+    [ "$(status_field 'd["asterisk"]["last_regeneration"]["ok"] and d["asterisk"]["last_regeneration"]["at_unix"] >= '"$1")" = "True" ]
 }
 reloads_above() {
     local reloads
@@ -2200,14 +2223,14 @@ ast_pid=$(asterisk_pid)
 check "dopo l'installazione: UDP e TCP 5060 in ascolto, del processo asterisk (PID $ast_pid)" \
     sip_ports_of "$ast_pid"
 
-ui_status=$(ui_request login-piattaforma -X POST -H 'Content-Type: application/x-www-form-urlencoded' \
-    --data 'username=root&password=password123' "$ui_base/platform/login")
-check "login di piattaforma (POST /platform/login) -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(ui_request login-piattaforma "${login_form[@]}" -H "Origin: $ui_base" -H 'Sec-Fetch-Site: same-origin' \
+    --data 'username=root&password=password123' "$ui_base/api/platform_login")
+check "login di piattaforma (POST /api/platform_login) -> 303 (stato $ui_status)" test "$ui_status" = "303"
 platform_cookie=$(header_values login-piattaforma set-cookie | sed -n 's/^\(ygg_platform_session=[^;]*\).*/\1/p' | head -n 1)
 check "il login di piattaforma imposta il cookie ygg_platform_session" test -n "$platform_cookie"
-ui_status=$(ui_request login-beta -X POST -H 'Content-Type: application/x-www-form-urlencoded' \
-    --data 'username=mrossi&password=password123' "$ui_base/beta/login")
-check "login nel tenant beta (POST /beta/login) -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(ui_request login-beta "${login_form[@]}" -H "Origin: $ui_base" -H 'Sec-Fetch-Site: same-origin' \
+    --data 'tenant=beta&username=mrossi&password=password123' "$ui_base/api/tenant_login")
+check "login nel tenant beta (POST /api/tenant_login) -> 303 (stato $ui_status)" test "$ui_status" = "303"
 beta_cookie=$(session_cookie login-beta)
 check "il login nel tenant beta imposta il cookie ygg_session" test -n "$beta_cookie"
 acme_cookie="$admin_cookie"
@@ -4802,9 +4825,8 @@ done
 check "log: nessuna chiamata del trunk è entrata in yggdrasil-services" ca_log_lacks 'yggdrasil-services'
 
 echo "-- 17. isolamento fra tenant: lo stesso lotto in beta non vede le chiamate di acme"
-ui_status=$(ui_request login-beta-sv -X POST -H 'Content-Type: application/x-www-form-urlencoded' \
-    --data 'username=mrossi&password=password123' "$ui_base/beta/login")
-check "login nel tenant beta -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(tenant_login_request login-beta-sv beta mrossi password123)
+check "login nel tenant beta (POST /api/tenant_login) -> 303 (stato $ui_status)" test "$ui_status" = "303"
 beta_cookie_sv=$(session_cookie login-beta-sv)
 beta_time=$(date +%s)
 ui_status=$(v1d beta-120 POST /api/v1/extensions "$beta_cookie_sv" '{"number":"120","display_name":"Beta 120"}')
@@ -4937,9 +4959,6 @@ vk() {
 vkp() {
     vk_seq=$((vk_seq + 1))
     sipp_relay prov ctl pv "$vk_seq" "$@"
-}
-vk_count() {
-    sipp_count tel "$1" "$2"
 }
 # vk_inbox <tenant> <casella> <cartella>: quanti messaggi (file .txt).
 vk_msgs() {
@@ -5393,8 +5412,10 @@ check "poi la rigenerazione ha sostituito il file (inode nuovo) tenendo il PIN n
     test "$(tail -n 1 /root/vk-conf-watch.txt | cut -d' ' -f2-)" = "yggdrasil:640 generato pin-nuovo" -a \
     "$(tail -n 1 /root/vk-conf-watch.txt | cut -d' ' -f1)" != "$vm_inode"
 regen_time=$(date +%s)
+# max_messages cambia davvero voicemail.conf: senza file cambiati la
+# rigenerazione non chiede il reload.
 ui_status=$(v1d vk-box-131 PATCH /api/v1/extensions/131/voicemail "$acme_cookie" \
-    "$(vm_box_body '{"enabled":true}')")
+    "$(vm_box_body '{"enabled":true,"max_messages":99}')")
 check "una modifica di un'altra casella rigenera la configurazione -> 200 (stato $ui_status)" test "$ui_status" = "200"
 check "reload riuscito entro 30 s" wait_for 30 reload_ok_since "$regen_time"
 check "dopo la rigenerazione voicemail.conf ha ancora il PIN cambiato dal telefono" vk_conf_pin_is 130 739154
@@ -5670,9 +5691,8 @@ echo "   prompt: $(ca_prompts)"
 check "log: a 134 l'annuncio dei presenti (conf-thereare, number:1, conf-otherinparty)" vk_count_announced
 
 echo "-- 14. isolamento: in beta la stessa sala 850 e la casella 130 sono altre"
-ui_status=$(ui_request login-beta-vk -X POST -H 'Content-Type: application/x-www-form-urlencoded' \
-    --data 'username=mrossi&password=password123' "$ui_base/beta/login")
-check "login nel tenant beta -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(tenant_login_request login-beta-vk beta mrossi password123)
+check "login nel tenant beta (POST /api/tenant_login) -> 303 (stato $ui_status)" test "$ui_status" = "303"
 beta_cookie_vk=$(session_cookie login-beta-vk)
 beta_vk_time=$(date +%s)
 check "beta: interno 130 creato" vk_ext phb130 130 "$beta_cookie_vk"
@@ -6695,9 +6715,8 @@ sec_ext() {
 
 echo "-- 0. dati: sessione di piattaforma, trunk reg tolto, interni, rotta; zone implicite e modo di security.log"
 sec_time=$(date +%s)
-ui_status=$(ui_request sec-login-piattaforma -X POST -H 'Content-Type: application/x-www-form-urlencoded' \
-    --data 'username=root&password=password123' "$ui_base/platform/login")
-check "login di piattaforma -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(platform_login_request sec-login-piattaforma password123)
+check "login di piattaforma (POST /api/platform_login) -> 303 (stato $ui_status)" test "$ui_status" = "303"
 platform_cookie=$(header_values sec-login-piattaforma set-cookie | sed -n 's/^\(ygg_platform_session=[^;]*\).*/\1/p' | head -n 1)
 check "cookie della sessione di piattaforma" test -n "$platform_cookie"
 ui_status=$(v1d sec-x DELETE /api/v1/inbound-routes/registrato "$acme_cookie")
@@ -7268,14 +7287,12 @@ bk_login_admin() {
     [ -n "$acme_cookie" ]
 }
 bk_login_platform() {
-    ui_request bk-login-piattaforma -X POST -H 'Content-Type: application/x-www-form-urlencoded' \
-        --data 'username=root&password=password123' "$ui_base/platform/login" >/dev/null
+    platform_login_request bk-login-piattaforma password123 >/dev/null
     platform_cookie=$(header_values bk-login-piattaforma set-cookie | sed -n 's/^\(ygg_platform_session=[^;]*\).*/\1/p' | head -n 1)
     [ -n "$platform_cookie" ]
 }
 bk_login_beta() {
-    ui_request bk-login-beta -X POST -H 'Content-Type: application/x-www-form-urlencoded' \
-        --data 'username=mrossi&password=password123' "$ui_base/beta/login" >/dev/null
+    tenant_login_request bk-login-beta beta mrossi password123 >/dev/null
     beta_cookie=$(session_cookie bk-login-beta)
     [ -n "$beta_cookie" ]
 }
@@ -10088,9 +10105,6 @@ tr_close_time=$(date +%s)
 ui_status=$(v1d tr-rigenera PATCH /api/v1/extensions/187 "$acme_cookie" '{"display_name":"Cifrato 187 rigenerato","outbound_caller_id":null}')
 check "PATCH /api/v1/extensions/187 (rigenera la configurazione) -> 200 (stato $ui_status)" test "$ui_status" = "200"
 check "reload riuscito dopo la modifica, entro 30 s" wait_for 30 reload_ok_since "$tr_close_time"
-tr_closed_section() {
-    sed -n "/^\[$tenant_slug-188\]$/,/^$/p" "$tr_pjsip"
-}
 check "pjsip.conf: l'endpoint di 188 è chiuso (nessun auth né aors, deny = 0.0.0.0/0.0.0.0) entro 20 s" \
     wait_for 20 sh -c 'test "$(sed -n "/^\[$1-188\]$/,/^$/p" "$2" | grep -c -e "^auth =" -e "^aors =" || true)" = "0" && sed -n "/^\[$1-188\]$/,/^$/p" "$2" | grep -qxF "deny = 0.0.0.0/0.0.0.0"' sh "$tenant_slug" "$tr_pjsip"
 check "pjsip.conf: nessuna sezione auth né aor di 188 (nessuna password nel file)" \
@@ -13986,8 +14000,7 @@ f4a_login() {
 }
 # f4a_platform_login: login della piattaforma; stampa il cookie.
 f4a_platform_login() {
-    ui_request f4a-login-piattaforma -X POST -H 'Content-Type: application/x-www-form-urlencoded' \
-        --data 'username=root&password=password123' "$ui_base/platform/login" >/dev/null
+    platform_login_request f4a-login-piattaforma password123 >/dev/null
     header_values f4a-login-piattaforma set-cookie | sed -n 's/^\(ygg_platform_session=[^;]*\).*/\1/p' | head -n 1
 }
 # f4a_json <chiave=valore JSON…>: un oggetto JSON (valori già in JSON).
@@ -14683,8 +14696,7 @@ f4b_admin=$(f4b_login login-admin "$tenant_slug" mrossi password123)
 check "login di mrossi in acme: cookie ygg_session" test -n "$f4b_admin"
 f4b_beta=$(f4b_login login-beta beta mrossi password123)
 check "login di mrossi in beta: cookie ygg_session" test -n "$f4b_beta"
-ui_request f4b-login-piattaforma -X POST -H 'Content-Type: application/x-www-form-urlencoded' \
-    --data 'username=root&password=password123' "$ui_base/platform/login" >/dev/null
+platform_login_request f4b-login-piattaforma password123 >/dev/null
 platform_cookie=$(header_values f4b-login-piattaforma set-cookie | sed -n 's/^\(ygg_platform_session=[^;]*\).*/\1/p' | head -n 1)
 check "login della piattaforma: cookie ygg_platform_session" test -n "$platform_cookie"
 ui_status=$(f4b_v1 me-admin GET /api/v1/me "$f4b_admin")
@@ -15309,9 +15321,6 @@ f4c_tok() {
 f4c_get() {
     json_get "/root/ui-f4c-$1.body" "$2"
 }
-f4c_code() {
-    f4c_get "$1" 'd["error"]["code"]'
-}
 # f4c_login <nome> <tenant> <utente> <password>: login; stampa il cookie, o
 # nulla.
 f4c_login() {
@@ -15746,8 +15755,7 @@ f4c_admin=$(f4c_login login-admin "$tenant_slug" mrossi password123)
 check "login di mrossi in acme: cookie ygg_session" test -n "$f4c_admin"
 f4c_beta=$(f4c_login login-beta beta mrossi password123)
 check "login di mrossi in beta: cookie ygg_session" test -n "$f4c_beta"
-ui_request f4c-login-piattaforma -X POST -H 'Content-Type: application/x-www-form-urlencoded' \
-    --data 'username=root&password=password123' "$ui_base/platform/login" >/dev/null
+platform_login_request f4c-login-piattaforma password123 >/dev/null
 platform_cookie=$(header_values f4c-login-piattaforma set-cookie | sed -n 's/^\(ygg_platform_session=[^;]*\).*/\1/p' | head -n 1)
 check "login della piattaforma: cookie ygg_platform_session" test -n "$platform_cookie"
 f4c_app_id=$(f4c_app app f4c-eventi '[{"module":"ActiveCalls","level":"Elenco"},{"module":"Extensions","level":"Elenco"}]' "$f4c_auth1")
@@ -16416,8 +16424,7 @@ check "taglio delle connessioni /root/f4d-cut-ari.py preso dalla 16j" python3 -m
 f4d_auth="$f4d_tmp/token-eventi.hdr"
 f4d_admin=$(f4d_login login-admin "$tenant_slug" mrossi password123)
 check "login di mrossi in acme: cookie ygg_session" test -n "$f4d_admin"
-ui_request f4d-login-piattaforma -X POST -H 'Content-Type: application/x-www-form-urlencoded' \
-    --data 'username=root&password=password123' "$ui_base/platform/login" >/dev/null
+platform_login_request f4d-login-piattaforma password123 >/dev/null
 platform_cookie=$(header_values f4d-login-piattaforma set-cookie | sed -n 's/^\(ygg_platform_session=[^;]*\).*/\1/p' | head -n 1)
 check "login della piattaforma: cookie ygg_platform_session" test -n "$platform_cookie"
 ui_status=$(f4d_v1 app POST /api/v1/applications "$f4d_admin" \
@@ -17211,8 +17218,7 @@ f4e_auth_reader="$f4e_tmp/token-lettore.hdr"
 f4e_admin=$(f4e_login login-admin "$tenant_slug" mrossi password123)
 check "login di mrossi in acme: cookie ygg_session" test -n "$f4e_admin"
 # La piattaforma serve a reload_ok_since (stato di Asterisk della dashboard).
-ui_request f4e-login-piattaforma -X POST -H 'Content-Type: application/x-www-form-urlencoded' \
-    --data 'username=root&password=password123' "$ui_base/platform/login" >/dev/null
+platform_login_request f4e-login-piattaforma password123 >/dev/null
 platform_cookie=$(header_values f4e-login-piattaforma set-cookie | sed -n 's/^\(ygg_platform_session=[^;]*\).*/\1/p' | head -n 1)
 check "login della piattaforma: cookie ygg_platform_session" test -n "$platform_cookie"
 f4e_crm_id=$(f4e_app app-crm f4e-crm \
@@ -18083,8 +18089,7 @@ check "login di mrossi in beta: cookie ygg_session" test -n "$f4f_beta"
 (umask 077 && printf '%s\n' "$f4f_admin" >"$f4f_tmp/cookie-admin.txt" && printf '%s\n' "$f4f_beta" >"$f4f_tmp/cookie-beta.txt")
 # La piattaforma serve a reload_ok_since (stato di Asterisk della dashboard)
 # e alla TUI (riavvio di Asterisk, caso 12).
-ui_request f4f-login-piattaforma -X POST -H 'Content-Type: application/x-www-form-urlencoded' \
-    --data 'username=root&password=password123' "$ui_base/platform/login" >/dev/null
+platform_login_request f4f-login-piattaforma password123 >/dev/null
 platform_cookie=$(header_values f4f-login-piattaforma set-cookie | sed -n 's/^\(ygg_platform_session=[^;]*\).*/\1/p' | head -n 1)
 check "login della piattaforma: cookie ygg_platform_session" test -n "$platform_cookie"
 f4f_crm_id=$(f4f_app app-crm f4f-crm \
@@ -18771,8 +18776,7 @@ f4g_admin=$(f4g_login login-admin "$tenant_slug" mrossi password123)
 check "login di mrossi in acme: cookie ygg_session" test -n "$f4g_admin"
 f4g_beta=$(f4g_login login-beta beta mrossi password123)
 check "login di mrossi in beta: cookie ygg_session" test -n "$f4g_beta"
-ui_request f4g-login-piattaforma -X POST -H 'Content-Type: application/x-www-form-urlencoded' \
-    --data 'username=root&password=password123' "$ui_base/platform/login" >/dev/null
+platform_login_request f4g-login-piattaforma password123 >/dev/null
 platform_cookie=$(header_values f4g-login-piattaforma set-cookie | sed -n 's/^\(ygg_platform_session=[^;]*\).*/\1/p' | head -n 1)
 check "login della piattaforma: cookie ygg_platform_session" test -n "$platform_cookie"
 f4g_config_id=$(f4g_app app-config f4g-config \
@@ -19298,8 +19302,7 @@ f4h_priv=$(f4h_login login-admin "$tenant_slug" f4h-admin password123)
 check "login di f4h-admin in acme: cookie ygg_session" test -n "$f4h_priv" -a -n "$f4h_uid"
 f4h_beta=$(f4h_login login-beta beta mrossi password123)
 check "login di mrossi in beta: cookie ygg_session" test -n "$f4h_beta"
-ui_request f4h-login-piattaforma -X POST -H 'Content-Type: application/x-www-form-urlencoded' \
-    --data 'username=root&password=password123' "$ui_base/platform/login" >/dev/null
+platform_login_request f4h-login-piattaforma password123 >/dev/null
 platform_cookie=$(header_values f4h-login-piattaforma set-cookie | sed -n 's/^\(ygg_platform_session=[^;]*\).*/\1/p' | head -n 1)
 check "login della piattaforma: cookie ygg_platform_session" test -n "$platform_cookie"
 f4h_app_id=$(f4h_app app f4h-app \
@@ -19865,8 +19868,7 @@ f4i_admin=$(f4i_login login-admin "$tenant_slug" mrossi password123)
 check "login di mrossi in acme: cookie ygg_session" test -n "$f4i_admin"
 f4i_beta=$(f4i_login login-beta beta mrossi password123)
 check "login di mrossi in beta: cookie ygg_session" test -n "$f4i_beta"
-ui_request f4i-login-piattaforma -X POST -H 'Content-Type: application/x-www-form-urlencoded' \
-    --data 'username=root&password=password123' "$ui_base/platform/login" >/dev/null
+platform_login_request f4i-login-piattaforma password123 >/dev/null
 platform_cookie=$(header_values f4i-login-piattaforma set-cookie | sed -n 's/^\(ygg_platform_session=[^;]*\).*/\1/p' | head -n 1)
 check "login della piattaforma: cookie ygg_platform_session" test -n "$platform_cookie"
 # Resti di una prova interrotta: applicazioni, telefoni, interni, modelli, reti.
@@ -20438,8 +20440,7 @@ f4j_login() {
 # f4j_login_platform <nome>: login dell'amministratore della piattaforma;
 # stampa il cookie, o nulla.
 f4j_login_platform() {
-    ui_request "f4j-$1" -X POST -H 'Content-Type: application/x-www-form-urlencoded' \
-        --data 'username=root&password=password123' "$ui_base/platform/login" >/dev/null
+    platform_login_request "f4j-$1" password123 >/dev/null
     header_values "f4j-$1" set-cookie | sed -n 's/^\(ygg_platform_session=[^;]*\).*/\1/p' | head -n 1
 }
 # f4j_app <nome> <nome dell'applicazione> <JSON dei grants> <file>: crea
@@ -20779,8 +20780,7 @@ check "GET .../bans/non-un-id -> 404 (stato $ui_status)" test "$ui_status" = "40
 echo "-- 6. eventi: tre login sbagliati della piattaforma da 127.0.0.1 (fidato: ignorato_fidato, nessun blocco), pagina da due con at RFC 3339 e seq decrescenti, la pagina dopo ha il terzo, filtro outcome"
 f4j_t=$(date +%s)
 for i in 1 2 3; do
-    ui_request f4j-login-errato -X POST -H 'Content-Type: application/x-www-form-urlencoded' \
-        --data 'username=root&password=sbagliata-f4j' "$ui_base/platform/login" >/dev/null
+    platform_login_request f4j-login-errato sbagliata-f4j >/dev/null
     f4j_keep login-errato
 done
 check "tre eventi nuovi di 127.0.0.1 entro 15 s" wait_for 15 f4j_fresh_events
@@ -21242,8 +21242,7 @@ f4k_login() {
 # f4k_login_platform <nome>: login dell'amministratore della piattaforma;
 # stampa il cookie, o nulla.
 f4k_login_platform() {
-    ui_request "f4k-$1" -X POST -H 'Content-Type: application/x-www-form-urlencoded' \
-        --data 'username=root&password=password123' "$ui_base/platform/login" >/dev/null
+    platform_login_request "f4k-$1" password123 >/dev/null
     header_values "f4k-$1" set-cookie | sed -n 's/^\(ygg_platform_session=[^;]*\).*/\1/p' | head -n 1
 }
 # f4k_app <cookie> <nome> <nome dell'applicazione> <JSON dei grants> [file del
@@ -22172,8 +22171,7 @@ f4l_login() {
 # f4l_login_platform <nome>: login dell'amministratore della piattaforma;
 # stampa il cookie, o nulla.
 f4l_login_platform() {
-    ui_request "f4l-$1" -X POST -H 'Content-Type: application/x-www-form-urlencoded' \
-        --data 'username=root&password=password123' "$ui_base/platform/login" >/dev/null
+    platform_login_request "f4l-$1" password123 >/dev/null
     header_values "f4l-$1" set-cookie | sed -n 's/^\(ygg_platform_session=[^;]*\).*/\1/p' | head -n 1
 }
 # f4l_user <nome> <JSON dell'utente>: l'amministratore crea un utente; stampa
@@ -23695,8 +23693,8 @@ check "la panoramica di f4m-mario torna a funzionare, interno $f4m_ext_a, entro 
 echo "-- 15. sessione chiusa: il logout di f4m-mario chiude il suo WebSocket con 4401 entro 35 s"
 f4m_ws_start fine /root/f4m-cookie-mario
 check "WebSocket di f4m-mario: hello entro 10 s" f4m_ws_wait fine 'first("hello") is not None' 10
-ui_status=$(ui_request f4m-logout -X POST -H "Cookie: $(cat /root/f4m-cookie-mario)" -H "Origin: $f4m_origin" "$ui_base/$tenant_slug/logout")
-check "POST /$tenant_slug/logout (f4m-mario) -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(tenant_logout_request f4m-logout "$(cat /root/f4m-cookie-mario)" "$f4m_origin")
+check "POST /api/tenant_logout (f4m-mario) -> 200 (stato $ui_status)" test "$ui_status" = "200"
 check "il WebSocket di f4m-mario chiude con 4401 entro 35 s" wait_for 35 f4m_closed fine 4401
 f4m_ws_show fine
 ui_status=$(f4m_fn mario ui_cti_overview "")
@@ -25224,8 +25222,8 @@ check "la panoramica di f4n-mario torna a funzionare, interno $f4n_ext_a, entro 
 f4n_sip_start m5 mario
 check "WebSocket di f4n-mario aperto con il sottoprotocollo sip entro 10 s" wait_for 10 f4n_open m5
 check "REGISTER di $f4n_web_a -> 200 entro 15 s" f4n_do m5 15 200 register
-ui_status=$(ui_request f4n-logout -X POST -H "Cookie: $(cat /root/f4n-cookie-mario)" -H "Origin: $f4n_origin" "$ui_base/$tenant_slug/logout")
-check "POST /$tenant_slug/logout (f4n-mario) -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(tenant_logout_request f4n-logout "$(cat /root/f4n-cookie-mario)" "$f4n_origin")
+check "POST /api/tenant_logout (f4n-mario) -> 200 (stato $ui_status)" test "$ui_status" = "200"
 check "il WebSocket di f4n-mario chiude con 4401 entro 35 s" wait_for 35 f4n_closed m5 4401
 f4n_sip_show m5
 check "dopo la chiusura $f4n_web_a è offline entro 5 s" wait_for 5 f4n_web_is "$f4n_web_a" offline
@@ -25274,8 +25272,7 @@ ui_status=$(ui_request f4n-wp-js -X GET "$ui_base/webphone/webphone.js")
 echo "   | f4n-wp-js: $ui_status $(header_values f4n-wp-js x-content-type-options | tr -d '\r')"
 check "GET /webphone/webphone.js -> 200 con nosniff (stato $ui_status)" \
     test "$ui_status|$(header_values f4n-wp-js x-content-type-options | tr -d '\r')" = "200|nosniff"
-ui_request f4n-wp-piattaforma -X POST -H 'Content-Type: application/x-www-form-urlencoded' \
-    --data 'username=root&password=password123' "$ui_base/platform/login" >/dev/null
+platform_login_request f4n-wp-piattaforma password123 >/dev/null
 f4n_plat=$(header_values f4n-wp-piattaforma set-cookie | sed -n 's/^\(ygg_platform_session=[^;]*\).*/\1/p' | head -n 1)
 check "login della piattaforma: cookie ygg_platform_session" test -n "$f4n_plat"
 printf '%s\n' "${f4n_plat#*=}" >>"$f4n_secrets"

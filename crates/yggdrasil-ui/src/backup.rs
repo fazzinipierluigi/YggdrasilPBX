@@ -80,7 +80,6 @@ pub const RESTORE_TENANT: &str = "Ripristina un tenant";
 pub const DELETE: &str = "Cancella";
 pub const SAVE_SETTINGS: &str = "Salva";
 pub const CANCEL: &str = "Annulla";
-pub const COPY_KEY: &str = "Copia";
 
 // --- Chiave di recupero (solo pannello) --------------------------------------
 
@@ -111,8 +110,6 @@ pub const COLUMN_DATE: &str = "Data";
 pub const COLUMN_KIND: &str = "Tipo";
 pub const COLUMN_SIZE: &str = "Dimensione";
 pub const COLUMN_TENANTS: &str = "Tenant";
-pub const COLUMN_VERSION: &str = "Versione";
-pub const COLUMN_VOICEMAIL: &str = "Segreterie";
 pub const COLUMN_NAME: &str = "File";
 /// Nessun file nella cartella.
 pub const NO_BACKUPS: &str = "Nessun backup nella cartella";

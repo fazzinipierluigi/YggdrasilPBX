@@ -163,7 +163,7 @@ fn InboundRulesForm(
             .collect::<Vec<_>>(),
     );
     let current = Memo::new(move |_| rows.get().iter().map(RuleRow::rule).collect::<Vec<_>>());
-    let saved = StoredValue::new(initial.clone());
+    let saved = StoredValue::new(initial);
     let reorder_action = ServerAction::<InboundRulesReorder>::new();
     let (reorder_tenant, reorder_route) = (tenant.clone(), route.clone());
     let reorder = Reorder {
@@ -297,7 +297,7 @@ fn InboundRuleRow(
     let schedule_id = format!("inbound-rule-{id}-schedule");
     let destination_id = format!("inbound-rule-{id}-destination");
     let schedules = schedule_choices(&choices.schedules, &row.schedule.get_untracked(), None);
-    let destinations = StoredValue::new(choices.destinations.clone());
+    let destinations = StoredValue::new(choices.destinations);
     let remove = move |_| rows.update(|rows| rows.retain(|other| other.id != id));
     let sentence = move || {
         let rule = row.rule();

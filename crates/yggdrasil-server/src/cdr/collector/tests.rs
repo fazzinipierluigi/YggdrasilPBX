@@ -3038,7 +3038,7 @@ mod flows {
         let mut late_close = late.clone();
         late_close["dialstatus"] = "NOANSWER".into();
         late_close["dialstring"] = "".into();
-        let mut late_gone = destroyed.clone();
+        let mut late_gone = destroyed;
         late_gone["channel"]["id"] = "late.1".into();
         late_gone["channel"]["name"] = "PJSIP/acme-102-late".into();
         let answer = start
@@ -3857,12 +3857,12 @@ mod stasis_tests {
         let other = phone("30.1", "PJSIP/acme-201-00000002");
         let mut collector = Collector::new();
         for event in [
-            at(0, AriCallEvent::ChannelCreated(other.clone())),
+            at(0, AriCallEvent::ChannelCreated(other)),
             at(1, AriCallEvent::ChannelCreated(caller.clone())),
             at(
                 2,
                 AriCallEvent::ChannelVarset {
-                    channel: Some(caller.clone()),
+                    channel: Some(caller),
                     variable: SC_ORIGIN_VAR.to_string(),
                     value: "tenant-acme-sys_internal,153".to_string(),
                 },

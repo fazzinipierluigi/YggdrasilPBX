@@ -1,7 +1,8 @@
 //! Stato di Asterisk e di MongoDB per la dashboard.
 //!
 //! I tipi qui sotto rispecchiano quelli di `yggdrasil-asterisk-supervisor`
-//! (`AsteriskState`, `AsteriskStatus`, `ReloadOutcome`): quel crate dipende da tokio, reqwest e
+//! (`AsteriskState`, `AsteriskStatus`, `ReloadOutcome`; `RegenerationOutcome` viene da
+//! `yggdrasil_server::services`): quel crate dipende da tokio, reqwest e
 //! dal driver di MongoDB e non si compila per il browser, mentre la risposta
 //! della server function deve essere nota anche al client WASM. Il server
 //! converte l'uno nell'altro (`yggdrasil_server::ui_status`).
@@ -38,6 +39,23 @@ pub struct AsteriskStatus {
     /// Ora ed esito dell'ultimo reload via ARI, `None` se mai tentato.
     #[serde(default)]
     pub last_reload: Option<ReloadOutcome>,
+    /// Ora ed esito dell'ultima rigenerazione della configurazione, anche
+    /// senza file cambiati (e quindi senza reload); `None` se mai fatta o
+    /// se l'ultima aspetta ancora il reload.
+    #[serde(default)]
+    pub last_regeneration: Option<RegenerationOutcome>,
+}
+
+/// Esito di una rigenerazione della configurazione.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RegenerationOutcome {
+    /// Secondi Unix della registrazione dell'esito: dopo la scrittura dei
+    /// file e, se c'era, dopo il reload.
+    pub at_unix: i64,
+    /// File scritti e, se un reload era atteso, reload riuscito.
+    pub ok: bool,
+    /// Un file è cambiato e la rigenerazione ha chiesto il reload.
+    pub reloaded: bool,
 }
 
 /// Esito di un reload della configurazione via ARI.

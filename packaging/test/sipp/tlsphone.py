@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Telefono python3 della prova end-to-end del SIP su TLS e SRTP (sezione 16r).
 
-Derivato da spike-tls/spike.py (Task 1, vincolo 12 del documento della prova):
+Derivato da spike-tls/spike.py, prova tolta dal repository e rimasta nella
+storia di git (Task 1, vincolo 12 del documento della prova):
 SIPp 3.6.1 non ha il TLS, quindi REGISTER e INVITE su TLS e l'SRTP si provano
 con questo telefono (modulo ssl, pylibsrtp). Gira nei container SIPp con
 `run.sh py` o `run.sh pystart`; la CA del test è /work/ca.pem (`run.sh

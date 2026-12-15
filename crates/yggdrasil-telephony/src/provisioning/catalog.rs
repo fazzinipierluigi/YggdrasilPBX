@@ -413,12 +413,12 @@ pub enum RequestedFile {
     },
 }
 
-fn mac_file(candidates: &'static [Vendor], part: FilePart, mac: Mac) -> Option<RequestedFile> {
-    Some(RequestedFile::MacFile {
+fn mac_file(candidates: &'static [Vendor], part: FilePart, mac: Mac) -> RequestedFile {
+    RequestedFile::MacFile {
         candidates,
         part,
         mac,
-    })
+    }
 }
 
 fn mac_stem(stem: &str) -> Option<Mac> {
@@ -478,19 +478,23 @@ pub fn parse_file_name(name: &str) -> Option<RequestedFile> {
         });
     }
     if let Some(stem) = lower.strip_suffix("-yggdrasil.cfg") {
-        return mac_file(&[Vendor::Poly], FilePart::PolyPhone, mac_stem(stem)?);
+        return Some(mac_file(
+            &[Vendor::Poly],
+            FilePart::PolyPhone,
+            mac_stem(stem)?,
+        ));
     }
     if let Some(stem) = lower.strip_suffix(".cfg")
         && let Some(mac) = mac_stem(stem)
     {
-        return mac_file(CFG_VENDORS, FilePart::Main, mac);
+        return Some(mac_file(CFG_VENDORS, FilePart::Main, mac));
     }
     if let Some(stem) = lower.strip_suffix(".xml") {
         if let Some(mac) = mac_stem(stem) {
-            return mac_file(XML_VENDORS, FilePart::Main, mac);
+            return Some(mac_file(XML_VENDORS, FilePart::Main, mac));
         }
         if let Some(mac) = stem.strip_prefix("cfg").and_then(mac_stem) {
-            return mac_file(&[Vendor::Grandstream], FilePart::Main, mac);
+            return Some(mac_file(&[Vendor::Grandstream], FilePart::Main, mac));
         }
         return None;
     }
@@ -500,7 +504,7 @@ pub fn parse_file_name(name: &str) -> Option<RequestedFile> {
         && let Some((model, mac)) = rest.split_once('-')
     {
         models_of(Vendor::Snom).find(|m| m.model.eq_ignore_ascii_case(model))?;
-        return mac_file(&[Vendor::Snom], FilePart::Main, mac_stem(mac)?);
+        return Some(mac_file(&[Vendor::Snom], FilePart::Main, mac_stem(mac)?));
     }
     None
 }
@@ -559,12 +563,12 @@ mod tests {
         Mac::parse(s).unwrap()
     }
 
-    fn mac_file(candidates: &'static [Vendor], part: FilePart, m: &str) -> Option<RequestedFile> {
-        Some(RequestedFile::MacFile {
+    fn mac_file(candidates: &'static [Vendor], part: FilePart, m: &str) -> RequestedFile {
+        RequestedFile::MacFile {
             candidates,
             part,
             mac: mac(m),
-        })
+        }
     }
 
     fn common_model(name: &str) -> &'static ModelInfo {
@@ -578,7 +582,7 @@ mod tests {
     fn file_names_accept_uppercase_mac() {
         assert_eq!(
             parse_file_name("805EC0AA1601.cfg"),
-            mac_file(CFG_VENDORS, FilePart::Main, "805ec0aa1601")
+            Some(mac_file(CFG_VENDORS, FilePart::Main, "805ec0aa1601"))
         );
     }
 
@@ -586,12 +590,12 @@ mod tests {
     fn snom_xml_is_snom() {
         assert_eq!(
             parse_file_name("000413aabbcc.xml"),
-            mac_file(XML_VENDORS, FilePart::Main, "000413aabbcc")
+            Some(mac_file(XML_VENDORS, FilePart::Main, "000413aabbcc"))
         );
         for name in ["snomD785-000413AABBCC.htm", "snomd785-000413aabbcc.htm"] {
             assert_eq!(
                 parse_file_name(name),
-                mac_file(&[Vendor::Snom], FilePart::Main, "000413aabbcc"),
+                Some(mac_file(&[Vendor::Snom], FilePart::Main, "000413aabbcc")),
                 "{name}"
             );
         }
@@ -671,24 +675,24 @@ mod tests {
     fn ambiguous_names_carry_their_candidates() {
         assert_eq!(
             parse_file_name("805EC0AA1601.cfg"),
-            mac_file(
+            Some(mac_file(
                 &[Vendor::Yealink, Vendor::Fanvil, Vendor::Poly],
                 FilePart::Main,
                 "805ec0aa1601"
-            )
+            ))
         );
         assert_eq!(
             parse_file_name("000413aa1602.xml"),
-            mac_file(
+            Some(mac_file(
                 &[Vendor::Snom, Vendor::Gigaset],
                 FilePart::Main,
                 "000413aa1602"
-            )
+            ))
         );
         // Gigaset chiede il MAC in maiuscolo.
         assert_eq!(
             parse_file_name("7C2F80AA1616.xml"),
-            mac_file(XML_VENDORS, FilePart::Main, "7c2f80aa1616")
+            Some(mac_file(XML_VENDORS, FilePart::Main, "7c2f80aa1616"))
         );
     }
 
@@ -727,7 +731,11 @@ mod tests {
         // Il file del telefono Poly resta quello di prima.
         assert_eq!(
             parse_file_name("64167faa1613-yggdrasil.cfg"),
-            mac_file(&[Vendor::Poly], FilePart::PolyPhone, "64167faa1613")
+            Some(mac_file(
+                &[Vendor::Poly],
+                FilePart::PolyPhone,
+                "64167faa1613"
+            ))
         );
     }
 
@@ -736,13 +744,21 @@ mod tests {
         for name in ["cfg000b82aa1611.xml", "CFG000B82AA1611.XML"] {
             assert_eq!(
                 parse_file_name(name),
-                mac_file(&[Vendor::Grandstream], FilePart::Main, "000b82aa1611"),
+                Some(mac_file(
+                    &[Vendor::Grandstream],
+                    FilePart::Main,
+                    "000b82aa1611"
+                )),
                 "{name}"
             );
         }
         assert_eq!(
             parse_file_name("64167faa1613-yggdrasil.cfg"),
-            mac_file(&[Vendor::Poly], FilePart::PolyPhone, "64167faa1613")
+            Some(mac_file(
+                &[Vendor::Poly],
+                FilePart::PolyPhone,
+                "64167faa1613"
+            ))
         );
         for name in ["cfggrp2614.xml", "cfgGRP2614.xml"] {
             let m = common_model(name);

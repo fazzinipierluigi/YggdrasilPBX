@@ -697,7 +697,11 @@ Reload: dopo ogni modifica di interni, trunk, code e rotte `yggdrasil` rigenera
 ciascuno); le chiamate in corso restano in piedi e il PID di Asterisk non cambia. Solo se un
 reload fallisce o ARI non risponde `yggdrasil` riavvia Asterisk (e le chiamate cadono). La
 dashboard di piattaforma mostra i reload (`reloads`, `last_reload`) accanto ai riavvii
-(`restarts`). I trasporti (porte, protocolli) non si ricaricano a caldo: cambiarli
+(`restarts`). Il reload parte solo se un file generato è cambiato; lo stato riporta anche
+l'ultima rigenerazione, `last_regeneration` (`at_unix`, `ok`, `reloaded`): registrata anche
+senza file cambiati (`reloaded` falso), `ok` vero se i file sono scritti e l'eventuale reload è
+riuscito; `null` finché l'ultima generazione aspetta il suo reload. I trasporti (porte,
+protocolli) non si ricaricano a caldo: cambiarli
 richiederebbe un riavvio, ma oggi non sono configurabili.
 
 ### Interni avanzati (Fase 2, pezzo 1)
@@ -891,9 +895,9 @@ packaging/test/sipp/spike-stasis-calls/run.sh            # tutte le prove
 packaging/test/sipp/spike-stasis-calls/run.sh v7 fx      # solo alcune
 ```
 
-Gira in un container senza rete (il `docker build` scarica pacchetti Debian, oppure usa la cache
-dell'immagine di `spike-services`, stesso `Dockerfile`) con l'Asterisk di
-`asterisk-build/dist/`, telefoni e trunk come UA SIP minimi in Python (`spike.py`) e un driver
+Gira in un container senza rete (il `docker build` di `packaging/test/sipp/Dockerfile.spike`,
+comune alle tre prove che generano fixture, scarica pacchetti Debian, oppure usa la cache) con
+l'Asterisk di `asterisk-build/dist/`, telefoni e trunk come UA SIP minimi in Python (`spike.py`) e un driver
 ARI che fa la parte di `yggdrasil-calls` con `sys_dial` e `sys_dleg` scritti a mano. Prove `v1`
 … `v10` (bridge prima della risposta con 180, 183 e audio; guardia `T` con il WebSocket aperto;
 `IMPORT` e `SHARED` per `uniqueid`; gamba con `originator`; `HANGUPCAUSE` non scrivibile da

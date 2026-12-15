@@ -7743,7 +7743,6 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "futures",
- "http",
  "inventory",
  "mongodb",
  "serde",
@@ -7990,7 +7989,6 @@ dependencies = [
  "icons",
  "js-sys",
  "leptos",
- "leptos_axum",
  "leptos_meta",
  "leptos_router",
  "leptos_ui",

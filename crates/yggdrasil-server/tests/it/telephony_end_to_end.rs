@@ -9,53 +9,29 @@ use yggdrasil_auth::user::create_user;
 use yggdrasil_db::{TenantDocument, TenantSlug, TenantStatus};
 use yggdrasil_server::AppState;
 
-/// Replica la composizione REALE di `placeholder_app` in
-/// `crates/yggdrasil-server/src/main.rs`: monta `/healthz` alla radice (fuori da
-/// `resolve_tenant`), login/logout di tenant, login/logout di piattaforma, il router delle
-/// code e l'API v1 (interni e trunk, pezzo 7a) in un UNICO router. `placeholder_app` è privata
-/// dentro `main.rs` e quindi irraggiungibile da `tests/`, per cui la teniamo
-/// sincronizzata qui a mano (stesso pattern già usato in
-/// `tests/end_to_end_auth.rs::full_router`).
-///
-/// Il punto delicato (rischio principale del Task 13) è la risoluzione di
-/// tipo: `queues::router` e `api_v1::router` chiamano
-/// ciascuno `.with_state(state)` internamente e ritornano quindi già
-/// `Router<()>`, mentre `tenant_routes`/`platform_routes` sono ancora
-/// `Router<AppState>` a questo punto. Per mergerli bisogna prima risolvere
-/// anche questi ultimi in `Router<()>` con un `.with_state()` intermedio, poi
-/// mergere tutti i pezzi (ormai omogenei in `Router<()>`) tra loro.
+/// `/healthz` alla radice (fuori da `resolve_tenant`), l'API v1 (interni e
+/// trunk, pezzo 7a) e la UI, con le server function di login e logout di
+/// tenant e piattaforma, in un UNICO router, come in
+/// [`yggdrasil_server::app_router`] senza il firewall.
 fn full_router(state: AppState) -> Router {
-    let tenant_public = Router::new()
-        .route(
-            "/login",
-            axum::routing::post(yggdrasil_server::login::tenant_login),
-        )
-        .route(
-            "/logout",
-            axum::routing::post(yggdrasil_server::login::tenant_logout),
-        );
-    let tenant_routes = yggdrasil_server::mount_with_tenant_prefix(tenant_public).layer(
-        axum::middleware::from_fn_with_state(state.clone(), yggdrasil_server::resolve_tenant),
-    );
-
-    let platform_routes = Router::new()
-        .route(
-            "/platform/login",
-            axum::routing::post(yggdrasil_server::platform_auth::platform_login),
-        )
-        .route(
-            "/platform/logout",
-            axum::routing::post(yggdrasil_server::platform_auth::platform_logout),
-        );
-
-    let tenant_and_platform_routes = Router::new()
-        .merge(tenant_routes)
-        .merge(platform_routes)
-        .with_state(state.clone());
-
-    tenant_and_platform_routes
+    Router::new()
         .merge(yggdrasil_server::health_router())
-        .merge(yggdrasil_server::api_v1::router(state))
+        .merge(yggdrasil_server::api_v1::router(state.clone()))
+        .merge(yggdrasil_server::ui::router(state))
+}
+
+/// POST del form `body` alla server function `path`, come il client WASM.
+fn server_fn_request(path: &str, body: &str) -> axum::http::Request<axum::body::Body> {
+    axum::http::Request::builder()
+        .method("POST")
+        .uri(path)
+        .header(
+            axum::http::header::CONTENT_TYPE,
+            "application/x-www-form-urlencoded",
+        )
+        .header(axum::http::header::ACCEPT, "application/json")
+        .body(axum::body::Body::from(body.to_string()))
+        .unwrap()
 }
 
 #[tokio::test]
@@ -171,12 +147,10 @@ async fn create_two_extensions_generates_config_for_a_call_between_them() {
     ));
 }
 
-/// Copre il rischio principale del Task 13: che il merge di tutte le
-/// famiglie di rotte reali (health, login/logout tenant, login/logout
-/// piattaforma, extensions/trunks/queues) dentro `placeholder_app` in
-/// `main.rs` continui a funzionare come un unico router coerente, e non solo
-/// `extensions::router` isolato come nel test sopra. Usa `full_router`, che
-/// replica esattamente quella composizione.
+/// Copre il rischio principale del Task 13: che il merge delle famiglie di
+/// rotte reali (health, login di tenant e piattaforma, API v1) continui a
+/// funzionare come un unico router coerente, e non solo
+/// `extensions::router` isolato come nel test sopra.
 #[tokio::test]
 async fn full_router_serves_health_login_and_extension_creation_together() {
     let mongo = common::start().await;
@@ -241,30 +215,15 @@ async fn full_router_serves_health_login_and_extension_creation_together() {
     );
 
     // 2. Login HTTP reale: il cookie usato più sotto viene dalla risposta di
-    // /acme/login, non costruito a mano con create_session.
-    let login = axum::http::Request::builder()
-        .method("POST")
-        .uri("/acme/login")
-        .header(
-            axum::http::header::CONTENT_TYPE,
-            "application/x-www-form-urlencoded",
-        )
-        .body(axum::body::Body::from(
-            "username=mrossi&password=password123",
-        ))
-        .unwrap();
+    // /api/tenant_login, non costruito a mano con create_session.
+    let login = server_fn_request(
+        "/api/tenant_login",
+        "tenant=acme&username=mrossi&password=password123",
+    );
     let login_response = router.clone().oneshot(login).await.unwrap();
     assert_eq!(login_response.status(), StatusCode::OK);
-    let cookie = login_response
-        .headers()
-        .get(axum::http::header::SET_COOKIE)
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .split(';')
-        .next()
-        .unwrap()
-        .to_string();
+    let cookie =
+        common::ui::cookie_pair_of(&login_response, yggdrasil_server::auth::SESSION_COOKIE_NAME);
 
     // 3. Due creazioni di interni reali, autenticate con il cookie del login.
     let create_100 = axum::http::Request::builder()
@@ -310,17 +269,8 @@ async fn full_router_serves_health_login_and_extension_creation_together() {
 
     // 5. Le rotte di piattaforma coesistono nello stesso router: credenziali
     // sbagliate raggiungono comunque l'handler (401, non 404).
-    let platform_login = axum::http::Request::builder()
-        .method("POST")
-        .uri("/platform/login")
-        .header(
-            axum::http::header::CONTENT_TYPE,
-            "application/x-www-form-urlencoded",
-        )
-        .body(axum::body::Body::from(
-            "username=nonexistent&password=wrong",
-        ))
-        .unwrap();
+    let platform_login =
+        server_fn_request("/api/platform_login", "username=nonexistent&password=wrong");
     assert_eq!(
         router.oneshot(platform_login).await.unwrap().status(),
         StatusCode::UNAUTHORIZED

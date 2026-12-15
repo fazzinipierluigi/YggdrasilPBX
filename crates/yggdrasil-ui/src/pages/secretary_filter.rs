@@ -218,7 +218,7 @@ fn SecretaryFilterEditor(
             .or_else(|| activate.value().get().and_then(Result::err))
             .or_else(|| clear.value().get().and_then(Result::err))
     });
-    let form = data.form.clone().unwrap_or(SecretaryFilterForm {
+    let form = data.form.unwrap_or(SecretaryFilterForm {
         secretaries: Vec::new(),
         strategy: "ring_all".to_string(),
         ring_seconds: FILTER_DEFAULT_RING,

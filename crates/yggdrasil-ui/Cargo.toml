@@ -16,7 +16,6 @@ ssr = [
     "leptos/ssr",
     "leptos_router/ssr",
     "leptos_meta/ssr",
-    "dep:leptos_axum",
     "dep:hydration_context",
 ]
 # Lato browser (WASM, idratazione), costruito da cargo-leptos.
@@ -26,7 +25,6 @@ hydrate = ["leptos/hydrate"]
 leptos = { workspace = true }
 leptos_router = { workspace = true }
 leptos_meta = { workspace = true }
-leptos_axum = { workspace = true, optional = true }
 # Contesto condiviso SSR di `render_ssr` (lo stesso che crea leptos_axum per
 # ogni richiesta); versione già nel Cargo.lock come dipendenza di leptos.
 hydration_context = { version = "0.3.2", optional = true }

@@ -159,7 +159,7 @@ pub fn ExtensionsPage() -> impl IntoView {
     let actions = can_write
         .then(|| view! { <NewButton href=new_href.clone() label="Nuovo interno" /> }.into_any());
     let error_tenant = tenant.clone();
-    let grid_tenant = tenant.clone();
+    let grid_tenant = tenant;
     view! {
         <TenantShell>
             <div class="flex flex-col gap-3">
@@ -312,10 +312,7 @@ fn ExtensionGrid(
             .into_any(),
         },
     );
-    let detail = {
-        let tenant = tenant.clone();
-        move |row: &ExtensionRow| format!("/{tenant}/admin/extensions/{}", row.number)
-    };
+    let detail = { move |row: &ExtensionRow| format!("/{tenant}/admin/extensions/{}", row.number) };
     let row_href = {
         let detail = detail.clone();
         Arc::new(move |row: &ExtensionRow| can_read.then(|| detail(row)))
@@ -834,12 +831,12 @@ pub fn ExtensionEditor(
                         number=number.clone()
                         can_write=false
                     />
-                    <DevicesReadCard devices=detail.devices.clone() current=current />
-                    {follow_me.clone().map(|data| view! { <FollowMeCard data=data tenant=tenant.clone() number=number.clone() /> })}
+                    <DevicesReadCard devices=detail.devices current=current />
+                    {follow_me.map(|data| view! { <FollowMeCard data=data tenant=tenant.clone() number=number.clone() /> })}
                     {presence_card.clone()}
-                    {secretary.clone().map(|data| view! { <SecretaryFilterCard data=data tenant=tenant.clone() number=number.clone() /> })}
-                    {mailbox.clone().map(|data| view! { <VoicemailBoxCard data=data tenant=tenant.clone() number=number.clone() /> })}
-                    <RecordOptionCard kind=RecordKind::Extension tenant=tenant.clone() name=number.clone() can_write=false />
+                    {secretary.map(|data| view! { <SecretaryFilterCard data=data tenant=tenant.clone() number=number.clone() /> })}
+                    {mailbox.map(|data| view! { <VoicemailBoxCard data=data tenant=tenant.clone() number=number.clone() /> })}
+                    <RecordOptionCard kind=RecordKind::Extension tenant=tenant name=number can_write=false />
                 </div>
                 {side}
             </div>
@@ -873,7 +870,7 @@ pub fn ExtensionEditor(
             {side}
             <div class="xl:col-start-1">
                 <LinkedUserCard
-                    user=detail.user.clone()
+                    user=detail.user
                     hot_desk=is_desk
                     tenant=tenant.clone()
                     number=number.clone()
@@ -881,20 +878,20 @@ pub fn ExtensionEditor(
                 />
             </div>
             <div class="xl:col-start-1">
-                {follow_me.clone().map(|data| view! { <FollowMeCard data=data tenant=tenant.clone() number=number.clone() /> })}
+                {follow_me.map(|data| view! { <FollowMeCard data=data tenant=tenant.clone() number=number.clone() /> })}
             </div>
             {presence_card}
             <div class="xl:col-start-1">
-                {secretary.clone().map(|data| view! { <SecretaryFilterCard data=data tenant=tenant.clone() number=number.clone() /> })}
+                {secretary.map(|data| view! { <SecretaryFilterCard data=data tenant=tenant.clone() number=number.clone() /> })}
             </div>
             <div class="xl:col-start-1">
-                {mailbox.clone().map(|data| view! { <VoicemailBoxCard data=data tenant=tenant.clone() number=number.clone() /> })}
+                {mailbox.map(|data| view! { <VoicemailBoxCard data=data tenant=tenant.clone() number=number.clone() /> })}
             </div>
             <div class="xl:col-start-1">
                 <RecordOptionCard kind=RecordKind::Extension tenant=tenant.clone() name=number.clone() can_write=true />
             </div>
             <div class="xl:col-start-1">
-                <ExtensionDeleteCard number=number.clone() tenant=tenant.clone() blockers=blockers />
+                <ExtensionDeleteCard number=number tenant=tenant blockers=blockers />
             </div>
         </div>
     }
@@ -1250,9 +1247,6 @@ pub const CLASS_HINT: &str =
     "Quali rotte in uscita può usare l'interno. Senza classe le usa tutte.";
 pub const DEVICES_HINT: &str = "Quanti telefoni possono registrarsi insieme con le stesse credenziali SIP: squillano tutti per le chiamate dirette all'interno; nelle code squilla uno solo.";
 pub const MOBILE_HINT: &str = "Un numero esterno, per esempio 0331234567: squilla anche lui per le chiamate rivolte all'interno (non per quelle delle code). Esce con le rotte permesse dalla classe e con il CallerID dell'interno.";
-/// Solo per la TUI, finché non offre il follow-me (Task 10).
-pub const MOBILE_DELAY_HINT: &str =
-    "Richiesto con «Dopo un ritardo»: da 5 a 60 secondi. I telefoni squillano subito.";
 pub const CAN_RECORD_LABEL: &str = "Può registrare audio";
 pub const CAN_RECORD_DESCRIPTION: &str =
     "Con *77 e il codice di un audio, questo interno può sostituirne il contenuto dal telefono.";
@@ -1642,11 +1636,11 @@ fn DeskLocation(current: Signal<ExtensionDevices>, tenant: String) -> impl IntoV
             let href = format!("/{tenant}/admin/extensions/{desk}");
             let desk_view = if link {
                 view! {
-                    <a class="font-mono underline underline-offset-4" href=href rel="external">{desk.clone()}</a>
+                    <a class="font-mono underline underline-offset-4" href=href rel="external">{desk}</a>
                 }
                 .into_any()
             } else {
-                view! { <span class="font-mono">{desk.clone()}</span> }.into_any()
+                view! { <span class="font-mono">{desk}</span> }.into_any()
             };
             view! {
                 <p data-name="DeskLocation" class="text-sm">
@@ -1842,11 +1836,11 @@ fn DeskCard(
                 let href = format!("/{occupant_tenant}/admin/extensions/{number}");
                 let number_view = if link {
                     view! {
-                        <a class="font-mono underline underline-offset-4" href=href rel="external">{number.clone()}</a>
+                        <a class="font-mono underline underline-offset-4" href=href rel="external">{number}</a>
                     }
                     .into_any()
                 } else {
-                    view! { <span class="font-mono">{number.clone()}</span> }.into_any()
+                    view! { <span class="font-mono">{number}</span> }.into_any()
                 };
                 view! {
                     <Badge variant=BadgeVariant::Default class="font-medium">"Occupata"</Badge>
