@@ -20,6 +20,8 @@ reqwest = { workspace = true, features = ["stream"] }
 mongodb = { workspace = true }
 serde = { workspace = true }
 tracing = { workspace = true }
+# `ReloadOutcome`, condiviso con il pannello.
+yggdrasil-wire = { workspace = true }
 
 [features]
 test-fixtures = ["dep:axum", "dep:serde_json"]

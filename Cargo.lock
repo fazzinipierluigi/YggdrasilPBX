@@ -7793,6 +7793,7 @@ dependencies = [
  "yggdrasil-db",
  "yggdrasil-testkit",
  "yggdrasil-updater",
+ "yggdrasil-wire",
  "zipsign-api",
 ]
 

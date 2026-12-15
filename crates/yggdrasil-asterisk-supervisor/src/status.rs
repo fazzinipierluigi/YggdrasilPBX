@@ -51,14 +51,7 @@ pub struct AsteriskStatus {
     pub last_reload: Option<ReloadOutcome>,
 }
 
-/// Esito di un reload della configurazione via ARI.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReloadOutcome {
-    /// Secondi Unix della fine del reload.
-    pub at_unix: i64,
-    /// `true` se tutti i moduli sono stati ricaricati.
-    pub ok: bool,
-}
+pub use yggdrasil_wire::status::ReloadOutcome;
 
 impl AsteriskStatus {
     /// Stato iniziale: processo in avvio, nessun riavvio, nessun health check.

@@ -20,6 +20,7 @@ pub mod phones;
 pub mod provisioning;
 pub mod recordings;
 pub mod security;
+pub mod status;
 mod timestamp;
 pub mod voicemail;
 pub mod wire_name;
