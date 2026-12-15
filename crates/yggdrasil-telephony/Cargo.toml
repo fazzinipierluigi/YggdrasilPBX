@@ -10,6 +10,7 @@ autotests = false
 [dependencies]
 yggdrasil-ari = { workspace = true }
 yggdrasil-db = { workspace = true }
+yggdrasil-tools = { workspace = true }
 mongodb = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }

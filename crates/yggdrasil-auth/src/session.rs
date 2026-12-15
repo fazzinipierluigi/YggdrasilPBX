@@ -1,8 +1,6 @@
 use crate::error::AuthError;
-use base64::Engine;
 use mongodb::Database;
 use mongodb::bson::{DateTime, doc};
-use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, SystemTime};
 use yggdrasil_db::TenantSlug;
@@ -20,9 +18,7 @@ pub struct Session {
 }
 
 pub fn generate_token() -> String {
-    let mut bytes = [0u8; 32];
-    rand::rngs::OsRng.fill_bytes(&mut bytes);
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+    yggdrasil_tools::random_token(32)
 }
 
 pub async fn create_session(

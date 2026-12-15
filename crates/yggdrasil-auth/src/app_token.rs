@@ -188,11 +188,8 @@ pub fn generate_token(slug: &TenantSlug) -> NewTokenValue {
 
 /// Token nuovo di `kind` del tenant `slug`.
 pub fn generate_token_of(kind: TokenKind, slug: &TenantSlug) -> NewTokenValue {
-    let mut rng = rand::rngs::OsRng;
-    let id: String = (0..ID_LEN / 2)
-        .map(|_| format!("{:02x}", rng.r#gen::<u8>()))
-        .collect();
-    let secret: String = (&mut rng)
+    let id = yggdrasil_tools::hex(&yggdrasil_tools::random_bytes::<{ ID_LEN / 2 }>());
+    let secret: String = rand::rngs::OsRng
         .sample_iter(&Alphanumeric)
         .take(SECRET_LEN)
         .map(char::from)

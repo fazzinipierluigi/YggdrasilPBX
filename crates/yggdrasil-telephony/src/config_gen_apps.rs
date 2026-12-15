@@ -958,14 +958,7 @@ impl<'a> AppTargets<'a> {
         // ARG3 1 se serve la conferma.
         let mut answered = Vec::new();
         if confirms {
-            answered.extend([
-                "GotoIf($[\"${ARG3}\"!=\"1\"]?ok)".to_string(),
-                format!("Set(CHANNEL(language)={})", self.language),
-                format!("Read(YGG_OK,{CONFIRM_SOUND},1,,2,5)"),
-                "GotoIf($[\"${YGG_OK}\"=\"1\"]?ok)".to_string(),
-                "Set(GOSUB_RESULT=ABORT)".to_string(),
-                "Return()".to_string(),
-            ]);
+            answered.extend(self.confirm_steps("ARG3"));
         }
         let label = if confirms { "(ok)" } else { "" };
         answered.push(format!(
@@ -1891,20 +1884,29 @@ impl<'a> AppTargets<'a> {
 
         // Subroutine sul canale che risponde: ARG1 il passo, ARG2 1 se serve
         // la conferma.
-        let answered = [
-            "GotoIf($[\"${ARG2}\"!=\"1\"]?ok)".to_string(),
+        let mut answered = self.confirm_steps("ARG2").to_vec();
+        answered.extend([
+            format!("(ok){marker},result: answered,step: ${{ARG1}})"),
+            "Return()".to_string(),
+        ]);
+        let _ = writeln!(text, "[{answer}]");
+        exten_block_into(&mut text, "s", &answered);
+        text.push('\n');
+        text
+    }
+
+    /// Conferma «premi 1» sul canale che risponde (ring group e follow-me):
+    /// con `${arg}` diverso da `1` salta a `ok`; altrimenti chiede il tasto e
+    /// senza `1` rifiuta la chiamata (`GOSUB_RESULT=ABORT`).
+    fn confirm_steps(&self, arg: &str) -> [String; 6] {
+        [
+            format!("GotoIf($[\"${{{arg}}}\"!=\"1\"]?ok)"),
             format!("Set(CHANNEL(language)={})", self.language),
             format!("Read(YGG_OK,{CONFIRM_SOUND},1,,2,5)"),
             "GotoIf($[\"${YGG_OK}\"=\"1\"]?ok)".to_string(),
             "Set(GOSUB_RESULT=ABORT)".to_string(),
             "Return()".to_string(),
-            format!("(ok){marker},result: answered,step: ${{ARG1}})"),
-            "Return()".to_string(),
-        ];
-        let _ = writeln!(text, "[{answer}]");
-        exten_block_into(&mut text, "s", &answered);
-        text.push('\n');
-        text
+        ]
     }
 
     /// Come [`AppTargets::want_external`], per un passo di un follow-me.

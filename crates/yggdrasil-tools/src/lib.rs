@@ -2,6 +2,10 @@
 //! ed25519 e firma dei tarball nel formato zipsign per tar, lo stesso che
 //! `yggdrasil-updater` verifica prima di installare.
 
+mod token;
+
+pub use token::{hex, random_bytes, random_token};
+
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
@@ -77,14 +81,11 @@ fn encode_public_key(public: &[u8; 32]) -> String {
 /// e la pubblica (32 byte, `0644`) e ritorna la pubblica in base64 standard,
 /// il formato di `platform_config.public_keys`.
 pub fn generate_key_pair(private_path: &Path, public_path: &Path) -> Result<String, ToolError> {
-    use rand::RngCore;
-
     if public_path.exists() {
         return Err(ToolError::AlreadyExists(public_path.display().to_string()));
     }
 
-    let mut secret = [0u8; 32];
-    rand::rngs::OsRng.fill_bytes(&mut secret);
+    let secret: [u8; 32] = random_bytes();
     let signing_key = SigningKey::from_bytes(&secret);
     let public = signing_key.verifying_key().to_bytes();
 
