@@ -39,52 +39,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::net::TcpListener;
 
-/// Directory di configurazione: quella che contiene il file passato con `-C`.
-/// È stabile tra i riavvii di uno stesso test e univoca tra test diversi
-/// (tempdir separate).
-fn config_dir() -> Option<PathBuf> {
-    let mut args = std::env::args();
-    while let Some(arg) = args.next() {
-        if arg == "-C" {
-            let config_file = PathBuf::from(args.next()?);
-            return config_file.parent().map(|dir| dir.to_path_buf());
-        }
-    }
-    None
-}
+mod conf;
 
-/// Valore della prima riga `chiave = valore`. Divide sulla prima `=`.
-fn conf_value(contents: &str, key: &str) -> Option<String> {
-    contents.lines().find_map(|line| {
-        let (found_key, value) = line.split_once('=')?;
-        (found_key.trim() == key).then(|| value.trim().to_string())
-    })
-}
-
-/// Utente e password ARI: prima sezione diversa da `[general]` e la sua
-/// riga `password = ...`.
-fn ari_credentials(contents: &str) -> Option<(String, String)> {
-    let mut user: Option<String> = None;
-    for line in contents.lines() {
-        let line = line.trim();
-        if let Some(name) = line
-            .strip_prefix('[')
-            .and_then(|rest| rest.strip_suffix(']'))
-        {
-            if name != "general" && user.is_none() {
-                user = Some(name.to_string());
-            }
-            continue;
-        }
-        if let Some(user) = &user
-            && let Some((key, value)) = line.split_once('=')
-            && key.trim() == "password"
-        {
-            return Some((user.clone(), value.trim().to_string()));
-        }
-    }
-    None
-}
+use conf::{ari_credentials, conf_value, config_dir};
 
 struct Creds {
     expected_auth_header: String,
