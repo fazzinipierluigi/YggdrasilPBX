@@ -18,7 +18,6 @@ use axum::{
     routing::get,
 };
 use base64::Engine;
-use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::net::TcpListener;
 
