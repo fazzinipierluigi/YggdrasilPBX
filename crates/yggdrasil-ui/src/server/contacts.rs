@@ -13,14 +13,14 @@ use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 
 /// Un numero del contatto.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
 pub struct NumberView {
     pub r#type: NumberType,
     pub number: String,
 }
 
 /// Una riga dell'elenco. `email` è vuota sotto `Lettura`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
 pub struct ContactRow {
     pub id: String,
     /// `nome cognome`, altrimenti l'azienda.

@@ -652,6 +652,12 @@ pub const UI_SERVER_FNS: &[UiServerFn] = &[
         probe_body: "tenant=acme&number=100",
     },
     UiServerFn {
+        path: "/api/extension_status",
+        access: UiAccess::Tenant(crate::ui_extensions::EXTENSIONS_LETTURA),
+        operation: "ui.manage.extension_status",
+        probe_body: "tenant=acme&number=100",
+    },
+    UiServerFn {
         path: "/api/extension_blockers",
         access: UiAccess::Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
         operation: "ui.manage.extension_blockers",
@@ -2911,6 +2917,10 @@ inventory::submit! {
 
 inventory::submit! {
     PermissionDeclaration { module: Module::Extensions, level: Level::Lettura, operation: "ui.manage.extension_get", route: "POST /api/extension_get" }
+}
+
+inventory::submit! {
+    PermissionDeclaration { module: Module::Extensions, level: Level::Lettura, operation: "ui.manage.extension_status", route: "POST /api/extension_status" }
 }
 
 inventory::submit! {

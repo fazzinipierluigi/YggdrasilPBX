@@ -17,7 +17,7 @@ use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 
 /// Riga dell'elenco dei telefoni.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
 pub struct PhoneRow {
     /// `80:5e:c0:aa:16:01`.
     pub mac: String,
@@ -67,7 +67,7 @@ pub struct RefusedRow {
 
 /// Linea con un interno come la scrive il file del telefono: trasporto,
 /// porta e SRTP effettivi.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
 pub struct EffectiveLineRow {
     pub line: u8,
     pub extension: String,
@@ -262,7 +262,7 @@ pub struct KeyRow {
 /// Tasto che il file scrive: `action` è un valore di
 /// `crate::phones::KEY_ACTIONS`, `value` il numero della linea o il numero
 /// da comporre o osservare.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
 pub struct EffectiveKeyRow {
     pub module: u8,
     pub index: u16,
@@ -328,7 +328,7 @@ pub struct KeysForm {
 /// Riga della scheda «Modelli dei tasti»: ogni modello fisso del catalogo,
 /// con i tasti configurati (0 se il tenant non ne ha) e i telefoni che lo
 /// seguono.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
 pub struct KeyTemplateRow {
     pub vendor: String,
     pub model: String,
@@ -350,7 +350,7 @@ pub struct KeyTemplateView {
 
 /// Riga della scheda «File personalizzati»: i modelli in uso nel tenant o
 /// con un file personalizzato. Mai la sorgente (la vede anche `Lettura`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
 pub struct FileTemplateRowView {
     /// Valore serde del produttore (`crate::phones::VENDORS`).
     pub vendor: String,
@@ -433,7 +433,7 @@ pub struct TemplatePreviewView {
 
 /// Riga della scheda «Firmware»: un modello con firmware nella libreria,
 /// un predefinito o una scelta del tenant.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
 pub struct FirmwareRowView {
     pub vendor: String,
     pub model: String,
@@ -527,7 +527,7 @@ pub struct PhoneForm {
 
 /// Telefono sconosciuto (scheda «Sconosciuti»), con i suggerimenti per
 /// precompilare «Aggiungi».
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
 pub struct UnknownPhoneRow {
     /// `80:5e:c0:aa:16:01`.
     pub mac: String,

@@ -20,7 +20,7 @@ use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 
 /// Un webhook come lo mostrano elenco e TUI: mai il segreto né l'URL intero.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
 pub struct WebhookRow {
     pub id: String,
     /// Origine e percorso accorciato ([`crate::webhooks::url_display`]).
@@ -161,7 +161,7 @@ impl std::fmt::Debug for CreatedSecretView {
 }
 
 /// Una consegna nel registro.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
 pub struct DeliveryRow {
     pub id: String,
     /// `event` o `ping`.

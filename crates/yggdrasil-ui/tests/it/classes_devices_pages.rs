@@ -307,7 +307,9 @@ fn form_options() -> ExtensionChoices {
 fn editor(level: AccessLevel, detail: ExtensionDetail) -> String {
     with_level(level, move || {
         let can_write = level >= AccessLevel::Scrittura;
-        let status = polled(|| async { Ok::<Option<ExtensionDetail>, ManageError>(None) });
+        let status = polled(|| async {
+            Ok::<Option<yggdrasil_ui::server::ExtensionStatus>, ManageError>(None)
+        });
         view! {
             <ExtensionEditor
                 detail=detail
@@ -541,14 +543,20 @@ async fn mobile_example_is_a_hint_and_rings_only_together() {
 #[tokio::test]
 async fn desk_is_not_offered_to_itself() {
     let html = with_level(AccessLevel::Scrittura, || {
-        let status = polled(|| async { Ok::<Option<ExtensionDetail>, ManageError>(None) });
-        status.last_valid.set(Some(Some(detail(
-            "100",
-            ExtensionDevices {
-                hot_desk: true,
-                ..ExtensionDevices::default()
-            },
-        ))));
+        let status = polled(|| async {
+            Ok::<Option<yggdrasil_ui::server::ExtensionStatus>, ManageError>(None)
+        });
+        status
+            .last_valid
+            .set(Some(Some(yggdrasil_ui::server::ExtensionStatus::from(
+                detail(
+                    "100",
+                    ExtensionDevices {
+                        hot_desk: true,
+                        ..ExtensionDevices::default()
+                    },
+                ),
+            ))));
         view! {
             <ExtensionEditor
                 detail=detail("100", ExtensionDevices::default())
@@ -572,8 +580,14 @@ async fn desk_is_not_offered_to_itself() {
 #[tokio::test]
 async fn side_column_follows_the_saved_state() {
     let html = with_level(AccessLevel::Scrittura, || {
-        let status = polled(|| async { Ok::<Option<ExtensionDetail>, ManageError>(None) });
-        status.last_valid.set(Some(Some(desk(None))));
+        let status = polled(|| async {
+            Ok::<Option<yggdrasil_ui::server::ExtensionStatus>, ManageError>(None)
+        });
+        status
+            .last_valid
+            .set(Some(Some(yggdrasil_ui::server::ExtensionStatus::from(
+                desk(None),
+            ))));
         let initial = detail("200", ExtensionDevices::default());
         view! {
             <ExtensionEditor

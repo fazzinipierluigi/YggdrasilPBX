@@ -14,7 +14,7 @@ use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 
 /// Una voce della libreria.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
 pub struct FirmwareEntryView {
     /// 16 cifre esadecimali minuscole.
     pub short_id: String,
@@ -35,7 +35,7 @@ pub struct FirmwareEntryView {
 }
 
 /// Predefinito di piattaforma di un modello del catalogo.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
 pub struct FirmwareDefaultRow {
     pub vendor: String,
     pub model: String,

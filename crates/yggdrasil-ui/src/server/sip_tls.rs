@@ -33,7 +33,7 @@ pub struct SipTlsErrorView {
 }
 
 /// Tenant che usa il SIP cifrato, con i conteggi.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
 pub struct SipTlsUseRow {
     pub tenant: String,
     pub extensions: u32,

@@ -140,10 +140,7 @@ pub fn TrunksPage() -> impl IntoView {
     };
     // L'ultimo elenco letto: quello appena arrivato o, se l'aggiornamento è
     // fallito, l'ultimo valido.
-    let list = Signal::derive(move || match data.resource.get() {
-        Some(Ok(list)) => Some(list),
-        _ => data.last_valid.get(),
-    });
+    let list = data.current();
     let new_href = format!("/{tenant}/admin/trunks/new");
     let actions = can_write
         .then(|| view! { <NewButton href=new_href.clone() label="Nuovo trunk" /> }.into_any());

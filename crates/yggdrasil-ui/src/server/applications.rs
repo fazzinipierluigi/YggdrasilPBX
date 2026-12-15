@@ -22,7 +22,7 @@ use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 
 /// Stato di un token adesso.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Hash)]
 #[serde(rename_all = "snake_case")]
 pub enum TokenState {
     Active,
@@ -31,7 +31,7 @@ pub enum TokenState {
 }
 
 /// Un token come lo mostrano scheda e TUI: mai il valore né l'hash.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
 pub struct TokenRow {
     pub id: String,
     pub label: Option<String>,
@@ -49,7 +49,7 @@ pub struct TokenRow {
 }
 
 /// Un'applicazione come la mostrano elenco, scheda e TUI.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
 pub struct ApplicationRow {
     pub id: String,
     pub name: String,

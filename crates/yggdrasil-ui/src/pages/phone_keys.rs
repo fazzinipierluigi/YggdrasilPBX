@@ -92,7 +92,7 @@ pub fn key_value_label(kind: &str, value: &str, choices: &KeyChoices) -> String 
 }
 
 /// Riga dell'editor: la posizione e le tre scelte in segnali.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Hash)]
 struct KeyLine {
     module: u8,
     index: u16,

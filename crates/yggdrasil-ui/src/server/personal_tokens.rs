@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 
 /// Un token come lo mostrano elenchi, scheda e TUI: mai il valore né
 /// l'hash.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
 pub struct PersonalTokenRow {
     pub id: String,
     pub label: Option<String>,

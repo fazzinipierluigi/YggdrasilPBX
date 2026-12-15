@@ -49,7 +49,7 @@ pub struct CdrQuery {
 /// Chi chiama o chi riceve. `number` è già nella forma che l'utente può
 /// vedere (censurata senza `PersonalData: Lettura`); `name` è `•••` se
 /// censurato.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
 pub struct CdrPartyRow {
     pub number: String,
     pub name: Option<String>,
@@ -63,7 +63,7 @@ pub struct CdrPartyRow {
 
 /// Passaggio del percorso. `kind` è aperto (vedi [`step_sentence`]);
 /// `subject` è già censurato se è un numero esterno (`external`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
 pub struct CdrStepRow {
     /// Tempo dall'inizio della chiamata.
     pub offset_ms: i64,
@@ -82,7 +82,7 @@ pub struct CdrStepRow {
 }
 
 /// Una chiamata del registro.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
 pub struct CdrRow {
     /// Identificatore della chiamata (`linkedid` di Asterisk).
     pub id: String,

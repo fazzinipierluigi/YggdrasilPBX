@@ -25,7 +25,7 @@ fn no_encryption() -> String {
 pub const SIP_PORT: u16 = 5060;
 
 /// Stato di registrazione di un telefono, letto da Asterisk (ARI).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Hash)]
 pub enum RegistrationState {
     /// Il telefono è registrato (endpoint `online`).
     Registered,
@@ -62,7 +62,7 @@ pub enum CallsAvailability {
 }
 
 /// Riga dell'elenco degli interni.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
 pub struct ExtensionRow {
     pub number: String,
     pub display_name: String,
@@ -115,6 +115,27 @@ pub struct ExtensionDetail {
     /// sua password.
     #[serde(default)]
     pub webrtc: bool,
+}
+
+/// Lo stato di un interno che la pagina rilegge periodicamente (risposta di
+/// [`extension_status`]): registrazione, chiamate in corso e dispositivi.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtensionStatus {
+    pub registration: RegistrationState,
+    pub calls: CallsAvailability,
+    pub active_calls: Option<u32>,
+    pub devices: ExtensionDevices,
+}
+
+impl From<ExtensionDetail> for ExtensionStatus {
+    fn from(detail: ExtensionDetail) -> Self {
+        Self {
+            registration: detail.registration,
+            calls: detail.calls,
+            active_calls: detail.active_calls,
+            devices: detail.devices,
+        }
+    }
 }
 
 /// L'utente collegato a un interno: mai email, ruoli o password.
@@ -317,6 +338,18 @@ pub async fn extension_get(
     number: String,
 ) -> Result<Option<ExtensionDetail>, ManageError> {
     (super::manage::manage_backend()?.extension_get)(tenant, number).await
+}
+
+/// Stato di un interno (registrazione, chiamate, dispositivi) per
+/// l'aggiornamento periodico della sua pagina; `None` se non esiste.
+/// Accesso dichiarato: `Extensions: Lettura`, come [`extension_get`].
+#[server(name = ExtensionStatusGet, prefix = "/api", endpoint = "extension_status")]
+pub async fn extension_status(
+    tenant: String,
+    number: String,
+) -> Result<Option<ExtensionStatus>, ManageError> {
+    let detail = (super::manage::manage_backend()?.extension_get)(tenant, number).await?;
+    Ok(detail.map(ExtensionStatus::from))
 }
 
 /// Rotte in entrata che hanno l'interno come destinazione (e ne bloccano

@@ -345,7 +345,9 @@ fn editor(level: AccessLevel, networks: Vec<String>) -> String {
     ssr(move || {
         provide_context(Permissions::all(level));
         let can_write = level >= AccessLevel::Scrittura;
-        let status = polled(|| async { Ok::<Option<ExtensionDetail>, ManageError>(None) });
+        let status = polled(|| async {
+            Ok::<Option<yggdrasil_ui::server::ExtensionStatus>, ManageError>(None)
+        });
         view! {
             <ExtensionEditor
                 detail=detail(networks)

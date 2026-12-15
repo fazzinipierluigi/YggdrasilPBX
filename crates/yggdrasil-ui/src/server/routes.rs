@@ -14,7 +14,7 @@ use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 
 /// Il trunk di una rotta visto dalla rotta: se la rotta instrada.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Hash)]
 pub enum RouteTrunkState {
     /// Con registrazione, o per IP approvato: la rotta instrada.
     Active,
@@ -78,7 +78,7 @@ impl TrunkOption {
 // --- Rotte in uscita -------------------------------------------------------
 
 /// Rotta in uscita (riga dell'elenco e dati del dettaglio).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
 pub struct OutboundRouteRow {
     pub name: String,
     pub priority: u32,
@@ -246,7 +246,7 @@ pub async fn outbound_route_move(
 
 /// Tipo di destinazione di una rotta in entrata, come
 /// `yggdrasil_telephony::route::DestinationKind`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Hash)]
 pub enum DestinationType {
     Extension,
     Queue,
@@ -346,7 +346,7 @@ impl DestinationType {
 pub const ANY_DID: &str = "any";
 
 /// Rotta in entrata (riga dell'elenco e dati del dettaglio).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
 pub struct InboundRouteRow {
     pub name: String,
     pub trunk: String,

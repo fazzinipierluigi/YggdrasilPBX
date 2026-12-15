@@ -323,7 +323,7 @@ fn NoOutboundRoutes(new_href: String, can_write: bool) -> impl IntoView {
 
 /// Riga della griglia: la rotta con la sua posizione nell'ordine di
 /// valutazione (da 1) su `total`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct OutboundGridRow {
     pub position: usize,
     pub total: usize,

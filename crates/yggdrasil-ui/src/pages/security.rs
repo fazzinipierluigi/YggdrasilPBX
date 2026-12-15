@@ -312,7 +312,7 @@ fn ConfirmDialog(
 // --- Reti -------------------------------------------------------------------
 
 /// Un servizio con il suo accesso, per la griglia dell'accesso.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct AccessRow {
     service: &'static str,
     label: &'static str,

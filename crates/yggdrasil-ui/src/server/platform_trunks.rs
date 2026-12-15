@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 pub const MAX_REASON_CHARS: usize = 500;
 
 /// Stato di approvazione di un trunk per IP.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Hash)]
 pub enum IpApproval {
     Pending,
     Approved,
@@ -24,7 +24,7 @@ pub enum IpApproval {
 }
 
 /// Trunk per IP di un tenant come lo vede la piattaforma.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
 pub struct PlatformTrunkRow {
     pub tenant: String,
     pub name: String,

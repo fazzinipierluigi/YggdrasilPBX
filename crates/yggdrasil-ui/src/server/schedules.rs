@@ -44,7 +44,7 @@ impl Day {
 
 /// Fascia oraria `HH:MM`–`HH:MM`, semiaperta; con l'inizio dopo la fine
 /// passa la mezzanotte.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
 pub struct TimeRange {
     pub start: String,
     pub end: String,
@@ -52,7 +52,7 @@ pub struct TimeRange {
 
 /// Giorno della settimana; con `ordinal` solo quello n-esimo del mese
 /// (negativo dalla fine).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Hash)]
 pub struct WeekdaySpec {
     #[serde(default)]
     pub ordinal: Option<i8>,
@@ -60,7 +60,7 @@ pub struct WeekdaySpec {
 }
 
 /// Data con o senza anno (senza: ogni anno).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Hash)]
 pub struct DateSpec {
     #[serde(default)]
     pub year: Option<i16>,
@@ -69,7 +69,7 @@ pub struct DateSpec {
 }
 
 /// Intervallo di date con estremi compresi.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Hash)]
 pub struct DateRange {
     pub from: DateSpec,
     pub to: DateSpec,
@@ -78,7 +78,7 @@ pub struct DateRange {
 /// Una regola dell'orario: campi facoltativi in AND, valori di uno stesso
 /// campo in OR (vedi `yggdrasil_telephony::schedule::ScheduleRule`). I nomi
 /// dei campi sono quelli di [`SCHEDULE_RULE_FIELDS`].
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Hash)]
 #[serde(default)]
 pub struct ScheduleRule {
     pub exclude: bool,
@@ -107,7 +107,7 @@ pub const SCHEDULE_RULE_FIELDS: [&str; 9] = [
 ];
 
 /// Riga dell'elenco degli orari.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
 pub struct ScheduleRow {
     pub name: String,
     pub description: Option<String>,

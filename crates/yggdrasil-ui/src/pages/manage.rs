@@ -251,6 +251,8 @@ pub fn use_hydrated() -> ReadSignal<bool> {
 pub struct Polled<T: Send + Sync + 'static> {
     pub resource: Resource<Result<T, ManageError>>,
     pub last_valid: RwSignal<Option<T>>,
+    /// Giri di aggiornamento: 0 è la lettura con la pagina.
+    refresh: RwSignal<u32>,
 }
 
 impl<T: Send + Sync + 'static> Clone for Polled<T> {
@@ -260,6 +262,44 @@ impl<T: Send + Sync + 'static> Clone for Polled<T> {
 }
 
 impl<T: Send + Sync + 'static> Copy for Polled<T> {}
+
+impl<T: Clone + Send + Sync + 'static> Polled<T> {
+    /// Il valore da mostrare: l'ultimo arrivato o, se l'aggiornamento è
+    /// fallito, l'ultimo valido.
+    pub fn current(&self) -> Signal<Option<T>> {
+        let (resource, last_valid) = (self.resource, self.last_valid);
+        Signal::derive(move || {
+            resource
+                .with(|outcome| match outcome {
+                    Some(Ok(value)) => Some(value.clone()),
+                    _ => None,
+                })
+                .or_else(|| last_valid.get())
+        })
+    }
+
+    /// Rilegge subito (dopo un'azione), come un giro dell'aggiornamento.
+    pub fn reload(&self) {
+        self.refresh.update(|round| *round = round.wrapping_add(1));
+    }
+}
+
+impl<T: Clone + Send + Sync + 'static> Polled<Option<T>> {
+    /// Come [`Polled::current`], per i dati che possono mancare (un interno
+    /// eliminato): un `None` appena arrivato non copre l'ultimo valore
+    /// valido.
+    pub fn current_some(&self) -> Signal<Option<T>> {
+        let (resource, last_valid) = (self.resource, self.last_valid);
+        Signal::derive(move || {
+            resource
+                .with(|outcome| match outcome {
+                    Some(Ok(Some(value))) => Some(value.clone()),
+                    _ => None,
+                })
+                .or_else(|| last_valid.get().flatten())
+        })
+    }
+}
 
 /// Vedi [`Polled`].
 pub fn polled<T, Fut>(fetch: impl Fn() -> Fut + Send + Sync + 'static) -> Polled<T>
@@ -279,19 +319,51 @@ where
     T: Clone + Send + Sync + Serialize + DeserializeOwned + 'static,
     Fut: Future<Output = Result<T, ManageError>> + Send + 'static,
 {
+    polled_rounds(move |_| fetch(), period)
+}
+
+/// Come [`polled`], ma `fetch` riceve il giro: 0 è la lettura con la
+/// pagina (che può riusare dati già letti), gli altri sono gli
+/// aggiornamenti e le riletture di [`Polled::reload`].
+pub fn polled_from<T, Fut>(fetch: impl Fn(u32) -> Fut + Send + Sync + 'static) -> Polled<T>
+where
+    T: Clone + Send + Sync + Serialize + DeserializeOwned + 'static,
+    Fut: Future<Output = Result<T, ManageError>> + Send + 'static,
+{
+    polled_rounds(fetch, Duration::from_secs(POLL_SECONDS))
+}
+
+fn polled_rounds<T, Fut>(
+    fetch: impl Fn(u32) -> Fut + Send + Sync + 'static,
+    period: Duration,
+) -> Polled<T>
+where
+    T: Clone + Send + Sync + Serialize + DeserializeOwned + 'static,
+    Fut: Future<Output = Result<T, ManageError>> + Send + 'static,
+{
     let refresh = RwSignal::new(0u32);
     let stopped = RwSignal::new(false);
     let last_valid: RwSignal<Option<T>> = RwSignal::new(None);
-    let resource = Resource::new(move || refresh.get(), move |_| fetch());
-    Effect::new(move |_| match resource.get() {
-        Some(Ok(value)) => last_valid.set(Some(value)),
-        Some(Err(error)) if is_session_error(&error) => stopped.set(true),
-        _ => {}
+    let resource = Resource::new(move || refresh.get(), fetch);
+    Effect::new(move |_| {
+        // Una sola copia del valore, quella che resta in `last_valid`.
+        let (fresh, session_ended) = resource.with(|outcome| match outcome {
+            Some(Ok(value)) => (Some(value.clone()), false),
+            Some(Err(error)) => (None, is_session_error(error)),
+            None => (None, false),
+        });
+        if let Some(value) = fresh {
+            last_valid.set(Some(value));
+        }
+        if session_ended {
+            stopped.set(true);
+        }
     });
     refresh_every(refresh, stopped, period);
     Polled {
         resource,
         last_valid,
+        refresh,
     }
 }
 
@@ -1740,11 +1812,12 @@ fn toggles_row(event: &leptos::ev::MouseEvent) -> bool {
     !on_control && !selecting
 }
 
-/// Impronta del contenuto di una riga: una riga cambiata si ridisegna, una
-/// uguale resta com'è agli aggiornamenti periodici.
-fn fingerprint<R: Debug>(row: &R) -> u64 {
+/// Impronta del contenuto di una riga (l'hash dei suoi campi): una riga
+/// cambiata si ridisegna, una uguale resta com'è agli aggiornamenti
+/// periodici.
+fn fingerprint<R: Hash>(row: &R) -> u64 {
     let mut hasher = DefaultHasher::new();
-    format!("{row:?}").hash(&mut hasher);
+    row.hash(&mut hasher);
     hasher.finish()
 }
 
@@ -1801,7 +1874,7 @@ pub fn ListGrid<R>(
     unbounded: bool,
 ) -> impl IntoView
 where
-    R: Clone + Debug + Send + Sync + 'static,
+    R: Clone + Hash + Send + Sync + 'static,
 {
     let state = state.unwrap_or_else(|| GridState::new(&columns));
     let has_expand = expand.is_some();

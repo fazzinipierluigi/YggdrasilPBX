@@ -795,7 +795,9 @@ fn extension_detail() -> ExtensionDetail {
 fn extension_editor(level: AccessLevel) -> String {
     with_level(level, move || {
         let can_write = level >= AccessLevel::Scrittura;
-        let status = polled(|| async { Ok::<Option<ExtensionDetail>, ManageError>(None) });
+        let status = polled(|| async {
+            Ok::<Option<yggdrasil_ui::server::ExtensionStatus>, ManageError>(None)
+        });
         view! {
             <ExtensionEditor
                 detail=extension_detail()
