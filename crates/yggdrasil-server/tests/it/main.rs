@@ -155,6 +155,7 @@ mod ui_route_list_concurrency;
 mod ui_routes_declared;
 mod ui_routing;
 mod ui_security;
+mod ui_server_fns_match_declarations;
 mod ui_setup;
 mod ui_sip_tls;
 mod ui_split_manifest;
