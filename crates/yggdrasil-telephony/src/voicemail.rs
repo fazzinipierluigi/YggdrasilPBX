@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fmt;
 use std::ops::RangeInclusive;
-use yggdrasil_db::is_duplicate_key_error;
+use yggdrasil_db::{collect_sorted, is_duplicate_key_error};
 
 pub use crate::settings::SystemLanguage as Language;
 
@@ -334,12 +334,7 @@ pub async fn get_box(
 
 /// Caselle per numero di interno.
 pub async fn list_boxes(db: &Database) -> Result<Vec<VoicemailBox>, TelephonyError> {
-    let mut cursor = boxes(db).find(doc! {}).sort(doc! { "_id": 1 }).await?;
-    let mut result = Vec::new();
-    while let Some(mailbox) = cursor.try_next().await? {
-        result.push(mailbox);
-    }
-    Ok(result)
+    Ok(collect_sorted(&boxes(db), doc! {}, doc! { "_id": 1 }).await?)
 }
 
 /// Crea o sostituisce la casella dell'interno. `NotFound` se l'interno non
@@ -637,15 +632,12 @@ pub async fn due_notifications(
     db: &Database,
     now: DateTime,
 ) -> Result<Vec<VoicemailNotification>, TelephonyError> {
-    let mut cursor = notifications(db)
-        .find(doc! { "status": "pending", "next_at": { "$lte": now } })
-        .sort(doc! { "next_at": 1, "key": 1 })
-        .await?;
-    let mut result = Vec::new();
-    while let Some(notification) = cursor.try_next().await? {
-        result.push(notification);
-    }
-    Ok(result)
+    Ok(collect_sorted(
+        &notifications(db),
+        doc! { "status": "pending", "next_at": { "$lte": now } },
+        doc! { "next_at": 1, "key": 1 },
+    )
+    .await?)
 }
 
 async fn set_notification(

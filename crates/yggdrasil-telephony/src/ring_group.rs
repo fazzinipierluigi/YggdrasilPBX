@@ -13,12 +13,11 @@ use crate::route::{Destination, check_destinations, validate_destination};
 use crate::validation::{
     validate_cid_prefix, validate_external_number, validate_identifier, validate_name,
 };
-use futures::stream::TryStreamExt;
 use mongodb::Database;
 use mongodb::bson::{DateTime, doc};
 use serde::{Deserialize, Serialize};
 use std::ops::RangeInclusive;
-use yggdrasil_db::is_duplicate_key_error;
+use yggdrasil_db::{collect_sorted, is_duplicate_key_error};
 
 pub const RING_GROUPS_COLLECTION: &str = "ring_groups";
 
@@ -230,16 +229,12 @@ pub async fn find_ring_group(
 
 /// Ring group in ordine alfabetico di nome.
 pub async fn list_ring_groups(db: &Database) -> Result<Vec<RingGroup>, TelephonyError> {
-    let mut cursor = db
-        .collection::<RingGroup>(RING_GROUPS_COLLECTION)
-        .find(doc! {})
-        .sort(doc! { "_id": 1 })
-        .await?;
-    let mut result = Vec::new();
-    while let Some(group) = cursor.try_next().await? {
-        result.push(group);
-    }
-    Ok(result)
+    Ok(collect_sorted(
+        &db.collection::<RingGroup>(RING_GROUPS_COLLECTION),
+        doc! {},
+        doc! { "_id": 1 },
+    )
+    .await?)
 }
 
 /// Sostituisce tutti i campi del ring group `group.name` tranne

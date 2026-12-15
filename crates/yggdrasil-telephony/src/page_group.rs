@@ -12,12 +12,11 @@
 use crate::error::TelephonyError;
 use crate::references::{Ref, ensure_number_free};
 use crate::validation::{validate_identifier, validate_name};
-use futures::stream::TryStreamExt;
 use mongodb::Database;
 use mongodb::bson::doc;
 use serde::{Deserialize, Serialize};
 use std::ops::RangeInclusive;
-use yggdrasil_db::is_duplicate_key_error;
+use yggdrasil_db::{collect_sorted, is_duplicate_key_error};
 
 pub const PAGE_GROUPS_COLLECTION: &str = "page_groups";
 
@@ -233,16 +232,12 @@ pub async fn find_page_group(
 
 /// Gruppi in ordine alfabetico di nome.
 pub async fn list_page_groups(db: &Database) -> Result<Vec<PageGroup>, TelephonyError> {
-    let mut cursor = db
-        .collection::<PageGroup>(PAGE_GROUPS_COLLECTION)
-        .find(doc! {})
-        .sort(doc! { "_id": 1 })
-        .await?;
-    let mut result = Vec::new();
-    while let Some(group) = cursor.try_next().await? {
-        result.push(group);
-    }
-    Ok(result)
+    Ok(collect_sorted(
+        &db.collection::<PageGroup>(PAGE_GROUPS_COLLECTION),
+        doc! {},
+        doc! { "_id": 1 },
+    )
+    .await?)
 }
 
 /// Sostituisce tutti i campi del gruppo `group.name`, con i controlli di

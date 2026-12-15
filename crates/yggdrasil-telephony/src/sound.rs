@@ -11,7 +11,6 @@
 use crate::error::TelephonyError;
 use crate::sound_convert::{Converted, MAX_SOUND_MS};
 use crate::validation::{validate_identifier, validate_name};
-use futures::stream::TryStreamExt;
 use mongodb::Database;
 use mongodb::bson::{DateTime, doc};
 use serde::{Deserialize, Serialize};
@@ -20,7 +19,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
-use yggdrasil_db::is_duplicate_key_error;
+use yggdrasil_db::{collect_sorted, is_duplicate_key_error};
 
 pub const SOUNDS_COLLECTION: &str = "sounds";
 /// Nome dell'indice unico parziale sul codice telefono (migrazione 6).
@@ -153,16 +152,12 @@ pub async fn find_sound(db: &Database, name: &str) -> Result<Option<Sound>, Tele
 
 /// Audio in ordine alfabetico di nome.
 pub async fn list_sounds(db: &Database) -> Result<Vec<Sound>, TelephonyError> {
-    let mut cursor = db
-        .collection::<Sound>(SOUNDS_COLLECTION)
-        .find(doc! {})
-        .sort(doc! { "_id": 1 })
-        .await?;
-    let mut result = Vec::new();
-    while let Some(sound) = cursor.try_next().await? {
-        result.push(sound);
-    }
-    Ok(result)
+    Ok(collect_sorted(
+        &db.collection::<Sound>(SOUNDS_COLLECTION),
+        doc! {},
+        doc! { "_id": 1 },
+    )
+    .await?)
 }
 
 /// Sostituisce descrizione e codice telefono (`None` li toglie); nome,

@@ -19,12 +19,11 @@ use crate::error::TelephonyError;
 use crate::references::Ref;
 use crate::route::{Destination, DestinationKind, ensure_destination_exists, validate_destination};
 use crate::validation::{validate_identifier, validate_pattern};
-use futures::stream::TryStreamExt;
 use mongodb::Database;
 use mongodb::bson::doc;
 use serde::{Deserialize, Serialize};
 use std::ops::RangeInclusive;
-use yggdrasil_db::is_duplicate_key_error;
+use yggdrasil_db::{collect_sorted, is_duplicate_key_error};
 
 pub const SECRETARY_FILTERS_COLLECTION: &str = "secretary_filters";
 
@@ -308,15 +307,7 @@ pub async fn find_filter(
 
 /// Filtri in ordine di interno.
 pub async fn list_filters(db: &Database) -> Result<Vec<SecretaryFilter>, TelephonyError> {
-    let mut cursor = filters(db)
-        .find(doc! {})
-        .sort(doc! { "extension": 1 })
-        .await?;
-    let mut result = Vec::new();
-    while let Some(filter) = cursor.try_next().await? {
-        result.push(filter);
-    }
-    Ok(result)
+    Ok(collect_sorted(&filters(db), doc! {}, doc! { "extension": 1 }).await?)
 }
 
 /// Sostituisce i campi del filtro di `filter.extension`, con i controlli di

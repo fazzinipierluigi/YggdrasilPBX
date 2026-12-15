@@ -3,12 +3,11 @@ use crate::sip_tls::{Encryption, TrunkTransport};
 use crate::validation::{
     validate_caller_id, validate_config_value, validate_host, validate_name, validate_number_prefix,
 };
-use futures::stream::TryStreamExt;
 use mongodb::Database;
 use mongodb::bson::{DateTime, Document, doc};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use yggdrasil_db::{MongoContext, TenantSlug, is_duplicate_key_error};
+use yggdrasil_db::{MongoContext, TenantSlug, collect_sorted, is_duplicate_key_error};
 
 pub const TRUNKS_COLLECTION: &str = "trunks";
 
@@ -444,18 +443,14 @@ pub async fn find_trunk(db: &Database, name: &str) -> Result<Option<Trunk>, Tele
 }
 
 pub async fn list_trunks(db: &Database) -> Result<Vec<Trunk>, TelephonyError> {
-    let mut cursor = db
-        .collection::<Trunk>(TRUNKS_COLLECTION)
-        .find(doc! {})
-        // Ordine stabile: la generazione della configurazione non dipende
-        // dall\'ordine naturale di MongoDB (che un ripristino cambia).
-        .sort(doc! { "_id": 1 })
-        .await?;
-    let mut result = Vec::new();
-    while let Some(trunk) = cursor.try_next().await? {
-        result.push(trunk);
-    }
-    Ok(result)
+    // Ordine stabile: la generazione della configurazione non dipende
+    // dall\'ordine naturale di MongoDB (che un ripristino cambia).
+    Ok(collect_sorted(
+        &db.collection::<Trunk>(TRUNKS_COLLECTION),
+        doc! {},
+        doc! { "_id": 1 },
+    )
+    .await?)
 }
 
 #[allow(clippy::too_many_arguments)]

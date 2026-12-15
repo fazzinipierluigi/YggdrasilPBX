@@ -14,12 +14,11 @@ use crate::recording::RecordOption;
 use crate::references::{CallStep, Ref, StepKind, reject_cycle};
 use crate::route::{Destination, DestinationKind, check_destinations, validate_destination};
 use crate::validation::{validate_identifier, validate_name};
-use futures::stream::TryStreamExt;
 use mongodb::Database;
 use mongodb::bson::{DateTime, doc};
 use serde::{Deserialize, Serialize};
 use std::ops::RangeInclusive;
-use yggdrasil_db::is_duplicate_key_error;
+use yggdrasil_db::{collect_sorted, is_duplicate_key_error};
 
 pub const QUEUES_COLLECTION: &str = "queues";
 /// Copia in MongoDB degli operatori entrati in coda (lo stato che decide è
@@ -423,18 +422,14 @@ pub async fn find_queue(db: &Database, number: &str) -> Result<Option<Queue>, Te
 }
 
 pub async fn list_queues(db: &Database) -> Result<Vec<Queue>, TelephonyError> {
-    let mut cursor = db
-        .collection::<Queue>(QUEUES_COLLECTION)
-        .find(doc! {})
-        // Ordine stabile: la generazione della configurazione non dipende
-        // dall\'ordine naturale di MongoDB (che un ripristino cambia).
-        .sort(doc! { "_id": 1 })
-        .await?;
-    let mut result = Vec::new();
-    while let Some(queue) = cursor.try_next().await? {
-        result.push(queue);
-    }
-    Ok(result)
+    // Ordine stabile: la generazione della configurazione non dipende
+    // dall\'ordine naturale di MongoDB (che un ripristino cambia).
+    Ok(collect_sorted(
+        &db.collection::<Queue>(QUEUES_COLLECTION),
+        doc! {},
+        doc! { "_id": 1 },
+    )
+    .await?)
 }
 
 /// Cambia solo nome, strategia e operatori fissi (le pagine del pezzo 1);
@@ -555,14 +550,10 @@ pub async fn remove_queue_agent_copy(
 
 /// Copie degli operatori entrati, in ordine di coda e interno.
 pub async fn list_queue_agent_copies(db: &Database) -> Result<Vec<QueueAgentCopy>, TelephonyError> {
-    let mut cursor = db
-        .collection::<QueueAgentCopy>(QUEUE_AGENTS_COLLECTION)
-        .find(doc! {})
-        .sort(doc! { "queue": 1, "extension": 1 })
-        .await?;
-    let mut result = Vec::new();
-    while let Some(copy) = cursor.try_next().await? {
-        result.push(copy);
-    }
-    Ok(result)
+    Ok(collect_sorted(
+        &db.collection::<QueueAgentCopy>(QUEUE_AGENTS_COLLECTION),
+        doc! {},
+        doc! { "queue": 1, "extension": 1 },
+    )
+    .await?)
 }

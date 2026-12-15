@@ -10,7 +10,7 @@ use futures::stream::TryStreamExt;
 use mongodb::Database;
 use mongodb::bson::{DateTime, Document, doc};
 use serde::{Deserialize, Serialize};
-use yggdrasil_db::is_duplicate_key_error;
+use yggdrasil_db::{collect_sorted, is_duplicate_key_error};
 
 pub const CLASSES_OF_SERVICE_COLLECTION: &str = "classes_of_service";
 
@@ -74,16 +74,12 @@ pub async fn find_class_of_service(
 
 /// Classi in ordine alfabetico di nome.
 pub async fn list_classes_of_service(db: &Database) -> Result<Vec<ClassOfService>, TelephonyError> {
-    let mut cursor = db
-        .collection::<ClassOfService>(CLASSES_OF_SERVICE_COLLECTION)
-        .find(doc! {})
-        .sort(doc! { "_id": 1 })
-        .await?;
-    let mut result = Vec::new();
-    while let Some(class) = cursor.try_next().await? {
-        result.push(class);
-    }
-    Ok(result)
+    Ok(collect_sorted(
+        &db.collection::<ClassOfService>(CLASSES_OF_SERVICE_COLLECTION),
+        doc! {},
+        doc! { "_id": 1 },
+    )
+    .await?)
 }
 
 /// Sostituisce descrizione ed elenco delle rotte; il nome non cambia.

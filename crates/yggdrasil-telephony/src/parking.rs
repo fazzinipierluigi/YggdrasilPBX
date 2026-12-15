@@ -12,14 +12,13 @@ use crate::error::TelephonyError;
 use crate::references::{Ref, ensure_number_free};
 use crate::route::{Destination, check_destinations};
 use crate::validation::{validate_identifier, validate_name};
-use futures::stream::TryStreamExt;
 use mongodb::Database;
 use mongodb::bson::{DateTime, Document, doc};
 use mongodb::options::ReturnDocument;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::ops::RangeInclusive;
-use yggdrasil_db::is_duplicate_key_error;
+use yggdrasil_db::{collect_sorted, is_duplicate_key_error};
 
 pub const PARKING_LOTS_COLLECTION: &str = "parking_lots";
 pub const PARKED_CALLS_COLLECTION: &str = "parked_calls";
@@ -272,16 +271,12 @@ pub async fn find_lot(db: &Database, name: &str) -> Result<Option<ParkingLot>, T
 
 /// Lotti in ordine alfabetico di nome.
 pub async fn list_lots(db: &Database) -> Result<Vec<ParkingLot>, TelephonyError> {
-    let mut cursor = db
-        .collection::<ParkingLot>(PARKING_LOTS_COLLECTION)
-        .find(doc! {})
-        .sort(doc! { "name": 1 })
-        .await?;
-    let mut result = Vec::new();
-    while let Some(lot) = cursor.try_next().await? {
-        result.push(lot);
-    }
-    Ok(result)
+    Ok(collect_sorted(
+        &db.collection::<ParkingLot>(PARKING_LOTS_COLLECTION),
+        doc! {},
+        doc! { "name": 1 },
+    )
+    .await?)
 }
 
 async fn occupied_slots(db: &Database, lot: &str) -> Result<BTreeSet<u32>, TelephonyError> {
@@ -476,13 +471,5 @@ pub async fn list_parked(
         Some(lot) => doc! { "lot": lot },
         None => doc! {},
     };
-    let mut cursor = calls(db)
-        .find(filter)
-        .sort(doc! { "lot": 1, "slot": 1 })
-        .await?;
-    let mut result = Vec::new();
-    while let Some(call) = cursor.try_next().await? {
-        result.push(call);
-    }
-    Ok(result)
+    Ok(collect_sorted(&calls(db), filter, doc! { "lot": 1, "slot": 1 }).await?)
 }

@@ -35,12 +35,11 @@ pub async fn get_tenant(
 
 pub async fn list_active_tenants(ctx: &MongoContext) -> Result<Vec<TenantDocument>, DbError> {
     let coll = ctx.control().collection::<TenantDocument>("tenants");
-    let mut cursor = coll.find(doc! { "status": "active" }).await?;
-    let mut result = Vec::new();
-    while let Some(doc) = cursor.try_next().await? {
-        result.push(doc);
-    }
-    Ok(result)
+    Ok(coll
+        .find(doc! { "status": "active" })
+        .await?
+        .try_collect()
+        .await?)
 }
 
 /// Slug di TUTTI i tenant registrati, qualunque `status`, in ordine di slug.
@@ -54,16 +53,14 @@ pub async fn list_tenant_slugs(ctx: &MongoContext) -> Result<Vec<String>, DbErro
         slug: String,
     }
     let coll = ctx.control().collection::<SlugOnly>("tenants");
-    let mut cursor = coll
+    Ok(coll
         .find(doc! {})
         .projection(doc! { "_id": 1 })
         .sort(doc! { "_id": 1 })
-        .await?;
-    let mut result = Vec::new();
-    while let Some(doc) = cursor.try_next().await? {
-        result.push(doc.slug);
-    }
-    Ok(result)
+        .await?
+        .map_ok(|doc| doc.slug)
+        .try_collect()
+        .await?)
 }
 
 pub async fn default_tenant(ctx: &MongoContext) -> Result<Option<TenantDocument>, DbError> {

@@ -18,13 +18,12 @@ use crate::references::{Ref, ensure_number_free};
 use crate::route::{Destination, InboundRoute, list_inbound_routes};
 use crate::validation::{validate_identifier, validate_name};
 use crate::voicemail::{Secret, validate_secret_pin};
-use futures::stream::TryStreamExt;
 use mongodb::Database;
 use mongodb::bson::{DateTime, doc};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::ops::RangeInclusive;
-use yggdrasil_db::is_duplicate_key_error;
+use yggdrasil_db::{collect_sorted, is_duplicate_key_error};
 
 pub const CONFERENCE_ROOMS_COLLECTION: &str = "conference_rooms";
 pub const CONFERENCE_SESSIONS_COLLECTION: &str = "conference_sessions";
@@ -371,12 +370,7 @@ pub async fn find_room(
 
 /// Sale per numero.
 pub async fn list_rooms(db: &Database) -> Result<Vec<ConferenceRoom>, TelephonyError> {
-    let mut cursor = rooms(db).find(doc! {}).sort(doc! { "_id": 1 }).await?;
-    let mut result = Vec::new();
-    while let Some(room) = cursor.try_next().await? {
-        result.push(room);
-    }
-    Ok(result)
+    Ok(collect_sorted(&rooms(db), doc! {}, doc! { "_id": 1 }).await?)
 }
 
 /// Sostituisce tutti i campi della sala `room.number`, con i controlli di
@@ -486,15 +480,12 @@ pub async fn list_sessions(
         Some(room) => doc! { "room": room },
         None => doc! {},
     };
-    let mut cursor = sessions(db)
-        .find(filter)
-        .sort(doc! { "room": 1, "joined_at": 1, "_id": 1 })
-        .await?;
-    let mut result = Vec::new();
-    while let Some(session) = cursor.try_next().await? {
-        result.push(session);
-    }
-    Ok(result)
+    Ok(collect_sorted(
+        &sessions(db),
+        filter,
+        doc! { "room": 1, "joined_at": 1, "_id": 1 },
+    )
+    .await?)
 }
 
 /// Svuota le sessioni (all'avvio: i canali di prima non ci sono più);
