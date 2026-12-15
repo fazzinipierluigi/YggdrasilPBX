@@ -15,7 +15,7 @@ prerequisito esterno: `docs/mongodb.md`. Spec:
 |---|---|
 | `build-release.sh` | Sull'host: compila `yggdrasil` statico (musl) in un container Debian 12 e produce in `packaging/dist/` il tarball firmato, lo strumento di verifica e il suo SHA-256. |
 | `container-build-release.sh` | Eseguito dentro il container di build (non si lancia a mano). |
-| `versions.env` | Toolchain Rust della build di release (`RUST_TOOLCHAIN`). Le immagini Docker sono quelle di `asterisk-build/versions.env`. |
+| `versions.env` | Toolchain Rust della build di release (`RUST_TOOLCHAIN`) e versione di cargo-nextest della CI (`NEXTEST_VERSION`). Le immagini Docker sono quelle di `asterisk-build/versions.env`. |
 | `yggdrasil.service` | La unit systemd, copiata nel tarball. |
 | `yggdrasil.openrc` | Lo script di servizio OpenRC (`/etc/init.d/yggdrasil`), copiato nel tarball. |
 | `yggdrasil-openrc-launcher.sh` | Il lanciatore che lo script OpenRC esegue come utente `yggdrasil` (vedi "OpenRC"), copiato nel tarball. |
@@ -3678,8 +3678,11 @@ oppure OpenRC.
 `ci.yml` parte su push e pull request verso `develop` e `master`, e può essere richiamato da
 altri workflow. Ha un solo job, `gate`, su `ubuntu-24.04` (timeout 60 minuti, permesso
 `contents: read`): checkout, installazione della toolchain Rust fissata in
-`packaging/versions.env`, poi `cargo fmt --all --check`, `cargo clippy --workspace
---all-targets --locked -- -D warnings` e `cargo test --workspace --locked -- --test-threads=1`.
+`packaging/versions.env`, cache di `~/.cargo` (registro e sorgenti git) e di `target/` con
+`actions/cache` (chiave: toolchain e `Cargo.lock`), poi `cargo fmt --all --check`, `cargo clippy
+--workspace --all-targets --locked -- -D warnings`, cargo-nextest alla versione
+`NEXTEST_VERSION` di `packaging/versions.env` e `packaging/dev/test.sh --all --locked --profile
+ci`.
 Un'esecuzione più nuova sullo stesso ramo cancella quella in corso.
 
 `release.yml` parte su push di un tag `MAJOR.MINOR.PATCH` o `MAJOR.MINOR.PATCH-canary.*`. Ha
@@ -3963,6 +3966,7 @@ file vuoto, solo commenti o un id non ammesso: uscita 1) e il job `install-test`
   oggetto rimosso a mano);
 - lo strumento di verifica eseguito su un runner CI;
 - la semantica degli input delle azioni alle versioni fissate (`actions/checkout` v7.0.1,
+  `actions/cache` v6.1.0,
   `actions/upload-artifact` v7.0.1, `actions/download-artifact` v8.0.1,
   `actions/attest-build-provenance` v4.2.2, `softprops/action-gh-release` v3.0.3);
 - `rustup` e la toolchain di `packaging/versions.env` sul runner `ubuntu-24.04`;
