@@ -58,21 +58,7 @@ pub struct CtiPresenceView {
     pub status_changed_at: Option<String>,
 }
 
-/// L'altra parte di una chiamata.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CtiPartyView {
-    /// `extension`, `external` o `tenant_number`.
-    pub kind: String,
-    pub number: Option<String>,
-    pub name: Option<String>,
-}
-
-/// Consultazione aperta dal proprio interno.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CtiConsultationView {
-    pub to: String,
-    pub answered: bool,
-}
+pub use yggdrasil_wire::cti::{CtiConsultationView, CtiPartyView};
 
 /// Una chiamata in corso del proprio interno.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

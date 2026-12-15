@@ -2359,7 +2359,7 @@ mod ui_twins {
     use yggdrasil_asterisk_supervisor::ReloadOutcome as SupervisorReload;
     use yggdrasil_server::services::classes::ClassInfo;
     use yggdrasil_server::services::contacts::LookupStats;
-    use yggdrasil_server::services::cti::{CtiConsultation, CtiParty};
+    use yggdrasil_server::services::cti::{CtiConsultationView, CtiPartyView};
     use yggdrasil_server::services::extensions::LinkedUser;
     use yggdrasil_server::services::queue_agents::{AgentLive, QueueLive};
     use yggdrasil_server::services::security::ImplicitNetwork;
@@ -2567,7 +2567,7 @@ mod ui_twins {
 
     /// La vista della UI costruita dai campi del tipo del servizio, come in
     /// `ui_cti::party_view`.
-    fn party_ui(party: CtiParty) -> ui::CtiPartyView {
+    fn party_ui(party: CtiPartyView) -> ui::CtiPartyView {
         ui::CtiPartyView {
             kind: party.kind,
             number: party.number,
@@ -2578,19 +2578,19 @@ mod ui_twins {
     #[test]
     fn ui_twins_json_unchanged() {
         let routes = vec!["italia".to_string(), "mobili".to_string()];
-        let party_full = CtiParty {
+        let party_full = CtiPartyView {
             kind: "extension".into(),
             number: Some("203".into()),
             name: Some("Anna".into()),
         };
-        let party_none = CtiParty {
+        let party_none = CtiPartyView {
             kind: "external".into(),
             number: None,
             name: None,
         };
         // Senza Serialize dal lato server: la forma del server si controlla
         // costruendo la UI dai suoi campi, come fanno le funzioni `ui_*`.
-        let consultation = CtiConsultation {
+        let consultation = CtiConsultationView {
             to: "202".into(),
             answered: false,
         };

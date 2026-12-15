@@ -27,7 +27,7 @@ use crate::services::ServiceError;
 use crate::services::call_control::{self, CallScope};
 use crate::services::cti::{
     self, ContactSource, CtiCall, CtiCallState, CtiDirection, CtiHistoryRow, CtiMessage,
-    CtiOverview, CtiParty, CtiVoicemail, HistoryQuery, MAX_SEARCH, OwnExtension, Period,
+    CtiOverview, CtiVoicemail, HistoryQuery, MAX_SEARCH, OwnExtension, Period,
 };
 use crate::services::presence::{self, PRESENCE_UNAVAILABLE, PresenceScope};
 use crate::tenant::{AppState, TenantContext};
@@ -44,10 +44,10 @@ use yggdrasil_telephony::extension::is_numeric_number;
 use yggdrasil_telephony::presence::{PresenceSource, PresenceStatus};
 use yggdrasil_ui::cti as text;
 use yggdrasil_ui::server::{
-    CtiBackend, CtiCallView, CtiConsultationView, CtiContactRow, CtiContactsView, CtiDevicesView,
-    CtiExtensionView, CtiHistoryRowView, CtiHistoryView, CtiMessageView, CtiNumberView,
-    CtiOverviewView, CtiPartyView, CtiPresenceView, CtiStateView, CtiVoicemailView, ManageError,
-    ManageFuture, SERVICE_UNAVAILABLE, WebPhoneConfigView, WebPhoneSetup, WebPhoneUnavailable,
+    CtiBackend, CtiCallView, CtiContactRow, CtiContactsView, CtiDevicesView, CtiExtensionView,
+    CtiHistoryRowView, CtiHistoryView, CtiMessageView, CtiNumberView, CtiOverviewView,
+    CtiPresenceView, CtiStateView, CtiVoicemailView, ManageError, ManageFuture,
+    SERVICE_UNAVAILABLE, WebPhoneConfigView, WebPhoneSetup, WebPhoneUnavailable,
 };
 
 pub const BACKEND: CtiBackend = CtiBackend {
@@ -210,14 +210,6 @@ fn call_id(id: &str) -> Result<&str, ManageError> {
 
 use crate::api_v1::users::rfc3339;
 
-fn party_view(party: CtiParty) -> CtiPartyView {
-    CtiPartyView {
-        kind: party.kind,
-        number: party.number,
-        name: party.name,
-    }
-}
-
 fn direction_str(direction: CtiDirection) -> &'static str {
     match direction {
         CtiDirection::In => "in",
@@ -239,13 +231,10 @@ fn call_view(call: CtiCall) -> CtiCallView {
     CtiCallView {
         id: call.id,
         direction: direction_str(call.direction).to_string(),
-        other: party_view(call.other),
+        other: call.other,
         state: state_str(call.state).to_string(),
         held_by_me: call.held_by_me,
-        consultation: call.consultation.map(|consultation| CtiConsultationView {
-            to: consultation.to,
-            answered: consultation.answered,
-        }),
+        consultation: call.consultation,
         started_at: rfc3339(call.started_at),
         answered_at: call.answered_at.map(rfc3339),
         controllable: call.controllable,
@@ -298,7 +287,7 @@ fn history_row_view(row: CtiHistoryRow) -> CtiHistoryRowView {
         id: row.id,
         started_at: rfc3339(row.started_at),
         direction_for_me: direction_str(row.direction_for_me).to_string(),
-        other: party_view(row.other),
+        other: row.other,
         outcome: row.outcome.as_storage_str().to_string(),
         talk_s: row.talk_s,
         dialable: row.dialable,
@@ -309,7 +298,7 @@ fn message_view(message: CtiMessage) -> CtiMessageView {
     CtiMessageView {
         id: message.id,
         new: message.new,
-        caller: message.caller.map(party_view),
+        caller: message.caller,
         received_at: rfc3339(DateTime::from_millis(message.received_ms)),
         duration_s: message.duration_s,
         dialable: message.dialable,
