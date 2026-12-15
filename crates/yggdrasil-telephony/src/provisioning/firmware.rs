@@ -73,32 +73,7 @@ pub enum FirmwareChoice {
     Version { version: String },
 }
 
-/// Da dove viene la versione desiderata.
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum FirmwareSource {
-    Platform,
-    Tenant,
-    Off,
-    None,
-}
-
-crate::wire_name::wire_names!(FirmwareSource {
-    Platform => "platform",
-    Tenant => "tenant",
-    Off => "off",
-    None => "none",
-});
-
-/// Avviso del firmware effettivo: la versione desiderata non è nella libreria.
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type")]
-pub enum FirmwareWarning {
-    #[serde(rename = "firmware_mancante")]
-    Missing { version: String },
-}
+pub use yggdrasil_wire::phone_files::{FirmwareSource, FirmwareWarning};
 
 /// Voce della libreria dei firmware (collezione `firmware` del controllo).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -314,21 +289,7 @@ pub fn firmware_from_user_agent(vendor: Vendor, ua: &str) -> Option<String> {
     found.filter(|version| validate_version(version).is_ok())
 }
 
-/// Stato del firmware sul telefono.
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum FirmwareStatus {
-    Aggiornato,
-    DaAggiornare,
-    Sconosciuto,
-}
-
-crate::wire_name::wire_names!(FirmwareStatus {
-    Aggiornato => "aggiornato",
-    DaAggiornare => "da_aggiornare",
-    Sconosciuto => "sconosciuto",
-});
+pub use yggdrasil_wire::phone_files::FirmwareStatus;
 
 /// «aggiornato» con stringhe uguali, «da_aggiornare» se le due versioni sono
 /// note e diverse, «sconosciuto» altrimenti.

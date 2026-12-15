@@ -85,17 +85,13 @@ async fn detail(
     let preview = service::preview(state, tenant, mac, with_template)
         .await
         .map_err(phones_error)?;
-    let without_template =
+    let preview_without_template =
         !with_template && detail.file_template != service::FileTemplateKind::None;
-    let mut value = json(detail)?;
-    if let Some(object) = value.as_object_mut() {
-        object.insert("preview".to_string(), Value::String(preview));
-        object.insert(
-            "preview_without_template".to_string(),
-            Value::Bool(without_template),
-        );
-    }
-    Ok(value)
+    json(service::PhoneDetailWithPreview {
+        detail,
+        preview,
+        preview_without_template,
+    })
 }
 
 /// Esito di un salvataggio dei tasti: la vista del servizio, o gli errori

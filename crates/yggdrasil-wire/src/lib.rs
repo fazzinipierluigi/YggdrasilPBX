@@ -6,12 +6,10 @@
 //! di `yggdrasil-ui/src/server/`.
 
 pub mod mac;
+pub mod phone_files;
+pub mod phone_keys;
+pub mod phones;
 mod timestamp;
+pub mod wire_name;
 
 pub use timestamp::Timestamp;
-
-// `utoipa` serve ai `ToSchema` dei tipi dei corpi della v1, che arrivano coi
-// domini (task W2-W6). `Timestamp` non ne ha uno: i campi data tengono il
-// loro `#[schema(value_type = Option<String>, format = DateTime)]`.
-#[cfg(feature = "openapi")]
-use utoipa as _;

@@ -97,7 +97,10 @@ fn detail(mac: &str, model: &str, extension: &str, extra: Value) -> Value {
         "overrides": {"language": "en", "timezone": null, "time_format": "h12", "ringtone": null},
         "effective": {"language": "en", "timezone": "Europe/Rome", "time_format": "h12",
                       "ringtone": "default"},
-        "keys_source": "custom"
+        "keys_source": "custom",
+        "file_template": "none",
+        "firmware": {"desired": null, "source": "none", "current": null,
+                     "status": "sconosciuto"}
     })
 }
 
@@ -437,7 +440,9 @@ fn settings_json() -> Value {
         "networks": [],
         "timezone": null,
         "time_format": null,
-        "ringtone": "ring2"
+        "ringtone": "ring2",
+        "tftp_url": null,
+        "dhcp": []
     })
 }
 

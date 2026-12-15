@@ -25,7 +25,12 @@ use yggdrasil_ui::server::AccessLevel;
 /// Il contenuto come testo continuo (senza il menu a sinistra): le righe
 /// lunghe vanno a capo.
 fn flat(app: &App) -> String {
-    draw(app, 100, 30)
+    flat_at(app, 30)
+}
+
+/// [`flat`] su uno schermo alto `height` righe.
+fn flat_at(app: &App, height: u16) -> String {
+    draw(app, 100, height)
         .lines()
         .map(|line| line.split_once('│').map_or(line, |(_, content)| content))
         .collect::<Vec<_>>()
@@ -420,6 +425,9 @@ fn phone_detail_shows_firmware_file_badge_and_new_warnings() {
                 "file_personalizzato_non_valido",
                 {"type": "firmware_mancante", "version": "96.86.0.99"}
             ],
+            "effective": {"language": "it", "timezone": "Europe/Rome", "time_format": null,
+                          "ringtone": "default"},
+            "keys_source": "none",
             "file_template": "extra",
             "firmware": {"desired": "96.86.0.80", "source": "tenant",
                          "current": "96.86.0.70", "status": "da_aggiornare"},
@@ -428,8 +436,10 @@ fn phone_detail_shows_firmware_file_badge_and_new_warnings() {
         }),
     );
     // Solo `Lettura`: l'anteprima senza il file personalizzato, detto con il
-    // testo condiviso (revisione finale, I1).
+    // testo condiviso (revisione finale, I1). Il dettaglio completo (con le
+    // impostazioni effettive, che il servizio manda sempre) sta in 40 righe.
     let note = &PREVIEW_WITHOUT_TEMPLATE[..40];
+    let screen = flat_at(&app, 40);
     for text in [
         note,
         FILE_TEMPLATE_BADGE,
@@ -440,10 +450,11 @@ fn phone_detail_shows_firmware_file_badge_and_new_warnings() {
         WARNING_TEMPLATE_INVALID,
         &firmware_missing_text("96.86.0.99"),
     ] {
+        let wanted = text.split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(
-            shows(&app, text),
+            screen.contains(&wanted),
             "manca «{text}»:\n{}",
-            draw(&app, 100, 30)
+            draw(&app, 100, 40)
         );
     }
 }

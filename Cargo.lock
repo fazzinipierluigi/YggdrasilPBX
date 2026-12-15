@@ -7983,6 +7983,7 @@ dependencies = [
  "tokio",
  "yggdrasil-testkit",
  "yggdrasil-ui",
+ "yggdrasil-wire",
 ]
 
 [[package]]

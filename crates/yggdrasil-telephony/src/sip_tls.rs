@@ -55,6 +55,17 @@ pub enum Srtp {
     Mandatory,
 }
 
+/// SRTP di una linea come nel JSON del dettaglio del telefono.
+impl From<Srtp> for yggdrasil_wire::phones::SrtpView {
+    fn from(srtp: Srtp) -> Self {
+        match srtp {
+            Srtp::Off => Self::Off,
+            Srtp::Optional => Self::Optional,
+            Srtp::Mandatory => Self::Mandatory,
+        }
+    }
+}
+
 impl From<Encryption> for Srtp {
     fn from(value: Encryption) -> Self {
         match value {

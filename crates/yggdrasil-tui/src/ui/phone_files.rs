@@ -37,7 +37,9 @@ use crate::ui::confirm::{Confirm, Then};
 use crate::ui::form::{Field, Form};
 use crate::ui::layout::{KeyHint, error_style, muted_style};
 use crate::ui::manage::form_overlay;
-use crate::ui::phones::{PhoneItem, PhonesCall, model_name, when};
+use crate::ui::phones::{PhonesCall, model_name, when};
+use yggdrasil_wire::phone_files::FirmwareDetail;
+use yggdrasil_wire::phones::PhoneRow;
 
 // --- Risposte del servizio ---------------------------------------------------
 
@@ -148,17 +150,6 @@ pub struct FirmwareRowItem {
     pub outdated: u32,
 }
 
-/// Firmware del telefono nel dettaglio.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct PhoneFirmwareItem {
-    #[serde(default)]
-    pub desired: Option<String>,
-    pub source: String,
-    #[serde(default)]
-    pub current: Option<String>,
-    pub status: String,
-}
-
 // --- Scheda «File personalizzati» --------------------------------------------
 
 /// Riga della scheda: un modello con un file personalizzato o in uso nel
@@ -175,7 +166,7 @@ pub struct FileLine {
 }
 
 /// I modelli con un file personalizzato, poi quelli in uso senza.
-pub fn file_lines(files: &[FileRowItem], phones: &[PhoneItem]) -> Vec<FileLine> {
+pub fn file_lines(files: &[FileRowItem], phones: &[PhoneRow]) -> Vec<FileLine> {
     let mut rows: Vec<FileLine> = files
         .iter()
         .map(|row| FileLine {
@@ -190,12 +181,12 @@ pub fn file_lines(files: &[FileRowItem], phones: &[PhoneItem]) -> Vec<FileLine> 
     for phone in phones {
         match rows
             .iter_mut()
-            .find(|row| row.vendor == phone.vendor && row.model == phone.model)
+            .find(|row| row.vendor == phone.vendor.as_str() && row.model == phone.model)
         {
             Some(row) if row.mode.is_none() => row.phones += 1,
             Some(_) => {}
             None => rows.push(FileLine {
-                vendor: phone.vendor.clone(),
+                vendor: phone.vendor.as_str().to_string(),
                 model: phone.model.clone(),
                 mode: None,
                 updated_at: None,
@@ -622,7 +613,7 @@ pub fn choice_done() -> String {
 /// Righe del dettaglio: file personalizzato del modello e firmware.
 pub fn detail_lines(
     file_template: Option<&str>,
-    firmware: Option<&PhoneFirmwareItem>,
+    firmware: Option<&FirmwareDetail>,
     lines: &mut Vec<Line<'static>>,
 ) {
     if let Some(mode) = file_template.filter(|mode| *mode != "none") {
@@ -639,12 +630,12 @@ pub fn detail_lines(
         "{FIRMWARE_LABEL}: {CURRENT_FIRMWARE_LABEL} {} · {DESIRED_FIRMWARE_LABEL} {} · {FIRMWARE_STATUS_LABEL}: {}",
         version(&firmware.current),
         version(&firmware.desired),
-        label_of(&FIRMWARE_STATUS, &firmware.status)
+        label_of(&FIRMWARE_STATUS, firmware.status.as_str())
     )));
     lines.push(Line::styled(
         format!(
             "  {FIRMWARE_SOURCE_LABEL}: {}",
-            label_of(&FIRMWARE_SOURCES, &firmware.source)
+            label_of(&FIRMWARE_SOURCES, firmware.source.as_str())
         ),
         muted_style(),
     ));
@@ -653,6 +644,7 @@ pub fn detail_lines(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use yggdrasil_wire::phones::Vendor;
 
     #[test]
     fn source_item_debug_never_shows_the_source() {
@@ -672,15 +664,16 @@ mod tests {
 
     #[test]
     fn models_in_use_follow_the_custom_files() {
-        let phone = |vendor: &str, model: &str| PhoneItem {
+        let phone = |vendor: Vendor, model: &str| PhoneRow {
             mac: "805ec0aa1601".into(),
-            vendor: vendor.into(),
+            vendor,
             model: model.into(),
             extension: None,
             label: None,
             last_fetch_at: None,
             last_fetch_ip: None,
             last_fetch_scheme: None,
+            last_directory_at: None,
         };
         let files = vec![FileRowItem {
             vendor: "yealink".into(),
@@ -693,9 +686,9 @@ mod tests {
         let rows = file_lines(
             &files,
             &[
-                phone("yealink", "T54W"),
-                phone("snom", "D785"),
-                phone("snom", "D785"),
+                phone(Vendor::Yealink, "T54W"),
+                phone(Vendor::Snom, "D785"),
+                phone(Vendor::Snom, "D785"),
             ],
         );
         assert_eq!(rows.len(), 2);

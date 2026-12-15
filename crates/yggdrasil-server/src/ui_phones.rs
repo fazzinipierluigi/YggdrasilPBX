@@ -196,10 +196,12 @@ fn phone_row(row: ServicePhoneRow) -> PhoneRow {
         model: row.model,
         extension: row.extension,
         label: row.label,
-        last_fetch_unix: row.last_fetch_at.map(crate::ui_manage::unix_seconds),
+        last_fetch_unix: row.last_fetch_at.map(crate::ui_manage::timestamp_seconds),
         last_fetch_ip: row.last_fetch_ip,
         last_fetch_scheme: row.last_fetch_scheme.map(|s| s.as_str().to_string()),
-        last_directory_unix: row.last_directory_at.map(crate::ui_manage::unix_seconds),
+        last_directory_unix: row
+            .last_directory_at
+            .map(crate::ui_manage::timestamp_seconds),
     }
 }
 
@@ -207,7 +209,7 @@ fn fetch_row(fetch: FetchView) -> FetchRow {
     FetchRow {
         at_unix: fetch
             .at
-            .map(crate::ui_manage::unix_seconds)
+            .map(crate::ui_manage::timestamp_seconds)
             .unwrap_or_default(),
         ip: fetch.ip,
         file: fetch.file,
@@ -220,7 +222,7 @@ fn refused_row(refused: RefusedView) -> RefusedRow {
     RefusedRow {
         at_unix: refused
             .at
-            .map(crate::ui_manage::unix_seconds)
+            .map(crate::ui_manage::timestamp_seconds)
             .unwrap_or_default(),
         ip: refused.ip,
         reason: refused.reason.map(|reason| {
@@ -245,8 +247,8 @@ fn unknown_row(row: UnknownRow) -> UnknownPhoneRow {
         model_hint: row.model_hint,
         ip: row.ip,
         user_agent: row.user_agent,
-        first_seen_unix: row.first_seen.map(crate::ui_manage::unix_seconds),
-        last_seen_unix: row.last_seen.map(crate::ui_manage::unix_seconds),
+        first_seen_unix: row.first_seen.map(crate::ui_manage::timestamp_seconds),
+        last_seen_unix: row.last_seen.map(crate::ui_manage::timestamp_seconds),
         count: row.count,
     }
 }
@@ -256,7 +258,7 @@ fn settings_view(view: ProvisioningView) -> ProvisioningSettingsView {
         url: view.url,
         url_masked: view.url_masked,
         enabled: view.enabled,
-        previous_until_unix: view.previous_until.map(crate::ui_manage::unix_seconds),
+        previous_until_unix: view.previous_until.map(crate::ui_manage::timestamp_seconds),
         sip_host: view.sip_host.unwrap_or_default(),
         resync_min: view.resync_min,
         language: view.language.as_str().to_string(),
@@ -359,7 +361,7 @@ fn detail_view(detail: PhoneDetail, preview: String, with_template: bool) -> Pho
         last_directory: detail.last_directory.map(|last| DirectoryFetchRow {
             at_unix: last
                 .at
-                .map(crate::ui_manage::unix_seconds)
+                .map(crate::ui_manage::timestamp_seconds)
                 .unwrap_or_default(),
             ip: last.ip,
             format: last.format,

@@ -1,43 +1,15 @@
 //! Nomi degli enum come li scrive serde: `as_str()` e `FromStr` scritti una
-//! volta sola con [`wire_names!`], al posto delle copie a mano nel server.
+//! volta sola con `wire_names!` (di `yggdrasil-wire`), al posto delle copie
+//! a mano nel server.
 //! Il test `as_str_matches_serde` di ogni enum confronta i nomi con serde.
 
-/// Nome che nessuna variante dell'enum ha.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("valore sconosciuto: {0}")]
-pub struct UnknownName(pub String);
+/// Nome che nessuna variante dell'enum ha: lo stesso tipo degli enum di
+/// `yggdrasil-wire`.
+pub use yggdrasil_wire::wire_name::UnknownName;
 
-/// `as_str()` (il nome serde della variante), `FromStr` (l'inverso) e
-/// `WIRE_VARIANTS` (tutte le varianti, per il test di corrispondenza con
-/// serde) di un enum senza dati.
-macro_rules! wire_names {
-    ($ty:ident { $($variant:ident => $name:literal),+ $(,)? }) => {
-        impl $ty {
-            /// Tutte le varianti, nell'ordine della dichiarazione.
-            pub const WIRE_VARIANTS: &'static [$ty] = &[$($ty::$variant),+];
-
-            /// Il nome della variante, lo stesso di serde.
-            pub fn as_str(self) -> &'static str {
-                match self {
-                    $($ty::$variant => $name),+
-                }
-            }
-        }
-
-        impl std::str::FromStr for $ty {
-            type Err = $crate::wire_name::UnknownName;
-
-            fn from_str(text: &str) -> Result<Self, Self::Err> {
-                match text {
-                    $($name => Ok($ty::$variant),)+
-                    other => Err($crate::wire_name::UnknownName(other.to_string())),
-                }
-            }
-        }
-    };
-}
-
-pub(crate) use wire_names;
+/// `as_str()`, `FromStr` e `WIRE_VARIANTS` di un enum senza dati: la macro
+/// di `yggdrasil-wire`, una sola per i due crate.
+pub(crate) use yggdrasil_wire::wire_names;
 
 /// Per i test: `as_str` coincide con serde e `FromStr` torna indietro, per
 /// ogni variante.

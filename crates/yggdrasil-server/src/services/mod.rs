@@ -65,7 +65,18 @@ pub mod webhooks;
 pub use error::{PASSWORD_UNCHANGED, ServiceError};
 
 use crate::tenant::AppState;
+use mongodb::bson::DateTime;
 use yggdrasil_telephony::TelephonyError;
+use yggdrasil_wire::Timestamp;
+
+/// Data di MongoDB come [`Timestamp`] delle viste di `yggdrasil-wire`:
+/// `None` dove `try_to_rfc3339_string` non sa scriverla (fuori dagli anni
+/// 0-9999), così il JSON resta `null` come con l'helper `date` di prima.
+pub fn timestamp(at: DateTime) -> Option<Timestamp> {
+    at.try_to_rfc3339_string()
+        .is_ok()
+        .then(|| Timestamp(at.timestamp_millis()))
+}
 
 /// Rigenera la configurazione di Asterisk per tutti i tenant e notifica il
 /// reload, solo se un file è cambiato. Un errore resta nel log: verso il

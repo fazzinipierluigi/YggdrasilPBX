@@ -3985,6 +3985,93 @@ async fn tftp_ops_are_platform_only_and_use_the_shared_service() {
     assert_eq!(own["dhcp"], serde_json::json!([]));
 }
 
+/// Con il provisioning e il TFTP accesi, chi ha solo `Phones: Lettura`
+/// riceve `url` e `tftp_url` (e la guida DHCP) con il token mascherato:
+/// il token non esce dal canale (Task 11, W2: la TUI decodifica lo stesso
+/// `ProvisioningView` della REST).
+#[tokio::test]
+async fn settings_without_write_has_no_token() {
+    let (_mongo, service) = seeded().await;
+    let state = &service.state;
+    add_user(
+        state,
+        "acme",
+        "gestore",
+        vec![(Module::Phones, Level::Scrittura)],
+    )
+    .await;
+    add_user(
+        state,
+        "acme",
+        "lettore",
+        vec![(Module::Phones, Level::Lettura)],
+    )
+    .await;
+    let connect = |tenant: Option<&'static str>, user: &'static str| {
+        let socket = service.socket.clone();
+        async move {
+            let (mut client, _) = Client::connect(&socket).await;
+            let reply = client.login(tenant, user, "password123").await;
+            assert!(matches!(reply, ServerMsg::LoginOk { .. }), "{reply:?}");
+            client
+        }
+    };
+    let mut root = connect(None, "root").await;
+    let mut gestore = connect(Some("acme"), "gestore").await;
+    let mut lettore = connect(Some("acme"), "lettore").await;
+    root.call(Op::PlatformProvisioningSet {
+        input: ui::PlatformProvisioningForm {
+            public_url: "https://pbx.example.org".into(),
+            sip_host: "sip.example.org".into(),
+            allow_plain_http: "false".into(),
+        },
+    })
+    .await
+    .unwrap();
+    root.call(Op::TftpSet {
+        enabled: true,
+        port: Some(7070),
+    })
+    .await
+    .unwrap();
+
+    // Chi scrive vede il token, nell'URL HTTPS e in quello TFTP.
+    let own = gestore.call(Op::ProvisioningGet).await.unwrap();
+    let url = own["url"].as_str().unwrap();
+    let token = url
+        .split("/_prov/")
+        .nth(1)
+        .unwrap()
+        .trim_end_matches('/')
+        .to_string();
+    assert!(!token.is_empty() && token != "********", "{url}");
+    assert_eq!(
+        own["tftp_url"],
+        format!("tftp://sip.example.org:7070/{token}/"),
+        "{own}"
+    );
+
+    // Chi legge soltanto no: né nell'URL, né nel TFTP, né nella guida DHCP.
+    let masked = lettore.call(Op::ProvisioningGet).await.unwrap();
+    assert_eq!(masked["url_masked"], true, "{masked}");
+    assert_eq!(
+        masked["url"], "https://pbx.example.org/_prov/********/",
+        "{masked}"
+    );
+    assert_eq!(
+        masked["tftp_url"], "tftp://sip.example.org:7070/********/",
+        "{masked}"
+    );
+    assert!(
+        masked["dhcp"]
+            .as_array()
+            .is_some_and(|dhcp| !dhcp.is_empty()),
+        "{masked}"
+    );
+    assert!(!masked.to_string().contains(&token), "{masked}");
+    service.shutdown().await;
+}
+
 /// Ogni operazione passa dal servizio dei telefoni con il permesso della
 /// rotta REST, gli stessi testi d'errore della web e senza mai mostrare la
 /// password SIP né il token a chi non ha `Phones: Scrittura`.

@@ -49,7 +49,8 @@ pub use model::{
     RefusedFetch, RefusedReason, SettingsInput, effective, effective_line, provisioning_url,
 };
 pub use settings::{
-    EffectiveSettings, PhoneOverrides, Ringtone, TimeFormat, effective_settings, validate_timezone,
+    EffectiveSettings, PhoneOverrides, PhoneOverridesExt, Ringtone, TimeFormat, effective_settings,
+    validate_timezone,
 };
 pub use store::{
     FETCH_WRITE_EVERY_S, FetchWrite, GRACE_DAYS, MAX_UNKNOWN, PHONES_COLLECTION, PLATFORM_DOC_ID,
@@ -69,15 +70,7 @@ pub use yealink::yealink_value;
 
 /// URL di provisioning con il token mascherato (`/_prov/***/`), per i log
 /// e per i `Debug` delle viste che portano l'URL.
-pub fn mask_url(url: &str) -> String {
-    match url.split_once("/_prov/") {
-        Some((head, rest)) => {
-            let tail = rest.split_once('/').map_or("", |(_, t)| t);
-            format!("{head}/_prov/***/{tail}")
-        }
-        None => url.to_string(),
-    }
-}
+pub use yggdrasil_wire::phones::mask_url;
 
 /// Parte del profilo che non dipende dal telefono: per i file comuni.
 #[derive(Clone)]

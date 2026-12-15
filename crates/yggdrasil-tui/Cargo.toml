@@ -17,6 +17,8 @@ thiserror = { workspace = true }
 rustix = { workspace = true, features = ["process"] }
 tokio = { workspace = true, features = ["io-util", "io-std", "macros", "net", "rt", "sync", "time"] }
 yggdrasil-ui = { workspace = true }
+# Tipi delle risposte condivisi con il servizio (Task 11 della revisione).
+yggdrasil-wire = { workspace = true }
 
 [dev-dependencies]
 yggdrasil-testkit = { workspace = true }

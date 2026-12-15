@@ -75,7 +75,12 @@ fn settings_json(enabled: bool) -> Value {
         "sip_host": "sip.example.org",
         "resync_min": 60,
         "language": "it",
-        "networks": ["192.168.1.0/24"]
+        "networks": ["192.168.1.0/24"],
+        "timezone": null,
+        "time_format": null,
+        "ringtone": "default",
+        "tftp_url": null,
+        "dhcp": []
     })
 }
 
@@ -90,6 +95,12 @@ fn detail_json() -> Value {
         "last_fetch": null,
         "last_refused": null,
         "warnings": ["mai_scaricato"],
+        "effective": {"language": "it", "timezone": "Europe/Rome", "time_format": null,
+                      "ringtone": "default"},
+        "keys_source": "none",
+        "file_template": "none",
+        "firmware": {"desired": null, "source": "none", "current": null,
+                     "status": "sconosciuto"},
         "preview": "account.1.user_name = 190\naccount.1.password = ********\nauto_provision.server.url = https://pbx.example.org/_prov/<token>/"
     })
 }
@@ -720,4 +731,25 @@ fn detail_shows_the_last_directory_fetch() {
     ] {
         assert!(out.contains(text), "manca «{text}»:\n{out}");
     }
+}
+
+/// La TUI decodifica la riga del servizio nel tipo di `yggdrasil-wire`: un
+/// campo che non conosce (servizio più nuovo) si ignora, un campo
+/// facoltativo assente (servizio più vecchio) è `None`.
+#[test]
+fn phone_row_tolerates_unknown_fields() {
+    use yggdrasil_tui::ui::app::decode;
+    use yggdrasil_wire::phones::{PhoneRow, Vendor};
+    let row: PhoneRow = decode(json!({
+        "mac": "80:5e:c0:aa:16:01", "vendor": "yealink", "model": "T54W",
+        "extension": "190", "label": "Reception",
+        "last_fetch_at": "2026-12-04T10:15:30Z", "last_fetch_ip": "192.168.1.50",
+        "last_fetch_scheme": "https",
+        "campo_futuro": {"qualcosa": 1}
+    }))
+    .unwrap();
+    assert_eq!(row.vendor, Vendor::Yealink);
+    assert_eq!(row.extension.as_deref(), Some("190"));
+    assert!(row.last_fetch_at.is_some());
+    assert_eq!(row.last_directory_at, None);
 }

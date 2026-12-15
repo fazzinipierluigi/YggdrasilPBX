@@ -44,6 +44,17 @@ crate::wire_name::wire_names!(TemplateMode {
     Replace => "replace",
 });
 
+/// Il file personalizzato del modello come lo mostra il dettaglio del
+/// telefono.
+impl From<TemplateMode> for yggdrasil_wire::phones::FileTemplateKind {
+    fn from(mode: TemplateMode) -> Self {
+        match mode {
+            TemplateMode::Extra => Self::Extra,
+            TemplateMode::Replace => Self::Replace,
+        }
+    }
+}
+
 /// Formato del file, dal produttore: escape e controllo dell'uscita.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

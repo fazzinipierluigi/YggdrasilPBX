@@ -11,7 +11,9 @@ use super::directory::{DirectoryLinks, LastDirectory, LastPersonal};
 use super::firmware::FirmwareRef;
 use super::keys::{Key, ResolvedKey};
 use super::mac::Mac;
-use super::settings::{EffectiveSettings, PhoneOverrides, Ringtone, TimeFormat, validate_timezone};
+use super::settings::{
+    EffectiveSettings, PhoneOverrides, PhoneOverridesExt, Ringtone, TimeFormat, validate_timezone,
+};
 use crate::TelephonyError;
 use crate::security::Cidr;
 use crate::sip_tls::{Encryption, SIP_TLS_PORT, Srtp};
@@ -39,24 +41,7 @@ pub struct RefusedFetch {
     pub reason: Option<RefusedReason>,
 }
 
-/// Perché una richiesta è stata rifiutata.
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RefusedReason {
-    PlainHttp,
-    SecureConfigOverHttp,
-    SecureConfigOverTftp,
-}
-
-/// Linea in più di un telefono: la linea 2… del modello con il suo interno
-/// (per una base DECT, il portatile N).
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ExtraLine {
-    pub line: u8,
-    pub extension: String,
-}
+pub use yggdrasil_wire::phones::{ExtraLine, RefusedReason};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Phone {
@@ -233,19 +218,7 @@ impl PhoneInput {
     }
 }
 
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ProvLanguage {
-    #[default]
-    It,
-    En,
-}
-
-crate::wire_name::wire_names!(ProvLanguage {
-    It => "it",
-    En => "en",
-});
+pub use yggdrasil_wire::phones::ProvLanguage;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ProvisioningSettings {
