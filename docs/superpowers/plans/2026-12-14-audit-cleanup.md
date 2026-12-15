@@ -237,10 +237,10 @@
 
 ### Task 12: Script e CI (V-03, V-04, V-08)
 
-- [ ] **Passo 1:** V-03. Helper generici `v_get`, `v_login`, `v_v1`, `v_call` con il prefisso come primo argomento; le copie `f4*_*` si sostituiscono. Il polling CDR condiviso resta dinamico per `ct_cdr_*_once`.
-- [ ] **Passo 2:** V-04. Si rimuovono solo i `sleep` subito dopo un `wait_for` riuscito; le attese negative restano. Ogni rimozione si annota nel log.
-- [ ] **Passo 3:** V-08. Cache di `~/.cargo` e `target` nella CI con un'action fissata per SHA; nextest a versione fissata in `packaging/versions.env`.
-- [ ] **Passo 4:** `bash -n`, poi `install-test.sh debian-12` completo e alpine-3.22, in sequenza. Commit.
+- [x] **Passo 1:** V-03. Helper generici `v_get`, `v_login`, `v_v1`, `v_call` con il prefisso come primo argomento; le copie `f4*_*` si sostituiscono. Il polling CDR condiviso resta dinamico per `ct_cdr_*_once`.
+- [x] **Passo 2:** V-04. Si rimuovono solo i `sleep` subito dopo un `wait_for` riuscito; le attese negative restano. Ogni rimozione si annota nel log.
+- [x] **Passo 3:** V-08. Cache di `~/.cargo` e `target` nella CI con un'action fissata per SHA; nextest a versione fissata in `packaging/versions.env`.
+- [x] **Passo 4:** `bash -n`, poi `install-test.sh debian-12` completo e alpine-3.22, in sequenza. Commit.
 
 ### Task 13: Chiusura
 
