@@ -437,19 +437,11 @@ fn ui_personal_token_revoke(tenant: String, id: String) -> ManageFuture<()> {
     })
 }
 
-// Accessi dichiarati delle pagine e delle server function dell'amministratore
-// (quelle «mie» sono `TenantSelf`, senza permesso del tenant da dichiarare).
+// Accesso dichiarato della pagina dell'amministratore (le server function
+// le dichiara `UI_SERVER_FNS`; quelle «mie» sono `TenantSelf`, senza permesso
+// del tenant da dichiarare).
 inventory::submit! {
     yggdrasil_acl::PermissionDeclaration { module: Module::Users, level: Level::Elenco, operation: "ui.personal_tokens", route: "GET /{tenant}/admin/personal-tokens" }
-}
-inventory::submit! {
-    yggdrasil_acl::PermissionDeclaration { module: Module::Users, level: Level::Elenco, operation: "ui.manage.personal_tokens_list", route: "POST /api/ui_personal_tokens" }
-}
-inventory::submit! {
-    yggdrasil_acl::PermissionDeclaration { module: Module::Users, level: Level::Lettura, operation: "ui.manage.personal_token_get", route: "POST /api/ui_personal_token_get" }
-}
-inventory::submit! {
-    yggdrasil_acl::PermissionDeclaration { module: Module::Users, level: Level::Scrittura, operation: "ui.manage.personal_token_revoke", route: "POST /api/ui_personal_token_revoke" }
 }
 
 #[cfg(test)]

@@ -85,6 +85,52 @@ pub struct UiServerFn {
     pub probe_body: &'static str,
 }
 
+/// Tabella delle server function della UI: per ogni voce genera la
+/// [`UiServerFn`] e, per le voci `Tenant(PERM)`, la [`PermissionDeclaration`]
+/// dell'inventario dei permessi, con l'operazione della voce, la rotta
+/// `"POST " + path` e il modulo e il livello di `PERM`. Il permesso si
+/// scrive così una volta sola (S1-04); il test
+/// `ui_server_fns_match_declarations` controlla la corrispondenza.
+///
+/// Voce: `{ path: "/api/x", access: Tenant(PERM), op: "ui.manage.x", probe: "tenant=acme" }`,
+/// con `access` uno dei casi di [`UiAccess`] (`Public`, `PlatformSession`,
+/// `Tenant(..)`, `TenantSession`, `TenantSelf`, `SetupMode`).
+macro_rules! ui_server_fns {
+    (
+        $(#[$meta:meta])*
+        $vis:vis const $name:ident = [
+            $({
+                path: $path:literal,
+                access: $access:ident $(($permission:expr))?,
+                op: $operation:literal,
+                probe: $probe:literal $(,)?
+            }),* $(,)?
+        ];
+    ) => {
+        $(#[$meta])*
+        $vis const $name: &[UiServerFn] = &[
+            $(UiServerFn {
+                path: $path,
+                access: UiAccess::$access $(($permission))?,
+                operation: $operation,
+                probe_body: $probe,
+            },)*
+        ];
+        $(ui_server_fns!(@declaration $path, $operation, $access $(($permission))?);)*
+    };
+    (@declaration $path:literal, $operation:literal, Tenant($permission:expr)) => {
+        inventory::submit! {
+            PermissionDeclaration {
+                module: $permission.module,
+                level: $permission.level,
+                operation: $operation,
+                route: concat!("POST ", $path),
+            }
+        }
+    };
+    (@declaration $path:literal, $operation:literal, $access:ident) => {};
+}
+
 /// Permesso della Web CTI, la pagina «Il mio telefono» (Fase 4, pezzo 11):
 /// solo `Scrittura` ha effetto.
 pub const WEB_CTI_SCRITTURA: RequiredPermission = RequiredPermission {
@@ -578,1989 +624,1931 @@ pub const UI_PAGES: &[UiPage] = &[
     },
 ];
 
-/// Server function della UI (`yggdrasil_ui::server`). Login: pubblico. Logout:
-/// la sessione che chiude (del tenant indicato o della piattaforma). Stato del
-/// sistema: `Stato: Lettura` del tenant (o la piattaforma, vedi la voce).
-/// Wizard di setup (`/setup/api/*`): solo in modalità setup.
-pub const UI_SERVER_FNS: &[UiServerFn] = &[
-    UiServerFn {
-        path: "/api/tenant_login",
-        access: UiAccess::Public,
-        operation: "ui.tenant_session_create",
-        probe_body: "tenant=acme&username=sonda&password=sonda",
-    },
-    UiServerFn {
-        path: "/api/tenant_logout",
-        access: UiAccess::TenantSession,
-        operation: "ui.tenant_session_delete",
-        probe_body: "tenant=acme",
-    },
-    UiServerFn {
-        path: "/api/platform_login",
-        access: UiAccess::Public,
-        operation: "ui.platform_session_create",
-        probe_body: "username=sonda&password=sonda",
-    },
-    UiServerFn {
-        path: "/api/platform_logout",
-        access: UiAccess::PlatformSession,
-        operation: "ui.platform_session_delete",
-        probe_body: "",
-    },
-    UiServerFn {
-        path: "/api/tenant_system_status",
-        access: UiAccess::Tenant(STATO_LETTURA),
-        operation: "ui.tenant_system_status",
-        probe_body: "tenant=acme",
-    },
-    UiServerFn {
-        path: "/api/platform_system_status",
-        access: UiAccess::PlatformSession,
-        operation: "ui.platform_system_status",
-        probe_body: "",
-    },
-    UiServerFn {
-        path: "/setup/api/setup_create_platform_admin",
-        access: UiAccess::SetupMode,
-        operation: "ui.setup_platform_admin_create",
-        probe_body: "display_name=Sonda&username=sonda&email=&password=password123",
-    },
-    UiServerFn {
-        path: "/setup/api/setup_create_tenant",
-        access: UiAccess::SetupMode,
-        operation: "ui.setup_tenant_create",
-        probe_body: "tenant_slug=sonda&tenant_name=Sonda&display_name=Sonda&username=sonda&email=&password=password123",
-    },
-    UiServerFn {
-        path: "/setup/api/setup_save_config",
-        access: UiAccess::SetupMode,
-        operation: "ui.setup_config_save",
-        probe_body: "",
-    },
-    // Pagine degli interni e delle code: elenco `Elenco`, dettaglio
-    // `Lettura`, modifiche (e dati che servono solo a modificare) `Scrittura`.
-    UiServerFn {
-        path: "/api/extensions_list",
-        access: UiAccess::Tenant(crate::ui_extensions::EXTENSIONS_ELENCO),
-        operation: "ui.manage.extensions_list",
-        probe_body: "tenant=acme",
-    },
-    UiServerFn {
-        path: "/api/extension_get",
-        access: UiAccess::Tenant(crate::ui_extensions::EXTENSIONS_LETTURA),
-        operation: "ui.manage.extension_get",
-        probe_body: "tenant=acme&number=100",
-    },
-    UiServerFn {
-        path: "/api/extension_status",
-        access: UiAccess::Tenant(crate::ui_extensions::EXTENSIONS_LETTURA),
-        operation: "ui.manage.extension_status",
-        probe_body: "tenant=acme&number=100",
-    },
-    UiServerFn {
-        path: "/api/extension_blockers",
-        access: UiAccess::Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
-        operation: "ui.manage.extension_blockers",
-        probe_body: "tenant=acme&number=100",
-    },
-    UiServerFn {
-        path: "/api/extension_create",
-        access: UiAccess::Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
-        operation: "ui.manage.extension_create",
-        probe_body: "tenant=acme&number=100&display_name=Sonda&outbound_caller_id=",
-    },
-    UiServerFn {
-        path: "/api/extension_update",
-        access: UiAccess::Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
-        operation: "ui.manage.extension_update",
-        probe_body: "tenant=acme&number=100&display_name=Sonda&outbound_caller_id=",
-    },
-    UiServerFn {
-        path: "/api/extension_delete",
-        access: UiAccess::Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
-        operation: "ui.manage.extension_delete",
-        probe_body: "tenant=acme&number=100",
-    },
-    UiServerFn {
-        path: "/api/extension_regenerate_password",
-        access: UiAccess::Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
-        operation: "ui.manage.extension_regenerate_password",
-        probe_body: "tenant=acme&number=100",
-    },
-    UiServerFn {
-        path: "/api/queues_list",
-        access: UiAccess::Tenant(crate::ui_queues::QUEUES_ELENCO),
-        operation: "ui.manage.queues_list",
-        probe_body: "tenant=acme",
-    },
-    UiServerFn {
-        path: "/api/queue_get",
-        access: UiAccess::Tenant(crate::ui_queues::QUEUES_LETTURA),
-        operation: "ui.manage.queue_get",
-        probe_body: "tenant=acme&number=500",
-    },
-    UiServerFn {
-        path: "/api/queue_blockers",
-        access: UiAccess::Tenant(crate::ui_queues::QUEUES_SCRITTURA),
-        operation: "ui.manage.queue_blockers",
-        probe_body: "tenant=acme&number=500",
-    },
-    UiServerFn {
-        path: "/api/queue_member_options",
-        access: UiAccess::Tenant(crate::ui_queues::QUEUES_SCRITTURA),
-        operation: "ui.manage.queue_member_options",
-        probe_body: "tenant=acme",
-    },
-    UiServerFn {
-        path: "/api/queue_create",
-        access: UiAccess::Tenant(crate::ui_queues::QUEUES_SCRITTURA),
-        operation: "ui.manage.queue_create",
-        probe_body: "tenant=acme&number=500&display_name=Sonda&strategy=ring_all&members=100",
-    },
-    UiServerFn {
-        path: "/api/queue_update",
-        access: UiAccess::Tenant(crate::ui_queues::QUEUES_SCRITTURA),
-        operation: "ui.manage.queue_update",
-        probe_body: "tenant=acme&number=500&display_name=Sonda&strategy=ring_all&members=100",
-    },
-    UiServerFn {
-        path: "/api/queue_delete",
-        access: UiAccess::Tenant(crate::ui_queues::QUEUES_SCRITTURA),
-        operation: "ui.manage.queue_delete",
-        probe_body: "tenant=acme&number=500",
-    },
-    // Dispositivi e reperibilità degli interni e postazioni condivise: tutto
-    // con `Extensions: Scrittura`.
-    // Audio, IVR, ring group, operatori e follow-me (Fase 2, pezzo 3).
-    UiServerFn {
-        path: "/api/sounds_list",
-        access: UiAccess::Tenant(crate::ui_call_apps::SOUNDS_ELENCO),
-        operation: "ui.manage.sounds_list",
-        probe_body: "tenant=acme",
-    },
-    UiServerFn {
-        path: "/api/sound_get",
-        access: UiAccess::Tenant(crate::ui_call_apps::SOUNDS_ELENCO),
-        operation: "ui.manage.sound_get",
-        probe_body: "tenant=acme&name=sonda",
-    },
-    UiServerFn {
-        path: "/api/sound_create",
-        access: UiAccess::Tenant(crate::ui_call_apps::SOUNDS_SCRITTURA),
-        operation: "ui.manage.sound_create",
-        probe_body: "tenant=acme&name=sonda&description=&phone_code=",
-    },
-    UiServerFn {
-        path: "/api/sound_update",
-        access: UiAccess::Tenant(crate::ui_call_apps::SOUNDS_SCRITTURA),
-        operation: "ui.manage.sound_update",
-        probe_body: "tenant=acme&name=sonda&description=&phone_code=",
-    },
-    UiServerFn {
-        path: "/api/sound_delete",
-        access: UiAccess::Tenant(crate::ui_call_apps::SOUNDS_SCRITTURA),
-        operation: "ui.manage.sound_delete",
-        probe_body: "tenant=acme&name=sonda",
-    },
-    UiServerFn {
-        path: "/api/ivrs_list",
-        access: UiAccess::Tenant(crate::ui_call_apps::IVR_ELENCO),
-        operation: "ui.manage.ivrs_list",
-        probe_body: "tenant=acme",
-    },
-    UiServerFn {
-        path: "/api/ivr_get",
-        access: UiAccess::Tenant(crate::ui_call_apps::IVR_ELENCO),
-        operation: "ui.manage.ivr_get",
-        probe_body: "tenant=acme&name=sonda",
-    },
-    UiServerFn {
-        path: "/api/ivr_options",
-        access: UiAccess::Tenant(crate::ui_call_apps::IVR_SCRITTURA),
-        operation: "ui.manage.ivr_options",
-        probe_body: "tenant=acme",
-    },
-    UiServerFn {
-        path: "/api/ivr_save",
-        access: UiAccess::Tenant(crate::ui_call_apps::IVR_SCRITTURA),
-        operation: "ui.manage.ivr_save",
-        probe_body: "tenant=acme&creating=true&payload=%7B%7D",
-    },
-    UiServerFn {
-        path: "/api/ivr_delete",
-        access: UiAccess::Tenant(crate::ui_call_apps::IVR_SCRITTURA),
-        operation: "ui.manage.ivr_delete",
-        probe_body: "tenant=acme&name=sonda",
-    },
-    UiServerFn {
-        path: "/api/ring_groups_list",
-        access: UiAccess::Tenant(crate::ui_call_apps::RING_GROUPS_ELENCO),
-        operation: "ui.manage.ring_groups_list",
-        probe_body: "tenant=acme",
-    },
-    UiServerFn {
-        path: "/api/ring_group_get",
-        access: UiAccess::Tenant(crate::ui_call_apps::RING_GROUPS_ELENCO),
-        operation: "ui.manage.ring_group_get",
-        probe_body: "tenant=acme&name=sonda",
-    },
-    UiServerFn {
-        path: "/api/ring_group_options",
-        access: UiAccess::Tenant(crate::ui_call_apps::RING_GROUPS_SCRITTURA),
-        operation: "ui.manage.ring_group_options",
-        probe_body: "tenant=acme",
-    },
-    UiServerFn {
-        path: "/api/ring_group_save",
-        access: UiAccess::Tenant(crate::ui_call_apps::RING_GROUPS_SCRITTURA),
-        operation: "ui.manage.ring_group_save",
-        probe_body: "tenant=acme&creating=true&payload=%7B%7D",
-    },
-    UiServerFn {
-        path: "/api/ring_group_delete",
-        access: UiAccess::Tenant(crate::ui_call_apps::RING_GROUPS_SCRITTURA),
-        operation: "ui.manage.ring_group_delete",
-        probe_body: "tenant=acme&name=sonda",
-    },
-    UiServerFn {
-        path: "/api/queue_app_get",
-        access: UiAccess::Tenant(crate::ui_queues::QUEUES_LETTURA),
-        operation: "ui.manage.queue_app_get",
-        probe_body: "tenant=acme&number=500",
-    },
-    UiServerFn {
-        path: "/api/queue_app_options",
-        access: UiAccess::Tenant(crate::ui_queues::QUEUES_SCRITTURA),
-        operation: "ui.manage.queue_app_options",
-        probe_body: "tenant=acme",
-    },
-    UiServerFn {
-        path: "/api/queue_app_save",
-        access: UiAccess::Tenant(crate::ui_queues::QUEUES_SCRITTURA),
-        operation: "ui.manage.queue_app_save",
-        probe_body: "tenant=acme&number=500&payload=%7B%7D",
-    },
-    UiServerFn {
-        path: "/api/queue_live",
-        access: UiAccess::Tenant(crate::ui_queues::QUEUES_ELENCO),
-        operation: "ui.manage.queue_live",
-        probe_body: "tenant=acme&number=500",
-    },
-    UiServerFn {
-        path: "/api/queue_agent_action",
-        access: UiAccess::Tenant(crate::ui_queues::QUEUES_SCRITTURA),
-        operation: "ui.manage.queue_agent_action",
-        probe_body: "tenant=acme&number=500&extension=100&action=login",
-    },
-    UiServerFn {
-        path: "/api/follow_me_get",
-        access: UiAccess::Tenant(crate::ui_extensions::EXTENSIONS_ELENCO),
-        operation: "ui.manage.follow_me_get",
-        probe_body: "tenant=acme&number=100",
-    },
-    UiServerFn {
-        path: "/api/follow_me_options",
-        access: UiAccess::Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
-        operation: "ui.manage.follow_me_options",
-        probe_body: "tenant=acme",
-    },
-    UiServerFn {
-        path: "/api/follow_me_save",
-        access: UiAccess::Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
-        operation: "ui.manage.follow_me_save",
-        probe_body: "tenant=acme&number=100&payload=%7B%7D",
-    },
-    UiServerFn {
-        path: "/api/follow_me_clear",
-        access: UiAccess::Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
-        operation: "ui.manage.follow_me_clear",
-        probe_body: "tenant=acme&number=100",
-    },
-    UiServerFn {
-        path: "/api/follow_me_set_active",
-        access: UiAccess::Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
-        operation: "ui.manage.follow_me_set_active",
-        probe_body: "tenant=acme&number=100&active=true",
-    },
-    UiServerFn {
-        path: "/api/presence_list",
-        access: UiAccess::Tenant(crate::ui_presence::PRESENCE_ELENCO),
-        operation: "ui.manage.presence_list",
-        probe_body: "tenant=acme",
-    },
-    UiServerFn {
-        path: "/api/presence_get",
-        access: UiAccess::Tenant(crate::ui_presence::PRESENCE_LETTURA),
-        operation: "ui.manage.presence_get",
-        probe_body: "tenant=acme&number=100",
-    },
-    UiServerFn {
-        path: "/api/presence_set_dnd",
-        access: UiAccess::Tenant(crate::ui_presence::PRESENCE_SCRITTURA),
-        operation: "ui.manage.presence_set_dnd",
-        probe_body: "tenant=acme&number=100&dnd=true",
-    },
-    UiServerFn {
-        path: "/api/presence_set_status",
-        access: UiAccess::Tenant(crate::ui_presence::PRESENCE_SCRITTURA),
-        operation: "ui.manage.presence_set_status",
-        probe_body: "tenant=acme&number=100&status=away",
-    },
-    UiServerFn {
-        path: "/api/voicemail_box_get",
-        access: UiAccess::Tenant(crate::ui_extensions::EXTENSIONS_LETTURA),
-        operation: "ui.manage.voicemail_box_get",
-        probe_body: "tenant=acme&number=100",
-    },
-    UiServerFn {
-        path: "/api/voicemail_box_save",
-        access: UiAccess::Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
-        operation: "ui.manage.voicemail_box_save",
-        probe_body: "tenant=acme&number=100&payload=%7B%7D",
-    },
-    UiServerFn {
-        path: "/api/voicemail_box_clear_pin",
-        access: UiAccess::Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
-        operation: "ui.manage.voicemail_box_clear_pin",
-        probe_body: "tenant=acme&number=100",
-    },
-    UiServerFn {
-        path: "/api/voicemail_boxes_list",
-        access: UiAccess::Tenant(crate::ui_voicemail::VOICEMAIL_ELENCO),
-        operation: "ui.manage.voicemail_boxes_list",
-        probe_body: "tenant=acme",
-    },
-    UiServerFn {
-        path: "/api/voicemail_messages",
-        access: UiAccess::Tenant(crate::ui_voicemail::VOICEMAIL_ELENCO),
-        operation: "ui.manage.voicemail_messages",
-        probe_body: "tenant=acme&number=100",
-    },
-    UiServerFn {
-        path: "/api/voicemail_message_move",
-        access: UiAccess::Tenant(crate::ui_voicemail::VOICEMAIL_SCRITTURA),
-        operation: "ui.manage.voicemail_message_move",
-        probe_body: "tenant=acme&number=100&folder=inbox&index=0&id=x&target=old",
-    },
-    UiServerFn {
-        path: "/api/voicemail_message_delete",
-        access: UiAccess::Tenant(crate::ui_voicemail::VOICEMAIL_SCRITTURA),
-        operation: "ui.manage.voicemail_message_delete",
-        probe_body: "tenant=acme&number=100&folder=inbox&index=0&id=x",
-    },
-    UiServerFn {
-        path: "/api/conference_rooms_list",
-        access: UiAccess::Tenant(crate::ui_voicemail::CONFERENCES_ELENCO),
-        operation: "ui.manage.conference_rooms_list",
-        probe_body: "tenant=acme",
-    },
-    UiServerFn {
-        path: "/api/conference_room_get",
-        access: UiAccess::Tenant(crate::ui_voicemail::CONFERENCES_ELENCO),
-        operation: "ui.manage.conference_room_get",
-        probe_body: "tenant=acme&number=800",
-    },
-    UiServerFn {
-        path: "/api/conference_room_save",
-        access: UiAccess::Tenant(crate::ui_voicemail::CONFERENCES_SCRITTURA),
-        operation: "ui.manage.conference_room_save",
-        probe_body: "tenant=acme&creating=true&payload=%7B%7D",
-    },
-    UiServerFn {
-        path: "/api/conference_room_delete",
-        access: UiAccess::Tenant(crate::ui_voicemail::CONFERENCES_SCRITTURA),
-        operation: "ui.manage.conference_room_delete",
-        probe_body: "tenant=acme&number=800",
-    },
-    UiServerFn {
-        path: "/api/conference_live",
-        access: UiAccess::Tenant(crate::ui_voicemail::CONFERENCES_ELENCO),
-        operation: "ui.manage.conference_live",
-        probe_body: "tenant=acme&number=800",
-    },
-    UiServerFn {
-        path: "/api/conference_participant_command",
-        access: UiAccess::Tenant(crate::ui_voicemail::CONFERENCES_SCRITTURA),
-        operation: "ui.manage.conference_participant_command",
-        probe_body: "tenant=acme&number=800&channel=c1&command=mute",
-    },
-    UiServerFn {
-        path: "/api/conference_room_command",
-        access: UiAccess::Tenant(crate::ui_voicemail::CONFERENCES_SCRITTURA),
-        operation: "ui.manage.conference_room_command",
-        probe_body: "tenant=acme&number=800&command=lock",
-    },
-    UiServerFn {
-        path: "/api/email_settings_get",
-        access: UiAccess::Tenant(crate::ui_call_apps::CDR_LETTURA),
-        operation: "ui.manage.email_settings_get",
-        probe_body: "tenant=acme",
-    },
-    UiServerFn {
-        path: "/api/smtp_save",
-        access: UiAccess::Tenant(crate::ui_call_apps::CDR_SCRITTURA),
-        operation: "ui.manage.smtp_save",
-        probe_body: "tenant=acme&payload=%7B%7D",
-    },
-    UiServerFn {
-        path: "/api/smtp_clear",
-        access: UiAccess::Tenant(crate::ui_call_apps::CDR_SCRITTURA),
-        operation: "ui.manage.smtp_clear",
-        probe_body: "tenant=acme",
-    },
-    UiServerFn {
-        path: "/api/smtp_test",
-        access: UiAccess::Tenant(crate::ui_call_apps::CDR_SCRITTURA),
-        operation: "ui.manage.smtp_test",
-        probe_body: "tenant=acme",
-    },
-    UiServerFn {
-        path: "/api/email_template_save",
-        access: UiAccess::Tenant(crate::ui_call_apps::CDR_SCRITTURA),
-        operation: "ui.manage.email_template_save",
-        probe_body: "tenant=acme&subject=x&body=y",
-    },
-    UiServerFn {
-        path: "/api/parking_lots_list",
-        access: UiAccess::Tenant(crate::ui_call_services::PARKING_ELENCO),
-        operation: "ui.manage.parking_lots_list",
-        probe_body: "tenant=acme",
-    },
-    UiServerFn {
-        path: "/api/parking_lot_get",
-        access: UiAccess::Tenant(crate::ui_call_services::PARKING_ELENCO),
-        operation: "ui.manage.parking_lot_get",
-        probe_body: "tenant=acme&name=principale",
-    },
-    UiServerFn {
-        path: "/api/parking_lot_options",
-        access: UiAccess::Tenant(crate::ui_call_services::PARKING_SCRITTURA),
-        operation: "ui.manage.parking_lot_options",
-        probe_body: "tenant=acme",
-    },
-    UiServerFn {
-        path: "/api/parking_lot_save",
-        access: UiAccess::Tenant(crate::ui_call_services::PARKING_SCRITTURA),
-        operation: "ui.manage.parking_lot_save",
-        probe_body: "tenant=acme&creating=true&payload=%7B%7D",
-    },
-    UiServerFn {
-        path: "/api/parking_lot_delete",
-        access: UiAccess::Tenant(crate::ui_call_services::PARKING_SCRITTURA),
-        operation: "ui.manage.parking_lot_delete",
-        probe_body: "tenant=acme&name=principale",
-    },
-    UiServerFn {
-        path: "/api/parking_live",
-        access: UiAccess::Tenant(crate::ui_call_services::PARKING_ELENCO),
-        operation: "ui.manage.parking_live",
-        probe_body: "tenant=acme&name=principale",
-    },
-    UiServerFn {
-        path: "/api/page_groups_list",
-        access: UiAccess::Tenant(crate::ui_call_services::PAGING_ELENCO),
-        operation: "ui.manage.page_groups_list",
-        probe_body: "tenant=acme",
-    },
-    UiServerFn {
-        path: "/api/page_group_get",
-        access: UiAccess::Tenant(crate::ui_call_services::PAGING_ELENCO),
-        operation: "ui.manage.page_group_get",
-        probe_body: "tenant=acme&name=tutti",
-    },
-    UiServerFn {
-        path: "/api/page_group_options",
-        access: UiAccess::Tenant(crate::ui_call_services::PAGING_SCRITTURA),
-        operation: "ui.manage.page_group_options",
-        probe_body: "tenant=acme",
-    },
-    UiServerFn {
-        path: "/api/page_group_save",
-        access: UiAccess::Tenant(crate::ui_call_services::PAGING_SCRITTURA),
-        operation: "ui.manage.page_group_save",
-        probe_body: "tenant=acme&creating=true&payload=%7B%7D",
-    },
-    UiServerFn {
-        path: "/api/page_group_delete",
-        access: UiAccess::Tenant(crate::ui_call_services::PAGING_SCRITTURA),
-        operation: "ui.manage.page_group_delete",
-        probe_body: "tenant=acme&name=tutti",
-    },
-    UiServerFn {
-        path: "/api/secretary_filter_get",
-        access: UiAccess::Tenant(crate::ui_extensions::EXTENSIONS_ELENCO),
-        operation: "ui.manage.secretary_filter_get",
-        probe_body: "tenant=acme&number=100",
-    },
-    UiServerFn {
-        path: "/api/secretary_filter_save",
-        access: UiAccess::Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
-        operation: "ui.manage.secretary_filter_save",
-        probe_body: "tenant=acme&number=100&payload=%7B%7D",
-    },
-    UiServerFn {
-        path: "/api/secretary_filter_clear",
-        access: UiAccess::Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
-        operation: "ui.manage.secretary_filter_clear",
-        probe_body: "tenant=acme&number=100",
-    },
-    UiServerFn {
-        path: "/api/secretary_filter_set_active",
-        access: UiAccess::Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
-        operation: "ui.manage.secretary_filter_set_active",
-        probe_body: "tenant=acme&number=100&active=true",
-    },
-    UiServerFn {
-        path: "/api/trunk_foreign_cli_set",
-        access: UiAccess::Tenant(crate::ui_call_apps::TRUNKS_SCRITTURA),
-        operation: "ui.manage.trunk_foreign_cli_set",
-        probe_body: "tenant=acme&name=sonda&accepts=true",
-    },
-    UiServerFn {
-        path: "/api/tenant_language_get",
-        access: UiAccess::Tenant(crate::ui_call_apps::CDR_LETTURA),
-        operation: "ui.manage.tenant_language_get",
-        probe_body: "tenant=acme",
-    },
-    UiServerFn {
-        path: "/api/tenant_language_set",
-        access: UiAccess::Tenant(crate::ui_call_apps::CDR_SCRITTURA),
-        operation: "ui.manage.tenant_language_set",
-        probe_body: "tenant=acme&language=it",
-    },
-    UiServerFn {
-        path: "/api/inbound_route_refused",
-        access: UiAccess::Tenant(crate::ui_routes::ROUTES_LETTURA),
-        operation: "ui.manage.inbound_route_refused",
-        probe_body: "tenant=acme&name=sonda",
-    },
-    UiServerFn {
-        path: "/api/extension_form_options",
-        access: UiAccess::Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
-        operation: "ui.manage.extension_form_options",
-        probe_body: "tenant=acme",
-    },
-    UiServerFn {
-        path: "/api/extension_save",
-        access: UiAccess::Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
-        operation: "ui.manage.extension_save",
-        probe_body: "tenant=acme&number=100&display_name=Sonda&outbound_caller_id=&class_of_service=&max_devices=1&mobile_number=&mobile_mode=together&mobile_delay=&hot_desk=false",
-    },
-    UiServerFn {
-        path: "/api/extension_set_pin",
-        access: UiAccess::Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
-        operation: "ui.manage.extension_set_pin",
-        probe_body: "tenant=acme&number=100&pin=1234",
-    },
-    UiServerFn {
-        path: "/api/extension_clear_pin",
-        access: UiAccess::Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
-        operation: "ui.manage.extension_clear_pin",
-        probe_body: "tenant=acme&number=100",
-    },
-    UiServerFn {
-        path: "/api/desk_login",
-        access: UiAccess::Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
-        operation: "ui.manage.desk_login",
-        probe_body: "tenant=acme&desk=200&user=100",
-    },
-    UiServerFn {
-        path: "/api/desk_logout",
-        access: UiAccess::Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
-        operation: "ui.manage.desk_logout",
-        probe_body: "tenant=acme&desk=200",
-    },
-    // Classi di servizio: elenco e dettaglio `Routes: Elenco`, modifiche (e
-    // rotte da proporre) `Routes: Scrittura`.
-    UiServerFn {
-        path: "/api/classes_list",
-        access: UiAccess::Tenant(crate::ui_routes::ROUTES_ELENCO),
-        operation: "ui.manage.classes_list",
-        probe_body: "tenant=acme",
-    },
-    UiServerFn {
-        path: "/api/class_get",
-        access: UiAccess::Tenant(crate::ui_routes::ROUTES_ELENCO),
-        operation: "ui.manage.class_get",
-        probe_body: "tenant=acme&name=base",
-    },
-    UiServerFn {
-        path: "/api/class_route_options",
-        access: UiAccess::Tenant(crate::ui_routes::ROUTES_SCRITTURA),
-        operation: "ui.manage.class_route_options",
-        probe_body: "tenant=acme",
-    },
-    UiServerFn {
-        path: "/api/class_create",
-        access: UiAccess::Tenant(crate::ui_routes::ROUTES_SCRITTURA),
-        operation: "ui.manage.class_create",
-        probe_body: "tenant=acme&name=base&description=&allowed_routes=",
-    },
-    UiServerFn {
-        path: "/api/class_update",
-        access: UiAccess::Tenant(crate::ui_routes::ROUTES_SCRITTURA),
-        operation: "ui.manage.class_update",
-        probe_body: "tenant=acme&name=base&description=&allowed_routes=",
-    },
-    UiServerFn {
-        path: "/api/class_delete",
-        access: UiAccess::Tenant(crate::ui_routes::ROUTES_SCRITTURA),
-        operation: "ui.manage.class_delete",
-        probe_body: "tenant=acme&name=base",
-    },
-    // Pagine di trunk e rotte: elenco `Elenco`, dettaglio `Lettura`,
-    // modifiche (e dati che servono solo a modificare) `Scrittura`.
-    UiServerFn {
-        path: "/api/trunks_list",
-        access: UiAccess::Tenant(crate::ui_trunks::TRUNKS_ELENCO),
-        operation: "ui.manage.trunks_list",
-        probe_body: "tenant=acme",
-    },
-    UiServerFn {
-        path: "/api/trunk_get",
-        access: UiAccess::Tenant(crate::ui_trunks::TRUNKS_LETTURA),
-        operation: "ui.manage.trunk_get",
-        probe_body: "tenant=acme&name=sonda",
-    },
-    UiServerFn {
-        path: "/api/trunk_form_options",
-        access: UiAccess::Tenant(crate::ui_trunks::TRUNKS_SCRITTURA),
-        operation: "ui.manage.trunk_form_options",
-        probe_body: "tenant=acme",
-    },
-    UiServerFn {
-        path: "/api/trunk_blockers",
-        access: UiAccess::Tenant(crate::ui_trunks::TRUNKS_SCRITTURA),
-        operation: "ui.manage.trunk_blockers",
-        probe_body: "tenant=acme&name=sonda",
-    },
-    UiServerFn {
-        path: "/api/trunk_create",
-        access: UiAccess::Tenant(crate::ui_trunks::TRUNKS_SCRITTURA),
-        operation: "ui.manage.trunk_create",
-        probe_body: "tenant=acme&name=sonda&display_name=Sonda&host=sip.example.it&port=5060&auth_mode=registration&username=sonda&password=sonda&caller_id=",
-    },
-    UiServerFn {
-        path: "/api/trunk_update",
-        access: UiAccess::Tenant(crate::ui_trunks::TRUNKS_SCRITTURA),
-        operation: "ui.manage.trunk_update",
-        probe_body: "tenant=acme&name=sonda&display_name=Sonda&host=sip.example.it&port=5060&auth_mode=registration&username=sonda&password=&caller_id=",
-    },
-    UiServerFn {
-        path: "/api/trunk_delete",
-        access: UiAccess::Tenant(crate::ui_trunks::TRUNKS_SCRITTURA),
-        operation: "ui.manage.trunk_delete",
-        probe_body: "tenant=acme&name=sonda",
-    },
-    UiServerFn {
-        path: "/api/trunk_request_approval",
-        access: UiAccess::Tenant(crate::ui_trunks::TRUNKS_SCRITTURA),
-        operation: "ui.manage.trunk_request_approval",
-        probe_body: "tenant=acme&name=sonda",
-    },
-    UiServerFn {
-        path: "/api/outbound_routes_list",
-        access: UiAccess::Tenant(crate::ui_routes::ROUTES_ELENCO),
-        operation: "ui.manage.outbound_routes_list",
-        probe_body: "tenant=acme",
-    },
-    UiServerFn {
-        path: "/api/outbound_route_get",
-        access: UiAccess::Tenant(crate::ui_routes::ROUTES_LETTURA),
-        operation: "ui.manage.outbound_route_get",
-        probe_body: "tenant=acme&name=sonda",
-    },
-    UiServerFn {
-        path: "/api/outbound_route_options",
-        access: UiAccess::Tenant(crate::ui_routes::ROUTES_SCRITTURA),
-        operation: "ui.manage.outbound_route_options",
-        probe_body: "tenant=acme",
-    },
-    UiServerFn {
-        path: "/api/outbound_route_create",
-        access: UiAccess::Tenant(crate::ui_routes::ROUTES_SCRITTURA),
-        operation: "ui.manage.outbound_route_create",
-        probe_body: "tenant=acme&name=sonda&priority=10&pattern=_0X.&strip=0&prepend=&trunk=sonda&caller_id=",
-    },
-    UiServerFn {
-        path: "/api/outbound_route_update",
-        access: UiAccess::Tenant(crate::ui_routes::ROUTES_SCRITTURA),
-        operation: "ui.manage.outbound_route_update",
-        probe_body: "tenant=acme&name=sonda&priority=10&pattern=_0X.&strip=0&prepend=&trunk=sonda&caller_id=",
-    },
-    UiServerFn {
-        path: "/api/outbound_route_delete",
-        access: UiAccess::Tenant(crate::ui_routes::ROUTES_SCRITTURA),
-        operation: "ui.manage.outbound_route_delete",
-        probe_body: "tenant=acme&name=sonda",
-    },
-    UiServerFn {
-        path: "/api/outbound_route_move",
-        access: UiAccess::Tenant(crate::ui_routes::ROUTES_SCRITTURA),
-        operation: "ui.manage.outbound_route_move",
-        probe_body: "tenant=acme&name=sonda&direction=up",
-    },
-    UiServerFn {
-        path: "/api/inbound_routes_list",
-        access: UiAccess::Tenant(crate::ui_routes::ROUTES_ELENCO),
-        operation: "ui.manage.inbound_routes_list",
-        probe_body: "tenant=acme",
-    },
-    UiServerFn {
-        path: "/api/inbound_route_get",
-        access: UiAccess::Tenant(crate::ui_routes::ROUTES_LETTURA),
-        operation: "ui.manage.inbound_route_get",
-        probe_body: "tenant=acme&name=sonda",
-    },
-    UiServerFn {
-        path: "/api/inbound_route_options",
-        access: UiAccess::Tenant(crate::ui_routes::ROUTES_SCRITTURA),
-        operation: "ui.manage.inbound_route_options",
-        probe_body: "tenant=acme",
-    },
-    UiServerFn {
-        path: "/api/inbound_route_create",
-        access: UiAccess::Tenant(crate::ui_routes::ROUTES_SCRITTURA),
-        operation: "ui.manage.inbound_route_create",
-        probe_body: "tenant=acme&name=sonda&trunk=sonda&did=any&destination_type=extension&destination_number=100",
-    },
-    UiServerFn {
-        path: "/api/inbound_route_update",
-        access: UiAccess::Tenant(crate::ui_routes::ROUTES_SCRITTURA),
-        operation: "ui.manage.inbound_route_update",
-        probe_body: "tenant=acme&name=sonda&trunk=sonda&did=any&destination_type=extension&destination_number=100",
-    },
-    UiServerFn {
-        path: "/api/inbound_route_delete",
-        access: UiAccess::Tenant(crate::ui_routes::ROUTES_SCRITTURA),
-        operation: "ui.manage.inbound_route_delete",
-        probe_body: "tenant=acme&name=sonda",
-    },
-    // Chiamate attive e dashboard: i canali del tenant con `ActiveCalls:
-    // Elenco`; i conteggi con `Stato: Lettura` come la dashboard (ogni
-    // riquadro solo con `Elenco` sul suo modulo).
-    UiServerFn {
-        path: "/api/active_calls_list",
-        access: UiAccess::Tenant(crate::ui_calls::ACTIVE_CALLS_ELENCO),
-        operation: "ui.manage.active_calls_list",
-        probe_body: "tenant=acme",
-    },
-    UiServerFn {
-        path: "/api/tenant_dashboard_counts",
-        access: UiAccess::Tenant(STATO_LETTURA),
-        operation: "ui.tenant_dashboard_counts",
-        probe_body: "tenant=acme",
-    },
-    // Piattaforma: chiamate di tutti i tenant, conteggi, trunk IP.
-    UiServerFn {
-        path: "/api/platform_active_calls",
-        access: UiAccess::PlatformSession,
-        operation: "ui.platform.active_calls",
-        probe_body: "",
-    },
-    UiServerFn {
-        path: "/api/platform_dashboard_counts",
-        access: UiAccess::PlatformSession,
-        operation: "ui.platform.dashboard_counts",
-        probe_body: "",
-    },
-    UiServerFn {
-        path: "/api/platform_ip_trunks",
-        access: UiAccess::PlatformSession,
-        operation: "ui.platform.ip_trunks",
-        probe_body: "",
-    },
-    UiServerFn {
-        path: "/api/platform_trunk_approve",
-        access: UiAccess::PlatformSession,
-        operation: "ui.platform.trunk_approve",
-        probe_body: "tenant=acme&name=sonda&host=203.0.113.1&port=5060",
-    },
-    UiServerFn {
-        path: "/api/platform_trunk_reject",
-        access: UiAccess::PlatformSession,
-        operation: "ui.platform.trunk_reject",
-        probe_body: "tenant=acme&name=sonda&host=203.0.113.1&port=5060&reason=",
-    },
-    UiServerFn {
-        path: "/api/platform_trunk_revoke",
-        access: UiAccess::PlatformSession,
-        operation: "ui.platform.trunk_revoke",
-        probe_body: "tenant=acme&name=sonda&host=203.0.113.1&port=5060&reason=",
-    },
-    UiServerFn {
-        path: "/api/platform_security_networks",
-        access: UiAccess::PlatformSession,
-        operation: "ui.platform.security_networks",
-        probe_body: "",
-    },
-    UiServerFn {
-        path: "/api/platform_security_network_add",
-        access: UiAccess::PlatformSession,
-        operation: "ui.platform.security_network_add",
-        probe_body: "network=203.0.113.0%2F24&zone=fidata&note=",
-    },
-    UiServerFn {
-        path: "/api/platform_security_network_remove",
-        access: UiAccess::PlatformSession,
-        operation: "ui.platform.security_network_remove",
-        probe_body: "network=203.0.113.0%2F24",
-    },
-    UiServerFn {
-        path: "/api/platform_security_access_set",
-        access: UiAccess::PlatformSession,
-        operation: "ui.platform.security_access_set",
-        probe_body: "service=sip&access=tutti",
-    },
-    UiServerFn {
-        path: "/api/platform_security_bans",
-        access: UiAccess::PlatformSession,
-        operation: "ui.platform.security_bans",
-        probe_body: "",
-    },
-    UiServerFn {
-        path: "/api/platform_security_ban_add",
-        access: UiAccess::PlatformSession,
-        operation: "ui.platform.security_ban_add",
-        probe_body: "ip=203.0.113.9&duration_s=3600&scope=tutti",
-    },
-    UiServerFn {
-        path: "/api/platform_security_ban_remove",
-        access: UiAccess::PlatformSession,
-        operation: "ui.platform.security_ban_remove",
-        probe_body: "id=000000000000000000000000",
-    },
-    UiServerFn {
-        path: "/api/platform_security_settings_save",
-        access: UiAccess::PlatformSession,
-        operation: "ui.platform.security_settings_save",
-        probe_body: "sip_password_enabled=true&sip_password_threshold=10&sip_password_window=10&sip_scan_enabled=true&sip_scan_threshold=10&sip_scan_window=10&web_login_enabled=true&web_login_threshold=10&web_login_window=10&ban_base_min=15&ban_max_min=1440&recidive_min=1440",
-    },
-    UiServerFn {
-        path: "/api/platform_security_events",
-        access: UiAccess::PlatformSession,
-        operation: "ui.platform.security_events",
-        probe_body: "",
-    },
-    UiServerFn {
-        path: "/api/platform_security_check",
-        access: UiAccess::PlatformSession,
-        operation: "ui.platform.security_check",
-        probe_body: "",
-    },
-    // Backup della piattaforma (Fase 2, pezzo 8): la chiave di recupero solo
-    // con la conferma del dialogo.
-    UiServerFn {
-        path: "/api/platform_backup_status",
-        access: UiAccess::PlatformSession,
-        operation: "ui.platform.backup_status",
-        probe_body: "",
-    },
-    UiServerFn {
-        path: "/api/platform_backup_settings_save",
-        access: UiAccess::PlatformSession,
-        operation: "ui.platform.backup_settings_save",
-        probe_body: "pianificato=true&ora=02%3A30&conserva=7&includi_segreterie=true",
-    },
-    UiServerFn {
-        path: "/api/platform_backup_run",
-        access: UiAccess::PlatformSession,
-        operation: "ui.platform.backup_run",
-        probe_body: "",
-    },
-    UiServerFn {
-        path: "/api/platform_backup_delete",
-        access: UiAccess::PlatformSession,
-        operation: "ui.platform.backup_delete",
-        probe_body: "nome=yggdrasil-20200101-000000-manuale.yggbak",
-    },
-    UiServerFn {
-        path: "/api/platform_backup_restore",
-        access: UiAccess::PlatformSession,
-        operation: "ui.platform.backup_restore",
-        probe_body: "nome=yggdrasil-20200101-000000-manuale.yggbak&tenant=acme&conferma=acme",
-    },
-    UiServerFn {
-        path: "/api/platform_backup_key_saved",
-        access: UiAccess::PlatformSession,
-        operation: "ui.platform.backup_key_saved",
-        probe_body: "salvata=false",
-    },
-    UiServerFn {
-        path: "/api/platform_backup_reveal_key",
-        access: UiAccess::PlatformSession,
-        operation: "ui.platform.backup_reveal_key",
-        probe_body: "conferma=",
-    },
-    // Registro chiamate: ricerca e vista con `Cdr: Lettura` (numeri completi
-    // solo con anche `PersonalData: Lettura`, controllato dalla funzione);
-    // impostazioni del tenant in lettura con `Cdr: Lettura`, in modifica con
-    // `Cdr: Scrittura`.
-    UiServerFn {
-        path: "/api/cdr_search",
-        access: UiAccess::Tenant(crate::ui_cdr::CDR_LETTURA),
-        operation: "ui.manage.cdr_search",
-        probe_body: "tenant=acme&number=&from=&to=&direction=&outcome=&page=0",
-    },
-    UiServerFn {
-        path: "/api/cdr_set_view",
-        access: UiAccess::Tenant(crate::ui_cdr::CDR_LETTURA),
-        operation: "ui.manage.cdr_set_view",
-        probe_body: "tenant=acme&view=Table",
-    },
-    UiServerFn {
-        path: "/api/cdr_clear_view",
-        access: UiAccess::Tenant(crate::ui_cdr::CDR_LETTURA),
-        operation: "ui.manage.cdr_clear_view",
-        probe_body: "tenant=acme",
-    },
-    UiServerFn {
-        path: "/api/cdr_view_settings",
-        access: UiAccess::Tenant(crate::ui_cdr::CDR_LETTURA),
-        operation: "ui.manage.cdr_view_settings",
-        probe_body: "tenant=acme",
-    },
-    // Vista del percorso predefinita del tenant: un'impostazione del
-    // registro, si cambia con `Cdr: Scrittura` come le altre.
-    UiServerFn {
-        path: "/api/cdr_set_default_view",
-        access: UiAccess::Tenant(crate::ui_cdr::CDR_SCRITTURA),
-        operation: "ui.manage.cdr_set_default_view",
-        probe_body: "tenant=acme&view=Table",
-    },
-    UiServerFn {
-        path: "/api/tenant_settings_get",
-        access: UiAccess::Tenant(crate::ui_cdr::CDR_LETTURA),
-        operation: "ui.manage.tenant_settings_get",
-        probe_body: "tenant=acme",
-    },
-    UiServerFn {
-        path: "/api/tenant_settings_update",
-        access: UiAccess::Tenant(crate::ui_cdr::CDR_SCRITTURA),
-        operation: "ui.manage.tenant_settings_update",
-        probe_body: "tenant=acme&retention_months=3&mask_external_names=on&default_country=IT",
-    },
-    // Orari, regole delle rotte, listini e limite dei trunk, fuso orario
-    // (Fase 2, pezzo 2): vedere con `Elenco` (listino `Trunks: Lettura`,
-    // fuso `Cdr: Lettura`), modificare con `Scrittura`.
-    UiServerFn {
-        path: "/api/schedules_list",
-        access: UiAccess::Tenant(crate::ui_routes::ROUTES_ELENCO),
-        operation: "ui.manage.schedules_list",
-        probe_body: "tenant=acme",
-    },
-    UiServerFn {
-        path: "/api/schedule_get",
-        access: UiAccess::Tenant(crate::ui_routes::ROUTES_ELENCO),
-        operation: "ui.manage.schedule_get",
-        probe_body: "tenant=acme&name=ufficio",
-    },
-    UiServerFn {
-        path: "/api/schedule_preview",
-        access: UiAccess::Tenant(crate::ui_routes::ROUTES_ELENCO),
-        operation: "ui.manage.schedule_preview",
-        probe_body: "tenant=acme&name=ufficio",
-    },
-    UiServerFn {
-        path: "/api/schedule_create",
-        access: UiAccess::Tenant(crate::ui_routes::ROUTES_SCRITTURA),
-        operation: "ui.manage.schedule_create",
-        probe_body: "tenant=acme&name=ufficio&description=&rules=%5B%5D",
-    },
-    UiServerFn {
-        path: "/api/schedule_update",
-        access: UiAccess::Tenant(crate::ui_routes::ROUTES_SCRITTURA),
-        operation: "ui.manage.schedule_update",
-        probe_body: "tenant=acme&name=ufficio&description=&rules=%5B%5D",
-    },
-    UiServerFn {
-        path: "/api/schedule_delete",
-        access: UiAccess::Tenant(crate::ui_routes::ROUTES_SCRITTURA),
-        operation: "ui.manage.schedule_delete",
-        probe_body: "tenant=acme&name=ufficio",
-    },
-    UiServerFn {
-        path: "/api/schedule_create_holidays",
-        access: UiAccess::Tenant(crate::ui_routes::ROUTES_SCRITTURA),
-        operation: "ui.manage.schedule_create_holidays",
-        probe_body: "tenant=acme&name=festivita",
-    },
-    UiServerFn {
-        path: "/api/inbound_route_rules",
-        access: UiAccess::Tenant(crate::ui_routes::ROUTES_ELENCO),
-        operation: "ui.manage.inbound_route_rules",
-        probe_body: "tenant=acme&name=principale",
-    },
-    UiServerFn {
-        path: "/api/inbound_rules_set",
-        access: UiAccess::Tenant(crate::ui_routes::ROUTES_SCRITTURA),
-        operation: "ui.manage.inbound_rules_set",
-        probe_body: "tenant=acme&name=principale&rules=%5B%5D",
-    },
-    UiServerFn {
-        path: "/api/inbound_rules_reorder",
-        access: UiAccess::Tenant(crate::ui_routes::ROUTES_SCRITTURA),
-        operation: "ui.manage.inbound_rules_reorder",
-        probe_body: "tenant=acme&name=principale&rules=%5B%5D",
-    },
-    UiServerFn {
-        path: "/api/outbound_route_rules",
-        access: UiAccess::Tenant(crate::ui_routes::ROUTES_ELENCO),
-        operation: "ui.manage.outbound_route_rules",
-        probe_body: "tenant=acme&name=nazionali",
-    },
-    UiServerFn {
-        path: "/api/outbound_rules_set",
-        access: UiAccess::Tenant(crate::ui_routes::ROUTES_SCRITTURA),
-        operation: "ui.manage.outbound_rules_set",
-        probe_body: "tenant=acme&name=nazionali&rules=%5B%5D",
-    },
-    UiServerFn {
-        path: "/api/outbound_rules_reorder",
-        access: UiAccess::Tenant(crate::ui_routes::ROUTES_SCRITTURA),
-        operation: "ui.manage.outbound_rules_reorder",
-        probe_body: "tenant=acme&name=nazionali&rules=%5B%5D",
-    },
-    UiServerFn {
-        path: "/api/outbound_fallback_set",
-        access: UiAccess::Tenant(crate::ui_routes::ROUTES_SCRITTURA),
-        operation: "ui.manage.outbound_fallback_set",
-        probe_body: "tenant=acme&name=nazionali&trunks=sede&strategy=ordered",
-    },
-    UiServerFn {
-        path: "/api/trunk_pricing",
-        access: UiAccess::Tenant(crate::ui_trunks::TRUNKS_LETTURA),
-        operation: "ui.manage.trunk_pricing",
-        probe_body: "tenant=acme&name=sede",
-    },
-    UiServerFn {
-        path: "/api/trunk_tariff_set",
-        access: UiAccess::Tenant(crate::ui_trunks::TRUNKS_SCRITTURA),
-        operation: "ui.manage.trunk_tariff_set",
-        probe_body: "tenant=acme&name=sede&tariff=%5B%5D",
-    },
-    UiServerFn {
-        path: "/api/trunk_limit_set",
-        access: UiAccess::Tenant(crate::ui_trunks::TRUNKS_SCRITTURA),
-        operation: "ui.manage.trunk_limit_set",
-        probe_body: "tenant=acme&name=sede&max_channels=",
-    },
-    UiServerFn {
-        path: "/api/tenant_timezone_get",
-        access: UiAccess::Tenant(crate::ui_cdr::CDR_LETTURA),
-        operation: "ui.manage.tenant_timezone_get",
-        probe_body: "tenant=acme",
-    },
-    UiServerFn {
-        path: "/api/tenant_timezone_set",
-        access: UiAccess::Tenant(crate::ui_cdr::CDR_SCRITTURA),
-        operation: "ui.manage.tenant_timezone_set",
-        probe_body: "tenant=acme&timezone=Europe%2FRome",
-    },
-    UiServerFn {
-        path: "/api/recordings_list",
-        access: UiAccess::Tenant(crate::ui_recordings::CALL_RECORDINGS_LETTURA),
-        operation: "ui.manage.recordings_list",
-        probe_body: "tenant=acme&number=&from=&to=&extension=&origin=&page=0",
-    },
-    UiServerFn {
-        path: "/api/recording_delete",
-        access: UiAccess::Tenant(crate::ui_recordings::CALL_RECORDINGS_SCRITTURA),
-        operation: "ui.manage.recording_delete",
-        probe_body: "tenant=acme&id=x",
-    },
-    UiServerFn {
-        path: "/api/recording_settings_get",
-        access: UiAccess::Tenant(crate::ui_recordings::CALL_RECORDINGS_LETTURA),
-        operation: "ui.manage.recording_settings_get",
-        probe_body: "tenant=acme",
-    },
-    UiServerFn {
-        path: "/api/recording_retention_preview",
-        access: UiAccess::Tenant(crate::ui_recordings::CALL_RECORDINGS_SCRITTURA),
-        operation: "ui.manage.recording_retention_preview",
-        probe_body: "tenant=acme&days=30",
-    },
-    UiServerFn {
-        path: "/api/recording_settings_save",
-        access: UiAccess::Tenant(crate::ui_recordings::CALL_RECORDINGS_SCRITTURA),
-        operation: "ui.manage.recording_settings_save",
-        probe_body: "tenant=acme&days=30&announce_sound=",
-    },
-    UiServerFn {
-        path: "/api/cdr_call_recordings",
-        access: UiAccess::Tenant(crate::ui_recordings::CALL_RECORDINGS_LETTURA),
-        operation: "ui.manage.cdr_call_recordings",
-        probe_body: "tenant=acme&call_id=x",
-    },
-    UiServerFn {
-        path: "/api/record_route_get",
-        access: UiAccess::Tenant(crate::ui_routes::ROUTES_LETTURA),
-        operation: "ui.manage.record_route_get",
-        probe_body: "tenant=acme&direction=inbound&name=x",
-    },
-    UiServerFn {
-        path: "/api/record_route_save",
-        access: UiAccess::Tenant(crate::ui_routes::ROUTES_SCRITTURA),
-        operation: "ui.manage.record_route_save",
-        probe_body: "tenant=acme&direction=inbound&name=x&payload=%7B%7D",
-    },
-    UiServerFn {
-        path: "/api/record_queue_get",
-        access: UiAccess::Tenant(crate::ui_queues::QUEUES_LETTURA),
-        operation: "ui.manage.record_queue_get",
-        probe_body: "tenant=acme&number=800",
-    },
-    UiServerFn {
-        path: "/api/record_queue_save",
-        access: UiAccess::Tenant(crate::ui_queues::QUEUES_SCRITTURA),
-        operation: "ui.manage.record_queue_save",
-        probe_body: "tenant=acme&number=800&payload=%7B%7D",
-    },
-    UiServerFn {
-        path: "/api/record_extension_get",
-        access: UiAccess::Tenant(crate::ui_extensions::EXTENSIONS_LETTURA),
-        operation: "ui.manage.record_extension_get",
-        probe_body: "tenant=acme&number=100",
-    },
-    UiServerFn {
-        path: "/api/record_extension_save",
-        access: UiAccess::Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
-        operation: "ui.manage.record_extension_save",
-        probe_body: "tenant=acme&number=100&payload=%7B%7D",
-    },
-    UiServerFn {
-        path: "/api/record_room_get",
-        access: UiAccess::Tenant(crate::ui_voicemail::CONFERENCES_ELENCO),
-        operation: "ui.manage.record_room_get",
-        probe_body: "tenant=acme&number=800",
-    },
-    UiServerFn {
-        path: "/api/record_room_save",
-        access: UiAccess::Tenant(crate::ui_voicemail::CONFERENCES_SCRITTURA),
-        operation: "ui.manage.record_room_save",
-        probe_body: "tenant=acme&number=800&payload=%7B%7D",
-    }, // Telefoni e provisioning del tenant (modulo `Phones`).
-    UiServerFn {
-        path: "/api/phones_list",
-        access: UiAccess::Tenant(crate::ui_phones::PHONES_ELENCO),
-        operation: "ui.manage.phones_list",
-        probe_body: "tenant=acme",
-    },
-    UiServerFn {
-        path: "/api/phone_get",
-        access: UiAccess::Tenant(crate::ui_phones::PHONES_LETTURA),
-        operation: "ui.manage.phone_get",
-        probe_body: "tenant=acme&mac=805ec0aa1601",
-    },
-    UiServerFn {
-        path: "/api/phone_connect_url",
-        access: UiAccess::Tenant(crate::ui_phones::PHONES_LETTURA),
-        operation: "ui.manage.phone_connect_url",
-        probe_body: "tenant=acme",
-    },
-    UiServerFn {
-        path: "/api/phone_choices",
-        access: UiAccess::Tenant(crate::ui_phones::PHONES_SCRITTURA),
-        operation: "ui.manage.phone_choices",
-        probe_body: "tenant=acme&mac=",
-    },
-    UiServerFn {
-        path: "/api/phone_create",
-        access: UiAccess::Tenant(crate::ui_phones::PHONES_SCRITTURA),
-        operation: "ui.manage.phone_create",
-        probe_body: "tenant=acme&mac=805ec0aa1601&vendor=yealink&model=T54W&extension=&transport=udp&label=",
-    },
-    UiServerFn {
-        path: "/api/phone_update",
-        access: UiAccess::Tenant(crate::ui_phones::PHONES_SCRITTURA),
-        operation: "ui.manage.phone_update",
-        probe_body: "tenant=acme&mac=805ec0aa1601&vendor=yealink&model=T54W&extension=&transport=udp&label=",
-    },
-    UiServerFn {
-        path: "/api/phone_delete",
-        access: UiAccess::Tenant(crate::ui_phones::PHONES_SCRITTURA),
-        operation: "ui.manage.phone_delete",
-        probe_body: "tenant=acme&mac=805ec0aa1601",
-    },
-    UiServerFn {
-        path: "/api/phones_unknown",
-        access: UiAccess::Tenant(crate::ui_phones::PHONES_LETTURA),
-        operation: "ui.manage.phones_unknown",
-        probe_body: "tenant=acme",
-    },
-    UiServerFn {
-        path: "/api/phone_unknown_delete",
-        access: UiAccess::Tenant(crate::ui_phones::PHONES_SCRITTURA),
-        operation: "ui.manage.phone_unknown_delete",
-        probe_body: "tenant=acme&mac=805ec0aa1601",
-    },
-    UiServerFn {
-        path: "/api/provisioning_settings",
-        access: UiAccess::Tenant(crate::ui_phones::PHONES_LETTURA),
-        operation: "ui.manage.provisioning_settings",
-        probe_body: "tenant=acme",
-    },
-    UiServerFn {
-        path: "/api/provisioning_settings_save",
-        access: UiAccess::Tenant(crate::ui_phones::PHONES_SCRITTURA),
-        operation: "ui.manage.provisioning_settings_save",
-        probe_body: "tenant=acme&sip_host=&resync_min=60&language=it&networks=",
-    },
-    UiServerFn {
-        path: "/api/directory_settings",
-        access: UiAccess::Tenant(crate::ui_phones::PHONES_LETTURA),
-        operation: "ui.manage.directory_settings",
-        probe_body: "tenant=acme",
-    },
-    UiServerFn {
-        path: "/api/directory_settings_save",
-        access: UiAccess::Tenant(crate::ui_phones::PHONES_SCRITTURA),
-        operation: "ui.manage.directory_settings_save",
-        probe_body: "tenant=acme&enabled=false&extensions=true&shared=true&personal=true&max_entries=1000&refresh_min=60&outside_prefix=",
-    },
-    UiServerFn {
-        path: "/api/provisioning_rotate",
-        access: UiAccess::Tenant(crate::ui_phones::PHONES_SCRITTURA),
-        operation: "ui.manage.provisioning_rotate",
-        probe_body: "tenant=acme&immediate=false",
-    },
-    UiServerFn {
-        path: "/api/extension_phones",
-        access: UiAccess::Tenant(crate::ui_phones::PHONES_ELENCO),
-        operation: "ui.manage.extension_phones",
-        probe_body: "tenant=acme&number=100",
-    },
-    // Catalogo, tasti e modelli dei tasti (Fase 3, pezzo 2).
-    UiServerFn {
-        path: "/api/phone_models",
-        access: UiAccess::Tenant(crate::ui_phones::PHONES_ELENCO),
-        operation: "ui.manage.phone_models",
-        probe_body: "tenant=acme",
-    },
-    UiServerFn {
-        path: "/api/phone_keys",
-        access: UiAccess::Tenant(crate::ui_phones::PHONES_LETTURA),
-        operation: "ui.manage.phone_keys",
-        probe_body: "tenant=acme&mac=805ec0aa1601",
-    },
-    UiServerFn {
-        path: "/api/phone_keys_save",
-        access: UiAccess::Tenant(crate::ui_phones::PHONES_SCRITTURA),
-        operation: "ui.manage.phone_keys_save",
-        probe_body: "tenant=acme&mac=805ec0aa1601&mode=inherit&payload=",
-    },
-    UiServerFn {
-        path: "/api/phone_key_templates",
-        access: UiAccess::Tenant(crate::ui_phones::PHONES_LETTURA),
-        operation: "ui.manage.phone_key_templates",
-        probe_body: "tenant=acme",
-    },
-    UiServerFn {
-        path: "/api/phone_key_template",
-        access: UiAccess::Tenant(crate::ui_phones::PHONES_LETTURA),
-        operation: "ui.manage.phone_key_template",
-        probe_body: "tenant=acme&vendor=yealink&model=T54W",
-    },
-    UiServerFn {
-        path: "/api/phone_key_template_save",
-        access: UiAccess::Tenant(crate::ui_phones::PHONES_SCRITTURA),
-        operation: "ui.manage.phone_key_template_save",
-        probe_body: "tenant=acme&vendor=yealink&model=T54W&payload=%5B%5D",
-    },
-    UiServerFn {
-        path: "/api/phone_key_template_delete",
-        access: UiAccess::Tenant(crate::ui_phones::PHONES_SCRITTURA),
-        operation: "ui.manage.phone_key_template_delete",
-        probe_body: "tenant=acme&vendor=yealink&model=T54W",
-    },
-    // Provisioning della piattaforma.
-    UiServerFn {
-        path: "/api/platform_provisioning",
-        access: UiAccess::PlatformSession,
-        operation: "ui.platform.provisioning",
-        probe_body: "",
-    },
-    UiServerFn {
-        path: "/api/platform_provisioning_save",
-        access: UiAccess::PlatformSession,
-        operation: "ui.platform.provisioning_save",
-        probe_body: "public_url=&sip_host=&allow_plain_http=false",
-    },
-    // TFTP integrato della piattaforma (Fase 3, pezzo 5).
-    UiServerFn {
-        path: "/api/platform_tftp",
-        access: UiAccess::PlatformSession,
-        operation: "ui.platform.tftp",
-        probe_body: "",
-    },
-    UiServerFn {
-        path: "/api/platform_tftp_save",
-        access: UiAccess::PlatformSession,
-        operation: "ui.platform.tftp_save",
-        probe_body: "enabled=false&port=6969",
-    },
-    // File personalizzati e firmware del tenant (Fase 3, pezzo 3): la
-    // sorgente e le scritture con `Scrittura`.
-    UiServerFn {
-        path: "/api/phone_files",
-        access: UiAccess::Tenant(crate::ui_phones::PHONES_LETTURA),
-        operation: "ui.manage.phone_files",
-        probe_body: "tenant=acme",
-    },
-    UiServerFn {
-        path: "/api/phone_file",
-        access: UiAccess::Tenant(crate::ui_phones::PHONES_SCRITTURA),
-        operation: "ui.manage.phone_file",
-        probe_body: "tenant=acme&vendor=yealink&model=T54W",
-    },
-    UiServerFn {
-        path: "/api/phone_file_save",
-        access: UiAccess::Tenant(crate::ui_phones::PHONES_SCRITTURA),
-        operation: "ui.manage.phone_file_save",
-        probe_body: "tenant=acme&vendor=yealink&model=T54W&mode=extra&source=%23",
-    },
-    UiServerFn {
-        path: "/api/phone_file_preview",
-        access: UiAccess::Tenant(crate::ui_phones::PHONES_SCRITTURA),
-        operation: "ui.manage.phone_file_preview",
-        probe_body: "tenant=acme&vendor=yealink&model=T54W&mode=extra&source=%23&mac=",
-    },
-    UiServerFn {
-        path: "/api/phone_file_delete",
-        access: UiAccess::Tenant(crate::ui_phones::PHONES_SCRITTURA),
-        operation: "ui.manage.phone_file_delete",
-        probe_body: "tenant=acme&vendor=yealink&model=T54W",
-    },
-    UiServerFn {
-        path: "/api/phone_firmware",
-        access: UiAccess::Tenant(crate::ui_phones::PHONES_LETTURA),
-        operation: "ui.manage.phone_firmware",
-        probe_body: "tenant=acme",
-    },
-    UiServerFn {
-        path: "/api/phone_firmware_choice",
-        access: UiAccess::Tenant(crate::ui_phones::PHONES_SCRITTURA),
-        operation: "ui.manage.phone_firmware_choice",
-        probe_body: "tenant=acme&vendor=yealink&model=T54W&choice=platform",
-    },
-    // Rubrica del tenant (modulo `Contacts`).
-    UiServerFn {
-        path: "/api/contacts_list",
-        access: UiAccess::Tenant(crate::ui_contacts::CONTACTS_ELENCO),
-        operation: "ui.manage.contacts_list",
-        probe_body: "tenant=acme&q=&page=0",
-    },
-    UiServerFn {
-        path: "/api/contact_get",
-        access: UiAccess::Tenant(crate::ui_contacts::CONTACTS_LETTURA),
-        operation: "ui.manage.contact_get",
-        probe_body: "tenant=acme&id=65a1b2c3d4e5f60718293a4b",
-    },
-    UiServerFn {
-        path: "/api/contact_save",
-        access: UiAccess::Tenant(crate::ui_contacts::CONTACTS_SCRITTURA),
-        operation: "ui.manage.contact_save",
-        probe_body: "tenant=acme&id=&payload=%7B%7D",
-    },
-    UiServerFn {
-        path: "/api/contact_delete",
-        access: UiAccess::Tenant(crate::ui_contacts::CONTACTS_SCRITTURA),
-        operation: "ui.manage.contact_delete",
-        probe_body: "tenant=acme&id=65a1b2c3d4e5f60718293a4b",
-    },
-    UiServerFn {
-        path: "/api/contacts_delete",
-        access: UiAccess::Tenant(crate::ui_contacts::CONTACTS_SCRITTURA),
-        operation: "ui.manage.contacts_delete",
-        probe_body: "tenant=acme&ids=",
-    },
-    UiServerFn {
-        path: "/api/contacts_settings",
-        access: UiAccess::Tenant(crate::ui_contacts::CONTACTS_LETTURA),
-        operation: "ui.manage.contacts_settings",
-        probe_body: "tenant=acme",
-    },
-    UiServerFn {
-        path: "/api/contacts_settings_save",
-        access: UiAccess::Tenant(crate::ui_contacts::CONTACTS_SCRITTURA),
-        operation: "ui.manage.contacts_settings_save",
-        probe_body: "tenant=acme&caller_name=sempre",
-    },
-    UiServerFn {
-        path: "/api/contact_lookup",
-        access: UiAccess::Tenant(crate::ui_contacts::CONTACTS_ELENCO),
-        operation: "ui.manage.contact_lookup",
-        probe_body: "tenant=acme&number=0612345",
-    },
-    // Contatti personali (Fase 3, pezzo 7): `TenantSelf`, sempre sull'utente
-    // della sessione.
-    UiServerFn {
-        path: "/api/personal_me",
-        access: UiAccess::TenantSelf,
-        operation: "ui.manage.personal_me",
-        probe_body: "tenant=acme",
-    },
-    UiServerFn {
-        path: "/api/personal_settings_save",
-        access: UiAccess::TenantSelf,
-        operation: "ui.manage.personal_settings_save",
-        probe_body: "tenant=acme&caller_name=true",
-    },
-    UiServerFn {
-        path: "/api/personal_phone_directory_save",
-        access: UiAccess::TenantSelf,
-        operation: "ui.manage.personal_phone_directory_save",
-        probe_body: "tenant=acme&phone_directory=false",
-    },
-    UiServerFn {
-        path: "/api/personal_contacts_list",
-        access: UiAccess::TenantSelf,
-        operation: "ui.manage.personal_contacts_list",
-        probe_body: "tenant=acme&q=&page=0",
-    },
-    UiServerFn {
-        path: "/api/personal_contact_get",
-        access: UiAccess::TenantSelf,
-        operation: "ui.manage.personal_contact_get",
-        probe_body: "tenant=acme&id=000000000000000000000000",
-    },
-    UiServerFn {
-        path: "/api/personal_contact_save",
-        access: UiAccess::TenantSelf,
-        operation: "ui.manage.personal_contact_save",
-        probe_body: "tenant=acme&id=&payload=%7B%7D",
-    },
-    UiServerFn {
-        path: "/api/personal_contact_delete",
-        access: UiAccess::TenantSelf,
-        operation: "ui.manage.personal_contact_delete",
-        probe_body: "tenant=acme&id=000000000000000000000000",
-    },
-    UiServerFn {
-        path: "/api/personal_contacts_delete",
-        access: UiAccess::TenantSelf,
-        operation: "ui.manage.personal_contacts_delete",
-        probe_body: "tenant=acme&ids=000000000000000000000000",
-    },
-    UiServerFn {
-        path: "/api/personal_contacts_delete_all",
-        access: UiAccess::TenantSelf,
-        operation: "ui.manage.personal_contacts_delete_all",
-        probe_body: "tenant=acme",
-    },
-    UiServerFn {
-        path: "/api/personal_contact_lookup",
-        access: UiAccess::TenantSelf,
-        operation: "ui.manage.personal_contact_lookup",
-        probe_body: "tenant=acme&number=0612345",
-    },
-    // Legame utente-interno (Fase 3, pezzo 7): `Extensions: Scrittura`.
-    UiServerFn {
-        path: "/api/extension_linkable_users",
-        access: UiAccess::Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
-        operation: "ui.manage.extension_linkable_users",
-        probe_body: "tenant=acme",
-    },
-    UiServerFn {
-        path: "/api/extension_link_set",
-        access: UiAccess::Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
-        operation: "ui.manage.extension_link_set",
-        probe_body: "tenant=acme&number=100&user_id=u1",
-    },
-    // SIP cifrato della piattaforma.
-    UiServerFn {
-        path: "/api/platform_sip_tls",
-        access: UiAccess::PlatformSession,
-        operation: "ui.platform.sip_tls",
-        probe_body: "",
-    },
-    UiServerFn {
-        path: "/api/platform_sip_tls_set",
-        access: UiAccess::PlatformSession,
-        operation: "ui.platform.sip_tls_set",
-        probe_body: "enabled=false",
-    },
-    UiServerFn {
-        path: "/api/platform_sip_tls_reload",
-        access: UiAccess::PlatformSession,
-        operation: "ui.platform.sip_tls_reload",
-        probe_body: "",
-    },
-    // Libreria dei firmware della piattaforma.
-    UiServerFn {
-        path: "/api/platform_firmware",
-        access: UiAccess::PlatformSession,
-        operation: "ui.platform.firmware",
-        probe_body: "",
-    },
-    UiServerFn {
-        path: "/api/platform_firmware_update",
-        access: UiAccess::PlatformSession,
-        operation: "ui.platform.firmware_update",
-        probe_body: "short_id=0123456789abcdef&models=T54W&note=",
-    },
-    UiServerFn {
-        path: "/api/platform_firmware_delete",
-        access: UiAccess::PlatformSession,
-        operation: "ui.platform.firmware_delete",
-        probe_body: "short_id=0123456789abcdef",
-    },
-    UiServerFn {
-        path: "/api/platform_firmware_default",
-        access: UiAccess::PlatformSession,
-        operation: "ui.platform.firmware_default",
-        probe_body: "vendor=yealink&model=T54W&version=",
-    },
-    // Utenti, ruoli e cambio password (Fase 4, pezzo 1): `Users` del
-    // tenant, `TenantSelf` per il cambio della propria password (ammesso
-    // con la sessione limitata), la piattaforma per gli utenti dei tenant.
-    UiServerFn {
-        path: "/api/ui_users_list",
-        access: UiAccess::Tenant(crate::ui_users::USERS_ELENCO),
-        operation: "ui.manage.users_list",
-        probe_body: "tenant=acme&q=&after=",
-    },
-    UiServerFn {
-        path: "/api/ui_users_get",
-        access: UiAccess::Tenant(crate::ui_users::USERS_LETTURA),
-        operation: "ui.manage.users_get",
-        probe_body: "tenant=acme&id=u1",
-    },
-    UiServerFn {
-        path: "/api/ui_users_create",
-        access: UiAccess::Tenant(crate::ui_users::USERS_SCRITTURA),
-        operation: "ui.manage.users_create",
-        probe_body: "tenant=acme&username=sonda&display_name=Sonda&email=&password=&roles=",
-    },
-    UiServerFn {
-        path: "/api/ui_users_update",
-        access: UiAccess::Tenant(crate::ui_users::USERS_SCRITTURA),
-        operation: "ui.manage.users_update",
-        probe_body: "tenant=acme&id=u1&display_name=Sonda&email=&active=true",
-    },
-    UiServerFn {
-        path: "/api/ui_users_delete",
-        access: UiAccess::Tenant(crate::ui_users::USERS_SCRITTURA),
-        operation: "ui.manage.users_delete",
-        probe_body: "tenant=acme&id=u1",
-    },
-    UiServerFn {
-        path: "/api/ui_users_set_roles",
-        access: UiAccess::Tenant(crate::ui_users::USERS_SCRITTURA),
-        operation: "ui.manage.users_set_roles",
-        probe_body: "tenant=acme&id=u1&roles=",
-    },
-    UiServerFn {
-        path: "/api/ui_users_reset_password",
-        access: UiAccess::Tenant(crate::ui_users::USERS_SCRITTURA),
-        operation: "ui.manage.users_reset_password",
-        probe_body: "tenant=acme&id=u1&password=",
-    },
-    UiServerFn {
-        path: "/api/ui_roles_list",
-        access: UiAccess::Tenant(crate::ui_users::USERS_ELENCO),
-        operation: "ui.manage.roles_list",
-        probe_body: "tenant=acme",
-    },
-    UiServerFn {
-        path: "/api/ui_roles_get",
-        access: UiAccess::Tenant(crate::ui_users::USERS_LETTURA),
-        operation: "ui.manage.roles_get",
-        probe_body: "tenant=acme&slug=sonda",
-    },
-    UiServerFn {
-        path: "/api/ui_roles_create",
-        access: UiAccess::Tenant(crate::ui_users::USERS_SCRITTURA),
-        operation: "ui.manage.roles_create",
-        probe_body: "tenant=acme&slug=sonda&name=Sonda&description=&priority=10&grants=",
-    },
-    UiServerFn {
-        path: "/api/ui_roles_update",
-        access: UiAccess::Tenant(crate::ui_users::USERS_SCRITTURA),
-        operation: "ui.manage.roles_update",
-        probe_body: "tenant=acme&slug=sonda&name=Sonda&description=&priority=10&grants=",
-    },
-    UiServerFn {
-        path: "/api/ui_roles_delete",
-        access: UiAccess::Tenant(crate::ui_users::USERS_SCRITTURA),
-        operation: "ui.manage.roles_delete",
-        probe_body: "tenant=acme&slug=sonda",
-    },
-    UiServerFn {
-        path: "/api/ui_roles_modules",
-        access: UiAccess::Tenant(crate::ui_users::USERS_ELENCO),
-        operation: "ui.manage.roles_modules",
-        probe_body: "tenant=acme",
-    },
-    // Token personali (Fase 4, pezzo 10): le «mie» sono `TenantSelf`, sempre
-    // sull'utente della sessione; quelle dell'amministratore `Users`.
-    UiServerFn {
-        path: "/api/ui_my_tokens",
-        access: UiAccess::TenantSelf,
-        operation: "ui.manage.my_tokens",
-        probe_body: "tenant=acme",
-    },
-    UiServerFn {
-        path: "/api/ui_my_token_get",
-        access: UiAccess::TenantSelf,
-        operation: "ui.manage.my_token_get",
-        probe_body: "tenant=acme&id=sonda",
-    },
-    UiServerFn {
-        path: "/api/ui_my_token_create",
-        access: UiAccess::TenantSelf,
-        operation: "ui.manage.my_token_create",
-        probe_body: "tenant=acme&label=&days=30&all_permissions=true&grants=&me_access=true",
-    },
-    UiServerFn {
-        path: "/api/ui_my_token_revoke",
-        access: UiAccess::TenantSelf,
-        operation: "ui.manage.my_token_revoke",
-        probe_body: "tenant=acme&id=sonda",
-    },
-    UiServerFn {
-        path: "/api/ui_personal_tokens",
-        access: UiAccess::Tenant(crate::ui_users::USERS_ELENCO),
-        operation: "ui.manage.personal_tokens_list",
-        probe_body: "tenant=acme",
-    },
-    UiServerFn {
-        path: "/api/ui_personal_token_get",
-        access: UiAccess::Tenant(crate::ui_users::USERS_LETTURA),
-        operation: "ui.manage.personal_token_get",
-        probe_body: "tenant=acme&id=sonda",
-    },
-    UiServerFn {
-        path: "/api/ui_personal_token_revoke",
-        access: UiAccess::Tenant(crate::ui_users::USERS_SCRITTURA),
-        operation: "ui.manage.personal_token_revoke",
-        probe_body: "tenant=acme&id=sonda",
-    },
-    // Applicazioni e token (Fase 4, pezzo 2): `Applications` del tenant.
-    UiServerFn {
-        path: "/api/ui_applications_list",
-        access: UiAccess::Tenant(crate::ui_applications::APPLICATIONS_ELENCO),
-        operation: "ui.manage.applications_list",
-        probe_body: "tenant=acme&q=&after=",
-    },
-    UiServerFn {
-        path: "/api/ui_applications_get",
-        access: UiAccess::Tenant(crate::ui_applications::APPLICATIONS_LETTURA),
-        operation: "ui.manage.applications_get",
-        probe_body: "tenant=acme&id=a1",
-    },
-    UiServerFn {
-        path: "/api/ui_applications_create",
-        access: UiAccess::Tenant(crate::ui_applications::APPLICATIONS_SCRITTURA),
-        operation: "ui.manage.applications_create",
-        probe_body: "tenant=acme&name=Sonda&description=&grants=",
-    },
-    UiServerFn {
-        path: "/api/ui_applications_update",
-        access: UiAccess::Tenant(crate::ui_applications::APPLICATIONS_SCRITTURA),
-        operation: "ui.manage.applications_update",
-        probe_body: "tenant=acme&id=a1&name=Sonda&description=&grants=&active=true",
-    },
-    UiServerFn {
-        path: "/api/ui_applications_set_active",
-        access: UiAccess::Tenant(crate::ui_applications::APPLICATIONS_SCRITTURA),
-        operation: "ui.manage.applications_set_active",
-        probe_body: "tenant=acme&id=a1&active=true",
-    },
-    UiServerFn {
-        path: "/api/ui_applications_delete",
-        access: UiAccess::Tenant(crate::ui_applications::APPLICATIONS_SCRITTURA),
-        operation: "ui.manage.applications_delete",
-        probe_body: "tenant=acme&id=a1",
-    },
-    UiServerFn {
-        path: "/api/ui_applications_token_create",
-        access: UiAccess::Tenant(crate::ui_applications::APPLICATIONS_SCRITTURA),
-        operation: "ui.manage.applications_token_create",
-        probe_body: "tenant=acme&id=a1&label=&expires_on=",
-    },
-    UiServerFn {
-        path: "/api/ui_applications_token_revoke",
-        access: UiAccess::Tenant(crate::ui_applications::APPLICATIONS_SCRITTURA),
-        operation: "ui.manage.applications_token_revoke",
-        probe_body: "tenant=acme&id=a1&token_id=0123456789abcdef",
-    },
-    // Webhook delle applicazioni (Fase 4, pezzo 9): `Applications` del tenant.
-    UiServerFn {
-        path: "/api/ui_webhooks_list",
-        access: UiAccess::Tenant(crate::ui_applications::APPLICATIONS_LETTURA),
-        operation: "ui.manage.webhooks_list",
-        probe_body: "tenant=acme&app_id=a1",
-    },
-    UiServerFn {
-        path: "/api/ui_webhooks_get",
-        access: UiAccess::Tenant(crate::ui_applications::APPLICATIONS_LETTURA),
-        operation: "ui.manage.webhooks_get",
-        probe_body: "tenant=acme&app_id=a1&webhook_id=w1",
-    },
-    UiServerFn {
-        path: "/api/ui_webhooks_create",
-        access: UiAccess::Tenant(crate::ui_applications::APPLICATIONS_SCRITTURA),
-        operation: "ui.manage.webhooks_create",
-        probe_body: "tenant=acme&app_id=a1&url=https%3A%2F%2Fcrm.example.com%2F&description=&events=call.*",
-    },
-    UiServerFn {
-        path: "/api/ui_webhooks_update",
-        access: UiAccess::Tenant(crate::ui_applications::APPLICATIONS_SCRITTURA),
-        operation: "ui.manage.webhooks_update",
-        probe_body: "tenant=acme&app_id=a1&webhook_id=w1&url=https%3A%2F%2Fcrm.example.com%2F&description=&events=call.*&enabled=",
-    },
-    UiServerFn {
-        path: "/api/ui_webhooks_delete",
-        access: UiAccess::Tenant(crate::ui_applications::APPLICATIONS_SCRITTURA),
-        operation: "ui.manage.webhooks_delete",
-        probe_body: "tenant=acme&app_id=a1&webhook_id=w1",
-    },
-    UiServerFn {
-        path: "/api/ui_webhooks_rotate_secret",
-        access: UiAccess::Tenant(crate::ui_applications::APPLICATIONS_SCRITTURA),
-        operation: "ui.manage.webhooks_rotate_secret",
-        probe_body: "tenant=acme&app_id=a1&webhook_id=w1&keep_previous=true",
-    },
-    UiServerFn {
-        path: "/api/ui_webhooks_ping",
-        access: UiAccess::Tenant(crate::ui_applications::APPLICATIONS_SCRITTURA),
-        operation: "ui.manage.webhooks_ping",
-        probe_body: "tenant=acme&app_id=a1&webhook_id=w1",
-    },
-    UiServerFn {
-        path: "/api/ui_webhooks_deliveries",
-        access: UiAccess::Tenant(crate::ui_applications::APPLICATIONS_LETTURA),
-        operation: "ui.manage.webhooks_deliveries",
-        probe_body: "tenant=acme&app_id=a1&webhook_id=w1&status=&after=",
-    },
-    UiServerFn {
-        path: "/api/ui_webhooks_delivery",
-        access: UiAccess::Tenant(crate::ui_applications::APPLICATIONS_LETTURA),
-        operation: "ui.manage.webhooks_delivery",
-        probe_body: "tenant=acme&app_id=a1&webhook_id=w1&delivery_id=d1",
-    },
-    UiServerFn {
-        path: "/api/ui_webhooks_delivery_retry",
-        access: UiAccess::Tenant(crate::ui_applications::APPLICATIONS_SCRITTURA),
-        operation: "ui.manage.webhooks_delivery_retry",
-        probe_body: "tenant=acme&app_id=a1&webhook_id=w1&delivery_id=d1",
-    },
-    // Reti interne dei webhook (Fase 4, pezzo 9): sessione di piattaforma.
-    UiServerFn {
-        path: "/api/ui_security_webhook_networks",
-        access: UiAccess::PlatformSession,
-        operation: "ui.platform.security_webhook_networks",
-        probe_body: "",
-    },
-    UiServerFn {
-        path: "/api/ui_security_webhook_networks_set",
-        access: UiAccess::PlatformSession,
-        operation: "ui.platform.security_webhook_networks_set",
-        probe_body: "networks=",
-    },
-    UiServerFn {
-        path: "/api/ui_change_password",
-        access: UiAccess::TenantSelf,
-        operation: "ui.manage.change_password",
-        probe_body: "tenant=acme&current_password=sonda123&new_password=sonda456",
-    },
-    UiServerFn {
-        path: "/api/ui_platform_tenants_list",
-        access: UiAccess::PlatformSession,
-        operation: "ui.platform.tenants_list",
-        probe_body: "",
-    },
-    UiServerFn {
-        path: "/api/ui_platform_tenant_users_list",
-        access: UiAccess::PlatformSession,
-        operation: "ui.platform.tenant_users_list",
-        probe_body: "slug=acme",
-    },
-    UiServerFn {
-        path: "/api/ui_platform_tenant_users_create",
-        access: UiAccess::PlatformSession,
-        operation: "ui.platform.tenant_users_create",
-        probe_body: "slug=acme&username=sonda&display_name=Sonda&email=&password=&roles=",
-    },
-    UiServerFn {
-        path: "/api/ui_platform_tenant_users_set_roles",
-        access: UiAccess::PlatformSession,
-        operation: "ui.platform.tenant_users_set_roles",
-        probe_body: "slug=acme&id=u1&roles=",
-    },
-    UiServerFn {
-        path: "/api/ui_platform_tenant_users_reset_password",
-        access: UiAccess::PlatformSession,
-        operation: "ui.platform.tenant_users_reset_password",
-        probe_body: "slug=acme&id=u1&password=",
-    },
-    // Web CTI (Fase 4, pezzo 11, §17): `WebCti: Scrittura`, sempre sull'interno
-    // della sessione (nessun argomento con il numero dell'interno).
-    UiServerFn {
-        path: "/api/ui_cti_overview",
-        access: UiAccess::Tenant(WEB_CTI_SCRITTURA),
-        operation: "ui.cti.overview",
-        probe_body: "tenant=acme",
-    },
-    UiServerFn {
-        path: "/api/ui_cti_set_dnd",
-        access: UiAccess::Tenant(WEB_CTI_SCRITTURA),
-        operation: "ui.cti.set_dnd",
-        probe_body: "tenant=acme&dnd=true",
-    },
-    UiServerFn {
-        path: "/api/ui_cti_set_status",
-        access: UiAccess::Tenant(WEB_CTI_SCRITTURA),
-        operation: "ui.cti.set_status",
-        probe_body: "tenant=acme&status=away",
-    },
-    UiServerFn {
-        path: "/api/ui_cti_dial",
-        access: UiAccess::Tenant(WEB_CTI_SCRITTURA),
-        operation: "ui.cti.dial",
-        probe_body: "tenant=acme&to=100",
-    },
-    UiServerFn {
-        path: "/api/ui_cti_hangup",
-        access: UiAccess::Tenant(WEB_CTI_SCRITTURA),
-        operation: "ui.cti.hangup",
-        probe_body: "tenant=acme&call_id=sonda",
-    },
-    UiServerFn {
-        path: "/api/ui_cti_hold",
-        access: UiAccess::Tenant(WEB_CTI_SCRITTURA),
-        operation: "ui.cti.hold",
-        probe_body: "tenant=acme&call_id=sonda",
-    },
-    UiServerFn {
-        path: "/api/ui_cti_resume",
-        access: UiAccess::Tenant(WEB_CTI_SCRITTURA),
-        operation: "ui.cti.resume",
-        probe_body: "tenant=acme&call_id=sonda",
-    },
-    UiServerFn {
-        path: "/api/ui_cti_transfer",
-        access: UiAccess::Tenant(WEB_CTI_SCRITTURA),
-        operation: "ui.cti.transfer",
-        probe_body: "tenant=acme&call_id=sonda&to=100&mode=blind",
-    },
-    UiServerFn {
-        path: "/api/ui_cti_transfer_complete",
-        access: UiAccess::Tenant(WEB_CTI_SCRITTURA),
-        operation: "ui.cti.transfer_complete",
-        probe_body: "tenant=acme&call_id=sonda",
-    },
-    UiServerFn {
-        path: "/api/ui_cti_transfer_cancel",
-        access: UiAccess::Tenant(WEB_CTI_SCRITTURA),
-        operation: "ui.cti.transfer_cancel",
-        probe_body: "tenant=acme&call_id=sonda",
-    },
-    UiServerFn {
-        path: "/api/ui_cti_contacts",
-        access: UiAccess::Tenant(WEB_CTI_SCRITTURA),
-        operation: "ui.cti.contacts",
-        probe_body: "tenant=acme&source=shared&search=&after=",
-    },
-    UiServerFn {
-        path: "/api/ui_cti_history",
-        access: UiAccess::Tenant(WEB_CTI_SCRITTURA),
-        operation: "ui.cti.history",
-        probe_body: "tenant=acme&period=7d&direction=&outcome=&search=&after=",
-    },
-    UiServerFn {
-        path: "/api/ui_cti_voicemail",
-        access: UiAccess::Tenant(WEB_CTI_SCRITTURA),
-        operation: "ui.cti.voicemail",
-        probe_body: "tenant=acme",
-    },
-    UiServerFn {
-        path: "/api/ui_cti_voicemail_mark",
-        access: UiAccess::Tenant(WEB_CTI_SCRITTURA),
-        operation: "ui.cti.voicemail_mark",
-        probe_body: "tenant=acme&id=sonda&read=true",
-    },
-    UiServerFn {
-        path: "/api/ui_cti_voicemail_delete",
-        access: UiAccess::Tenant(WEB_CTI_SCRITTURA),
-        operation: "ui.cti.voicemail_delete",
-        probe_body: "tenant=acme&id=sonda",
-    },
-    // Telefono nel browser (Fase 4, pezzo 12b, spec 12 §17.2).
-    UiServerFn {
-        path: "/api/ui_webrtc_config",
-        access: UiAccess::Tenant(WEB_CTI_SCRITTURA),
-        operation: "ui.cti.webrtc_config",
-        probe_body: "tenant=acme",
-    },
-];
+ui_server_fns! {
+    /// Server function della UI (`yggdrasil_ui::server`). Login: pubblico. Logout:
+    /// la sessione che chiude (del tenant indicato o della piattaforma). Stato del
+    /// sistema: `Stato: Lettura` del tenant (o la piattaforma, vedi la voce).
+    /// Wizard di setup (`/setup/api/*`): solo in modalità setup.
+    pub const UI_SERVER_FNS = [
+        {
+            path: "/api/tenant_login",
+            access: Public,
+            op: "ui.tenant_session_create",
+            probe: "tenant=acme&username=sonda&password=sonda",
+        },
+        {
+            path: "/api/tenant_logout",
+            access: TenantSession,
+            op: "ui.tenant_session_delete",
+            probe: "tenant=acme",
+        },
+        {
+            path: "/api/platform_login",
+            access: Public,
+            op: "ui.platform_session_create",
+            probe: "username=sonda&password=sonda",
+        },
+        {
+            path: "/api/platform_logout",
+            access: PlatformSession,
+            op: "ui.platform_session_delete",
+            probe: "",
+        },
+        {
+            path: "/api/tenant_system_status",
+            access: Tenant(STATO_LETTURA),
+            op: "ui.tenant_system_status",
+            probe: "tenant=acme",
+        },
+        {
+            path: "/api/platform_system_status",
+            access: PlatformSession,
+            op: "ui.platform_system_status",
+            probe: "",
+        },
+        {
+            path: "/setup/api/setup_create_platform_admin",
+            access: SetupMode,
+            op: "ui.setup_platform_admin_create",
+            probe: "display_name=Sonda&username=sonda&email=&password=password123",
+        },
+        {
+            path: "/setup/api/setup_create_tenant",
+            access: SetupMode,
+            op: "ui.setup_tenant_create",
+            probe: "tenant_slug=sonda&tenant_name=Sonda&display_name=Sonda&username=sonda&email=&password=password123",
+        },
+        {
+            path: "/setup/api/setup_save_config",
+            access: SetupMode,
+            op: "ui.setup_config_save",
+            probe: "",
+        },
+        // Pagine degli interni e delle code: elenco `Elenco`, dettaglio
+        // `Lettura`, modifiche (e dati che servono solo a modificare) `Scrittura`.
+        {
+            path: "/api/extensions_list",
+            access: Tenant(crate::ui_extensions::EXTENSIONS_ELENCO),
+            op: "ui.manage.extensions_list",
+            probe: "tenant=acme",
+        },
+        {
+            path: "/api/extension_get",
+            access: Tenant(crate::ui_extensions::EXTENSIONS_LETTURA),
+            op: "ui.manage.extension_get",
+            probe: "tenant=acme&number=100",
+        },
+        {
+            path: "/api/extension_status",
+            access: Tenant(crate::ui_extensions::EXTENSIONS_LETTURA),
+            op: "ui.manage.extension_status",
+            probe: "tenant=acme&number=100",
+        },
+        {
+            path: "/api/extension_blockers",
+            access: Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
+            op: "ui.manage.extension_blockers",
+            probe: "tenant=acme&number=100",
+        },
+        {
+            path: "/api/extension_create",
+            access: Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
+            op: "ui.manage.extension_create",
+            probe: "tenant=acme&number=100&display_name=Sonda&outbound_caller_id=",
+        },
+        {
+            path: "/api/extension_update",
+            access: Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
+            op: "ui.manage.extension_update",
+            probe: "tenant=acme&number=100&display_name=Sonda&outbound_caller_id=",
+        },
+        {
+            path: "/api/extension_delete",
+            access: Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
+            op: "ui.manage.extension_delete",
+            probe: "tenant=acme&number=100",
+        },
+        {
+            path: "/api/extension_regenerate_password",
+            access: Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
+            op: "ui.manage.extension_regenerate_password",
+            probe: "tenant=acme&number=100",
+        },
+        {
+            path: "/api/queues_list",
+            access: Tenant(crate::ui_queues::QUEUES_ELENCO),
+            op: "ui.manage.queues_list",
+            probe: "tenant=acme",
+        },
+        {
+            path: "/api/queue_get",
+            access: Tenant(crate::ui_queues::QUEUES_LETTURA),
+            op: "ui.manage.queue_get",
+            probe: "tenant=acme&number=500",
+        },
+        {
+            path: "/api/queue_blockers",
+            access: Tenant(crate::ui_queues::QUEUES_SCRITTURA),
+            op: "ui.manage.queue_blockers",
+            probe: "tenant=acme&number=500",
+        },
+        {
+            path: "/api/queue_member_options",
+            access: Tenant(crate::ui_queues::QUEUES_SCRITTURA),
+            op: "ui.manage.queue_member_options",
+            probe: "tenant=acme",
+        },
+        {
+            path: "/api/queue_create",
+            access: Tenant(crate::ui_queues::QUEUES_SCRITTURA),
+            op: "ui.manage.queue_create",
+            probe: "tenant=acme&number=500&display_name=Sonda&strategy=ring_all&members=100",
+        },
+        {
+            path: "/api/queue_update",
+            access: Tenant(crate::ui_queues::QUEUES_SCRITTURA),
+            op: "ui.manage.queue_update",
+            probe: "tenant=acme&number=500&display_name=Sonda&strategy=ring_all&members=100",
+        },
+        {
+            path: "/api/queue_delete",
+            access: Tenant(crate::ui_queues::QUEUES_SCRITTURA),
+            op: "ui.manage.queue_delete",
+            probe: "tenant=acme&number=500",
+        },
+        // Dispositivi e reperibilità degli interni e postazioni condivise: tutto
+        // con `Extensions: Scrittura`.
+        // Audio, IVR, ring group, operatori e follow-me (Fase 2, pezzo 3).
+        {
+            path: "/api/sounds_list",
+            access: Tenant(crate::ui_call_apps::SOUNDS_ELENCO),
+            op: "ui.manage.sounds_list",
+            probe: "tenant=acme",
+        },
+        {
+            path: "/api/sound_get",
+            access: Tenant(crate::ui_call_apps::SOUNDS_ELENCO),
+            op: "ui.manage.sound_get",
+            probe: "tenant=acme&name=sonda",
+        },
+        {
+            path: "/api/sound_create",
+            access: Tenant(crate::ui_call_apps::SOUNDS_SCRITTURA),
+            op: "ui.manage.sound_create",
+            probe: "tenant=acme&name=sonda&description=&phone_code=",
+        },
+        {
+            path: "/api/sound_update",
+            access: Tenant(crate::ui_call_apps::SOUNDS_SCRITTURA),
+            op: "ui.manage.sound_update",
+            probe: "tenant=acme&name=sonda&description=&phone_code=",
+        },
+        {
+            path: "/api/sound_delete",
+            access: Tenant(crate::ui_call_apps::SOUNDS_SCRITTURA),
+            op: "ui.manage.sound_delete",
+            probe: "tenant=acme&name=sonda",
+        },
+        {
+            path: "/api/ivrs_list",
+            access: Tenant(crate::ui_call_apps::IVR_ELENCO),
+            op: "ui.manage.ivrs_list",
+            probe: "tenant=acme",
+        },
+        {
+            path: "/api/ivr_get",
+            access: Tenant(crate::ui_call_apps::IVR_ELENCO),
+            op: "ui.manage.ivr_get",
+            probe: "tenant=acme&name=sonda",
+        },
+        {
+            path: "/api/ivr_options",
+            access: Tenant(crate::ui_call_apps::IVR_SCRITTURA),
+            op: "ui.manage.ivr_options",
+            probe: "tenant=acme",
+        },
+        {
+            path: "/api/ivr_save",
+            access: Tenant(crate::ui_call_apps::IVR_SCRITTURA),
+            op: "ui.manage.ivr_save",
+            probe: "tenant=acme&creating=true&payload=%7B%7D",
+        },
+        {
+            path: "/api/ivr_delete",
+            access: Tenant(crate::ui_call_apps::IVR_SCRITTURA),
+            op: "ui.manage.ivr_delete",
+            probe: "tenant=acme&name=sonda",
+        },
+        {
+            path: "/api/ring_groups_list",
+            access: Tenant(crate::ui_call_apps::RING_GROUPS_ELENCO),
+            op: "ui.manage.ring_groups_list",
+            probe: "tenant=acme",
+        },
+        {
+            path: "/api/ring_group_get",
+            access: Tenant(crate::ui_call_apps::RING_GROUPS_ELENCO),
+            op: "ui.manage.ring_group_get",
+            probe: "tenant=acme&name=sonda",
+        },
+        {
+            path: "/api/ring_group_options",
+            access: Tenant(crate::ui_call_apps::RING_GROUPS_SCRITTURA),
+            op: "ui.manage.ring_group_options",
+            probe: "tenant=acme",
+        },
+        {
+            path: "/api/ring_group_save",
+            access: Tenant(crate::ui_call_apps::RING_GROUPS_SCRITTURA),
+            op: "ui.manage.ring_group_save",
+            probe: "tenant=acme&creating=true&payload=%7B%7D",
+        },
+        {
+            path: "/api/ring_group_delete",
+            access: Tenant(crate::ui_call_apps::RING_GROUPS_SCRITTURA),
+            op: "ui.manage.ring_group_delete",
+            probe: "tenant=acme&name=sonda",
+        },
+        {
+            path: "/api/queue_app_get",
+            access: Tenant(crate::ui_queues::QUEUES_LETTURA),
+            op: "ui.manage.queue_app_get",
+            probe: "tenant=acme&number=500",
+        },
+        {
+            path: "/api/queue_app_options",
+            access: Tenant(crate::ui_queues::QUEUES_SCRITTURA),
+            op: "ui.manage.queue_app_options",
+            probe: "tenant=acme",
+        },
+        {
+            path: "/api/queue_app_save",
+            access: Tenant(crate::ui_queues::QUEUES_SCRITTURA),
+            op: "ui.manage.queue_app_save",
+            probe: "tenant=acme&number=500&payload=%7B%7D",
+        },
+        {
+            path: "/api/queue_live",
+            access: Tenant(crate::ui_queues::QUEUES_ELENCO),
+            op: "ui.manage.queue_live",
+            probe: "tenant=acme&number=500",
+        },
+        {
+            path: "/api/queue_agent_action",
+            access: Tenant(crate::ui_queues::QUEUES_SCRITTURA),
+            op: "ui.manage.queue_agent_action",
+            probe: "tenant=acme&number=500&extension=100&action=login",
+        },
+        {
+            path: "/api/follow_me_get",
+            access: Tenant(crate::ui_extensions::EXTENSIONS_ELENCO),
+            op: "ui.manage.follow_me_get",
+            probe: "tenant=acme&number=100",
+        },
+        {
+            path: "/api/follow_me_options",
+            access: Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
+            op: "ui.manage.follow_me_options",
+            probe: "tenant=acme",
+        },
+        {
+            path: "/api/follow_me_save",
+            access: Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
+            op: "ui.manage.follow_me_save",
+            probe: "tenant=acme&number=100&payload=%7B%7D",
+        },
+        {
+            path: "/api/follow_me_clear",
+            access: Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
+            op: "ui.manage.follow_me_clear",
+            probe: "tenant=acme&number=100",
+        },
+        {
+            path: "/api/follow_me_set_active",
+            access: Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
+            op: "ui.manage.follow_me_set_active",
+            probe: "tenant=acme&number=100&active=true",
+        },
+        {
+            path: "/api/presence_list",
+            access: Tenant(crate::ui_presence::PRESENCE_ELENCO),
+            op: "ui.manage.presence_list",
+            probe: "tenant=acme",
+        },
+        {
+            path: "/api/presence_get",
+            access: Tenant(crate::ui_presence::PRESENCE_LETTURA),
+            op: "ui.manage.presence_get",
+            probe: "tenant=acme&number=100",
+        },
+        {
+            path: "/api/presence_set_dnd",
+            access: Tenant(crate::ui_presence::PRESENCE_SCRITTURA),
+            op: "ui.manage.presence_set_dnd",
+            probe: "tenant=acme&number=100&dnd=true",
+        },
+        {
+            path: "/api/presence_set_status",
+            access: Tenant(crate::ui_presence::PRESENCE_SCRITTURA),
+            op: "ui.manage.presence_set_status",
+            probe: "tenant=acme&number=100&status=away",
+        },
+        {
+            path: "/api/voicemail_box_get",
+            access: Tenant(crate::ui_extensions::EXTENSIONS_LETTURA),
+            op: "ui.manage.voicemail_box_get",
+            probe: "tenant=acme&number=100",
+        },
+        {
+            path: "/api/voicemail_box_save",
+            access: Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
+            op: "ui.manage.voicemail_box_save",
+            probe: "tenant=acme&number=100&payload=%7B%7D",
+        },
+        {
+            path: "/api/voicemail_box_clear_pin",
+            access: Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
+            op: "ui.manage.voicemail_box_clear_pin",
+            probe: "tenant=acme&number=100",
+        },
+        {
+            path: "/api/voicemail_boxes_list",
+            access: Tenant(crate::ui_voicemail::VOICEMAIL_ELENCO),
+            op: "ui.manage.voicemail_boxes_list",
+            probe: "tenant=acme",
+        },
+        {
+            path: "/api/voicemail_messages",
+            access: Tenant(crate::ui_voicemail::VOICEMAIL_ELENCO),
+            op: "ui.manage.voicemail_messages",
+            probe: "tenant=acme&number=100",
+        },
+        {
+            path: "/api/voicemail_message_move",
+            access: Tenant(crate::ui_voicemail::VOICEMAIL_SCRITTURA),
+            op: "ui.manage.voicemail_message_move",
+            probe: "tenant=acme&number=100&folder=inbox&index=0&id=x&target=old",
+        },
+        {
+            path: "/api/voicemail_message_delete",
+            access: Tenant(crate::ui_voicemail::VOICEMAIL_SCRITTURA),
+            op: "ui.manage.voicemail_message_delete",
+            probe: "tenant=acme&number=100&folder=inbox&index=0&id=x",
+        },
+        {
+            path: "/api/conference_rooms_list",
+            access: Tenant(crate::ui_voicemail::CONFERENCES_ELENCO),
+            op: "ui.manage.conference_rooms_list",
+            probe: "tenant=acme",
+        },
+        {
+            path: "/api/conference_room_get",
+            access: Tenant(crate::ui_voicemail::CONFERENCES_ELENCO),
+            op: "ui.manage.conference_room_get",
+            probe: "tenant=acme&number=800",
+        },
+        {
+            path: "/api/conference_room_save",
+            access: Tenant(crate::ui_voicemail::CONFERENCES_SCRITTURA),
+            op: "ui.manage.conference_room_save",
+            probe: "tenant=acme&creating=true&payload=%7B%7D",
+        },
+        {
+            path: "/api/conference_room_delete",
+            access: Tenant(crate::ui_voicemail::CONFERENCES_SCRITTURA),
+            op: "ui.manage.conference_room_delete",
+            probe: "tenant=acme&number=800",
+        },
+        {
+            path: "/api/conference_live",
+            access: Tenant(crate::ui_voicemail::CONFERENCES_ELENCO),
+            op: "ui.manage.conference_live",
+            probe: "tenant=acme&number=800",
+        },
+        {
+            path: "/api/conference_participant_command",
+            access: Tenant(crate::ui_voicemail::CONFERENCES_SCRITTURA),
+            op: "ui.manage.conference_participant_command",
+            probe: "tenant=acme&number=800&channel=c1&command=mute",
+        },
+        {
+            path: "/api/conference_room_command",
+            access: Tenant(crate::ui_voicemail::CONFERENCES_SCRITTURA),
+            op: "ui.manage.conference_room_command",
+            probe: "tenant=acme&number=800&command=lock",
+        },
+        {
+            path: "/api/email_settings_get",
+            access: Tenant(crate::ui_call_apps::CDR_LETTURA),
+            op: "ui.manage.email_settings_get",
+            probe: "tenant=acme",
+        },
+        {
+            path: "/api/smtp_save",
+            access: Tenant(crate::ui_call_apps::CDR_SCRITTURA),
+            op: "ui.manage.smtp_save",
+            probe: "tenant=acme&payload=%7B%7D",
+        },
+        {
+            path: "/api/smtp_clear",
+            access: Tenant(crate::ui_call_apps::CDR_SCRITTURA),
+            op: "ui.manage.smtp_clear",
+            probe: "tenant=acme",
+        },
+        {
+            path: "/api/smtp_test",
+            access: Tenant(crate::ui_call_apps::CDR_SCRITTURA),
+            op: "ui.manage.smtp_test",
+            probe: "tenant=acme",
+        },
+        {
+            path: "/api/email_template_save",
+            access: Tenant(crate::ui_call_apps::CDR_SCRITTURA),
+            op: "ui.manage.email_template_save",
+            probe: "tenant=acme&subject=x&body=y",
+        },
+        {
+            path: "/api/parking_lots_list",
+            access: Tenant(crate::ui_call_services::PARKING_ELENCO),
+            op: "ui.manage.parking_lots_list",
+            probe: "tenant=acme",
+        },
+        {
+            path: "/api/parking_lot_get",
+            access: Tenant(crate::ui_call_services::PARKING_ELENCO),
+            op: "ui.manage.parking_lot_get",
+            probe: "tenant=acme&name=principale",
+        },
+        {
+            path: "/api/parking_lot_options",
+            access: Tenant(crate::ui_call_services::PARKING_SCRITTURA),
+            op: "ui.manage.parking_lot_options",
+            probe: "tenant=acme",
+        },
+        {
+            path: "/api/parking_lot_save",
+            access: Tenant(crate::ui_call_services::PARKING_SCRITTURA),
+            op: "ui.manage.parking_lot_save",
+            probe: "tenant=acme&creating=true&payload=%7B%7D",
+        },
+        {
+            path: "/api/parking_lot_delete",
+            access: Tenant(crate::ui_call_services::PARKING_SCRITTURA),
+            op: "ui.manage.parking_lot_delete",
+            probe: "tenant=acme&name=principale",
+        },
+        {
+            path: "/api/parking_live",
+            access: Tenant(crate::ui_call_services::PARKING_ELENCO),
+            op: "ui.manage.parking_live",
+            probe: "tenant=acme&name=principale",
+        },
+        {
+            path: "/api/page_groups_list",
+            access: Tenant(crate::ui_call_services::PAGING_ELENCO),
+            op: "ui.manage.page_groups_list",
+            probe: "tenant=acme",
+        },
+        {
+            path: "/api/page_group_get",
+            access: Tenant(crate::ui_call_services::PAGING_ELENCO),
+            op: "ui.manage.page_group_get",
+            probe: "tenant=acme&name=tutti",
+        },
+        {
+            path: "/api/page_group_options",
+            access: Tenant(crate::ui_call_services::PAGING_SCRITTURA),
+            op: "ui.manage.page_group_options",
+            probe: "tenant=acme",
+        },
+        {
+            path: "/api/page_group_save",
+            access: Tenant(crate::ui_call_services::PAGING_SCRITTURA),
+            op: "ui.manage.page_group_save",
+            probe: "tenant=acme&creating=true&payload=%7B%7D",
+        },
+        {
+            path: "/api/page_group_delete",
+            access: Tenant(crate::ui_call_services::PAGING_SCRITTURA),
+            op: "ui.manage.page_group_delete",
+            probe: "tenant=acme&name=tutti",
+        },
+        {
+            path: "/api/secretary_filter_get",
+            access: Tenant(crate::ui_extensions::EXTENSIONS_ELENCO),
+            op: "ui.manage.secretary_filter_get",
+            probe: "tenant=acme&number=100",
+        },
+        {
+            path: "/api/secretary_filter_save",
+            access: Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
+            op: "ui.manage.secretary_filter_save",
+            probe: "tenant=acme&number=100&payload=%7B%7D",
+        },
+        {
+            path: "/api/secretary_filter_clear",
+            access: Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
+            op: "ui.manage.secretary_filter_clear",
+            probe: "tenant=acme&number=100",
+        },
+        {
+            path: "/api/secretary_filter_set_active",
+            access: Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
+            op: "ui.manage.secretary_filter_set_active",
+            probe: "tenant=acme&number=100&active=true",
+        },
+        {
+            path: "/api/trunk_foreign_cli_set",
+            access: Tenant(crate::ui_call_apps::TRUNKS_SCRITTURA),
+            op: "ui.manage.trunk_foreign_cli_set",
+            probe: "tenant=acme&name=sonda&accepts=true",
+        },
+        {
+            path: "/api/tenant_language_get",
+            access: Tenant(crate::ui_call_apps::CDR_LETTURA),
+            op: "ui.manage.tenant_language_get",
+            probe: "tenant=acme",
+        },
+        {
+            path: "/api/tenant_language_set",
+            access: Tenant(crate::ui_call_apps::CDR_SCRITTURA),
+            op: "ui.manage.tenant_language_set",
+            probe: "tenant=acme&language=it",
+        },
+        {
+            path: "/api/inbound_route_refused",
+            access: Tenant(crate::ui_routes::ROUTES_LETTURA),
+            op: "ui.manage.inbound_route_refused",
+            probe: "tenant=acme&name=sonda",
+        },
+        {
+            path: "/api/extension_form_options",
+            access: Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
+            op: "ui.manage.extension_form_options",
+            probe: "tenant=acme",
+        },
+        {
+            path: "/api/extension_save",
+            access: Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
+            op: "ui.manage.extension_save",
+            probe: "tenant=acme&number=100&display_name=Sonda&outbound_caller_id=&class_of_service=&max_devices=1&mobile_number=&mobile_mode=together&mobile_delay=&hot_desk=false",
+        },
+        {
+            path: "/api/extension_set_pin",
+            access: Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
+            op: "ui.manage.extension_set_pin",
+            probe: "tenant=acme&number=100&pin=1234",
+        },
+        {
+            path: "/api/extension_clear_pin",
+            access: Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
+            op: "ui.manage.extension_clear_pin",
+            probe: "tenant=acme&number=100",
+        },
+        {
+            path: "/api/desk_login",
+            access: Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
+            op: "ui.manage.desk_login",
+            probe: "tenant=acme&desk=200&user=100",
+        },
+        {
+            path: "/api/desk_logout",
+            access: Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
+            op: "ui.manage.desk_logout",
+            probe: "tenant=acme&desk=200",
+        },
+        // Classi di servizio: elenco e dettaglio `Routes: Elenco`, modifiche (e
+        // rotte da proporre) `Routes: Scrittura`.
+        {
+            path: "/api/classes_list",
+            access: Tenant(crate::ui_routes::ROUTES_ELENCO),
+            op: "ui.manage.classes_list",
+            probe: "tenant=acme",
+        },
+        {
+            path: "/api/class_get",
+            access: Tenant(crate::ui_routes::ROUTES_ELENCO),
+            op: "ui.manage.class_get",
+            probe: "tenant=acme&name=base",
+        },
+        {
+            path: "/api/class_route_options",
+            access: Tenant(crate::ui_routes::ROUTES_SCRITTURA),
+            op: "ui.manage.class_route_options",
+            probe: "tenant=acme",
+        },
+        {
+            path: "/api/class_create",
+            access: Tenant(crate::ui_routes::ROUTES_SCRITTURA),
+            op: "ui.manage.class_create",
+            probe: "tenant=acme&name=base&description=&allowed_routes=",
+        },
+        {
+            path: "/api/class_update",
+            access: Tenant(crate::ui_routes::ROUTES_SCRITTURA),
+            op: "ui.manage.class_update",
+            probe: "tenant=acme&name=base&description=&allowed_routes=",
+        },
+        {
+            path: "/api/class_delete",
+            access: Tenant(crate::ui_routes::ROUTES_SCRITTURA),
+            op: "ui.manage.class_delete",
+            probe: "tenant=acme&name=base",
+        },
+        // Pagine di trunk e rotte: elenco `Elenco`, dettaglio `Lettura`,
+        // modifiche (e dati che servono solo a modificare) `Scrittura`.
+        {
+            path: "/api/trunks_list",
+            access: Tenant(crate::ui_trunks::TRUNKS_ELENCO),
+            op: "ui.manage.trunks_list",
+            probe: "tenant=acme",
+        },
+        {
+            path: "/api/trunk_get",
+            access: Tenant(crate::ui_trunks::TRUNKS_LETTURA),
+            op: "ui.manage.trunk_get",
+            probe: "tenant=acme&name=sonda",
+        },
+        {
+            path: "/api/trunk_form_options",
+            access: Tenant(crate::ui_trunks::TRUNKS_SCRITTURA),
+            op: "ui.manage.trunk_form_options",
+            probe: "tenant=acme",
+        },
+        {
+            path: "/api/trunk_blockers",
+            access: Tenant(crate::ui_trunks::TRUNKS_SCRITTURA),
+            op: "ui.manage.trunk_blockers",
+            probe: "tenant=acme&name=sonda",
+        },
+        {
+            path: "/api/trunk_create",
+            access: Tenant(crate::ui_trunks::TRUNKS_SCRITTURA),
+            op: "ui.manage.trunk_create",
+            probe: "tenant=acme&name=sonda&display_name=Sonda&host=sip.example.it&port=5060&auth_mode=registration&username=sonda&password=sonda&caller_id=",
+        },
+        {
+            path: "/api/trunk_update",
+            access: Tenant(crate::ui_trunks::TRUNKS_SCRITTURA),
+            op: "ui.manage.trunk_update",
+            probe: "tenant=acme&name=sonda&display_name=Sonda&host=sip.example.it&port=5060&auth_mode=registration&username=sonda&password=&caller_id=",
+        },
+        {
+            path: "/api/trunk_delete",
+            access: Tenant(crate::ui_trunks::TRUNKS_SCRITTURA),
+            op: "ui.manage.trunk_delete",
+            probe: "tenant=acme&name=sonda",
+        },
+        {
+            path: "/api/trunk_request_approval",
+            access: Tenant(crate::ui_trunks::TRUNKS_SCRITTURA),
+            op: "ui.manage.trunk_request_approval",
+            probe: "tenant=acme&name=sonda",
+        },
+        {
+            path: "/api/outbound_routes_list",
+            access: Tenant(crate::ui_routes::ROUTES_ELENCO),
+            op: "ui.manage.outbound_routes_list",
+            probe: "tenant=acme",
+        },
+        {
+            path: "/api/outbound_route_get",
+            access: Tenant(crate::ui_routes::ROUTES_LETTURA),
+            op: "ui.manage.outbound_route_get",
+            probe: "tenant=acme&name=sonda",
+        },
+        {
+            path: "/api/outbound_route_options",
+            access: Tenant(crate::ui_routes::ROUTES_SCRITTURA),
+            op: "ui.manage.outbound_route_options",
+            probe: "tenant=acme",
+        },
+        {
+            path: "/api/outbound_route_create",
+            access: Tenant(crate::ui_routes::ROUTES_SCRITTURA),
+            op: "ui.manage.outbound_route_create",
+            probe: "tenant=acme&name=sonda&priority=10&pattern=_0X.&strip=0&prepend=&trunk=sonda&caller_id=",
+        },
+        {
+            path: "/api/outbound_route_update",
+            access: Tenant(crate::ui_routes::ROUTES_SCRITTURA),
+            op: "ui.manage.outbound_route_update",
+            probe: "tenant=acme&name=sonda&priority=10&pattern=_0X.&strip=0&prepend=&trunk=sonda&caller_id=",
+        },
+        {
+            path: "/api/outbound_route_delete",
+            access: Tenant(crate::ui_routes::ROUTES_SCRITTURA),
+            op: "ui.manage.outbound_route_delete",
+            probe: "tenant=acme&name=sonda",
+        },
+        {
+            path: "/api/outbound_route_move",
+            access: Tenant(crate::ui_routes::ROUTES_SCRITTURA),
+            op: "ui.manage.outbound_route_move",
+            probe: "tenant=acme&name=sonda&direction=up",
+        },
+        {
+            path: "/api/inbound_routes_list",
+            access: Tenant(crate::ui_routes::ROUTES_ELENCO),
+            op: "ui.manage.inbound_routes_list",
+            probe: "tenant=acme",
+        },
+        {
+            path: "/api/inbound_route_get",
+            access: Tenant(crate::ui_routes::ROUTES_LETTURA),
+            op: "ui.manage.inbound_route_get",
+            probe: "tenant=acme&name=sonda",
+        },
+        {
+            path: "/api/inbound_route_options",
+            access: Tenant(crate::ui_routes::ROUTES_SCRITTURA),
+            op: "ui.manage.inbound_route_options",
+            probe: "tenant=acme",
+        },
+        {
+            path: "/api/inbound_route_create",
+            access: Tenant(crate::ui_routes::ROUTES_SCRITTURA),
+            op: "ui.manage.inbound_route_create",
+            probe: "tenant=acme&name=sonda&trunk=sonda&did=any&destination_type=extension&destination_number=100",
+        },
+        {
+            path: "/api/inbound_route_update",
+            access: Tenant(crate::ui_routes::ROUTES_SCRITTURA),
+            op: "ui.manage.inbound_route_update",
+            probe: "tenant=acme&name=sonda&trunk=sonda&did=any&destination_type=extension&destination_number=100",
+        },
+        {
+            path: "/api/inbound_route_delete",
+            access: Tenant(crate::ui_routes::ROUTES_SCRITTURA),
+            op: "ui.manage.inbound_route_delete",
+            probe: "tenant=acme&name=sonda",
+        },
+        // Chiamate attive e dashboard: i canali del tenant con `ActiveCalls:
+        // Elenco`; i conteggi con `Stato: Lettura` come la dashboard (ogni
+        // riquadro solo con `Elenco` sul suo modulo).
+        {
+            path: "/api/active_calls_list",
+            access: Tenant(crate::ui_calls::ACTIVE_CALLS_ELENCO),
+            op: "ui.manage.active_calls_list",
+            probe: "tenant=acme",
+        },
+        {
+            path: "/api/tenant_dashboard_counts",
+            access: Tenant(STATO_LETTURA),
+            op: "ui.tenant_dashboard_counts",
+            probe: "tenant=acme",
+        },
+        // Piattaforma: chiamate di tutti i tenant, conteggi, trunk IP.
+        {
+            path: "/api/platform_active_calls",
+            access: PlatformSession,
+            op: "ui.platform.active_calls",
+            probe: "",
+        },
+        {
+            path: "/api/platform_dashboard_counts",
+            access: PlatformSession,
+            op: "ui.platform.dashboard_counts",
+            probe: "",
+        },
+        {
+            path: "/api/platform_ip_trunks",
+            access: PlatformSession,
+            op: "ui.platform.ip_trunks",
+            probe: "",
+        },
+        {
+            path: "/api/platform_trunk_approve",
+            access: PlatformSession,
+            op: "ui.platform.trunk_approve",
+            probe: "tenant=acme&name=sonda&host=203.0.113.1&port=5060",
+        },
+        {
+            path: "/api/platform_trunk_reject",
+            access: PlatformSession,
+            op: "ui.platform.trunk_reject",
+            probe: "tenant=acme&name=sonda&host=203.0.113.1&port=5060&reason=",
+        },
+        {
+            path: "/api/platform_trunk_revoke",
+            access: PlatformSession,
+            op: "ui.platform.trunk_revoke",
+            probe: "tenant=acme&name=sonda&host=203.0.113.1&port=5060&reason=",
+        },
+        {
+            path: "/api/platform_security_networks",
+            access: PlatformSession,
+            op: "ui.platform.security_networks",
+            probe: "",
+        },
+        {
+            path: "/api/platform_security_network_add",
+            access: PlatformSession,
+            op: "ui.platform.security_network_add",
+            probe: "network=203.0.113.0%2F24&zone=fidata&note=",
+        },
+        {
+            path: "/api/platform_security_network_remove",
+            access: PlatformSession,
+            op: "ui.platform.security_network_remove",
+            probe: "network=203.0.113.0%2F24",
+        },
+        {
+            path: "/api/platform_security_access_set",
+            access: PlatformSession,
+            op: "ui.platform.security_access_set",
+            probe: "service=sip&access=tutti",
+        },
+        {
+            path: "/api/platform_security_bans",
+            access: PlatformSession,
+            op: "ui.platform.security_bans",
+            probe: "",
+        },
+        {
+            path: "/api/platform_security_ban_add",
+            access: PlatformSession,
+            op: "ui.platform.security_ban_add",
+            probe: "ip=203.0.113.9&duration_s=3600&scope=tutti",
+        },
+        {
+            path: "/api/platform_security_ban_remove",
+            access: PlatformSession,
+            op: "ui.platform.security_ban_remove",
+            probe: "id=000000000000000000000000",
+        },
+        {
+            path: "/api/platform_security_settings_save",
+            access: PlatformSession,
+            op: "ui.platform.security_settings_save",
+            probe: "sip_password_enabled=true&sip_password_threshold=10&sip_password_window=10&sip_scan_enabled=true&sip_scan_threshold=10&sip_scan_window=10&web_login_enabled=true&web_login_threshold=10&web_login_window=10&ban_base_min=15&ban_max_min=1440&recidive_min=1440",
+        },
+        {
+            path: "/api/platform_security_events",
+            access: PlatformSession,
+            op: "ui.platform.security_events",
+            probe: "",
+        },
+        {
+            path: "/api/platform_security_check",
+            access: PlatformSession,
+            op: "ui.platform.security_check",
+            probe: "",
+        },
+        // Backup della piattaforma (Fase 2, pezzo 8): la chiave di recupero solo
+        // con la conferma del dialogo.
+        {
+            path: "/api/platform_backup_status",
+            access: PlatformSession,
+            op: "ui.platform.backup_status",
+            probe: "",
+        },
+        {
+            path: "/api/platform_backup_settings_save",
+            access: PlatformSession,
+            op: "ui.platform.backup_settings_save",
+            probe: "pianificato=true&ora=02%3A30&conserva=7&includi_segreterie=true",
+        },
+        {
+            path: "/api/platform_backup_run",
+            access: PlatformSession,
+            op: "ui.platform.backup_run",
+            probe: "",
+        },
+        {
+            path: "/api/platform_backup_delete",
+            access: PlatformSession,
+            op: "ui.platform.backup_delete",
+            probe: "nome=yggdrasil-20200101-000000-manuale.yggbak",
+        },
+        {
+            path: "/api/platform_backup_restore",
+            access: PlatformSession,
+            op: "ui.platform.backup_restore",
+            probe: "nome=yggdrasil-20200101-000000-manuale.yggbak&tenant=acme&conferma=acme",
+        },
+        {
+            path: "/api/platform_backup_key_saved",
+            access: PlatformSession,
+            op: "ui.platform.backup_key_saved",
+            probe: "salvata=false",
+        },
+        {
+            path: "/api/platform_backup_reveal_key",
+            access: PlatformSession,
+            op: "ui.platform.backup_reveal_key",
+            probe: "conferma=",
+        },
+        // Registro chiamate: ricerca e vista con `Cdr: Lettura` (numeri completi
+        // solo con anche `PersonalData: Lettura`, controllato dalla funzione);
+        // impostazioni del tenant in lettura con `Cdr: Lettura`, in modifica con
+        // `Cdr: Scrittura`.
+        {
+            path: "/api/cdr_search",
+            access: Tenant(crate::ui_cdr::CDR_LETTURA),
+            op: "ui.manage.cdr_search",
+            probe: "tenant=acme&number=&from=&to=&direction=&outcome=&page=0",
+        },
+        {
+            path: "/api/cdr_set_view",
+            access: Tenant(crate::ui_cdr::CDR_LETTURA),
+            op: "ui.manage.cdr_set_view",
+            probe: "tenant=acme&view=Table",
+        },
+        {
+            path: "/api/cdr_clear_view",
+            access: Tenant(crate::ui_cdr::CDR_LETTURA),
+            op: "ui.manage.cdr_clear_view",
+            probe: "tenant=acme",
+        },
+        {
+            path: "/api/cdr_view_settings",
+            access: Tenant(crate::ui_cdr::CDR_LETTURA),
+            op: "ui.manage.cdr_view_settings",
+            probe: "tenant=acme",
+        },
+        // Vista del percorso predefinita del tenant: un'impostazione del
+        // registro, si cambia con `Cdr: Scrittura` come le altre.
+        {
+            path: "/api/cdr_set_default_view",
+            access: Tenant(crate::ui_cdr::CDR_SCRITTURA),
+            op: "ui.manage.cdr_set_default_view",
+            probe: "tenant=acme&view=Table",
+        },
+        {
+            path: "/api/tenant_settings_get",
+            access: Tenant(crate::ui_cdr::CDR_LETTURA),
+            op: "ui.manage.tenant_settings_get",
+            probe: "tenant=acme",
+        },
+        {
+            path: "/api/tenant_settings_update",
+            access: Tenant(crate::ui_cdr::CDR_SCRITTURA),
+            op: "ui.manage.tenant_settings_update",
+            probe: "tenant=acme&retention_months=3&mask_external_names=on&default_country=IT",
+        },
+        // Orari, regole delle rotte, listini e limite dei trunk, fuso orario
+        // (Fase 2, pezzo 2): vedere con `Elenco` (listino `Trunks: Lettura`,
+        // fuso `Cdr: Lettura`), modificare con `Scrittura`.
+        {
+            path: "/api/schedules_list",
+            access: Tenant(crate::ui_routes::ROUTES_ELENCO),
+            op: "ui.manage.schedules_list",
+            probe: "tenant=acme",
+        },
+        {
+            path: "/api/schedule_get",
+            access: Tenant(crate::ui_routes::ROUTES_ELENCO),
+            op: "ui.manage.schedule_get",
+            probe: "tenant=acme&name=ufficio",
+        },
+        {
+            path: "/api/schedule_preview",
+            access: Tenant(crate::ui_routes::ROUTES_ELENCO),
+            op: "ui.manage.schedule_preview",
+            probe: "tenant=acme&name=ufficio",
+        },
+        {
+            path: "/api/schedule_create",
+            access: Tenant(crate::ui_routes::ROUTES_SCRITTURA),
+            op: "ui.manage.schedule_create",
+            probe: "tenant=acme&name=ufficio&description=&rules=%5B%5D",
+        },
+        {
+            path: "/api/schedule_update",
+            access: Tenant(crate::ui_routes::ROUTES_SCRITTURA),
+            op: "ui.manage.schedule_update",
+            probe: "tenant=acme&name=ufficio&description=&rules=%5B%5D",
+        },
+        {
+            path: "/api/schedule_delete",
+            access: Tenant(crate::ui_routes::ROUTES_SCRITTURA),
+            op: "ui.manage.schedule_delete",
+            probe: "tenant=acme&name=ufficio",
+        },
+        {
+            path: "/api/schedule_create_holidays",
+            access: Tenant(crate::ui_routes::ROUTES_SCRITTURA),
+            op: "ui.manage.schedule_create_holidays",
+            probe: "tenant=acme&name=festivita",
+        },
+        {
+            path: "/api/inbound_route_rules",
+            access: Tenant(crate::ui_routes::ROUTES_ELENCO),
+            op: "ui.manage.inbound_route_rules",
+            probe: "tenant=acme&name=principale",
+        },
+        {
+            path: "/api/inbound_rules_set",
+            access: Tenant(crate::ui_routes::ROUTES_SCRITTURA),
+            op: "ui.manage.inbound_rules_set",
+            probe: "tenant=acme&name=principale&rules=%5B%5D",
+        },
+        {
+            path: "/api/inbound_rules_reorder",
+            access: Tenant(crate::ui_routes::ROUTES_SCRITTURA),
+            op: "ui.manage.inbound_rules_reorder",
+            probe: "tenant=acme&name=principale&rules=%5B%5D",
+        },
+        {
+            path: "/api/outbound_route_rules",
+            access: Tenant(crate::ui_routes::ROUTES_ELENCO),
+            op: "ui.manage.outbound_route_rules",
+            probe: "tenant=acme&name=nazionali",
+        },
+        {
+            path: "/api/outbound_rules_set",
+            access: Tenant(crate::ui_routes::ROUTES_SCRITTURA),
+            op: "ui.manage.outbound_rules_set",
+            probe: "tenant=acme&name=nazionali&rules=%5B%5D",
+        },
+        {
+            path: "/api/outbound_rules_reorder",
+            access: Tenant(crate::ui_routes::ROUTES_SCRITTURA),
+            op: "ui.manage.outbound_rules_reorder",
+            probe: "tenant=acme&name=nazionali&rules=%5B%5D",
+        },
+        {
+            path: "/api/outbound_fallback_set",
+            access: Tenant(crate::ui_routes::ROUTES_SCRITTURA),
+            op: "ui.manage.outbound_fallback_set",
+            probe: "tenant=acme&name=nazionali&trunks=sede&strategy=ordered",
+        },
+        {
+            path: "/api/trunk_pricing",
+            access: Tenant(crate::ui_trunks::TRUNKS_LETTURA),
+            op: "ui.manage.trunk_pricing",
+            probe: "tenant=acme&name=sede",
+        },
+        {
+            path: "/api/trunk_tariff_set",
+            access: Tenant(crate::ui_trunks::TRUNKS_SCRITTURA),
+            op: "ui.manage.trunk_tariff_set",
+            probe: "tenant=acme&name=sede&tariff=%5B%5D",
+        },
+        {
+            path: "/api/trunk_limit_set",
+            access: Tenant(crate::ui_trunks::TRUNKS_SCRITTURA),
+            op: "ui.manage.trunk_limit_set",
+            probe: "tenant=acme&name=sede&max_channels=",
+        },
+        {
+            path: "/api/tenant_timezone_get",
+            access: Tenant(crate::ui_cdr::CDR_LETTURA),
+            op: "ui.manage.tenant_timezone_get",
+            probe: "tenant=acme",
+        },
+        {
+            path: "/api/tenant_timezone_set",
+            access: Tenant(crate::ui_cdr::CDR_SCRITTURA),
+            op: "ui.manage.tenant_timezone_set",
+            probe: "tenant=acme&timezone=Europe%2FRome",
+        },
+        {
+            path: "/api/recordings_list",
+            access: Tenant(crate::ui_recordings::CALL_RECORDINGS_LETTURA),
+            op: "ui.manage.recordings_list",
+            probe: "tenant=acme&number=&from=&to=&extension=&origin=&page=0",
+        },
+        {
+            path: "/api/recording_delete",
+            access: Tenant(crate::ui_recordings::CALL_RECORDINGS_SCRITTURA),
+            op: "ui.manage.recording_delete",
+            probe: "tenant=acme&id=x",
+        },
+        {
+            path: "/api/recording_settings_get",
+            access: Tenant(crate::ui_recordings::CALL_RECORDINGS_LETTURA),
+            op: "ui.manage.recording_settings_get",
+            probe: "tenant=acme",
+        },
+        {
+            path: "/api/recording_retention_preview",
+            access: Tenant(crate::ui_recordings::CALL_RECORDINGS_SCRITTURA),
+            op: "ui.manage.recording_retention_preview",
+            probe: "tenant=acme&days=30",
+        },
+        {
+            path: "/api/recording_settings_save",
+            access: Tenant(crate::ui_recordings::CALL_RECORDINGS_SCRITTURA),
+            op: "ui.manage.recording_settings_save",
+            probe: "tenant=acme&days=30&announce_sound=",
+        },
+        {
+            path: "/api/cdr_call_recordings",
+            access: Tenant(crate::ui_recordings::CALL_RECORDINGS_LETTURA),
+            op: "ui.manage.cdr_call_recordings",
+            probe: "tenant=acme&call_id=x",
+        },
+        {
+            path: "/api/record_route_get",
+            access: Tenant(crate::ui_routes::ROUTES_LETTURA),
+            op: "ui.manage.record_route_get",
+            probe: "tenant=acme&direction=inbound&name=x",
+        },
+        {
+            path: "/api/record_route_save",
+            access: Tenant(crate::ui_routes::ROUTES_SCRITTURA),
+            op: "ui.manage.record_route_save",
+            probe: "tenant=acme&direction=inbound&name=x&payload=%7B%7D",
+        },
+        {
+            path: "/api/record_queue_get",
+            access: Tenant(crate::ui_queues::QUEUES_LETTURA),
+            op: "ui.manage.record_queue_get",
+            probe: "tenant=acme&number=800",
+        },
+        {
+            path: "/api/record_queue_save",
+            access: Tenant(crate::ui_queues::QUEUES_SCRITTURA),
+            op: "ui.manage.record_queue_save",
+            probe: "tenant=acme&number=800&payload=%7B%7D",
+        },
+        {
+            path: "/api/record_extension_get",
+            access: Tenant(crate::ui_extensions::EXTENSIONS_LETTURA),
+            op: "ui.manage.record_extension_get",
+            probe: "tenant=acme&number=100",
+        },
+        {
+            path: "/api/record_extension_save",
+            access: Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
+            op: "ui.manage.record_extension_save",
+            probe: "tenant=acme&number=100&payload=%7B%7D",
+        },
+        {
+            path: "/api/record_room_get",
+            access: Tenant(crate::ui_voicemail::CONFERENCES_ELENCO),
+            op: "ui.manage.record_room_get",
+            probe: "tenant=acme&number=800",
+        },
+        {
+            path: "/api/record_room_save",
+            access: Tenant(crate::ui_voicemail::CONFERENCES_SCRITTURA),
+            op: "ui.manage.record_room_save",
+            probe: "tenant=acme&number=800&payload=%7B%7D",
+        }, // Telefoni e provisioning del tenant (modulo `Phones`).
+        {
+            path: "/api/phones_list",
+            access: Tenant(crate::ui_phones::PHONES_ELENCO),
+            op: "ui.manage.phones_list",
+            probe: "tenant=acme",
+        },
+        {
+            path: "/api/phone_get",
+            access: Tenant(crate::ui_phones::PHONES_LETTURA),
+            op: "ui.manage.phone_get",
+            probe: "tenant=acme&mac=805ec0aa1601",
+        },
+        {
+            path: "/api/phone_connect_url",
+            access: Tenant(crate::ui_phones::PHONES_LETTURA),
+            op: "ui.manage.phone_connect_url",
+            probe: "tenant=acme",
+        },
+        {
+            path: "/api/phone_choices",
+            access: Tenant(crate::ui_phones::PHONES_SCRITTURA),
+            op: "ui.manage.phone_choices",
+            probe: "tenant=acme&mac=",
+        },
+        {
+            path: "/api/phone_create",
+            access: Tenant(crate::ui_phones::PHONES_SCRITTURA),
+            op: "ui.manage.phone_create",
+            probe: "tenant=acme&mac=805ec0aa1601&vendor=yealink&model=T54W&extension=&transport=udp&label=",
+        },
+        {
+            path: "/api/phone_update",
+            access: Tenant(crate::ui_phones::PHONES_SCRITTURA),
+            op: "ui.manage.phone_update",
+            probe: "tenant=acme&mac=805ec0aa1601&vendor=yealink&model=T54W&extension=&transport=udp&label=",
+        },
+        {
+            path: "/api/phone_delete",
+            access: Tenant(crate::ui_phones::PHONES_SCRITTURA),
+            op: "ui.manage.phone_delete",
+            probe: "tenant=acme&mac=805ec0aa1601",
+        },
+        {
+            path: "/api/phones_unknown",
+            access: Tenant(crate::ui_phones::PHONES_LETTURA),
+            op: "ui.manage.phones_unknown",
+            probe: "tenant=acme",
+        },
+        {
+            path: "/api/phone_unknown_delete",
+            access: Tenant(crate::ui_phones::PHONES_SCRITTURA),
+            op: "ui.manage.phone_unknown_delete",
+            probe: "tenant=acme&mac=805ec0aa1601",
+        },
+        {
+            path: "/api/provisioning_settings",
+            access: Tenant(crate::ui_phones::PHONES_LETTURA),
+            op: "ui.manage.provisioning_settings",
+            probe: "tenant=acme",
+        },
+        {
+            path: "/api/provisioning_settings_save",
+            access: Tenant(crate::ui_phones::PHONES_SCRITTURA),
+            op: "ui.manage.provisioning_settings_save",
+            probe: "tenant=acme&sip_host=&resync_min=60&language=it&networks=",
+        },
+        {
+            path: "/api/directory_settings",
+            access: Tenant(crate::ui_phones::PHONES_LETTURA),
+            op: "ui.manage.directory_settings",
+            probe: "tenant=acme",
+        },
+        {
+            path: "/api/directory_settings_save",
+            access: Tenant(crate::ui_phones::PHONES_SCRITTURA),
+            op: "ui.manage.directory_settings_save",
+            probe: "tenant=acme&enabled=false&extensions=true&shared=true&personal=true&max_entries=1000&refresh_min=60&outside_prefix=",
+        },
+        {
+            path: "/api/provisioning_rotate",
+            access: Tenant(crate::ui_phones::PHONES_SCRITTURA),
+            op: "ui.manage.provisioning_rotate",
+            probe: "tenant=acme&immediate=false",
+        },
+        {
+            path: "/api/extension_phones",
+            access: Tenant(crate::ui_phones::PHONES_ELENCO),
+            op: "ui.manage.extension_phones",
+            probe: "tenant=acme&number=100",
+        },
+        // Catalogo, tasti e modelli dei tasti (Fase 3, pezzo 2).
+        {
+            path: "/api/phone_models",
+            access: Tenant(crate::ui_phones::PHONES_ELENCO),
+            op: "ui.manage.phone_models",
+            probe: "tenant=acme",
+        },
+        {
+            path: "/api/phone_keys",
+            access: Tenant(crate::ui_phones::PHONES_LETTURA),
+            op: "ui.manage.phone_keys",
+            probe: "tenant=acme&mac=805ec0aa1601",
+        },
+        {
+            path: "/api/phone_keys_save",
+            access: Tenant(crate::ui_phones::PHONES_SCRITTURA),
+            op: "ui.manage.phone_keys_save",
+            probe: "tenant=acme&mac=805ec0aa1601&mode=inherit&payload=",
+        },
+        {
+            path: "/api/phone_key_templates",
+            access: Tenant(crate::ui_phones::PHONES_LETTURA),
+            op: "ui.manage.phone_key_templates",
+            probe: "tenant=acme",
+        },
+        {
+            path: "/api/phone_key_template",
+            access: Tenant(crate::ui_phones::PHONES_LETTURA),
+            op: "ui.manage.phone_key_template",
+            probe: "tenant=acme&vendor=yealink&model=T54W",
+        },
+        {
+            path: "/api/phone_key_template_save",
+            access: Tenant(crate::ui_phones::PHONES_SCRITTURA),
+            op: "ui.manage.phone_key_template_save",
+            probe: "tenant=acme&vendor=yealink&model=T54W&payload=%5B%5D",
+        },
+        {
+            path: "/api/phone_key_template_delete",
+            access: Tenant(crate::ui_phones::PHONES_SCRITTURA),
+            op: "ui.manage.phone_key_template_delete",
+            probe: "tenant=acme&vendor=yealink&model=T54W",
+        },
+        // Provisioning della piattaforma.
+        {
+            path: "/api/platform_provisioning",
+            access: PlatformSession,
+            op: "ui.platform.provisioning",
+            probe: "",
+        },
+        {
+            path: "/api/platform_provisioning_save",
+            access: PlatformSession,
+            op: "ui.platform.provisioning_save",
+            probe: "public_url=&sip_host=&allow_plain_http=false",
+        },
+        // TFTP integrato della piattaforma (Fase 3, pezzo 5).
+        {
+            path: "/api/platform_tftp",
+            access: PlatformSession,
+            op: "ui.platform.tftp",
+            probe: "",
+        },
+        {
+            path: "/api/platform_tftp_save",
+            access: PlatformSession,
+            op: "ui.platform.tftp_save",
+            probe: "enabled=false&port=6969",
+        },
+        // File personalizzati e firmware del tenant (Fase 3, pezzo 3): la
+        // sorgente e le scritture con `Scrittura`.
+        {
+            path: "/api/phone_files",
+            access: Tenant(crate::ui_phones::PHONES_LETTURA),
+            op: "ui.manage.phone_files",
+            probe: "tenant=acme",
+        },
+        {
+            path: "/api/phone_file",
+            access: Tenant(crate::ui_phones::PHONES_SCRITTURA),
+            op: "ui.manage.phone_file",
+            probe: "tenant=acme&vendor=yealink&model=T54W",
+        },
+        {
+            path: "/api/phone_file_save",
+            access: Tenant(crate::ui_phones::PHONES_SCRITTURA),
+            op: "ui.manage.phone_file_save",
+            probe: "tenant=acme&vendor=yealink&model=T54W&mode=extra&source=%23",
+        },
+        {
+            path: "/api/phone_file_preview",
+            access: Tenant(crate::ui_phones::PHONES_SCRITTURA),
+            op: "ui.manage.phone_file_preview",
+            probe: "tenant=acme&vendor=yealink&model=T54W&mode=extra&source=%23&mac=",
+        },
+        {
+            path: "/api/phone_file_delete",
+            access: Tenant(crate::ui_phones::PHONES_SCRITTURA),
+            op: "ui.manage.phone_file_delete",
+            probe: "tenant=acme&vendor=yealink&model=T54W",
+        },
+        {
+            path: "/api/phone_firmware",
+            access: Tenant(crate::ui_phones::PHONES_LETTURA),
+            op: "ui.manage.phone_firmware",
+            probe: "tenant=acme",
+        },
+        {
+            path: "/api/phone_firmware_choice",
+            access: Tenant(crate::ui_phones::PHONES_SCRITTURA),
+            op: "ui.manage.phone_firmware_choice",
+            probe: "tenant=acme&vendor=yealink&model=T54W&choice=platform",
+        },
+        // Rubrica del tenant (modulo `Contacts`).
+        {
+            path: "/api/contacts_list",
+            access: Tenant(crate::ui_contacts::CONTACTS_ELENCO),
+            op: "ui.manage.contacts_list",
+            probe: "tenant=acme&q=&page=0",
+        },
+        {
+            path: "/api/contact_get",
+            access: Tenant(crate::ui_contacts::CONTACTS_LETTURA),
+            op: "ui.manage.contact_get",
+            probe: "tenant=acme&id=65a1b2c3d4e5f60718293a4b",
+        },
+        {
+            path: "/api/contact_save",
+            access: Tenant(crate::ui_contacts::CONTACTS_SCRITTURA),
+            op: "ui.manage.contact_save",
+            probe: "tenant=acme&id=&payload=%7B%7D",
+        },
+        {
+            path: "/api/contact_delete",
+            access: Tenant(crate::ui_contacts::CONTACTS_SCRITTURA),
+            op: "ui.manage.contact_delete",
+            probe: "tenant=acme&id=65a1b2c3d4e5f60718293a4b",
+        },
+        {
+            path: "/api/contacts_delete",
+            access: Tenant(crate::ui_contacts::CONTACTS_SCRITTURA),
+            op: "ui.manage.contacts_delete",
+            probe: "tenant=acme&ids=",
+        },
+        {
+            path: "/api/contacts_settings",
+            access: Tenant(crate::ui_contacts::CONTACTS_LETTURA),
+            op: "ui.manage.contacts_settings",
+            probe: "tenant=acme",
+        },
+        {
+            path: "/api/contacts_settings_save",
+            access: Tenant(crate::ui_contacts::CONTACTS_SCRITTURA),
+            op: "ui.manage.contacts_settings_save",
+            probe: "tenant=acme&caller_name=sempre",
+        },
+        {
+            path: "/api/contact_lookup",
+            access: Tenant(crate::ui_contacts::CONTACTS_ELENCO),
+            op: "ui.manage.contact_lookup",
+            probe: "tenant=acme&number=0612345",
+        },
+        // Contatti personali (Fase 3, pezzo 7): `TenantSelf`, sempre sull'utente
+        // della sessione.
+        {
+            path: "/api/personal_me",
+            access: TenantSelf,
+            op: "ui.manage.personal_me",
+            probe: "tenant=acme",
+        },
+        {
+            path: "/api/personal_settings_save",
+            access: TenantSelf,
+            op: "ui.manage.personal_settings_save",
+            probe: "tenant=acme&caller_name=true",
+        },
+        {
+            path: "/api/personal_phone_directory_save",
+            access: TenantSelf,
+            op: "ui.manage.personal_phone_directory_save",
+            probe: "tenant=acme&phone_directory=false",
+        },
+        {
+            path: "/api/personal_contacts_list",
+            access: TenantSelf,
+            op: "ui.manage.personal_contacts_list",
+            probe: "tenant=acme&q=&page=0",
+        },
+        {
+            path: "/api/personal_contact_get",
+            access: TenantSelf,
+            op: "ui.manage.personal_contact_get",
+            probe: "tenant=acme&id=000000000000000000000000",
+        },
+        {
+            path: "/api/personal_contact_save",
+            access: TenantSelf,
+            op: "ui.manage.personal_contact_save",
+            probe: "tenant=acme&id=&payload=%7B%7D",
+        },
+        {
+            path: "/api/personal_contact_delete",
+            access: TenantSelf,
+            op: "ui.manage.personal_contact_delete",
+            probe: "tenant=acme&id=000000000000000000000000",
+        },
+        {
+            path: "/api/personal_contacts_delete",
+            access: TenantSelf,
+            op: "ui.manage.personal_contacts_delete",
+            probe: "tenant=acme&ids=000000000000000000000000",
+        },
+        {
+            path: "/api/personal_contacts_delete_all",
+            access: TenantSelf,
+            op: "ui.manage.personal_contacts_delete_all",
+            probe: "tenant=acme",
+        },
+        {
+            path: "/api/personal_contact_lookup",
+            access: TenantSelf,
+            op: "ui.manage.personal_contact_lookup",
+            probe: "tenant=acme&number=0612345",
+        },
+        // Legame utente-interno (Fase 3, pezzo 7): `Extensions: Scrittura`.
+        {
+            path: "/api/extension_linkable_users",
+            access: Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
+            op: "ui.manage.extension_linkable_users",
+            probe: "tenant=acme",
+        },
+        {
+            path: "/api/extension_link_set",
+            access: Tenant(crate::ui_extensions::EXTENSIONS_SCRITTURA),
+            op: "ui.manage.extension_link_set",
+            probe: "tenant=acme&number=100&user_id=u1",
+        },
+        // SIP cifrato della piattaforma.
+        {
+            path: "/api/platform_sip_tls",
+            access: PlatformSession,
+            op: "ui.platform.sip_tls",
+            probe: "",
+        },
+        {
+            path: "/api/platform_sip_tls_set",
+            access: PlatformSession,
+            op: "ui.platform.sip_tls_set",
+            probe: "enabled=false",
+        },
+        {
+            path: "/api/platform_sip_tls_reload",
+            access: PlatformSession,
+            op: "ui.platform.sip_tls_reload",
+            probe: "",
+        },
+        // Libreria dei firmware della piattaforma.
+        {
+            path: "/api/platform_firmware",
+            access: PlatformSession,
+            op: "ui.platform.firmware",
+            probe: "",
+        },
+        {
+            path: "/api/platform_firmware_update",
+            access: PlatformSession,
+            op: "ui.platform.firmware_update",
+            probe: "short_id=0123456789abcdef&models=T54W&note=",
+        },
+        {
+            path: "/api/platform_firmware_delete",
+            access: PlatformSession,
+            op: "ui.platform.firmware_delete",
+            probe: "short_id=0123456789abcdef",
+        },
+        {
+            path: "/api/platform_firmware_default",
+            access: PlatformSession,
+            op: "ui.platform.firmware_default",
+            probe: "vendor=yealink&model=T54W&version=",
+        },
+        // Utenti, ruoli e cambio password (Fase 4, pezzo 1): `Users` del
+        // tenant, `TenantSelf` per il cambio della propria password (ammesso
+        // con la sessione limitata), la piattaforma per gli utenti dei tenant.
+        {
+            path: "/api/ui_users_list",
+            access: Tenant(crate::ui_users::USERS_ELENCO),
+            op: "ui.manage.users_list",
+            probe: "tenant=acme&q=&after=",
+        },
+        {
+            path: "/api/ui_users_get",
+            access: Tenant(crate::ui_users::USERS_LETTURA),
+            op: "ui.manage.users_get",
+            probe: "tenant=acme&id=u1",
+        },
+        {
+            path: "/api/ui_users_create",
+            access: Tenant(crate::ui_users::USERS_SCRITTURA),
+            op: "ui.manage.users_create",
+            probe: "tenant=acme&username=sonda&display_name=Sonda&email=&password=&roles=",
+        },
+        {
+            path: "/api/ui_users_update",
+            access: Tenant(crate::ui_users::USERS_SCRITTURA),
+            op: "ui.manage.users_update",
+            probe: "tenant=acme&id=u1&display_name=Sonda&email=&active=true",
+        },
+        {
+            path: "/api/ui_users_delete",
+            access: Tenant(crate::ui_users::USERS_SCRITTURA),
+            op: "ui.manage.users_delete",
+            probe: "tenant=acme&id=u1",
+        },
+        {
+            path: "/api/ui_users_set_roles",
+            access: Tenant(crate::ui_users::USERS_SCRITTURA),
+            op: "ui.manage.users_set_roles",
+            probe: "tenant=acme&id=u1&roles=",
+        },
+        {
+            path: "/api/ui_users_reset_password",
+            access: Tenant(crate::ui_users::USERS_SCRITTURA),
+            op: "ui.manage.users_reset_password",
+            probe: "tenant=acme&id=u1&password=",
+        },
+        {
+            path: "/api/ui_roles_list",
+            access: Tenant(crate::ui_users::USERS_ELENCO),
+            op: "ui.manage.roles_list",
+            probe: "tenant=acme",
+        },
+        {
+            path: "/api/ui_roles_get",
+            access: Tenant(crate::ui_users::USERS_LETTURA),
+            op: "ui.manage.roles_get",
+            probe: "tenant=acme&slug=sonda",
+        },
+        {
+            path: "/api/ui_roles_create",
+            access: Tenant(crate::ui_users::USERS_SCRITTURA),
+            op: "ui.manage.roles_create",
+            probe: "tenant=acme&slug=sonda&name=Sonda&description=&priority=10&grants=",
+        },
+        {
+            path: "/api/ui_roles_update",
+            access: Tenant(crate::ui_users::USERS_SCRITTURA),
+            op: "ui.manage.roles_update",
+            probe: "tenant=acme&slug=sonda&name=Sonda&description=&priority=10&grants=",
+        },
+        {
+            path: "/api/ui_roles_delete",
+            access: Tenant(crate::ui_users::USERS_SCRITTURA),
+            op: "ui.manage.roles_delete",
+            probe: "tenant=acme&slug=sonda",
+        },
+        {
+            path: "/api/ui_roles_modules",
+            access: Tenant(crate::ui_users::USERS_ELENCO),
+            op: "ui.manage.roles_modules",
+            probe: "tenant=acme",
+        },
+        // Token personali (Fase 4, pezzo 10): le «mie» sono `TenantSelf`, sempre
+        // sull'utente della sessione; quelle dell'amministratore `Users`.
+        {
+            path: "/api/ui_my_tokens",
+            access: TenantSelf,
+            op: "ui.manage.my_tokens",
+            probe: "tenant=acme",
+        },
+        {
+            path: "/api/ui_my_token_get",
+            access: TenantSelf,
+            op: "ui.manage.my_token_get",
+            probe: "tenant=acme&id=sonda",
+        },
+        {
+            path: "/api/ui_my_token_create",
+            access: TenantSelf,
+            op: "ui.manage.my_token_create",
+            probe: "tenant=acme&label=&days=30&all_permissions=true&grants=&me_access=true",
+        },
+        {
+            path: "/api/ui_my_token_revoke",
+            access: TenantSelf,
+            op: "ui.manage.my_token_revoke",
+            probe: "tenant=acme&id=sonda",
+        },
+        {
+            path: "/api/ui_personal_tokens",
+            access: Tenant(crate::ui_users::USERS_ELENCO),
+            op: "ui.manage.personal_tokens_list",
+            probe: "tenant=acme",
+        },
+        {
+            path: "/api/ui_personal_token_get",
+            access: Tenant(crate::ui_users::USERS_LETTURA),
+            op: "ui.manage.personal_token_get",
+            probe: "tenant=acme&id=sonda",
+        },
+        {
+            path: "/api/ui_personal_token_revoke",
+            access: Tenant(crate::ui_users::USERS_SCRITTURA),
+            op: "ui.manage.personal_token_revoke",
+            probe: "tenant=acme&id=sonda",
+        },
+        // Applicazioni e token (Fase 4, pezzo 2): `Applications` del tenant.
+        {
+            path: "/api/ui_applications_list",
+            access: Tenant(crate::ui_applications::APPLICATIONS_ELENCO),
+            op: "ui.manage.applications_list",
+            probe: "tenant=acme&q=&after=",
+        },
+        {
+            path: "/api/ui_applications_get",
+            access: Tenant(crate::ui_applications::APPLICATIONS_LETTURA),
+            op: "ui.manage.applications_get",
+            probe: "tenant=acme&id=a1",
+        },
+        {
+            path: "/api/ui_applications_create",
+            access: Tenant(crate::ui_applications::APPLICATIONS_SCRITTURA),
+            op: "ui.manage.applications_create",
+            probe: "tenant=acme&name=Sonda&description=&grants=",
+        },
+        {
+            path: "/api/ui_applications_update",
+            access: Tenant(crate::ui_applications::APPLICATIONS_SCRITTURA),
+            op: "ui.manage.applications_update",
+            probe: "tenant=acme&id=a1&name=Sonda&description=&grants=&active=true",
+        },
+        {
+            path: "/api/ui_applications_set_active",
+            access: Tenant(crate::ui_applications::APPLICATIONS_SCRITTURA),
+            op: "ui.manage.applications_set_active",
+            probe: "tenant=acme&id=a1&active=true",
+        },
+        {
+            path: "/api/ui_applications_delete",
+            access: Tenant(crate::ui_applications::APPLICATIONS_SCRITTURA),
+            op: "ui.manage.applications_delete",
+            probe: "tenant=acme&id=a1",
+        },
+        {
+            path: "/api/ui_applications_token_create",
+            access: Tenant(crate::ui_applications::APPLICATIONS_SCRITTURA),
+            op: "ui.manage.applications_token_create",
+            probe: "tenant=acme&id=a1&label=&expires_on=",
+        },
+        {
+            path: "/api/ui_applications_token_revoke",
+            access: Tenant(crate::ui_applications::APPLICATIONS_SCRITTURA),
+            op: "ui.manage.applications_token_revoke",
+            probe: "tenant=acme&id=a1&token_id=0123456789abcdef",
+        },
+        // Webhook delle applicazioni (Fase 4, pezzo 9): `Applications` del tenant.
+        {
+            path: "/api/ui_webhooks_list",
+            access: Tenant(crate::ui_applications::APPLICATIONS_LETTURA),
+            op: "ui.manage.webhooks_list",
+            probe: "tenant=acme&app_id=a1",
+        },
+        {
+            path: "/api/ui_webhooks_get",
+            access: Tenant(crate::ui_applications::APPLICATIONS_LETTURA),
+            op: "ui.manage.webhooks_get",
+            probe: "tenant=acme&app_id=a1&webhook_id=w1",
+        },
+        {
+            path: "/api/ui_webhooks_create",
+            access: Tenant(crate::ui_applications::APPLICATIONS_SCRITTURA),
+            op: "ui.manage.webhooks_create",
+            probe: "tenant=acme&app_id=a1&url=https%3A%2F%2Fcrm.example.com%2F&description=&events=call.*",
+        },
+        {
+            path: "/api/ui_webhooks_update",
+            access: Tenant(crate::ui_applications::APPLICATIONS_SCRITTURA),
+            op: "ui.manage.webhooks_update",
+            probe: "tenant=acme&app_id=a1&webhook_id=w1&url=https%3A%2F%2Fcrm.example.com%2F&description=&events=call.*&enabled=",
+        },
+        {
+            path: "/api/ui_webhooks_delete",
+            access: Tenant(crate::ui_applications::APPLICATIONS_SCRITTURA),
+            op: "ui.manage.webhooks_delete",
+            probe: "tenant=acme&app_id=a1&webhook_id=w1",
+        },
+        {
+            path: "/api/ui_webhooks_rotate_secret",
+            access: Tenant(crate::ui_applications::APPLICATIONS_SCRITTURA),
+            op: "ui.manage.webhooks_rotate_secret",
+            probe: "tenant=acme&app_id=a1&webhook_id=w1&keep_previous=true",
+        },
+        {
+            path: "/api/ui_webhooks_ping",
+            access: Tenant(crate::ui_applications::APPLICATIONS_SCRITTURA),
+            op: "ui.manage.webhooks_ping",
+            probe: "tenant=acme&app_id=a1&webhook_id=w1",
+        },
+        {
+            path: "/api/ui_webhooks_deliveries",
+            access: Tenant(crate::ui_applications::APPLICATIONS_LETTURA),
+            op: "ui.manage.webhooks_deliveries",
+            probe: "tenant=acme&app_id=a1&webhook_id=w1&status=&after=",
+        },
+        {
+            path: "/api/ui_webhooks_delivery",
+            access: Tenant(crate::ui_applications::APPLICATIONS_LETTURA),
+            op: "ui.manage.webhooks_delivery",
+            probe: "tenant=acme&app_id=a1&webhook_id=w1&delivery_id=d1",
+        },
+        {
+            path: "/api/ui_webhooks_delivery_retry",
+            access: Tenant(crate::ui_applications::APPLICATIONS_SCRITTURA),
+            op: "ui.manage.webhooks_delivery_retry",
+            probe: "tenant=acme&app_id=a1&webhook_id=w1&delivery_id=d1",
+        },
+        // Reti interne dei webhook (Fase 4, pezzo 9): sessione di piattaforma.
+        {
+            path: "/api/ui_security_webhook_networks",
+            access: PlatformSession,
+            op: "ui.platform.security_webhook_networks",
+            probe: "",
+        },
+        {
+            path: "/api/ui_security_webhook_networks_set",
+            access: PlatformSession,
+            op: "ui.platform.security_webhook_networks_set",
+            probe: "networks=",
+        },
+        {
+            path: "/api/ui_change_password",
+            access: TenantSelf,
+            op: "ui.manage.change_password",
+            probe: "tenant=acme&current_password=sonda123&new_password=sonda456",
+        },
+        {
+            path: "/api/ui_platform_tenants_list",
+            access: PlatformSession,
+            op: "ui.platform.tenants_list",
+            probe: "",
+        },
+        {
+            path: "/api/ui_platform_tenant_users_list",
+            access: PlatformSession,
+            op: "ui.platform.tenant_users_list",
+            probe: "slug=acme",
+        },
+        {
+            path: "/api/ui_platform_tenant_users_create",
+            access: PlatformSession,
+            op: "ui.platform.tenant_users_create",
+            probe: "slug=acme&username=sonda&display_name=Sonda&email=&password=&roles=",
+        },
+        {
+            path: "/api/ui_platform_tenant_users_set_roles",
+            access: PlatformSession,
+            op: "ui.platform.tenant_users_set_roles",
+            probe: "slug=acme&id=u1&roles=",
+        },
+        {
+            path: "/api/ui_platform_tenant_users_reset_password",
+            access: PlatformSession,
+            op: "ui.platform.tenant_users_reset_password",
+            probe: "slug=acme&id=u1&password=",
+        },
+        // Web CTI (Fase 4, pezzo 11, §17): `WebCti: Scrittura`, sempre sull'interno
+        // della sessione (nessun argomento con il numero dell'interno).
+        {
+            path: "/api/ui_cti_overview",
+            access: Tenant(WEB_CTI_SCRITTURA),
+            op: "ui.cti.overview",
+            probe: "tenant=acme",
+        },
+        {
+            path: "/api/ui_cti_set_dnd",
+            access: Tenant(WEB_CTI_SCRITTURA),
+            op: "ui.cti.set_dnd",
+            probe: "tenant=acme&dnd=true",
+        },
+        {
+            path: "/api/ui_cti_set_status",
+            access: Tenant(WEB_CTI_SCRITTURA),
+            op: "ui.cti.set_status",
+            probe: "tenant=acme&status=away",
+        },
+        {
+            path: "/api/ui_cti_dial",
+            access: Tenant(WEB_CTI_SCRITTURA),
+            op: "ui.cti.dial",
+            probe: "tenant=acme&to=100",
+        },
+        {
+            path: "/api/ui_cti_hangup",
+            access: Tenant(WEB_CTI_SCRITTURA),
+            op: "ui.cti.hangup",
+            probe: "tenant=acme&call_id=sonda",
+        },
+        {
+            path: "/api/ui_cti_hold",
+            access: Tenant(WEB_CTI_SCRITTURA),
+            op: "ui.cti.hold",
+            probe: "tenant=acme&call_id=sonda",
+        },
+        {
+            path: "/api/ui_cti_resume",
+            access: Tenant(WEB_CTI_SCRITTURA),
+            op: "ui.cti.resume",
+            probe: "tenant=acme&call_id=sonda",
+        },
+        {
+            path: "/api/ui_cti_transfer",
+            access: Tenant(WEB_CTI_SCRITTURA),
+            op: "ui.cti.transfer",
+            probe: "tenant=acme&call_id=sonda&to=100&mode=blind",
+        },
+        {
+            path: "/api/ui_cti_transfer_complete",
+            access: Tenant(WEB_CTI_SCRITTURA),
+            op: "ui.cti.transfer_complete",
+            probe: "tenant=acme&call_id=sonda",
+        },
+        {
+            path: "/api/ui_cti_transfer_cancel",
+            access: Tenant(WEB_CTI_SCRITTURA),
+            op: "ui.cti.transfer_cancel",
+            probe: "tenant=acme&call_id=sonda",
+        },
+        {
+            path: "/api/ui_cti_contacts",
+            access: Tenant(WEB_CTI_SCRITTURA),
+            op: "ui.cti.contacts",
+            probe: "tenant=acme&source=shared&search=&after=",
+        },
+        {
+            path: "/api/ui_cti_history",
+            access: Tenant(WEB_CTI_SCRITTURA),
+            op: "ui.cti.history",
+            probe: "tenant=acme&period=7d&direction=&outcome=&search=&after=",
+        },
+        {
+            path: "/api/ui_cti_voicemail",
+            access: Tenant(WEB_CTI_SCRITTURA),
+            op: "ui.cti.voicemail",
+            probe: "tenant=acme",
+        },
+        {
+            path: "/api/ui_cti_voicemail_mark",
+            access: Tenant(WEB_CTI_SCRITTURA),
+            op: "ui.cti.voicemail_mark",
+            probe: "tenant=acme&id=sonda&read=true",
+        },
+        {
+            path: "/api/ui_cti_voicemail_delete",
+            access: Tenant(WEB_CTI_SCRITTURA),
+            op: "ui.cti.voicemail_delete",
+            probe: "tenant=acme&id=sonda",
+        },
+        // Telefono nel browser (Fase 4, pezzo 12b, spec 12 §17.2).
+        {
+            path: "/api/ui_webrtc_config",
+            access: Tenant(WEB_CTI_SCRITTURA),
+            op: "ui.cti.webrtc_config",
+            probe: "tenant=acme",
+        },
+    ];
+}
 
 // La pagina «Il mio telefono» (Web CTI, Fase 4, pezzo 11); le server
 // function sono dichiarate in `ui_cti.rs`.
 inventory::submit! {
     PermissionDeclaration { module: Module::WebCti, level: Level::Scrittura, operation: "ui.my_phone", route: "GET /{tenant}/admin/me/phone" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Phones, level: Level::Elenco, operation: "ui.manage.phones_list", route: "POST /api/phones_list" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Phones, level: Level::Lettura, operation: "ui.manage.phone_get", route: "POST /api/phone_get" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Phones, level: Level::Lettura, operation: "ui.manage.phone_connect_url", route: "POST /api/phone_connect_url" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Phones, level: Level::Scrittura, operation: "ui.manage.phone_choices", route: "POST /api/phone_choices" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Phones, level: Level::Scrittura, operation: "ui.manage.phone_create", route: "POST /api/phone_create" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Phones, level: Level::Scrittura, operation: "ui.manage.phone_update", route: "POST /api/phone_update" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Phones, level: Level::Scrittura, operation: "ui.manage.phone_delete", route: "POST /api/phone_delete" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Phones, level: Level::Lettura, operation: "ui.manage.phones_unknown", route: "POST /api/phones_unknown" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Phones, level: Level::Scrittura, operation: "ui.manage.phone_unknown_delete", route: "POST /api/phone_unknown_delete" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Phones, level: Level::Lettura, operation: "ui.manage.provisioning_settings", route: "POST /api/provisioning_settings" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Phones, level: Level::Scrittura, operation: "ui.manage.provisioning_settings_save", route: "POST /api/provisioning_settings_save" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Phones, level: Level::Scrittura, operation: "ui.manage.provisioning_rotate", route: "POST /api/provisioning_rotate" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Phones, level: Level::Lettura, operation: "ui.manage.directory_settings", route: "POST /api/directory_settings" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Phones, level: Level::Scrittura, operation: "ui.manage.directory_settings_save", route: "POST /api/directory_settings_save" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Phones, level: Level::Elenco, operation: "ui.manage.extension_phones", route: "POST /api/extension_phones" }
 }
 
 inventory::submit! {
@@ -2576,143 +2564,11 @@ inventory::submit! {
 }
 
 inventory::submit! {
-    PermissionDeclaration { module: Module::Phones, level: Level::Elenco, operation: "ui.manage.phone_models", route: "POST /api/phone_models" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Phones, level: Level::Lettura, operation: "ui.manage.phone_keys", route: "POST /api/phone_keys" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Phones, level: Level::Scrittura, operation: "ui.manage.phone_keys_save", route: "POST /api/phone_keys_save" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Phones, level: Level::Lettura, operation: "ui.manage.phone_key_templates", route: "POST /api/phone_key_templates" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Phones, level: Level::Lettura, operation: "ui.manage.phone_key_template", route: "POST /api/phone_key_template" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Phones, level: Level::Scrittura, operation: "ui.manage.phone_key_template_save", route: "POST /api/phone_key_template_save" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Phones, level: Level::Scrittura, operation: "ui.manage.phone_key_template_delete", route: "POST /api/phone_key_template_delete" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Phones, level: Level::Lettura, operation: "ui.manage.phone_files", route: "POST /api/phone_files" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Phones, level: Level::Scrittura, operation: "ui.manage.phone_file", route: "POST /api/phone_file" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Phones, level: Level::Scrittura, operation: "ui.manage.phone_file_save", route: "POST /api/phone_file_save" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Phones, level: Level::Scrittura, operation: "ui.manage.phone_file_preview", route: "POST /api/phone_file_preview" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Phones, level: Level::Scrittura, operation: "ui.manage.phone_file_delete", route: "POST /api/phone_file_delete" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Phones, level: Level::Lettura, operation: "ui.manage.phone_firmware", route: "POST /api/phone_firmware" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Phones, level: Level::Scrittura, operation: "ui.manage.phone_firmware_choice", route: "POST /api/phone_firmware_choice" }
-}
-
-inventory::submit! {
     PermissionDeclaration { module: Module::Phones, level: Level::Scrittura, operation: "ui.phone_file", route: "GET /{tenant}/admin/phones/files/{vendor}/{model}" }
 }
 
 inventory::submit! {
     PermissionDeclaration { module: Module::Phones, level: Level::Lettura, operation: "ui.phone_key_template", route: "GET /{tenant}/admin/phones/templates/{vendor}/{model}" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Routes, level: Level::Elenco, operation: "ui.manage.schedules_list", route: "POST /api/schedules_list" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Routes, level: Level::Elenco, operation: "ui.manage.schedule_get", route: "POST /api/schedule_get" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Routes, level: Level::Elenco, operation: "ui.manage.schedule_preview", route: "POST /api/schedule_preview" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Routes, level: Level::Scrittura, operation: "ui.manage.schedule_create", route: "POST /api/schedule_create" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Routes, level: Level::Scrittura, operation: "ui.manage.schedule_update", route: "POST /api/schedule_update" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Routes, level: Level::Scrittura, operation: "ui.manage.schedule_delete", route: "POST /api/schedule_delete" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Routes, level: Level::Scrittura, operation: "ui.manage.schedule_create_holidays", route: "POST /api/schedule_create_holidays" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Routes, level: Level::Elenco, operation: "ui.manage.inbound_route_rules", route: "POST /api/inbound_route_rules" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Routes, level: Level::Scrittura, operation: "ui.manage.inbound_rules_set", route: "POST /api/inbound_rules_set" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Routes, level: Level::Scrittura, operation: "ui.manage.inbound_rules_reorder", route: "POST /api/inbound_rules_reorder" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Routes, level: Level::Elenco, operation: "ui.manage.outbound_route_rules", route: "POST /api/outbound_route_rules" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Routes, level: Level::Scrittura, operation: "ui.manage.outbound_rules_set", route: "POST /api/outbound_rules_set" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Routes, level: Level::Scrittura, operation: "ui.manage.outbound_rules_reorder", route: "POST /api/outbound_rules_reorder" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Routes, level: Level::Scrittura, operation: "ui.manage.outbound_fallback_set", route: "POST /api/outbound_fallback_set" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Trunks, level: Level::Lettura, operation: "ui.manage.trunk_pricing", route: "POST /api/trunk_pricing" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Trunks, level: Level::Scrittura, operation: "ui.manage.trunk_tariff_set", route: "POST /api/trunk_tariff_set" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Trunks, level: Level::Scrittura, operation: "ui.manage.trunk_limit_set", route: "POST /api/trunk_limit_set" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Cdr, level: Level::Lettura, operation: "ui.manage.tenant_timezone_get", route: "POST /api/tenant_timezone_get" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Cdr, level: Level::Scrittura, operation: "ui.manage.tenant_timezone_set", route: "POST /api/tenant_timezone_set" }
 }
 
 inventory::submit! {
@@ -2728,47 +2584,7 @@ inventory::submit! {
 }
 
 inventory::submit! {
-    PermissionDeclaration { module: Module::Cdr, level: Level::Lettura, operation: "ui.manage.cdr_search", route: "POST /api/cdr_search" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Cdr, level: Level::Lettura, operation: "ui.manage.cdr_set_view", route: "POST /api/cdr_set_view" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Cdr, level: Level::Lettura, operation: "ui.manage.cdr_clear_view", route: "POST /api/cdr_clear_view" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Cdr, level: Level::Lettura, operation: "ui.manage.cdr_view_settings", route: "POST /api/cdr_view_settings" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Cdr, level: Level::Scrittura, operation: "ui.manage.cdr_set_default_view", route: "POST /api/cdr_set_default_view" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Cdr, level: Level::Lettura, operation: "ui.manage.tenant_settings_get", route: "POST /api/tenant_settings_get" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Cdr, level: Level::Scrittura, operation: "ui.manage.tenant_settings_update", route: "POST /api/tenant_settings_update" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::ActiveCalls, level: Level::Elenco, operation: "ui.manage.active_calls_list", route: "POST /api/active_calls_list" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Stato, level: Level::Lettura, operation: "ui.tenant_dashboard_counts", route: "POST /api/tenant_dashboard_counts" }
-}
-
-inventory::submit! {
     PermissionDeclaration { module: Module::Stato, level: Level::Lettura, operation: "ui.tenant_dashboard", route: "GET /{tenant}/" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Stato, level: Level::Lettura, operation: "ui.tenant_system_status", route: "POST /api/tenant_system_status" }
 }
 
 inventory::submit! {
@@ -2805,62 +2621,6 @@ inventory::submit! {
 
 inventory::submit! {
     PermissionDeclaration { module: Module::Routes, level: Level::Elenco, operation: "ui.class_detail", route: "GET /{tenant}/admin/classes/{name}" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Extensions, level: Level::Scrittura, operation: "ui.manage.extension_form_options", route: "POST /api/extension_form_options" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Extensions, level: Level::Scrittura, operation: "ui.manage.extension_save", route: "POST /api/extension_save" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Extensions, level: Level::Scrittura, operation: "ui.manage.extension_set_pin", route: "POST /api/extension_set_pin" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Extensions, level: Level::Scrittura, operation: "ui.manage.extension_clear_pin", route: "POST /api/extension_clear_pin" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Extensions, level: Level::Scrittura, operation: "ui.manage.desk_login", route: "POST /api/desk_login" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Extensions, level: Level::Scrittura, operation: "ui.manage.desk_logout", route: "POST /api/desk_logout" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Extensions, level: Level::Scrittura, operation: "ui.manage.extension_linkable_users", route: "POST /api/extension_linkable_users" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Extensions, level: Level::Scrittura, operation: "ui.manage.extension_link_set", route: "POST /api/extension_link_set" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Routes, level: Level::Elenco, operation: "ui.manage.classes_list", route: "POST /api/classes_list" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Routes, level: Level::Elenco, operation: "ui.manage.class_get", route: "POST /api/class_get" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Routes, level: Level::Scrittura, operation: "ui.manage.class_route_options", route: "POST /api/class_route_options" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Routes, level: Level::Scrittura, operation: "ui.manage.class_create", route: "POST /api/class_create" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Routes, level: Level::Scrittura, operation: "ui.manage.class_update", route: "POST /api/class_update" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Routes, level: Level::Scrittura, operation: "ui.manage.class_delete", route: "POST /api/class_delete" }
 }
 
 inventory::submit! {
@@ -2909,150 +2669,6 @@ inventory::submit! {
 
 inventory::submit! {
     PermissionDeclaration { module: Module::Cdr, level: Level::Lettura, operation: "ui.tenant_settings", route: "GET /{tenant}/admin/settings" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Extensions, level: Level::Elenco, operation: "ui.manage.extensions_list", route: "POST /api/extensions_list" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Extensions, level: Level::Lettura, operation: "ui.manage.extension_get", route: "POST /api/extension_get" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Extensions, level: Level::Lettura, operation: "ui.manage.extension_status", route: "POST /api/extension_status" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Extensions, level: Level::Scrittura, operation: "ui.manage.extension_blockers", route: "POST /api/extension_blockers" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Extensions, level: Level::Scrittura, operation: "ui.manage.extension_create", route: "POST /api/extension_create" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Extensions, level: Level::Scrittura, operation: "ui.manage.extension_update", route: "POST /api/extension_update" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Extensions, level: Level::Scrittura, operation: "ui.manage.extension_delete", route: "POST /api/extension_delete" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Extensions, level: Level::Scrittura, operation: "ui.manage.extension_regenerate_password", route: "POST /api/extension_regenerate_password" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Queues, level: Level::Elenco, operation: "ui.manage.queues_list", route: "POST /api/queues_list" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Queues, level: Level::Lettura, operation: "ui.manage.queue_get", route: "POST /api/queue_get" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Queues, level: Level::Scrittura, operation: "ui.manage.queue_blockers", route: "POST /api/queue_blockers" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Queues, level: Level::Scrittura, operation: "ui.manage.queue_member_options", route: "POST /api/queue_member_options" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Queues, level: Level::Scrittura, operation: "ui.manage.queue_create", route: "POST /api/queue_create" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Queues, level: Level::Scrittura, operation: "ui.manage.queue_update", route: "POST /api/queue_update" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Queues, level: Level::Scrittura, operation: "ui.manage.queue_delete", route: "POST /api/queue_delete" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Trunks, level: Level::Elenco, operation: "ui.manage.trunks_list", route: "POST /api/trunks_list" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Trunks, level: Level::Lettura, operation: "ui.manage.trunk_get", route: "POST /api/trunk_get" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Trunks, level: Level::Scrittura, operation: "ui.manage.trunk_blockers", route: "POST /api/trunk_blockers" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Trunks, level: Level::Scrittura, operation: "ui.manage.trunk_form_options", route: "POST /api/trunk_form_options" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Trunks, level: Level::Scrittura, operation: "ui.manage.trunk_create", route: "POST /api/trunk_create" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Trunks, level: Level::Scrittura, operation: "ui.manage.trunk_update", route: "POST /api/trunk_update" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Trunks, level: Level::Scrittura, operation: "ui.manage.trunk_delete", route: "POST /api/trunk_delete" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Trunks, level: Level::Scrittura, operation: "ui.manage.trunk_request_approval", route: "POST /api/trunk_request_approval" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Routes, level: Level::Elenco, operation: "ui.manage.outbound_routes_list", route: "POST /api/outbound_routes_list" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Routes, level: Level::Lettura, operation: "ui.manage.outbound_route_get", route: "POST /api/outbound_route_get" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Routes, level: Level::Scrittura, operation: "ui.manage.outbound_route_options", route: "POST /api/outbound_route_options" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Routes, level: Level::Scrittura, operation: "ui.manage.outbound_route_create", route: "POST /api/outbound_route_create" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Routes, level: Level::Scrittura, operation: "ui.manage.outbound_route_update", route: "POST /api/outbound_route_update" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Routes, level: Level::Scrittura, operation: "ui.manage.outbound_route_delete", route: "POST /api/outbound_route_delete" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Routes, level: Level::Scrittura, operation: "ui.manage.outbound_route_move", route: "POST /api/outbound_route_move" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Routes, level: Level::Elenco, operation: "ui.manage.inbound_routes_list", route: "POST /api/inbound_routes_list" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Routes, level: Level::Lettura, operation: "ui.manage.inbound_route_get", route: "POST /api/inbound_route_get" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Routes, level: Level::Scrittura, operation: "ui.manage.inbound_route_options", route: "POST /api/inbound_route_options" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Routes, level: Level::Scrittura, operation: "ui.manage.inbound_route_create", route: "POST /api/inbound_route_create" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Routes, level: Level::Scrittura, operation: "ui.manage.inbound_route_update", route: "POST /api/inbound_route_update" }
-}
-
-inventory::submit! {
-    PermissionDeclaration { module: Module::Routes, level: Level::Scrittura, operation: "ui.manage.inbound_route_delete", route: "POST /api/inbound_route_delete" }
 }
 
 /// Percorsi di `paths` (le pagine dell'app) senza una voce in [`UI_PAGES`].

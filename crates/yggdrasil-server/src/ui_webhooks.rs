@@ -541,36 +541,6 @@ fn personal_data(guard: &TenantGuard) -> bool {
 inventory::submit! {
     yggdrasil_acl::PermissionDeclaration { module: Module::Applications, level: Level::Lettura, operation: "ui.application_webhook", route: "GET /{tenant}/admin/applications/{id}/webhooks/{webhook_id}" }
 }
-inventory::submit! {
-    yggdrasil_acl::PermissionDeclaration { module: Module::Applications, level: Level::Lettura, operation: "ui.manage.webhooks_list", route: "POST /api/ui_webhooks_list" }
-}
-inventory::submit! {
-    yggdrasil_acl::PermissionDeclaration { module: Module::Applications, level: Level::Lettura, operation: "ui.manage.webhooks_get", route: "POST /api/ui_webhooks_get" }
-}
-inventory::submit! {
-    yggdrasil_acl::PermissionDeclaration { module: Module::Applications, level: Level::Scrittura, operation: "ui.manage.webhooks_create", route: "POST /api/ui_webhooks_create" }
-}
-inventory::submit! {
-    yggdrasil_acl::PermissionDeclaration { module: Module::Applications, level: Level::Scrittura, operation: "ui.manage.webhooks_update", route: "POST /api/ui_webhooks_update" }
-}
-inventory::submit! {
-    yggdrasil_acl::PermissionDeclaration { module: Module::Applications, level: Level::Scrittura, operation: "ui.manage.webhooks_delete", route: "POST /api/ui_webhooks_delete" }
-}
-inventory::submit! {
-    yggdrasil_acl::PermissionDeclaration { module: Module::Applications, level: Level::Scrittura, operation: "ui.manage.webhooks_rotate_secret", route: "POST /api/ui_webhooks_rotate_secret" }
-}
-inventory::submit! {
-    yggdrasil_acl::PermissionDeclaration { module: Module::Applications, level: Level::Scrittura, operation: "ui.manage.webhooks_ping", route: "POST /api/ui_webhooks_ping" }
-}
-inventory::submit! {
-    yggdrasil_acl::PermissionDeclaration { module: Module::Applications, level: Level::Lettura, operation: "ui.manage.webhooks_deliveries", route: "POST /api/ui_webhooks_deliveries" }
-}
-inventory::submit! {
-    yggdrasil_acl::PermissionDeclaration { module: Module::Applications, level: Level::Lettura, operation: "ui.manage.webhooks_delivery", route: "POST /api/ui_webhooks_delivery" }
-}
-inventory::submit! {
-    yggdrasil_acl::PermissionDeclaration { module: Module::Applications, level: Level::Scrittura, operation: "ui.manage.webhooks_delivery_retry", route: "POST /api/ui_webhooks_delivery_retry" }
-}
 
 #[cfg(test)]
 mod tests {

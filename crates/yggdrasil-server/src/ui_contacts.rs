@@ -386,27 +386,3 @@ inventory::submit! {
 inventory::submit! {
     yggdrasil_acl::PermissionDeclaration { module: Module::Contacts, level: Level::Lettura, operation: "ui.contact_detail", route: "GET /{tenant}/admin/contacts/{id}" }
 }
-inventory::submit! {
-    yggdrasil_acl::PermissionDeclaration { module: Module::Contacts, level: Level::Elenco, operation: "ui.manage.contacts_list", route: "POST /api/contacts_list" }
-}
-inventory::submit! {
-    yggdrasil_acl::PermissionDeclaration { module: Module::Contacts, level: Level::Lettura, operation: "ui.manage.contact_get", route: "POST /api/contact_get" }
-}
-inventory::submit! {
-    yggdrasil_acl::PermissionDeclaration { module: Module::Contacts, level: Level::Scrittura, operation: "ui.manage.contact_save", route: "POST /api/contact_save" }
-}
-inventory::submit! {
-    yggdrasil_acl::PermissionDeclaration { module: Module::Contacts, level: Level::Scrittura, operation: "ui.manage.contact_delete", route: "POST /api/contact_delete" }
-}
-inventory::submit! {
-    yggdrasil_acl::PermissionDeclaration { module: Module::Contacts, level: Level::Scrittura, operation: "ui.manage.contacts_delete", route: "POST /api/contacts_delete" }
-}
-inventory::submit! {
-    yggdrasil_acl::PermissionDeclaration { module: Module::Contacts, level: Level::Lettura, operation: "ui.manage.contacts_settings", route: "POST /api/contacts_settings" }
-}
-inventory::submit! {
-    yggdrasil_acl::PermissionDeclaration { module: Module::Contacts, level: Level::Scrittura, operation: "ui.manage.contacts_settings_save", route: "POST /api/contacts_settings_save" }
-}
-inventory::submit! {
-    yggdrasil_acl::PermissionDeclaration { module: Module::Contacts, level: Level::Elenco, operation: "ui.manage.contact_lookup", route: "POST /api/contact_lookup" }
-}
