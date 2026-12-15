@@ -3167,6 +3167,9 @@ async fn dispatch_enforces_permissions_for_recordings() {
     // Chi legge vede l'elenco con il numero esterno censurato e le
     // impostazioni; chi non ha il modulo non vede nulla.
     let overview = lettore.call(Op::RecordingsList).await.unwrap();
+    // La forma è quella che la TUI legge.
+    let read: yggdrasil_tui::RecordingsOverview = serde_json::from_value(overview.clone()).unwrap();
+    assert_eq!(read.recordings.len(), 2);
     assert_eq!(overview["recordings"].as_array().unwrap().len(), 2);
     assert_eq!(overview["retention_days"], 30);
     assert!(overview["announce_sound"].is_null());

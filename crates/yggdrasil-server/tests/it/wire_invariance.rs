@@ -1798,3 +1798,561 @@ mod provisioning {
         ]);
     }
 }
+
+mod voicemail {
+    // JSON atteso, scritto sul codice di partenza (0e015a3).
+    const BOX_ENABLED: &str = r#"{
+  "extension": "101",
+  "enabled": true,
+  "new": 2,
+  "old": 5
+}"#;
+
+    const BOX_DISABLED: &str = r#"{
+  "extension": "102",
+  "enabled": false,
+  "new": 0,
+  "old": 0
+}"#;
+
+    const MESSAGE_FULL: &str = r#"{
+  "id": "m1",
+  "folder": "inbox",
+  "index": 0,
+  "caller": "+39 06 •••4321",
+  "caller_name": "Mario Rossi",
+  "received_ms": 1700000000123,
+  "duration_s": 42
+}"#;
+
+    const MESSAGE_NONE: &str = r#"{
+  "id": "m2",
+  "folder": "old",
+  "index": 7,
+  "caller": null,
+  "caller_name": null,
+  "received_ms": 0,
+  "duration_s": 0
+}"#;
+
+    use super::w3::{check, pretty};
+    use yggdrasil_server::services::voicemail::{BoxSummary, MessageRow};
+    use yggdrasil_server::voicemail::spool::Folder;
+
+    fn message_full() -> MessageRow {
+        MessageRow {
+            id: "m1".into(),
+            folder: Folder::Inbox,
+            index: 0,
+            caller: Some("+39 06 •••4321".into()),
+            caller_name: Some("Mario Rossi".into()),
+            received_ms: 1_700_000_000_123,
+            duration_s: 42,
+        }
+    }
+
+    fn message_none() -> MessageRow {
+        MessageRow {
+            id: "m2".into(),
+            folder: Folder::Old,
+            index: 7,
+            caller: None,
+            caller_name: None,
+            received_ms: 0,
+            duration_s: 0,
+        }
+    }
+
+    #[test]
+    fn voicemail_json_unchanged() {
+        check(&[
+            (
+                "box_enabled",
+                pretty(&BoxSummary {
+                    extension: "101".into(),
+                    enabled: true,
+                    new: 2,
+                    old: 5,
+                }),
+                BOX_ENABLED,
+            ),
+            (
+                "box_disabled",
+                pretty(&BoxSummary {
+                    extension: "102".into(),
+                    enabled: false,
+                    new: 0,
+                    old: 0,
+                }),
+                BOX_DISABLED,
+            ),
+            ("message_full", pretty(&message_full()), MESSAGE_FULL),
+            ("message_none", pretty(&message_none()), MESSAGE_NONE),
+            (
+                "folders",
+                pretty(&[Folder::Inbox, Folder::Old]),
+                "[\n  \"inbox\",\n  \"old\"\n]",
+            ),
+        ]);
+    }
+}
+
+mod recordings {
+    // JSON atteso, scritto sul codice di partenza (0e015a3).
+    const VIEW_QUEUE: &str = r#"{
+  "id": "r1",
+  "linkedid": "1700000000.1",
+  "origin": {
+    "kind": "queue",
+    "id": "q1",
+    "name": "Vendite"
+  },
+  "started_ms": 1700000000123,
+  "ended_ms": 1700000042123,
+  "duration_s": 42,
+  "size_bytes": 672000,
+  "caller": "+39 06 •••4321",
+  "called": "500",
+  "extensions": [
+    "101",
+    "102"
+  ],
+  "missing": false
+}"#;
+
+    const VIEW_MISSING: &str = r#"{
+  "id": "r2",
+  "linkedid": "1700000000.2",
+  "origin": {
+    "kind": "on_demand",
+    "extension": "101"
+  },
+  "started_ms": 0,
+  "ended_ms": 0,
+  "duration_s": 0,
+  "size_bytes": 0,
+  "caller": "",
+  "called": "",
+  "extensions": [],
+  "missing": true
+}"#;
+
+    const ORIGINS: &str = r#"[
+  {
+    "kind": "inbound_route",
+    "id": "ir1",
+    "name": "Centralino"
+  },
+  {
+    "kind": "outbound_route",
+    "id": "or1",
+    "name": "Uscita"
+  },
+  {
+    "kind": "queue",
+    "id": "q1",
+    "name": "Vendite"
+  },
+  {
+    "kind": "extension",
+    "number": "101"
+  },
+  {
+    "kind": "on_demand",
+    "extension": "102"
+  },
+  {
+    "kind": "conference",
+    "id": "c1",
+    "name": "Riunione"
+  }
+]"#;
+
+    const ORIGIN_KINDS: &str = r#"[
+  "inbound_route",
+  "outbound_route",
+  "queue",
+  "extension",
+  "on_demand",
+  "conference"
+]"#;
+
+    const PAGE: &str = r#"{
+  "recordings": [
+    {
+      "id": "r1",
+      "linkedid": "1700000000.1",
+      "origin": {
+        "kind": "queue",
+        "id": "q1",
+        "name": "Vendite"
+      },
+      "started_ms": 1700000000123,
+      "ended_ms": 1700000042123,
+      "duration_s": 42,
+      "size_bytes": 672000,
+      "caller": "+39 06 •••4321",
+      "called": "500",
+      "extensions": [
+        "101",
+        "102"
+      ],
+      "missing": false
+    }
+  ],
+  "has_more": true,
+  "used_bytes": 1048576
+}"#;
+
+    const PAGE_EMPTY: &str = r#"{
+  "recordings": [],
+  "has_more": false,
+  "used_bytes": 0
+}"#;
+
+    const SETTINGS_SOUND: &str = r#"{
+  "retention_days": 90,
+  "announce_sound": "avviso-registrazione"
+}"#;
+
+    const SETTINGS_BEEP: &str = r#"{
+  "retention_days": 30,
+  "announce_sound": null
+}"#;
+
+    /// Risposta di `RecordingsList` sul canale della TUI, passata da
+    /// `serde_json::Value` come fa il canale (le chiavi restano nell'ordine
+    /// di scrittura: `serde_json` ha `preserve_order` nel workspace).
+    const OVERVIEW: &str = r#"{
+  "recordings": [
+    {
+      "id": "r1",
+      "linkedid": "1700000000.1",
+      "origin": {
+        "kind": "queue",
+        "id": "q1",
+        "name": "Vendite"
+      },
+      "started_ms": 1700000000123,
+      "ended_ms": 1700000042123,
+      "duration_s": 42,
+      "size_bytes": 672000,
+      "caller": "+39 06 •••4321",
+      "called": "500",
+      "extensions": [
+        "101",
+        "102"
+      ],
+      "missing": false
+    }
+  ],
+  "has_more": true,
+  "used_bytes": 1048576,
+  "retention_days": 90,
+  "announce_sound": "avviso-registrazione"
+}"#;
+
+    const OVERVIEW_EMPTY: &str = r#"{
+  "recordings": [],
+  "has_more": false,
+  "used_bytes": 0,
+  "retention_days": 30,
+  "announce_sound": null
+}"#;
+
+    use super::w3::{check, pretty};
+    use yggdrasil_server::services::recordings::{
+        RecordingSettings, RecordingView, RecordingsPage,
+    };
+    use yggdrasil_telephony::recording::{RecordingOrigin, RecordingOriginKind};
+
+    fn view_queue() -> RecordingView {
+        RecordingView {
+            id: "r1".into(),
+            linkedid: "1700000000.1".into(),
+            origin: RecordingOrigin::Queue {
+                id: "q1".into(),
+                name: "Vendite".into(),
+            },
+            started_ms: 1_700_000_000_123,
+            ended_ms: 1_700_000_042_123,
+            duration_s: 42,
+            size_bytes: 672_000,
+            caller: "+39 06 •••4321".into(),
+            called: "500".into(),
+            extensions: vec!["101".into(), "102".into()],
+            missing: false,
+        }
+    }
+
+    fn view_missing() -> RecordingView {
+        RecordingView {
+            id: "r2".into(),
+            linkedid: "1700000000.2".into(),
+            origin: RecordingOrigin::OnDemand {
+                extension: "101".into(),
+            },
+            started_ms: 0,
+            ended_ms: 0,
+            duration_s: 0,
+            size_bytes: 0,
+            caller: String::new(),
+            called: String::new(),
+            extensions: Vec::new(),
+            missing: true,
+        }
+    }
+
+    fn origins() -> Vec<RecordingOrigin> {
+        vec![
+            RecordingOrigin::InboundRoute {
+                id: "ir1".into(),
+                name: "Centralino".into(),
+            },
+            RecordingOrigin::OutboundRoute {
+                id: "or1".into(),
+                name: "Uscita".into(),
+            },
+            RecordingOrigin::Queue {
+                id: "q1".into(),
+                name: "Vendite".into(),
+            },
+            RecordingOrigin::Extension {
+                number: "101".into(),
+            },
+            RecordingOrigin::OnDemand {
+                extension: "102".into(),
+            },
+            RecordingOrigin::Conference {
+                id: "c1".into(),
+                name: "Riunione".into(),
+            },
+        ]
+    }
+
+    fn page() -> RecordingsPage {
+        RecordingsPage {
+            recordings: vec![view_queue()],
+            has_more: true,
+            used_bytes: 1_048_576,
+        }
+    }
+
+    fn page_empty() -> RecordingsPage {
+        RecordingsPage {
+            recordings: Vec::new(),
+            has_more: false,
+            used_bytes: 0,
+        }
+    }
+
+    fn settings_sound() -> RecordingSettings {
+        RecordingSettings {
+            retention_days: 90,
+            announce_sound: Some("avviso-registrazione".into()),
+        }
+    }
+
+    fn settings_beep() -> RecordingSettings {
+        RecordingSettings {
+            retention_days: 30,
+            announce_sound: None,
+        }
+    }
+
+    /// La risposta di `RecordingsList` come la compone il canale della TUI
+    /// (`tui_channel/recordings.rs`), passata da `serde_json::Value`.
+    fn overview(page: RecordingsPage, settings: RecordingSettings) -> serde_json::Value {
+        serde_json::json!({
+            "recordings": page.recordings,
+            "has_more": page.has_more,
+            "used_bytes": page.used_bytes,
+            "retention_days": settings.retention_days,
+            "announce_sound": settings.announce_sound,
+        })
+    }
+
+    #[test]
+    fn recordings_json_unchanged() {
+        let kinds = [
+            RecordingOriginKind::InboundRoute,
+            RecordingOriginKind::OutboundRoute,
+            RecordingOriginKind::Queue,
+            RecordingOriginKind::Extension,
+            RecordingOriginKind::OnDemand,
+            RecordingOriginKind::Conference,
+        ];
+        check(&[
+            ("view_queue", pretty(&view_queue()), VIEW_QUEUE),
+            ("view_missing", pretty(&view_missing()), VIEW_MISSING),
+            ("origins", pretty(&origins()), ORIGINS),
+            ("origin_kinds", pretty(&kinds), ORIGIN_KINDS),
+            ("page", pretty(&page()), PAGE),
+            ("page_empty", pretty(&page_empty()), PAGE_EMPTY),
+            ("settings_sound", pretty(&settings_sound()), SETTINGS_SOUND),
+            ("settings_beep", pretty(&settings_beep()), SETTINGS_BEEP),
+        ]);
+    }
+
+    #[test]
+    fn recordings_overview_json_unchanged() {
+        check(&[
+            (
+                "overview",
+                pretty(&overview(page(), settings_sound())),
+                OVERVIEW,
+            ),
+            (
+                "overview_empty",
+                pretty(&overview(page_empty(), settings_beep())),
+                OVERVIEW_EMPTY,
+            ),
+        ]);
+    }
+}
+
+mod conferences {
+    // JSON atteso, scritto sul codice di partenza (0e015a3).
+    const ROOM_FULL: &str = r#"{
+  "name": "Riunione",
+  "number": "800",
+  "user_pin_set": true,
+  "admin_pin_set": true,
+  "max_members": 10,
+  "wait_for_admin": true,
+  "end_on_admin_leave": true,
+  "muted_on_join": true,
+  "announce_count": false,
+  "join_leave_sound": true,
+  "music_class": "jazz",
+  "trunk_reachable": true,
+  "record": true,
+  "record_announce_sound": "avviso-sala"
+}"#;
+
+    const ROOM_NONE: &str = r#"{
+  "name": "Sala",
+  "number": "801",
+  "user_pin_set": false,
+  "admin_pin_set": false,
+  "max_members": 50,
+  "wait_for_admin": false,
+  "end_on_admin_leave": false,
+  "muted_on_join": false,
+  "announce_count": true,
+  "join_leave_sound": false,
+  "music_class": null,
+  "trunk_reachable": false,
+  "record": false,
+  "record_announce_sound": null
+}"#;
+
+    const LIVE: &str = r#"{
+  "number": "800",
+  "name": "Riunione",
+  "locked": true,
+  "participants": [
+    {
+      "channel": "PJSIP/acme-101-00000001",
+      "caller": "101",
+      "role": "admin",
+      "muted": false,
+      "joined_s": 120
+    },
+    {
+      "channel": "PJSIP/acme-trunk-00000002",
+      "caller": null,
+      "role": "user",
+      "muted": true,
+      "joined_s": 0
+    }
+  ]
+}"#;
+
+    const LIVE_EMPTY: &str = r#"{
+  "number": "801",
+  "name": "Sala",
+  "locked": false,
+  "participants": []
+}"#;
+
+    use super::w3::{check, pretty};
+    use yggdrasil_server::services::conferences::{ConferenceLive, LiveParticipant};
+    use yggdrasil_telephony::conference::{ConferenceRoom, ConferenceRoomView, Role};
+    use yggdrasil_telephony::voicemail::Secret;
+
+    fn room_full() -> ConferenceRoom {
+        ConferenceRoom {
+            user_pin: Some(Secret::new("4711")),
+            admin_pin: Some(Secret::new("9876")),
+            max_members: 10,
+            wait_for_admin: true,
+            end_on_admin_leave: true,
+            muted_on_join: true,
+            announce_count: false,
+            join_leave_sound: true,
+            music_class: Some("jazz".into()),
+            trunk_reachable: true,
+            record: true,
+            record_announce_sound: Some("avviso-sala".into()),
+            ..ConferenceRoom::new("Riunione", "800")
+        }
+    }
+
+    fn live() -> ConferenceLive {
+        ConferenceLive {
+            number: "800".into(),
+            name: "Riunione".into(),
+            locked: true,
+            participants: vec![
+                LiveParticipant {
+                    channel: "PJSIP/acme-101-00000001".into(),
+                    caller: Some("101".into()),
+                    role: Role::Admin,
+                    muted: false,
+                    joined_s: 120,
+                },
+                LiveParticipant {
+                    channel: "PJSIP/acme-trunk-00000002".into(),
+                    caller: None,
+                    role: Role::User,
+                    muted: true,
+                    joined_s: 0,
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn conferences_json_unchanged() {
+        let full = pretty(&ConferenceRoomView::from(&room_full()));
+        // I PIN non escono mai: solo se ci sono.
+        assert!(!full.contains("4711") && !full.contains("9876"), "{full}");
+        check(&[
+            ("room_full", full, ROOM_FULL),
+            (
+                "room_none",
+                pretty(&ConferenceRoomView::from(&ConferenceRoom::new(
+                    "Sala", "801",
+                ))),
+                ROOM_NONE,
+            ),
+            ("live", pretty(&live()), LIVE),
+            (
+                "live_empty",
+                pretty(&ConferenceLive {
+                    number: "801".into(),
+                    name: "Sala".into(),
+                    locked: false,
+                    participants: Vec::new(),
+                }),
+                LIVE_EMPTY,
+            ),
+            (
+                "roles",
+                pretty(&[Role::Admin, Role::User]),
+                "[\n  \"admin\",\n  \"user\"\n]",
+            ),
+        ]);
+    }
+}
