@@ -6,7 +6,9 @@
 use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
 use crate::components::ui::field::{Field, FieldDescription, FieldError, FieldLabel};
 use crate::components::ui::input::Input;
-use crate::pages::manage::{ErrorAlert, NoScriptNotice, SectionCard, field_error, use_hydrated};
+use crate::pages::manage::{
+    ErrorAlert, NoScriptNotice, RepeatableRows, RowList, SectionCard, field_error, use_hydrated,
+};
 use crate::pages::route_rules::{
     ChoiceSelect, GroupText, MissingReferences, MoveButtons, RULE_ROW_CLASS, Reorder, RuleZone,
     TrunkGroupEditor, flagged, order_hint, outbound_rule_dangling, row_draggable, schedule_choices,
@@ -23,6 +25,7 @@ use crate::server::{
 use icons::{Plus, Trash2};
 use leptos::form::ActionForm;
 use leptos::prelude::*;
+use serde::Serialize;
 
 /// Spiegazione delle regole in uscita.
 pub const RULES_DESCRIPTION: &str = "Vince la prima regola le cui condizioni valgono tutte; se nessuna vale, la chiamata esce dal gruppo «altrimenti».";
@@ -104,7 +107,6 @@ pub fn FallbackCard(
 /// Una regola in uscita nell'editor.
 #[derive(Clone, Copy)]
 struct RuleRow {
-    id: usize,
     schedule: RwSignal<String>,
     classes: RwSignal<String>,
     extensions: RwSignal<String>,
@@ -113,10 +115,9 @@ struct RuleRow {
 }
 
 impl RuleRow {
-    fn new(id: usize, rule: &OutboundRule) -> Self {
+    fn new(rule: &OutboundRule) -> Self {
         let draft = OutboundRuleDraft::from_rule(rule);
         Self {
-            id,
             schedule: RwSignal::new(draft.schedule),
             classes: RwSignal::new(draft.classes),
             extensions: RwSignal::new(draft.extensions),
@@ -128,6 +129,11 @@ impl RuleRow {
     /// La regola, o il messaggio del primo campo che non va (la lettura
     /// condivisa con la TUI, [`OutboundRuleDraft::to_rule`]).
     fn rule(&self) -> Result<OutboundRule, String> {
+        self.draft().to_rule().map_err(|(_, message)| message)
+    }
+
+    /// I campi scritti nell'editor.
+    fn draft(&self) -> OutboundRuleDraft {
         OutboundRuleDraft {
             schedule: self.schedule.get(),
             classes: self.classes.get(),
@@ -135,8 +141,12 @@ impl RuleRow {
             prefixes: self.prefixes.get(),
             group: self.group.get(),
         }
-        .to_rule()
-        .map_err(|(_, message)| message)
+    }
+}
+
+impl Serialize for RuleRow {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.draft().serialize(serializer)
     }
 }
 
@@ -220,16 +230,9 @@ fn OutboundRulesForm(
     let pending = save.pending();
     let error = Signal::derive(move || save.value().get().and_then(Result::err));
     let initial_json = to_json(&initial);
-    let next = StoredValue::new(initial.len());
-    let rows = RwSignal::new(
-        initial
-            .iter()
-            .enumerate()
-            .map(|(id, rule)| RuleRow::new(id, rule))
-            .collect::<Vec<_>>(),
-    );
+    let rows = RowList::new(initial.iter().map(RuleRow::new).collect());
     let parsed = Memo::new(move |_| {
-        rows.get()
+        rows.values()
             .iter()
             .map(RuleRow::rule)
             .collect::<Result<Vec<_>, _>>()
@@ -246,7 +249,7 @@ fn OutboundRulesForm(
     let reorder_action = ServerAction::<OutboundRulesReorder>::new();
     let (reorder_tenant, reorder_route) = (tenant.clone(), route.clone());
     let reorder = Reorder {
-        ids: Signal::derive(move || rows.with(|rows| rows.iter().map(|row| row.id).collect())),
+        ids: Signal::derive(move || rows.ids()),
         dirty: Signal::derive(move || {
             parsed.with(|rules| saved.with_value(|saved| rules.as_ref() != Ok(saved)))
         }),
@@ -268,11 +271,7 @@ fn OutboundRulesForm(
     let reorder_error = move || reorder_action.value().get().and_then(Result::err);
     let missing = StoredValue::new((missing_schedules, missing_trunks));
     let choices = StoredValue::new(choices);
-    let add = move |_| {
-        let id = next.get_value();
-        next.set_value(id + 1);
-        rows.update(|rows| rows.push(RuleRow::new(id, &OutboundRule::default())));
-    };
+    let add = move |_| rows.add(RuleRow::new(&OutboundRule::default()));
     let message = move || field_error(error.get(), "rules");
     let general = move || {
         error
@@ -290,15 +289,16 @@ fn OutboundRulesForm(
                 <p class="text-xs text-muted-foreground">{order_hint(reorder)}</p>
                 {move || reorder_error().map(|error| view! { <ErrorAlert error=error tenant=reorder_tenant.clone() /> })}
                 <RuleZone reorder=reorder>
-                    <For each=move || rows.get() key=|row| row.id let:row>
+                    <RepeatableRows list=rows row=move |id, row| view! {
                         <OutboundRuleRow
+                            id=id
                             row=row
                             rows=rows
                             choices=choices.get_value()
                             reorder=reorder
                             missing=missing.get_value()
                         />
-                    </For>
+                    } />
                 </RuleZone>
                 {move || message().map(|message| view! { <FieldError>{message}</FieldError> })}
                 {move || general().map(|error| view! { <ErrorAlert error=error tenant=alert_tenant.clone() /> })}
@@ -325,18 +325,15 @@ fn OutboundRulesForm(
 /// Scheda di una regola in uscita: condizioni e gruppo di trunk.
 #[component]
 fn OutboundRuleRow(
+    id: usize,
     row: RuleRow,
-    rows: RwSignal<Vec<RuleRow>>,
+    rows: RowList<RuleRow>,
     choices: OutboundRuleChoices,
     reorder: Reorder,
     /// Orari e trunk citati che non esistono più.
     missing: (Vec<String>, Vec<String>),
 ) -> impl IntoView {
-    let id = row.id;
-    let number = move || {
-        rows.with(|rows| rows.iter().position(|other| other.id == id))
-            .map_or(0, |index| index + 1)
-    };
+    let number = move || rows.number(id);
     let schedule_id = format!("outbound-rule-{id}-schedule");
     let schedules = schedule_choices(
         &choices.schedules,
@@ -368,7 +365,7 @@ fn OutboundRuleRow(
             }
         })
         .collect_view();
-    let remove = move |_| rows.update(|rows| rows.retain(|other| other.id != id));
+    let remove = move |_| rows.remove(id);
     let group_message = move || row.group.with(|group| group_error(&group.trunks));
     let (missing_schedules, missing_trunks) = missing;
     let sentence = move || match row.rule() {

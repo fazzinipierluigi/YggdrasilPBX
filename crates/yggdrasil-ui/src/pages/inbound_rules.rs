@@ -8,7 +8,9 @@ use crate::call_apps::DestinationContext;
 use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
 use crate::components::ui::field::{Field, FieldError, FieldLabel};
 use crate::pages::destination::DestinationEditor;
-use crate::pages::manage::{ErrorAlert, NoScriptNotice, SectionCard, field_error, use_hydrated};
+use crate::pages::manage::{
+    ErrorAlert, NoScriptNotice, RepeatableRows, RowList, SectionCard, field_error, use_hydrated,
+};
 use crate::pages::route_rules::{
     ChoiceSelect, MissingReferences, MoveButtons, RULE_ROW_CLASS, Reorder, RuleZone, flagged,
     order_hint, row_draggable, schedule_choices,
@@ -24,6 +26,7 @@ use crate::server::{
 use icons::{Plus, Trash2};
 use leptos::form::ActionForm;
 use leptos::prelude::*;
+use serde::Serialize;
 
 /// Id del modulo delle regole.
 const FORM: &str = "inbound-rules-form";
@@ -43,15 +46,13 @@ pub struct InboundRuleChoices {
 /// Una regola nell'editor.
 #[derive(Clone, Copy)]
 struct RuleRow {
-    id: usize,
     schedule: RwSignal<String>,
     destination: RwSignal<RuleDestination>,
 }
 
 impl RuleRow {
-    fn new(id: usize, rule: &InboundRule) -> Self {
+    fn new(rule: &InboundRule) -> Self {
         Self {
-            id,
             schedule: RwSignal::new(rule.schedule.clone()),
             destination: RwSignal::new(rule.destination.clone()),
         }
@@ -66,6 +67,12 @@ impl RuleRow {
                 destination
             },
         }
+    }
+}
+
+impl Serialize for RuleRow {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.rule().serialize(serializer)
     }
 }
 
@@ -154,20 +161,13 @@ fn InboundRulesForm(
     let pending = save.pending();
     let error = Signal::derive(move || save.value().get().and_then(Result::err));
     let initial_json = to_json(&initial);
-    let next = StoredValue::new(initial.len());
-    let rows = RwSignal::new(
-        initial
-            .iter()
-            .enumerate()
-            .map(|(id, rule)| RuleRow::new(id, rule))
-            .collect::<Vec<_>>(),
-    );
-    let current = Memo::new(move |_| rows.get().iter().map(RuleRow::rule).collect::<Vec<_>>());
+    let rows = RowList::new(initial.iter().map(RuleRow::new).collect());
+    let current = Memo::new(move |_| rows.values().iter().map(RuleRow::rule).collect::<Vec<_>>());
     let saved = StoredValue::new(initial);
     let reorder_action = ServerAction::<InboundRulesReorder>::new();
     let (reorder_tenant, reorder_route) = (tenant.clone(), route.clone());
     let reorder = Reorder {
-        ids: Signal::derive(move || rows.with(|rows| rows.iter().map(|row| row.id).collect())),
+        ids: Signal::derive(move || rows.ids()),
         dirty: Signal::derive(move || {
             current.with(|rules| saved.with_value(|saved| rules != saved))
         }),
@@ -206,14 +206,12 @@ fn InboundRulesForm(
     let json = move || current.with(|rules| to_json(rules));
     let choices = StoredValue::new(choices);
     let add = move |_| {
-        let id = next.get_value();
-        next.set_value(id + 1);
         let first_schedule = choices.with_value(|choices| choices.schedules.first().cloned());
         let rule = InboundRule {
             schedule: first_schedule.unwrap_or_default(),
             destination: RuleDestination::new(DestinationType::Extension, ""),
         };
-        rows.update(|rows| rows.push(RuleRow::new(id, &rule)));
+        rows.add(RuleRow::new(&rule));
     };
     let message = move || field_error(error.get(), "rules");
     let alert_tenant = tenant.clone();
@@ -246,8 +244,9 @@ fn InboundRulesForm(
                 <p class="text-xs text-muted-foreground">{order_hint(reorder)}</p>
                 {move || reorder_error().map(|error| view! { <ErrorAlert error=error tenant=reorder_tenant.clone() /> })}
                 <RuleZone reorder=reorder>
-                    <For each=move || rows.get() key=|row| row.id let:row>
+                    <RepeatableRows list=rows row=move |id, row| view! {
                         <InboundRuleRow
+                            id=id
                             row=row
                             rows=rows
                             choices=choices.get_value()
@@ -255,7 +254,7 @@ fn InboundRulesForm(
                             missing=missing.get_value()
                             class_missing=class_missing
                         />
-                    </For>
+                    } />
                 </RuleZone>
                 {move || message().map(|message| view! { <FieldError>{message}</FieldError> })}
                 {move || general().map(|error| view! { <ErrorAlert error=error tenant=alert_tenant.clone() /> })}
@@ -282,23 +281,20 @@ fn InboundRulesForm(
 /// Una riga dell'editor: orario, tipo e numero della destinazione.
 #[component]
 fn InboundRuleRow(
+    id: usize,
     row: RuleRow,
-    rows: RwSignal<Vec<RuleRow>>,
+    rows: RowList<RuleRow>,
     choices: InboundRuleChoices,
     reorder: Reorder,
     missing: Vec<String>,
     class_missing: bool,
 ) -> impl IntoView {
-    let id = row.id;
-    let number = move || {
-        rows.with(|rows| rows.iter().position(|other| other.id == id))
-            .map_or(0, |index| index + 1)
-    };
+    let number = move || rows.number(id);
     let schedule_id = format!("inbound-rule-{id}-schedule");
     let destination_id = format!("inbound-rule-{id}-destination");
     let schedules = schedule_choices(&choices.schedules, &row.schedule.get_untracked(), None);
     let destinations = StoredValue::new(choices.destinations);
-    let remove = move |_| rows.update(|rows| rows.retain(|other| other.id != id));
+    let remove = move |_| rows.remove(id);
     let sentence = move || {
         let rule = row.rule();
         if inbound_rule_gap(&rule).is_some() {

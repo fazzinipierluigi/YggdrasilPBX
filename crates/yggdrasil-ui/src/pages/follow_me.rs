@@ -6,7 +6,8 @@ use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
 use crate::pages::destination::{DestinationEditor, NumberInput, RefusedExitsNotice, ToggleField};
 use crate::pages::ivrs::destination_summary;
 use crate::pages::manage::{
-    ErrorAlert, FORM_GRID, SectionCard, SuccessNotice, field_error, use_hydrated,
+    ErrorAlert, FORM_GRID, RepeatableRows, RowList, SectionCard, SuccessNotice, field_error,
+    use_hydrated,
 };
 use crate::server::{
     DestinationChoices, DestinationType, FollowMeClear, FollowMeForm, FollowMeSave,
@@ -15,6 +16,7 @@ use crate::server::{
 use icons::{Plus, Trash2};
 use leptos::form::ActionForm;
 use leptos::prelude::*;
+use serde::Serialize;
 
 /// Spiegazione del follow-me.
 pub const FOLLOW_ME_DESCRIPTION: &str = "Se l'interno non risponde, la chiamata prova i passi in ordine. Si attiva anche dal telefono con *21.";
@@ -84,9 +86,23 @@ fn FollowMeRead(data: FollowMeView) -> impl IntoView {
 
 #[derive(Clone, Copy)]
 struct StepRow {
-    id: usize,
     destination: RwSignal<RuleDestination>,
     ring: RwSignal<String>,
+}
+
+impl StepRow {
+    fn form(&self) -> FollowMeStepForm {
+        FollowMeStepForm {
+            destination: self.destination.get(),
+            ring_s: self.ring.get().trim().parse().unwrap_or(0),
+        }
+    }
+}
+
+impl Serialize for StepRow {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.form().serialize(serializer)
+    }
 }
 
 #[component]
@@ -128,40 +144,25 @@ fn FollowMeEditor(
     let choices = StoredValue::new(choices);
     let initial_ring = RwSignal::new(form.initial_ring_s.to_string());
     let confirm = RwSignal::new(form.confirm_external);
-    let next = StoredValue::new(form.steps.len());
-    let rows = RwSignal::new(
+    let rows = RowList::new(
         form.steps
             .iter()
-            .enumerate()
-            .map(|(id, step)| StepRow {
-                id,
+            .map(|step| StepRow {
                 destination: RwSignal::new(step.destination.clone()),
                 ring: RwSignal::new(step.ring_s.to_string()),
             })
-            .collect::<Vec<_>>(),
+            .collect(),
     );
     let add = move |_| {
-        let id = next.get_value();
-        next.set_value(id + 1);
-        rows.update(|rows| {
-            rows.push(StepRow {
-                id,
-                destination: RwSignal::new(RuleDestination::new(DestinationType::External, "")),
-                ring: RwSignal::new("20".to_string()),
-            })
+        rows.add(StepRow {
+            destination: RwSignal::new(RuleDestination::new(DestinationType::External, "")),
+            ring: RwSignal::new("20".to_string()),
         });
     };
     let payload = move || {
         serde_json::to_string(&FollowMeForm {
             initial_ring_s: initial_ring.get().trim().parse().unwrap_or(0),
-            steps: rows.with(|rows| {
-                rows.iter()
-                    .map(|row| FollowMeStepForm {
-                        destination: row.destination.get(),
-                        ring_s: row.ring.get().trim().parse().unwrap_or(0),
-                    })
-                    .collect()
-            }),
+            steps: rows.values().iter().map(StepRow::form).collect(),
             confirm_external: confirm.get(),
         })
         .unwrap_or_default()
@@ -215,9 +216,7 @@ fn FollowMeEditor(
                         <ToggleField id="field-follow-confirm" label="Conferma «premi 1» sui passi esterni" value=confirm
                             description=FOLLOW_ME_CONFIRM_HINT />
                     </div>
-                    <For each=move || rows.get() key=|row| row.id let:row>
-                        <FollowMeStepRow row=row rows=rows choices=choices />
-                    </For>
+                    <RepeatableRows list=rows row=move |id, row| view! { <FollowMeStepRow id=id row=row rows=rows choices=choices /> } />
                     {move || steps_error.get().map(|text| view! { <p class="text-sm text-destructive">{text}</p> })}
                     <div class="flex flex-wrap gap-2">
                         <Button variant=ButtonVariant::Outline size=ButtonSize::Sm attr:r#type="button" on:click=add>
@@ -237,16 +236,13 @@ fn FollowMeEditor(
 
 #[component]
 fn FollowMeStepRow(
+    id: usize,
     row: StepRow,
-    rows: RwSignal<Vec<StepRow>>,
+    rows: RowList<StepRow>,
     choices: StoredValue<DestinationChoices>,
 ) -> impl IntoView {
-    let id = row.id;
-    let position = move || {
-        rows.with(|rows| rows.iter().position(|other| other.id == id))
-            .map_or(0, |index| index + 1)
-    };
-    let remove = move |_| rows.update(|rows| rows.retain(|other| other.id != id));
+    let position = move || rows.number(id);
+    let remove = move |_| rows.remove(id);
     let ring_field = move || {
         let kind = row.destination.with(|destination| destination.kind.clone());
         let last =

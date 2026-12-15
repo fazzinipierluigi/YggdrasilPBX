@@ -295,6 +295,117 @@ where
     }
 }
 
+/// Righe ripetibili di un editor (passi, membri, opzioni, regole): ogni
+/// riga ha un id stabile per il `<For>`, assegnato in ordine dalla prima.
+/// `T` è la riga con i suoi segnali; la sua serializzazione è quella che va
+/// al server.
+pub struct RowList<T: Send + Sync + 'static> {
+    rows: RwSignal<Vec<(usize, T)>>,
+    next: StoredValue<usize>,
+    initial: StoredValue<String>,
+}
+
+impl<T: Send + Sync + 'static> Clone for RowList<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T: Send + Sync + 'static> Copy for RowList<T> {}
+
+impl<T: Clone + Serialize + Send + Sync + 'static> RowList<T> {
+    /// Le righe di partenza, con gli id da 0.
+    pub fn new(initial: Vec<T>) -> Self {
+        let next = initial.len();
+        let payload = untrack(|| to_payload(initial.iter()));
+        Self {
+            rows: RwSignal::new(initial.into_iter().enumerate().collect()),
+            next: StoredValue::new(next),
+            initial: StoredValue::new(payload),
+        }
+    }
+
+    /// Aggiunge `row` in fondo, con l'id successivo.
+    pub fn add(&self, row: T) {
+        let id = self.next.get_value();
+        self.next.set_value(id + 1);
+        self.rows.update(|rows| rows.push((id, row)));
+    }
+
+    /// Toglie la riga `id`.
+    pub fn remove(&self, id: usize) {
+        self.rows
+            .update(|rows| rows.retain(|(other, _)| *other != id));
+    }
+
+    /// Posizione della riga `id` da 1 (0 se non c'è più).
+    pub fn number(&self, id: usize) -> usize {
+        self.rows
+            .with(|rows| rows.iter().position(|(other, _)| *other == id))
+            .map_or(0, |index| index + 1)
+    }
+
+    /// Gli id, nell'ordine delle righe.
+    pub fn ids(&self) -> Vec<usize> {
+        self.rows
+            .with(|rows| rows.iter().map(|(id, _)| *id).collect())
+    }
+
+    /// Nessuna riga.
+    pub fn is_empty(&self) -> bool {
+        self.rows.with(Vec::is_empty)
+    }
+
+    /// Le righe con il loro id, nell'ordine.
+    pub fn rows(&self) -> Vec<(usize, T)> {
+        self.rows.get()
+    }
+
+    /// Le righe, nell'ordine.
+    pub fn values(&self) -> Vec<T> {
+        self.rows
+            .with(|rows| rows.iter().map(|(_, row)| row.clone()).collect())
+    }
+
+    /// Le righe come JSON (un array).
+    pub fn payload(&self) -> String {
+        self.rows
+            .with(|rows| to_payload(rows.iter().map(|(_, row)| row)))
+    }
+
+    /// Le righe sono cambiate rispetto a quelle di partenza (valori, numero
+    /// o ordine).
+    pub fn changed(&self) -> Signal<bool> {
+        let list = *self;
+        Signal::derive(move || {
+            list.initial
+                .with_value(|initial| list.payload() != *initial)
+        })
+    }
+}
+
+/// Le righe `rows` come array JSON.
+fn to_payload<'a, T: Serialize + 'a>(rows: impl Iterator<Item = &'a T>) -> String {
+    serde_json::to_string(&rows.collect::<Vec<_>>()).unwrap_or_default()
+}
+
+/// Le righe di `list`, una per id: `row` riceve l'id e la riga.
+#[component]
+pub fn RepeatableRows<T, F, V>(list: RowList<T>, row: F) -> impl IntoView
+where
+    T: Clone + Serialize + Send + Sync + 'static,
+    F: Fn(usize, T) -> V + Clone + Send + Sync + 'static,
+    V: IntoView + 'static,
+{
+    view! {
+        <For
+            each=move || list.rows()
+            key=|(id, _)| *id
+            children=move |(id, item)| row(id, item)
+        />
+    }
+}
+
 // --- Componenti ------------------------------------------------------------
 
 /// Caricamento (solo nel client: la pagina arriva dal server con i dati):
@@ -2414,6 +2525,64 @@ pub fn DateField(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Riga di prova: un campo a segnale, serializzato come il suo testo.
+    #[derive(Clone, Copy)]
+    struct Line {
+        text: RwSignal<String>,
+    }
+
+    impl Serialize for Line {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            self.text.get().serialize(serializer)
+        }
+    }
+
+    fn line(text: &str) -> Line {
+        Line {
+            text: RwSignal::new(text.to_string()),
+        }
+    }
+
+    #[test]
+    fn row_list_numbers_rows_and_keeps_ids_stable() {
+        let owner = Owner::new();
+        owner.set();
+        let list = RowList::new(vec![line("a"), line("b")]);
+        assert_eq!(list.ids(), vec![0, 1]);
+        list.add(line("c"));
+        assert_eq!(list.ids(), vec![0, 1, 2]);
+        list.remove(1);
+        assert_eq!(list.ids(), vec![0, 2]);
+        assert_eq!(list.number(2), 2);
+        assert_eq!(list.number(1), 0);
+        list.add(line("d"));
+        assert_eq!(list.ids(), vec![0, 2, 3]);
+        assert!(!list.is_empty());
+        assert_eq!(list.values().len(), 3);
+    }
+
+    #[test]
+    fn row_list_payload_and_changed_follow_the_rows() {
+        let owner = Owner::new();
+        owner.set();
+        let list = RowList::new(vec![line("a"), line("b")]);
+        let changed = list.changed();
+        assert_eq!(list.payload(), r#"["a","b"]"#);
+        assert!(!changed.get_untracked());
+        let first = list.values()[0];
+        first.text.set("x".to_string());
+        assert_eq!(list.payload(), r#"["x","b"]"#);
+        assert!(changed.get_untracked());
+        first.text.set("a".to_string());
+        assert!(!changed.get_untracked());
+        list.remove(0);
+        assert_eq!(list.payload(), r#"["b"]"#);
+        assert!(changed.get_untracked());
+        list.remove(1);
+        assert!(list.is_empty());
+        assert_eq!(list.payload(), "[]");
+    }
 
     const TABS: [(&str, &str); 3] = [("uno", "Uno"), ("due", "Due"), ("tre", "Tre")];
 
