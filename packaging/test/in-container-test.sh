@@ -2172,12 +2172,12 @@ status_field() {
     platform_status
     json_get /root/ui-stato-piattaforma.body "$1"
 }
-# Rigenerazione applicata non prima del secondo Unix $1: file scritti e, se
-# un file è cambiato, reload riuscito (asterisk.last_regeneration). Una
-# scrittura che non cambia i file non porta reload; vale anche un reload
-# riuscito dopo $1. Chi vuole proprio un reload usa reloads_above.
+# Rigenerazione applicata non prima del secondo Unix $1: l'ultima
+# generazione ha scritto i file e, se un file è cambiato, il reload è
+# riuscito (asterisk.last_regeneration). Una scrittura che non cambia i
+# file non porta reload. Chi vuole proprio un reload usa reloads_above.
 reload_ok_since() {
-    [ "$(status_field '(lambda r, l: bool(r and r["ok"] and r["at_unix"] >= '"$1"') or bool(l and l["ok"] and l["at_unix"] >= '"$1"'))(d["asterisk"].get("last_regeneration"), d["asterisk"].get("last_reload"))')" = "True" ]
+    [ "$(status_field 'd["asterisk"]["last_regeneration"]["ok"] and d["asterisk"]["last_regeneration"]["at_unix"] >= '"$1")" = "True" ]
 }
 reloads_above() {
     local reloads

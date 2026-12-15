@@ -231,8 +231,10 @@ pub struct RegenerationOutcome {
     pub reloaded: bool,
 }
 
-/// Rigenerazioni della configurazione: l'ultimo esito e il reload atteso.
-/// Lo stesso valore è condiviso da tutti i cloni di `AppState`.
+/// Rigenerazioni della configurazione: l'esito dell'ultima generazione
+/// iniziata (registrato quando il suo eventuale reload è concluso) e il
+/// reload atteso. Lo stesso valore è condiviso da tutti i cloni di
+/// `AppState`.
 #[derive(Debug, Default)]
 pub struct RegenerationShared {
     inner: std::sync::Mutex<RegenerationInner>,
@@ -240,7 +242,8 @@ pub struct RegenerationShared {
 
 #[derive(Debug, Default)]
 struct RegenerationInner {
-    /// Ultimo esito registrato e il numero della sua generazione.
+    /// Esito dell'ultima generazione iniziata quando fu registrato, con il
+    /// suo numero.
     last: Option<(u64, RegenerationOutcome)>,
     /// Numero dell'ultima generazione iniziata.
     started: u64,
@@ -295,7 +298,9 @@ impl RegenerationShared {
         if pending.reload_target.is_some() && inner.reload_target == pending.reload_target {
             inner.reload_target = None;
         }
-        if inner.last.is_none_or(|(seq, _)| seq < pending.seq) {
+        // Solo la generazione più recente: un esito più vecchio che arriva
+        // dopo direbbe «applicata» mentre una più nuova aspetta il reload.
+        if pending.seq == inner.started {
             inner.last = Some((pending.seq, outcome));
         }
     }
