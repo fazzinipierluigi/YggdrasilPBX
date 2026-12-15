@@ -175,10 +175,7 @@ fn escape(format: FileFormat, text: &str) -> String {
         // Via `\r`, `\n` e gli altri caratteri di controllo, senza tagliare:
         // `firmware.url` e `provisioning.url` passano interi (Ruling del Task 3).
         FileFormat::Cfg => text.chars().filter(|c| !c.is_control()).collect(),
-        FileFormat::Xml => {
-            let clean: String = text.chars().filter(|c| !c.is_control()).collect();
-            super::xml_escape(&clean)
-        }
+        FileFormat::Xml => super::xml_text(text),
     }
 }
 

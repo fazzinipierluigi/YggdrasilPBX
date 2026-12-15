@@ -345,7 +345,10 @@ fn content_types_and_escapes() {
     );
     assert_eq!(yealink::yealink_value("a\r\nb\x00c"), "abc");
     assert_eq!(yealink::yealink_value(&"é".repeat(200)).chars().count(), 99);
-    assert_eq!(snom::xml_escape("&<>\"'"), "&amp;&lt;&gt;&quot;&apos;");
+    assert_eq!(
+        yggdrasil_telephony::provisioning::xml_escape("&<>\"'"),
+        "&amp;&lt;&gt;&quot;&apos;"
+    );
 }
 
 #[test]

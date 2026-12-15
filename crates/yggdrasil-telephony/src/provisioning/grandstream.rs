@@ -5,14 +5,13 @@ use std::fmt::Write;
 
 use super::directory::DirectoryLinks;
 use super::settings::{EffectiveSettings, TimeFormat};
-use super::snom::xml_escape;
+use super::tz::offset_now_secs;
+use super::xml::xml_text as value;
 use super::{
     CommonProfile, FirmwareRef, GeneratedFile, KeyAction, ModelInfo, PhoneProfile, ProvLanguage,
     ResolvedKey, Transport,
 };
 use crate::sip_tls::Srtp;
-
-const CONTENT_TYPE: &str = "application/xml; charset=utf-8";
 
 /// P-value degli account 1…6 (uguali su GRP26xx, GRP260x, GXP21xx e GXP16xx):
 /// attivo, nome, server, utente, ID di autenticazione, password, nome
@@ -76,9 +75,7 @@ const ZONES: &[(&str, &str)] = &[
 /// Fuso fuori tabella: stringa POSIX dallo scarto di adesso, senza ora legale
 /// (il segno POSIX è invertito: UTC+1 → `TZN-1`).
 fn posix_from_offset(zone: &str) -> String {
-    let secs = jiff::tz::TimeZone::get(zone)
-        .map(|tz| tz.to_offset(jiff::Timestamp::now()).seconds())
-        .unwrap_or(0);
+    let secs = offset_now_secs(zone).unwrap_or(0);
     let sign = if secs > 0 { '-' } else { '+' };
     let abs = secs.abs();
     let (h, m) = (abs / 3600, abs % 3600 / 60);
@@ -87,11 +84,6 @@ fn posix_from_offset(zone: &str) -> String {
     } else {
         format!("TZN{sign}{h}:{m:02}")
     }
-}
-
-/// Valore di un elemento: via i caratteri di controllo, poi l'escape XML.
-fn value(text: &str) -> String {
-    xml_escape(&text.chars().filter(|c| !c.is_control()).collect::<String>())
 }
 
 fn p(out: &mut String, pvalue: u32, text: &str) {
@@ -107,10 +99,7 @@ fn file(mac: Option<&str>, config: String) -> GeneratedFile {
     out.push_str("  <config version=\"1\">\n");
     out.push_str(&config);
     out.push_str("  </config>\n</gs_provision>\n");
-    GeneratedFile {
-        body: out.into_bytes(),
-        content_type: CONTENT_TYPE,
-    }
+    GeneratedFile::xml(out)
 }
 
 /// Provisioning e impostazioni: comuni al file con MAC e al file del modello.

@@ -4,13 +4,12 @@ use std::fmt::Write;
 
 use super::directory::{DirectoryLinks, DirectoryList};
 use super::settings::{EffectiveSettings, Ringtone, TimeFormat};
+use super::tz::offset_now_secs;
 use super::{
     CommonProfile, DeviceKind, FirmwareRef, GeneratedFile, KeyAction, ModelInfo, PhoneProfile,
     ProvLanguage, ResolvedKey, Transport,
 };
 use crate::sip_tls::Srtp;
-
-const CONTENT_TYPE: &str = "text/plain; charset=utf-8";
 
 /// Valore a fine riga: via `\r`, `\n` e ogni carattere di controllo, al massimo 99 caratteri.
 pub fn yealink_value(text: &str) -> String {
@@ -50,8 +49,7 @@ const ZONES: &[(&str, &str, &str)] = &[
 
 /// Differenza da UTC in questo momento, nel formato Yealink (`+1`, `-3`, `+5:30`).
 fn offset_now(zone: &str) -> Option<String> {
-    let tz = jiff::tz::TimeZone::get(zone).ok()?;
-    let secs = tz.to_offset(jiff::Timestamp::now()).seconds();
+    let secs = offset_now_secs(zone)?;
     let sign = if secs < 0 { '-' } else { '+' };
     let abs = secs.abs();
     let (h, m) = (abs / 3600, abs % 3600 / 60);
@@ -255,13 +253,6 @@ fn push_keys(out: &mut String, profile: &PhoneProfile, keys: &[ResolvedKey]) {
     }
 }
 
-fn file(body: String) -> GeneratedFile {
-    GeneratedFile {
-        body: body.into_bytes(),
-        content_type: CONTENT_TYPE,
-    }
-}
-
 /// File `<mac>.cfg`: contiene le password SIP delle linee con un interno.
 pub fn mac_file(profile: &PhoneProfile) -> GeneratedFile {
     let mut out = String::from("#!version:1.0.0.1\n");
@@ -335,7 +326,7 @@ pub fn mac_file(profile: &PhoneProfile) -> GeneratedFile {
         profile.firmware.as_ref(),
     );
     push_directory(&mut out, profile.directory.as_ref());
-    file(out)
+    GeneratedFile::text(out)
 }
 
 /// File comune del modello: nessun account, nessun segreto.
@@ -350,5 +341,5 @@ pub fn common_file(model: &'static ModelInfo, common: &CommonProfile) -> Generat
         // Il firmware va solo nel `<mac>.cfg` (spec §9.4).
         None,
     );
-    file(out)
+    GeneratedFile::text(out)
 }

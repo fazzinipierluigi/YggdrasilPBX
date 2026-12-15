@@ -13,7 +13,7 @@ use super::store::Built;
 use super::{
     DialNumber, DirectoryEntry, DirectoryFormat, DirectoryList, DirectoryQuery, NumberKind,
 };
-use crate::provisioning::{GeneratedFile, xml_escape};
+use crate::provisioning::GeneratedFile;
 
 /// Contesto del rendering: URL della directory del telefono
 /// (`{public_url}/_prov/{token}/dir/{mac}`, per i collegamenti del
@@ -63,12 +63,9 @@ pub(crate) fn file(body: String, content_type: &'static str) -> GeneratedFile {
     }
 }
 
-/// Testo XML: via i caratteri di controllo (non ammessi in XML 1.0), poi
+/// Testo XML: via i caratteri di controllo (non ammessi in XML 1.0) e
 /// l'escape di testo e attributi.
-pub(crate) fn text(value: &str) -> String {
-    let clean: String = value.chars().filter(|c| !c.is_control()).collect();
-    xml_escape(&clean)
-}
+pub(crate) use crate::provisioning::xml_text as text;
 
 /// Nome del tipo sul telefono.
 pub(crate) fn kind_label(kind: NumberKind) -> &'static str {

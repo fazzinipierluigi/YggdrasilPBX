@@ -20,6 +20,8 @@ pub mod snom;
 pub mod store;
 pub mod templates;
 pub mod tftp;
+mod tz;
+mod xml;
 pub mod yealink;
 
 pub use catalog::{
@@ -62,7 +64,7 @@ pub use templates::{
     list_templates, put_template, template_id,
 };
 
-pub use snom::xml_escape;
+pub use xml::{xml_escape, xml_text};
 pub use yealink::yealink_value;
 
 /// URL di provisioning con il token mascherato (`/_prov/***/`), per i log

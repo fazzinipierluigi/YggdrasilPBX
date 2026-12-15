@@ -11,16 +11,9 @@ use std::fmt::Write;
 
 use super::keys::{KeyAction, ResolvedKey};
 use super::settings::{EffectiveSettings, Ringtone, TimeFormat};
-use super::snom::xml_escape;
+use super::xml::xml_text as value;
 use super::{CommonProfile, GeneratedFile, ModelInfo, PhoneProfile, ProvLanguage, Transport};
 use crate::sip_tls::Srtp;
-
-const CONTENT_TYPE: &str = "application/xml; charset=utf-8";
-
-/// Testo di un elemento: via i caratteri di controllo (non ammessi in XML 1.0), poi l'escape.
-fn value(text: &str) -> String {
-    xml_escape(&text.chars().filter(|c| !c.is_control()).collect::<String>())
-}
 
 fn element(out: &mut String, indent: usize, name: &str, text: &str) {
     let _ = writeln!(out, "{:indent$}<{name}>{}</{name}>", "", value(text));
@@ -195,10 +188,7 @@ fn start() -> String {
 
 fn end(mut out: String) -> GeneratedFile {
     out.push_str("</sysConf>\n");
-    GeneratedFile {
-        body: out.into_bytes(),
-        content_type: CONTENT_TYPE,
-    }
+    GeneratedFile::xml(out)
 }
 
 /// File `<mac>.cfg`: linee 1…N con le password SIP, impostazioni, tasti DSS

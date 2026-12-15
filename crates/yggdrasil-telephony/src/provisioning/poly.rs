@@ -9,27 +9,14 @@ use std::fmt::Write;
 use super::directory::POLY_CAP;
 use super::keys::{KeyAction, ResolvedKey};
 use super::settings::{EffectiveSettings, Ringtone, TimeFormat};
-use super::snom::xml_escape;
+use super::tz::{offset_now_secs, offsets_jan_jul};
+use super::xml::xml_text as value;
 use super::{
     CommonProfile, GeneratedFile, ModelInfo, PhoneProfile, ProvLanguage, Transport, Vendor,
     served_name,
 };
 
-const CONTENT_TYPE: &str = "application/xml; charset=utf-8";
-
 const XML_DECL: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n";
-
-/// Valore di un attributo: via i caratteri di controllo, poi l'escape.
-fn value(text: &str) -> String {
-    xml_escape(&text.chars().filter(|c| !c.is_control()).collect::<String>())
-}
-
-fn file(body: String) -> GeneratedFile {
-    GeneratedFile {
-        body: body.into_bytes(),
-        content_type: CONTENT_TYPE,
-    }
-}
 
 /// Master con `APP_FILE_PATH` e gli `APP_FILE_PATH_<modello>` (nome e valore)
 /// subito dopo. I firmware sono nomi relativi alla cartella di provisioning
@@ -44,7 +31,7 @@ fn master_with_firmware(
     for (name, path) in per_model {
         let _ = write!(extra, " APP_FILE_PATH_{name}=\"{}\"", value(path));
     }
-    file(format!(
+    GeneratedFile::xml(format!(
         "{XML_DECL}<APPLICATION APP_FILE_PATH=\"{}\"{extra} CONFIG_FILES=\"{}\" MISC_FILES=\"\" \
          LOG_FILE_DIRECTORY=\"\" OVERRIDES_DIRECTORY=\"\" CONTACTS_DIRECTORY=\"\" \
          LICENSE_DIRECTORY=\"\" USER_PROFILES_DIRECTORY=\"\" CALL_LISTS_DIRECTORY=\"\"/>\n",
@@ -185,20 +172,6 @@ fn reg(profile: &PhoneProfile) -> Element {
     e
 }
 
-/// Scarto da UTC (secondi) a metà gennaio e a metà luglio di quest'anno.
-fn offsets(zone: &str) -> Option<(i32, i32)> {
-    let tz = jiff::tz::TimeZone::get(zone).ok()?;
-    let year = jiff::Zoned::now().year();
-    let at = |month: i8| -> Option<i32> {
-        let utc = jiff::civil::date(year, month, 15)
-            .at(12, 0, 0, 0)
-            .to_zoned(jiff::tz::TimeZone::UTC)
-            .ok()?;
-        Some(tz.to_offset(utc.timestamp()).seconds())
-    };
-    Some((at(1)?, at(7)?))
-}
-
 /// Fuso con `tcpIpApp.sntp.*`. Senza ora legale: lo scarto e `enable = 0`.
 /// Fusi europei con ora legale: scarto standard e regola UE (ultima domenica
 /// di marzo e di ottobre, all'01:00 UTC). Altri fusi con ora legale: lo
@@ -206,14 +179,12 @@ fn offsets(zone: &str) -> Option<(i32, i32)> {
 /// nessun valore.
 fn sntp(timezone: &str) -> Element {
     let mut e = Element::new("tcpIpApp");
-    let Some((jan, jul)) = offsets(timezone) else {
+    let Some((jan, jul)) = offsets_jan_jul(timezone) else {
         return e;
     };
     let p = "tcpIpApp.sntp";
     if jan == jul || !timezone.starts_with("Europe/") {
-        let now = jiff::tz::TimeZone::get(timezone)
-            .map(|tz| tz.to_offset(jiff::Timestamp::now()).seconds())
-            .unwrap_or(jan);
+        let now = offset_now_secs(timezone).unwrap_or(jan);
         let offset = if jan == jul { jan } else { now };
         e.set(format!("{p}.gmtOffset"), offset.to_string());
         e.set(format!("{p}.daylightSavings.enable"), "0");
@@ -362,5 +333,5 @@ pub fn phone_file(profile: &PhoneProfile) -> GeneratedFile {
         push_keys(&mut out, profile.model, keys);
     }
     out.push_str("</polycomConfig>\n");
-    file(out)
+    GeneratedFile::xml(out)
 }
