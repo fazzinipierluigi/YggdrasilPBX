@@ -232,8 +232,8 @@ pub struct RegenerationOutcome {
 }
 
 /// Rigenerazioni della configurazione: l'esito dell'ultima generazione
-/// iniziata (registrato quando il suo eventuale reload è concluso) e il
-/// reload atteso. Lo stesso valore è condiviso da tutti i cloni di
+/// iniziata (registrato quando il suo eventuale reload è concluso, nessuno
+/// finché non lo è) e il reload atteso. Lo stesso valore è condiviso da tutti i cloni di
 /// `AppState`.
 #[derive(Debug, Default)]
 pub struct RegenerationShared {
@@ -266,9 +266,16 @@ struct PendingRegeneration {
 const RELOAD_SETTLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 impl RegenerationShared {
-    /// L'ultimo esito registrato, `None` prima della prima rigenerazione.
+    /// L'esito dell'ultima generazione iniziata, `None` prima della prima
+    /// rigenerazione e mentre l'ultima aspetta ancora il suo esito (il
+    /// reload): un esito più vecchio, magari dello stesso secondo, farebbe
+    /// credere applicata una configurazione che Asterisk non ha ancora.
     pub fn last(&self) -> Option<RegenerationOutcome> {
-        self.lock().last.map(|(_, outcome)| outcome)
+        let inner = self.lock();
+        inner
+            .last
+            .filter(|(seq, _)| *seq == inner.started)
+            .map(|(_, outcome)| outcome)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, RegenerationInner> {
@@ -464,5 +471,44 @@ mod tests {
         .await;
         assert_eq!(result, Err(ServiceError::Internal));
         assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    }
+}
+
+#[cfg(test)]
+mod regeneration_tests {
+    use super::{RegenerationOutcome, RegenerationShared};
+
+    fn outcome(at_unix: i64) -> RegenerationOutcome {
+        RegenerationOutcome {
+            at_unix,
+            ok: true,
+            reloaded: false,
+        }
+    }
+
+    #[test]
+    fn last_is_none_while_the_newest_generation_is_pending() {
+        let shared = RegenerationShared::default();
+        assert_eq!(shared.last(), None);
+        let first = shared.begin(&Ok(false));
+        assert_eq!(shared.last(), None);
+        shared.finish(first, outcome(10));
+        assert_eq!(shared.last(), Some(outcome(10)));
+        // Una generazione nuova nasconde l'esito vecchio finché non ha il suo.
+        let second = shared.begin(&Ok(true));
+        assert_eq!(shared.last(), None);
+        shared.finish(second, outcome(11));
+        assert_eq!(shared.last(), Some(outcome(11)));
+    }
+
+    #[test]
+    fn an_older_outcome_settling_late_is_not_reported() {
+        let shared = RegenerationShared::default();
+        let older = shared.begin(&Ok(true));
+        let newer = shared.begin(&Ok(false));
+        shared.finish(older, outcome(10));
+        assert_eq!(shared.last(), None);
+        shared.finish(newer, outcome(11));
+        assert_eq!(shared.last(), Some(outcome(11)));
     }
 }

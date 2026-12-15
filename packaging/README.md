@@ -700,7 +700,8 @@ dashboard di piattaforma mostra i reload (`reloads`, `last_reload`) accanto ai r
 (`restarts`). Il reload parte solo se un file generato è cambiato; lo stato riporta anche
 l'ultima rigenerazione, `last_regeneration` (`at_unix`, `ok`, `reloaded`): registrata anche
 senza file cambiati (`reloaded` falso), `ok` vero se i file sono scritti e l'eventuale reload è
-riuscito. I trasporti (porte, protocolli) non si ricaricano a caldo: cambiarli
+riuscito; `null` finché l'ultima generazione aspetta il suo reload. I trasporti (porte,
+protocolli) non si ricaricano a caldo: cambiarli
 richiederebbe un riavvio, ma oggi non sono configurabili.
 
 ### Interni avanzati (Fase 2, pezzo 1)

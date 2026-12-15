@@ -40,7 +40,8 @@ pub struct AsteriskStatus {
     #[serde(default)]
     pub last_reload: Option<ReloadOutcome>,
     /// Ora ed esito dell'ultima rigenerazione della configurazione, anche
-    /// senza file cambiati (e quindi senza reload); `None` se mai fatta.
+    /// senza file cambiati (e quindi senza reload); `None` se mai fatta o
+    /// se l'ultima aspetta ancora il reload.
     #[serde(default)]
     pub last_regeneration: Option<RegenerationOutcome>,
 }
