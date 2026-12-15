@@ -104,10 +104,10 @@ pub fn SecurityPage() -> impl IntoView {
     let query = use_query_map().read_untracked();
     let notice = security_notice(query.get("esito"));
     let tab = tab_of(query.get("scheda"));
-    let networks = Resource::new(|| (), |_| platform_security_networks());
-    let bans = Resource::new(|| (), |_| platform_security_bans());
-    let events = Resource::new(|| (), |_| platform_security_events());
-    let check = Resource::new(|| (), |_| platform_security_check());
+    let networks = OnceResource::new(platform_security_networks());
+    let bans = OnceResource::new(platform_security_bans());
+    let events = OnceResource::new(platform_security_events());
+    let check = OnceResource::new(platform_security_check());
     view! {
         <PlatformShell>
             <div class="flex flex-col gap-3">

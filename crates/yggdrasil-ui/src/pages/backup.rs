@@ -141,7 +141,7 @@ pub fn BackupPage() -> impl IntoView {
         query.get("tenant").as_deref(),
     );
     let tab = tab_of(query.get("scheda").as_deref());
-    let status = Resource::new(|| (), |_| platform_backup_status());
+    let status = OnceResource::new(platform_backup_status());
     view! {
         <PlatformShell>
             <div class="flex flex-col gap-3">

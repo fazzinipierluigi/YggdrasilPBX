@@ -76,7 +76,7 @@ pub fn sip_tls_notice(outcome: Option<String>) -> Option<&'static str> {
 #[component]
 pub fn SipTlsPage() -> impl IntoView {
     let notice = sip_tls_notice(use_query_map().read_untracked().get("esito"));
-    let data = Resource::new(|| (), |_| platform_sip_tls());
+    let data = OnceResource::new(platform_sip_tls());
     view! {
         <PlatformShell>
             <div class="flex w-full min-w-0 flex-col gap-3">

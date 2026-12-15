@@ -776,10 +776,11 @@ pub fn KeyTemplatePage() -> impl IntoView {
     let title = crate::phones::template_title(&model_label(&vendor, &model));
     let template = {
         let (tenant, vendor, model) = (tenant.clone(), vendor.clone(), model.clone());
-        Resource::new(
-            || (),
-            move |_| phone_key_template(tenant.clone(), vendor.clone(), model.clone()),
-        )
+        OnceResource::new(phone_key_template(
+            tenant.clone(),
+            vendor.clone(),
+            model.clone(),
+        ))
     };
     let back = format!("/{tenant}/admin/phones?scheda=modelli");
     view! {

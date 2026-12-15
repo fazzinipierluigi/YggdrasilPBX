@@ -94,21 +94,18 @@ pub fn RecordingsPage() -> impl IntoView {
     let deleted = use_query_map().read_untracked().get("eliminata").is_some();
     let data = {
         let (tenant, query) = (tenant.clone(), query.clone());
-        Resource::new(
-            || (),
-            move |_| {
-                let query = query.clone();
-                recordings_list(
-                    tenant.clone(),
-                    query.number,
-                    query.from,
-                    query.to,
-                    query.extension,
-                    query.origin,
-                    query.page,
-                )
-            },
-        )
+        OnceResource::new({
+            let query = query.clone();
+            recordings_list(
+                tenant.clone(),
+                query.number,
+                query.from,
+                query.to,
+                query.extension,
+                query.origin,
+                query.page,
+            )
+        })
     };
     view! {
         <TenantShell>
@@ -421,7 +418,7 @@ pub fn RecordingSettingsSection(tenant: String) -> impl IntoView {
     let can_write = current_permissions().call_recordings >= AccessLevel::Scrittura;
     let data = {
         let tenant = tenant.clone();
-        Resource::new(|| (), move |_| recording_settings_get(tenant.clone()))
+        OnceResource::new(recording_settings_get(tenant.clone()))
     };
     view! {
         <Transition fallback=Loading>

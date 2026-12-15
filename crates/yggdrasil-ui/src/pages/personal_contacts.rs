@@ -52,7 +52,7 @@ pub fn PersonalContactsPage() -> impl IntoView {
     let search = RwSignal::new(initial_q.clone());
     let me = {
         let tenant = tenant.clone();
-        Resource::new(|| (), move |_| personal_me(tenant.clone()))
+        OnceResource::new(personal_me(tenant.clone()))
     };
     let actions = Some(
         view! { <NewButton href=Scope::Personal.new_path(&tenant) label=texts::NEW_CONTACT /> }
@@ -348,10 +348,7 @@ pub fn PersonalContactDetailPage() -> impl IntoView {
     let id = path_param("id");
     let data = {
         let (tenant, id) = (tenant.clone(), id);
-        Resource::new(
-            || (),
-            move |_| personal_contact_get(tenant.clone(), id.clone()),
-        )
+        OnceResource::new(personal_contact_get(tenant.clone(), id.clone()))
     };
     view! {
         <TenantShell>

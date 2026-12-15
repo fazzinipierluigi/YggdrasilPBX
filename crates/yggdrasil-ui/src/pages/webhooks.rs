@@ -272,10 +272,7 @@ fn SecretShown(
 pub fn WebhooksSection(tenant: String, app_id: String, app_name: String) -> impl IntoView {
     let data = {
         let (tenant, app_id) = (tenant.clone(), app_id.clone());
-        Resource::new(
-            || (),
-            move |_| ui_webhooks_list(tenant.clone(), app_id.clone()),
-        )
+        OnceResource::new(ui_webhooks_list(tenant.clone(), app_id.clone()))
     };
     view! {
         <SectionCard title=texts::SECTION_TITLE description=texts::SECTION_DESCRIPTION>
@@ -561,26 +558,24 @@ pub fn WebhookDetailPage() -> impl IntoView {
     let after = query.get("dopo").unwrap_or_default();
     let detail = {
         let (tenant, app_id, webhook_id) = (tenant.clone(), app_id.clone(), webhook_id.clone());
-        Resource::new(
-            || (),
-            move |_| ui_webhooks_get(tenant.clone(), app_id.clone(), webhook_id.clone()),
-        )
+        OnceResource::new(ui_webhooks_get(
+            tenant.clone(),
+            app_id.clone(),
+            webhook_id.clone(),
+        ))
     };
     let deliveries = {
         let (tenant, app_id, webhook_id) = (tenant.clone(), app_id.clone(), webhook_id);
         let status = status.clone();
-        Resource::new(
-            || (),
-            move |_| {
-                ui_webhooks_deliveries(
-                    tenant.clone(),
-                    app_id.clone(),
-                    webhook_id.clone(),
-                    status.clone(),
-                    after.clone(),
-                )
-            },
-        )
+        OnceResource::new({
+            ui_webhooks_deliveries(
+                tenant.clone(),
+                app_id.clone(),
+                webhook_id.clone(),
+                status.clone(),
+                after.clone(),
+            )
+        })
     };
     view! {
         <TenantShell>
@@ -1446,8 +1441,8 @@ fn DeliveryDetailBody(
 /// piattaforma.
 #[component]
 pub fn WebhookNetworksSection() -> impl IntoView {
-    let networks = Resource::new(|| (), |_| ui_security_webhook_networks());
-    let tenants = Resource::new(|| (), |_| ui_platform_tenants_list());
+    let networks = OnceResource::new(ui_security_webhook_networks());
+    let tenants = OnceResource::new(ui_platform_tenants_list());
     view! {
         <SectionCard title=texts::NETWORKS_TITLE description=texts::NETWORKS_DESCRIPTION>
             <Suspense fallback=Loading>

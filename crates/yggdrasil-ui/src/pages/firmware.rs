@@ -86,7 +86,7 @@ pub fn firmware_notice(outcome: Option<String>) -> Option<&'static str> {
 #[component]
 pub fn FirmwarePage() -> impl IntoView {
     let notice = firmware_notice(use_query_map().read_untracked().get("esito"));
-    let data = Resource::new(|| (), |_| platform_firmware());
+    let data = OnceResource::new(platform_firmware());
     view! {
         <PlatformShell>
             <div class="flex w-full min-w-0 flex-col gap-3">

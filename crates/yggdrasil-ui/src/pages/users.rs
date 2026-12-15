@@ -117,10 +117,7 @@ pub fn UsersPage() -> impl IntoView {
         let tenant = tenant.clone();
         // La ricerca dell'URL va al server: con più di una pagina di
         // utenti il filtro del client vedrebbe solo quella caricata.
-        Resource::new(
-            || (),
-            move |_| ui_users_list(tenant.clone(), q.clone(), after.clone()),
-        )
+        OnceResource::new(ui_users_list(tenant.clone(), q.clone(), after.clone()))
     };
     view! {
         <TenantShell>

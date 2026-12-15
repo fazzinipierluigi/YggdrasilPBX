@@ -105,21 +105,18 @@ pub fn TenantCdrPage() -> impl IntoView {
     let query = query_from_url();
     let data = {
         let (tenant, query) = (tenant.clone(), query.clone());
-        Resource::new(
-            || (),
-            move |_| {
-                let query = query.clone();
-                cdr_search(
-                    tenant.clone(),
-                    query.number,
-                    query.from,
-                    query.to,
-                    query.direction,
-                    query.outcome,
-                    query.page,
-                )
-            },
-        )
+        OnceResource::new({
+            let query = query.clone();
+            cdr_search(
+                tenant.clone(),
+                query.number,
+                query.from,
+                query.to,
+                query.direction,
+                query.outcome,
+                query.page,
+            )
+        })
     };
     view! {
         <TenantShell>
@@ -436,10 +433,7 @@ pub fn CdrRecordings(
     }
     let data = {
         let tenant = tenant.clone();
-        Resource::new(
-            || (),
-            move |_| cdr_call_recordings(tenant.clone(), call_id.clone()),
-        )
+        OnceResource::new(cdr_call_recordings(tenant.clone(), call_id.clone()))
     };
     view! {
         <Transition fallback=|| ()>

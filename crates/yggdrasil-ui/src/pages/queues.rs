@@ -146,7 +146,7 @@ pub fn QueuesPage() -> impl IntoView {
     // periodico.
     let data = {
         let tenant = tenant.clone();
-        Resource::new(|| (), move |_| queues_list(tenant.clone()))
+        OnceResource::new(queues_list(tenant.clone()))
     };
     let new_href = format!("/{tenant}/admin/queues/new");
     let actions = can_write
@@ -698,7 +698,7 @@ pub fn QueueNewPage() -> impl IntoView {
     let tenant = path_param("tenant");
     let options = {
         let tenant = tenant.clone();
-        Resource::new(|| (), move |_| queue_member_options(tenant.clone()))
+        OnceResource::new(queue_member_options(tenant.clone()))
     };
     view! {
         <TenantShell>
@@ -782,25 +782,19 @@ pub fn QueueDetailPage() -> impl IntoView {
     let title = format!("Coda {number}");
     let detail = {
         let (tenant, number) = (tenant.clone(), number.clone());
-        Resource::new(|| (), move |_| queue_get(tenant.clone(), number.clone()))
+        OnceResource::new(queue_get(tenant.clone(), number.clone()))
     };
     let blockers = can_write.then(|| {
         let (tenant, number) = (tenant.clone(), number.clone());
-        Resource::new(
-            || (),
-            move |_| queue_blockers(tenant.clone(), number.clone()),
-        )
+        OnceResource::new(queue_blockers(tenant.clone(), number.clone()))
     });
     let options = can_write.then(|| {
         let tenant = tenant.clone();
-        Resource::new(|| (), move |_| queue_member_options(tenant.clone()))
+        OnceResource::new(queue_member_options(tenant.clone()))
     });
     let app_form = {
         let (tenant, number) = (tenant.clone(), number.clone());
-        Resource::new(
-            || (),
-            move |_| queue_app_get(tenant.clone(), number.clone()),
-        )
+        OnceResource::new(queue_app_get(tenant.clone(), number.clone()))
     };
     let app_live = {
         let (tenant, number) = (tenant.clone(), number.clone());
@@ -811,7 +805,7 @@ pub fn QueueDetailPage() -> impl IntoView {
     };
     let app_choices = can_write.then(|| {
         let tenant = tenant.clone();
-        Resource::new(|| (), move |_| queue_app_options(tenant.clone()))
+        OnceResource::new(queue_app_options(tenant.clone()))
     });
     view! {
         <TenantShell>

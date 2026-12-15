@@ -57,7 +57,7 @@ pub fn ConferencesPage() -> impl IntoView {
     let deleted = notice_identifier(use_query_map().read_untracked().get("eliminato"));
     let data = {
         let tenant = tenant.clone();
-        Resource::new(|| (), move |_| conference_rooms_list(tenant.clone()))
+        OnceResource::new(conference_rooms_list(tenant.clone()))
     };
     let new_href = format!("/{tenant}/admin/conferences/new");
     let actions = can_write
@@ -192,17 +192,11 @@ pub fn ConferenceDetailPage() -> impl IntoView {
     let saved = use_query_map().read_untracked().get("salvato").is_some();
     let detail = {
         let (tenant, number) = (tenant.clone(), number.clone());
-        Resource::new(
-            || (),
-            move |_| conference_room_get(tenant.clone(), number.clone()),
-        )
+        OnceResource::new(conference_room_get(tenant.clone(), number.clone()))
     };
     let first_live = {
         let (tenant, number) = (tenant.clone(), number.clone());
-        Resource::new(
-            || (),
-            move |_| conference_live(tenant.clone(), number.clone()),
-        )
+        OnceResource::new(conference_live(tenant.clone(), number.clone()))
     };
     let live = {
         let (tenant, number) = (tenant.clone(), number.clone());

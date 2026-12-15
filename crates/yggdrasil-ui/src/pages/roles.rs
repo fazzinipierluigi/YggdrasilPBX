@@ -51,7 +51,7 @@ pub fn RolesPage() -> impl IntoView {
     let notice = roles_notice(query.get("esito"));
     let data = {
         let tenant = tenant.clone();
-        Resource::new(|| (), move |_| ui_roles_list(tenant.clone()))
+        OnceResource::new(ui_roles_list(tenant.clone()))
     };
     view! {
         <TenantShell>

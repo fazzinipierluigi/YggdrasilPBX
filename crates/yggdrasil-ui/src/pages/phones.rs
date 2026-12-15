@@ -264,31 +264,31 @@ pub fn PhonesPage() -> impl IntoView {
     });
     let phones = {
         let tenant = tenant.clone();
-        Resource::new(|| (), move |_| phones_list(tenant.clone()))
+        OnceResource::new(phones_list(tenant.clone()))
     };
     let unknown = with_read.then(|| {
         let tenant = tenant.clone();
-        Resource::new(|| (), move |_| phones_unknown(tenant.clone()))
+        OnceResource::new(phones_unknown(tenant.clone()))
     });
     let settings = with_read.then(|| {
         let tenant = tenant.clone();
-        Resource::new(|| (), move |_| provisioning_settings(tenant.clone()))
+        OnceResource::new(provisioning_settings(tenant.clone()))
     });
     let templates = with_read.then(|| {
         let tenant = tenant.clone();
-        Resource::new(|| (), move |_| phone_key_templates(tenant.clone()))
+        OnceResource::new(phone_key_templates(tenant.clone()))
     });
     let directory = with_read.then(|| {
         let tenant = tenant.clone();
-        Resource::new(|| (), move |_| directory_settings(tenant.clone()))
+        OnceResource::new(directory_settings(tenant.clone()))
     });
     let files = with_read.then(|| {
         let tenant = tenant.clone();
-        Resource::new(|| (), move |_| phone_files(tenant.clone()))
+        OnceResource::new(phone_files(tenant.clone()))
     });
     let firmware = with_read.then(|| {
         let tenant = tenant.clone();
-        Resource::new(|| (), move |_| phone_firmware(tenant.clone()))
+        OnceResource::new(phone_firmware(tenant.clone()))
     });
     let actions = can_write.then(|| {
         view! { <NewButton href=format!("/{tenant}/admin/phones/new") label="Nuovo telefono" /> }
@@ -1538,11 +1538,11 @@ pub fn PhoneNewPage() -> impl IntoView {
     let (mac, vendor, model) = (query.get("mac"), query.get("vendor"), query.get("model"));
     let options = {
         let tenant = tenant.clone();
-        Resource::new(|| (), move |_| phone_choices(tenant.clone(), String::new()))
+        OnceResource::new(phone_choices(tenant.clone(), String::new()))
     };
     let models = {
         let tenant = tenant.clone();
-        Resource::new(|| (), move |_| phone_models(tenant.clone()))
+        OnceResource::new(phone_models(tenant.clone()))
     };
     view! {
         <TenantShell>
@@ -1646,23 +1646,23 @@ pub fn PhoneDetailPage() -> impl IntoView {
     let title = format!("Telefono {}", format_mac(&mac));
     let detail = {
         let (tenant, mac) = (tenant.clone(), mac.clone());
-        Resource::new(|| (), move |_| phone_get(tenant.clone(), mac.clone()))
+        OnceResource::new(phone_get(tenant.clone(), mac.clone()))
     };
     let url = {
         let tenant = tenant.clone();
-        Resource::new(|| (), move |_| phone_connect_url(tenant.clone()))
+        OnceResource::new(phone_connect_url(tenant.clone()))
     };
     let keys = {
         let (tenant, mac) = (tenant.clone(), mac.clone());
-        Resource::new(|| (), move |_| phone_keys(tenant.clone(), mac.clone()))
+        OnceResource::new(phone_keys(tenant.clone(), mac.clone()))
     };
     let options = can_write.then(|| {
         let (tenant, mac) = (tenant.clone(), mac.clone());
-        Resource::new(|| (), move |_| phone_choices(tenant.clone(), mac.clone()))
+        OnceResource::new(phone_choices(tenant.clone(), mac.clone()))
     });
     let models = can_write.then(|| {
         let tenant = tenant.clone();
-        Resource::new(|| (), move |_| phone_models(tenant.clone()))
+        OnceResource::new(phone_models(tenant.clone()))
     });
     view! {
         <TenantShell>
@@ -2286,10 +2286,7 @@ pub fn ExtensionPhonesCard(number: String, tenant: String) -> impl IntoView {
     let can_open = current_permissions().phones >= AccessLevel::Lettura;
     let phones = {
         let (tenant, number) = (tenant.clone(), number);
-        Resource::new(
-            || (),
-            move |_| extension_phones(tenant.clone(), number.clone()),
-        )
+        OnceResource::new(extension_phones(tenant.clone(), number.clone()))
     };
     view! {
         <SectionCard

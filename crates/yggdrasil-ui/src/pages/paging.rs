@@ -72,7 +72,7 @@ pub fn PagingPage() -> impl IntoView {
     let deleted = notice_identifier(query.get("eliminato"));
     let data = {
         let tenant = tenant.clone();
-        Resource::new(|| (), move |_| page_groups_list(tenant.clone()))
+        OnceResource::new(page_groups_list(tenant.clone()))
     };
     let new_href = format!("/{tenant}/admin/paging/new");
     let actions = can_write
@@ -121,7 +121,7 @@ pub fn PagingNewPage() -> impl IntoView {
     let tenant = path_param("tenant");
     let options = {
         let tenant = tenant.clone();
-        Resource::new(|| (), move |_| page_group_options(tenant.clone()))
+        OnceResource::new(page_group_options(tenant.clone()))
     };
     view! {
         <TenantShell>
@@ -152,11 +152,11 @@ pub fn PagingDetailPage() -> impl IntoView {
     let saved = use_query_map().read_untracked().get("salvato").is_some();
     let detail = {
         let (tenant, name) = (tenant.clone(), name.clone());
-        Resource::new(|| (), move |_| page_group_get(tenant.clone(), name.clone()))
+        OnceResource::new(page_group_get(tenant.clone(), name.clone()))
     };
     let options = can_write.then(|| {
         let tenant = tenant.clone();
-        Resource::new(|| (), move |_| page_group_options(tenant.clone()))
+        OnceResource::new(page_group_options(tenant.clone()))
     });
     view! {
         <TenantShell>

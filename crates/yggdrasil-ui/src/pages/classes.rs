@@ -100,7 +100,7 @@ pub fn ClassesPage() -> impl IntoView {
     // periodico.
     let data = {
         let tenant = tenant.clone();
-        Resource::new(|| (), move |_| classes_list(tenant.clone()))
+        OnceResource::new(classes_list(tenant.clone()))
     };
     let new_href = format!("/{tenant}/admin/classes/new");
     let actions = can_write
@@ -440,7 +440,7 @@ pub fn ClassNewPage() -> impl IntoView {
     let tenant = path_param("tenant");
     let options = {
         let tenant = tenant.clone();
-        Resource::new(|| (), move |_| class_route_options(tenant.clone()))
+        OnceResource::new(class_route_options(tenant.clone()))
     };
     view! {
         <TenantShell>
@@ -523,11 +523,11 @@ pub fn ClassDetailPage() -> impl IntoView {
     let title = format!("Classe {name}");
     let detail = {
         let (tenant, name) = (tenant.clone(), name.clone());
-        Resource::new(|| (), move |_| class_get(tenant.clone(), name.clone()))
+        OnceResource::new(class_get(tenant.clone(), name.clone()))
     };
     let options = can_write.then(|| {
         let tenant = tenant.clone();
-        Resource::new(|| (), move |_| class_route_options(tenant.clone()))
+        OnceResource::new(class_route_options(tenant.clone()))
     });
     view! {
         <TenantShell>

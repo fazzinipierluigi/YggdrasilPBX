@@ -79,6 +79,7 @@ use leptos::leptos_dom::helpers::{
     set_timeout_with_handle,
 };
 use leptos::prelude::*;
+use std::collections::HashMap;
 use std::time::Duration;
 
 /// Chiave del dialogo «Trasferisci la chiamata» (`RowDialogKey`).
@@ -247,17 +248,14 @@ pub fn CtiPage() -> impl IntoView {
     let tenant = path_param("tenant");
     let data = {
         let tenant = tenant.clone();
-        Resource::new(
-            || (),
-            move |_| {
-                let tenant = tenant.clone();
-                async move {
-                    let overview = ui_cti_overview(tenant.clone()).await?;
-                    let phone = ui_webrtc_config(tenant).await?;
-                    Ok::<_, ManageError>((overview, phone))
-                }
-            },
-        )
+        OnceResource::new({
+            let tenant = tenant.clone();
+            async move {
+                let overview = ui_cti_overview(tenant.clone()).await?;
+                let phone = ui_webrtc_config(tenant).await?;
+                Ok::<_, ManageError>((overview, phone))
+            }
+        })
     };
     view! {
         <TenantShell>
@@ -2084,6 +2082,24 @@ fn VoicemailTab(cti: Cti, open: RwSignal<bool>) -> impl IntoView {
                 .unwrap_or_default()
         })
     };
+    // «Nuovo» di ogni messaggio per id, calcolato una volta per lettura e
+    // condiviso dalle righe. Ogni lettura avvisa le righe, anche se uguale
+    // alla precedente: riallinea quelle cambiate solo nel client.
+    let news: Memo<HashMap<String, bool>> = Memo::new_with_compare(
+        move |_| {
+            data.with(|view| {
+                view.as_ref()
+                    .map(|view| {
+                        view.messages
+                            .iter()
+                            .map(|message| (message.id.clone(), message.new))
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            })
+        },
+        |_, _| true,
+    );
     let body = move || {
         let (enabled, is_empty) = shape.get()?;
         if !enabled {
@@ -2102,7 +2118,7 @@ fn VoicemailTab(cti: Cti, open: RwSignal<bool>) -> impl IntoView {
                 each=messages
                 key=|message| message.id.clone()
                 children=move |message| {
-                    view! { <MessageRow message=message cti=cti act=act deleting=deleting data=data tenant=tenant.clone() /> }
+                    view! { <MessageRow message=message cti=cti act=act deleting=deleting news=news tenant=tenant.clone() /> }
                 }
             />
         };
@@ -2172,7 +2188,7 @@ fn MessageRow(
     cti: Cti,
     act: Action<MessageAction, (Done, Result<(), ManageError>)>,
     deleting: RwSignal<String>,
-    data: RwSignal<Option<CtiVoicemailView>>,
+    news: Memo<HashMap<String, bool>>,
     tenant: String,
 ) -> impl IntoView {
     let from = match &message.caller {
@@ -2192,14 +2208,7 @@ fn MessageRow(
     {
         let id = message.id.clone();
         Effect::new(move |_| {
-            let current = data.with(|view| {
-                view.as_ref().and_then(|view| {
-                    view.messages
-                        .iter()
-                        .find(|row| row.id == id)
-                        .map(|row| row.new)
-                })
-            });
+            let current = news.with(|news| news.get(&id).copied());
             if let Some(current) = current {
                 is_new.set(current);
             }

@@ -63,8 +63,8 @@ pub fn ProvisioningPage() -> impl IntoView {
     } else {
         PLATFORM_SAVED
     };
-    let data = Resource::new(|| (), |_| platform_provisioning());
-    let tftp = Resource::new(|| (), |_| platform_tftp());
+    let data = OnceResource::new(platform_provisioning());
+    let tftp = OnceResource::new(platform_tftp());
     view! {
         <PlatformShell>
             <div class="flex flex-col gap-3">
