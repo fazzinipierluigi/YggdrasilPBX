@@ -190,12 +190,12 @@
 - `references::uses`: letture con `try_join!`, `sort_by_cached_key`, nomi spostati e non clonati, parametro `skip_inbound: bool` per `destination_blockers`.
 - T-18: `yggdrasil_tools::random_token(bytes) -> String` per le 4 copie (se `tools` non è già dipendenza dei crate, si aggiunge con `workspace = true`); `app_token` hex senza `format!` per byte; blocco «premi 1» in un helper condiviso fra ring group e follow-me.
 
-- [ ] **Passo 1:** T-03, T-07, T-08 (provisioning). Gli snapshot `insta` restano invariati.
-- [ ] **Passo 2:** T-04 seed. Test esistenti dell'ACL verdi; test nuovo `seed_versions_unchanged`, che confronta numero e descrizione di ogni passo con l'elenco attuale.
-- [ ] **Passo 3:** T-05, T-06. Dialplan identico byte per byte (snapshot).
-- [ ] **Passo 4:** T-09, T-10, T-11. Snapshot invariati; i test di `routing` restano verdi.
-- [ ] **Passo 5:** T-18 e T-17 (il parsing dei due `fake_asterisk` condiviso con `#[path]`).
-- [ ] **Passo 6:** `test.sh -p yggdrasil-telephony`, `-p yggdrasil-acl`, `-p yggdrasil-server presence hotdesk`, fmt, clippy e commit per passo.
+- [x] **Passo 1:** T-03, T-07, T-08 (provisioning). Gli snapshot `insta` restano invariati.
+- [x] **Passo 2:** T-04 seed. Test esistenti dell'ACL verdi; test nuovo `seed_versions_unchanged`, che confronta numero e descrizione di ogni passo con l'elenco attuale.
+- [x] **Passo 3:** T-05, T-06. Dialplan identico byte per byte (snapshot).
+- [x] **Passo 4:** T-09, T-10, T-11. Snapshot invariati; i test di `routing` restano verdi.
+- [x] **Passo 5:** T-18 e T-17 (il parsing dei due `fake_asterisk` condiviso con `#[path]`).
+- [x] **Passo 6:** `test.sh -p yggdrasil-telephony`, `-p yggdrasil-acl`, `-p yggdrasil-server presence hotdesk`, fmt, clippy e commit per passo.
 
 ### Task 9: UI (U-01…U-06, U-09…U-12, U-14, U-15, U-07 dopo la decisione 2)
 
