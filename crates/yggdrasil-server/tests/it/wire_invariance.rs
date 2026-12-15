@@ -2350,3 +2350,715 @@ mod conferences {
         ]);
     }
 }
+
+/// Gemelli UI-server (W6): per ogni coppia da unire, lo stesso dato nella
+/// forma del server (quando il server la serializza) e in quella della UI
+/// dà lo stesso JSON, scritto qui sul codice di partenza (df6f5e6).
+mod ui_twins {
+    use super::w3::{check, pretty};
+    use yggdrasil_asterisk_supervisor::ReloadOutcome as SupervisorReload;
+    use yggdrasil_server::services::classes::ClassInfo;
+    use yggdrasil_server::services::contacts::LookupStats;
+    use yggdrasil_server::services::cti::{CtiConsultation, CtiParty};
+    use yggdrasil_server::services::extensions::LinkedUser;
+    use yggdrasil_server::services::queue_agents::{AgentLive, QueueLive};
+    use yggdrasil_server::services::security::ImplicitNetwork;
+    use yggdrasil_server::services::settings::SmtpTestOutcome;
+    use yggdrasil_server::services::users::UserActions;
+    use yggdrasil_server::services::voicemail::BoxSummary;
+    use yggdrasil_server::services::webhooks::WebhookNetwork;
+    use yggdrasil_server::voicemail::spool::Greetings;
+    use yggdrasil_telephony::contacts::{LinkableUser, LinkedExtension};
+    use yggdrasil_telephony::security::RuleSettings;
+    use yggdrasil_telephony::sip_tls::TenantTlsUse;
+    use yggdrasil_ui::server as ui;
+    use yggdrasil_wire::phone_files::TemplateError;
+    use yggdrasil_wire::phones::{DirectoryUrlView, ExtraLine};
+
+    const CLASS: &str = r#"{
+  "name": "uscite",
+  "description": "Solo nazionali",
+  "allowed_routes": [
+    "italia",
+    "mobili"
+  ]
+}"#;
+    const CLASS_NONE: &str = r#"{
+  "name": "vuota",
+  "description": null,
+  "allowed_routes": []
+}"#;
+    const AGENT: &str = r#"{
+  "extension": "201",
+  "logged_in": true,
+  "paused": false,
+  "in_call": true,
+  "static_member": false
+}"#;
+    const QUEUE_LIVE: &str = r#"{
+  "agents": [
+    {
+      "extension": "201",
+      "logged_in": true,
+      "paused": false,
+      "in_call": true,
+      "static_member": false
+    }
+  ],
+  "waiting": 3
+}"#;
+    const CONSULTATION: &str = r#"{
+  "to": "202",
+  "answered": false
+}"#;
+    const PARTY: &str = r#"{
+  "kind": "extension",
+  "number": "203",
+  "name": "Anna"
+}"#;
+    const PARTY_NONE: &str = r#"{
+  "kind": "external",
+  "number": null,
+  "name": null
+}"#;
+    const DIRECTORY_URL: &str = r#"{
+  "name": "directory.json",
+  "url": "https://pbx.example/d/<token>/directory.json"
+}"#;
+    const EXTRA_LINE: &str = r#"{
+  "line": 2,
+  "extension": "204"
+}"#;
+    const IMPLICIT: &str = r#"{
+  "network": "10.0.0.0/8",
+  "reason": "rete del container"
+}"#;
+    const LINKABLE: &str = r#"{
+  "id": "u1",
+  "username": "anna",
+  "display_name": "Anna Rossi",
+  "extension": "205"
+}"#;
+    const LINKABLE_NONE: &str = r#"{
+  "id": "u2",
+  "username": "bruno",
+  "display_name": "Bruno",
+  "extension": null
+}"#;
+    const LINKED: &str = r#"{
+  "id": "u1",
+  "username": "anna",
+  "display_name": "Anna Rossi"
+}"#;
+    const LOOKUP: &str = r#"{
+  "active": true,
+  "hits": 7,
+  "misses": 2,
+  "refused": 1,
+  "errors": 0,
+  "last_hit": "2026-12-15T10:00:00Z"
+}"#;
+    const LOOKUP_NONE: &str = r#"{
+  "active": false,
+  "hits": 0,
+  "misses": 0,
+  "refused": 0,
+  "errors": 0,
+  "last_hit": null
+}"#;
+    const PERSONAL_EXTENSION: &str = r#"{
+  "number": "206",
+  "display_name": "Carla"
+}"#;
+    const REGENERATION: &str = r#"{
+  "at_unix": 1700000000,
+  "ok": true,
+  "reloaded": false
+}"#;
+    const RELOAD: &str = r#"{
+  "at_unix": 1700000001,
+  "ok": false
+}"#;
+    const RULE: &str = r#"{
+  "enabled": true,
+  "threshold": 5,
+  "window_min": 10
+}"#;
+    const TLS_USE: &str = r#"{
+  "tenant": "acme",
+  "extensions": 3,
+  "phones": 2,
+  "trunks": 1
+}"#;
+    const SMTP: &str = r#"{
+  "sent": false,
+  "error": "connessione rifiutata"
+}"#;
+    const SMTP_SENT: &str = r#"{
+  "sent": true,
+  "error": null
+}"#;
+    const TEMPLATE_ERROR: &str = r#"{
+  "line": 4,
+  "message": "variabile sconosciuta"
+}"#;
+    const TEMPLATE_ERROR_NONE: &str = r#"{
+  "line": null,
+  "message": "template vuoto"
+}"#;
+    const ACTIONS: &str = r#"{
+  "edit": true,
+  "toggle_active": false,
+  "delete": true,
+  "reset_password": false,
+  "set_roles": true
+}"#;
+    const BOX: &str = r#"{
+  "extension": "101",
+  "enabled": true,
+  "new": 2,
+  "old": 5
+}"#;
+    const GREETINGS: &str = r#"{
+  "unavailable": true,
+  "busy": false,
+  "name": true
+}"#;
+    const WEBHOOK_NETWORK: &str = r#"{
+  "network": "192.168.1.0/24",
+  "tenants": [
+    "acme"
+  ]
+}"#;
+    const WEBHOOK_NETWORK_ALL: &str = r#"{
+  "network": "10.1.0.0/16",
+  "tenants": null
+}"#;
+    const QUEUE_USAGE: &str = r#"{
+  "routes": [
+    "entrata"
+  ],
+  "hidden_routes": 1,
+  "apps": [
+    "ivr menu"
+  ],
+  "hidden_apps": 0
+}"#;
+
+    fn agent() -> AgentLive {
+        AgentLive {
+            extension: "201".into(),
+            logged_in: true,
+            paused: false,
+            in_call: true,
+            static_member: false,
+        }
+    }
+
+    fn agent_ui() -> ui::QueueAgentRow {
+        ui::QueueAgentRow {
+            extension: "201".into(),
+            logged_in: true,
+            paused: false,
+            in_call: true,
+            static_member: false,
+        }
+    }
+
+    /// La vista della UI costruita dai campi del tipo del servizio, come in
+    /// `ui_cti::party_view`.
+    fn party_ui(party: CtiParty) -> ui::CtiPartyView {
+        ui::CtiPartyView {
+            kind: party.kind,
+            number: party.number,
+            name: party.name,
+        }
+    }
+
+    #[test]
+    fn ui_twins_json_unchanged() {
+        let routes = vec!["italia".to_string(), "mobili".to_string()];
+        let party_full = CtiParty {
+            kind: "extension".into(),
+            number: Some("203".into()),
+            name: Some("Anna".into()),
+        };
+        let party_none = CtiParty {
+            kind: "external".into(),
+            number: None,
+            name: None,
+        };
+        // Senza Serialize dal lato server: la forma del server si controlla
+        // costruendo la UI dai suoi campi, come fanno le funzioni `ui_*`.
+        let consultation = CtiConsultation {
+            to: "202".into(),
+            answered: false,
+        };
+        let regeneration = yggdrasil_server::services::RegenerationOutcome {
+            at_unix: 1_700_000_000,
+            ok: true,
+            reloaded: false,
+        };
+        let actions = UserActions {
+            edit: true,
+            toggle_active: false,
+            delete: true,
+            reset_password: false,
+            set_roles: true,
+        };
+        let networks = [
+            WebhookNetwork {
+                network: "192.168.1.0/24".into(),
+                tenants: Some(vec!["acme".into()]),
+            },
+            WebhookNetwork {
+                network: "10.1.0.0/16".into(),
+                tenants: None,
+            },
+        ];
+        check(&[
+            (
+                "class",
+                pretty(&ClassInfo {
+                    name: "uscite".into(),
+                    description: Some("Solo nazionali".into()),
+                    allowed_routes: routes.clone(),
+                }),
+                CLASS,
+            ),
+            (
+                "class_ui",
+                pretty(&ui::ClassRow {
+                    name: "uscite".into(),
+                    description: Some("Solo nazionali".into()),
+                    allowed_routes: routes,
+                }),
+                CLASS,
+            ),
+            (
+                "class_none",
+                pretty(&ClassInfo {
+                    name: "vuota".into(),
+                    description: None,
+                    allowed_routes: Vec::new(),
+                }),
+                CLASS_NONE,
+            ),
+            (
+                "class_none_ui",
+                pretty(&ui::ClassRow {
+                    name: "vuota".into(),
+                    description: None,
+                    allowed_routes: Vec::new(),
+                }),
+                CLASS_NONE,
+            ),
+            ("agent", pretty(&agent()), AGENT),
+            ("agent_ui", pretty(&agent_ui()), AGENT),
+            (
+                "queue_live",
+                pretty(&QueueLive {
+                    agents: vec![agent()],
+                    waiting: 3,
+                }),
+                QUEUE_LIVE,
+            ),
+            (
+                "queue_live_ui",
+                pretty(&ui::QueueLiveView {
+                    agents: vec![agent_ui()],
+                    waiting: 3,
+                }),
+                QUEUE_LIVE,
+            ),
+            (
+                "consultation_ui",
+                pretty(&ui::CtiConsultationView {
+                    to: consultation.to,
+                    answered: consultation.answered,
+                }),
+                CONSULTATION,
+            ),
+            ("party_ui", pretty(&party_ui(party_full)), PARTY),
+            ("party_none_ui", pretty(&party_ui(party_none)), PARTY_NONE),
+            (
+                "directory_url",
+                pretty(&DirectoryUrlView {
+                    name: "directory.json".into(),
+                    url: "https://pbx.example/d/<token>/directory.json".into(),
+                }),
+                DIRECTORY_URL,
+            ),
+            (
+                "directory_url_ui",
+                pretty(&ui::DirectoryUrlRow {
+                    name: "directory.json".into(),
+                    url: "https://pbx.example/d/<token>/directory.json".into(),
+                }),
+                DIRECTORY_URL,
+            ),
+            (
+                "extra_line",
+                pretty(&ExtraLine {
+                    line: 2,
+                    extension: "204".into(),
+                }),
+                EXTRA_LINE,
+            ),
+            (
+                "extra_line_ui",
+                pretty(&ui::ExtraLineRow {
+                    line: 2,
+                    extension: "204".into(),
+                }),
+                EXTRA_LINE,
+            ),
+            (
+                "extra_line_default_ui",
+                pretty(&ui::ExtraLineRow::default()),
+                "{\n  \"line\": 0,\n  \"extension\": \"\"\n}",
+            ),
+            (
+                "implicit",
+                pretty(&ImplicitNetwork {
+                    network: "10.0.0.0/8".into(),
+                    reason: "rete del container".into(),
+                }),
+                IMPLICIT,
+            ),
+            (
+                "implicit_ui",
+                pretty(&ui::ImplicitRow {
+                    network: "10.0.0.0/8".into(),
+                    reason: "rete del container".into(),
+                }),
+                IMPLICIT,
+            ),
+            (
+                "linkable",
+                pretty(&LinkableUser {
+                    id: "u1".into(),
+                    username: "anna".into(),
+                    display_name: "Anna Rossi".into(),
+                    extension: Some("205".into()),
+                }),
+                LINKABLE,
+            ),
+            (
+                "linkable_ui",
+                pretty(&ui::LinkableUserView {
+                    id: "u1".into(),
+                    username: "anna".into(),
+                    display_name: "Anna Rossi".into(),
+                    extension: Some("205".into()),
+                }),
+                LINKABLE,
+            ),
+            (
+                "linkable_none",
+                pretty(&LinkableUser {
+                    id: "u2".into(),
+                    username: "bruno".into(),
+                    display_name: "Bruno".into(),
+                    extension: None,
+                }),
+                LINKABLE_NONE,
+            ),
+            (
+                "linkable_none_ui",
+                pretty(&ui::LinkableUserView {
+                    id: "u2".into(),
+                    username: "bruno".into(),
+                    display_name: "Bruno".into(),
+                    extension: None,
+                }),
+                LINKABLE_NONE,
+            ),
+            (
+                "linked",
+                pretty(&LinkedUser {
+                    id: "u1".into(),
+                    username: "anna".into(),
+                    display_name: "Anna Rossi".into(),
+                }),
+                LINKED,
+            ),
+            (
+                "linked_ui",
+                pretty(&ui::LinkedUserView {
+                    id: "u1".into(),
+                    username: "anna".into(),
+                    display_name: "Anna Rossi".into(),
+                }),
+                LINKED,
+            ),
+            (
+                "lookup",
+                pretty(&LookupStats {
+                    active: true,
+                    hits: 7,
+                    misses: 2,
+                    refused: 1,
+                    errors: 0,
+                    last_hit: Some("2026-12-15T10:00:00Z".into()),
+                }),
+                LOOKUP,
+            ),
+            (
+                "lookup_ui",
+                pretty(&ui::LookupStatsView {
+                    active: true,
+                    hits: 7,
+                    misses: 2,
+                    refused: 1,
+                    errors: 0,
+                    last_hit: Some("2026-12-15T10:00:00Z".into()),
+                }),
+                LOOKUP,
+            ),
+            (
+                "lookup_default",
+                pretty(&LookupStats::default()),
+                LOOKUP_NONE,
+            ),
+            (
+                "lookup_default_ui",
+                pretty(&ui::LookupStatsView::default()),
+                LOOKUP_NONE,
+            ),
+            (
+                "personal_extension",
+                pretty(&LinkedExtension {
+                    number: "206".into(),
+                    display_name: "Carla".into(),
+                }),
+                PERSONAL_EXTENSION,
+            ),
+            (
+                "personal_extension_ui",
+                pretty(&ui::PersonalExtensionView {
+                    number: "206".into(),
+                    display_name: "Carla".into(),
+                }),
+                PERSONAL_EXTENSION,
+            ),
+            (
+                "regeneration_ui",
+                pretty(&ui::RegenerationOutcome {
+                    at_unix: regeneration.at_unix,
+                    ok: regeneration.ok,
+                    reloaded: regeneration.reloaded,
+                }),
+                REGENERATION,
+            ),
+            (
+                "reload",
+                pretty(&SupervisorReload {
+                    at_unix: 1_700_000_001,
+                    ok: false,
+                }),
+                RELOAD,
+            ),
+            (
+                "reload_ui",
+                pretty(&ui::ReloadOutcome {
+                    at_unix: 1_700_000_001,
+                    ok: false,
+                }),
+                RELOAD,
+            ),
+            (
+                "rule",
+                pretty(&RuleSettings {
+                    enabled: true,
+                    threshold: 5,
+                    window_min: 10,
+                }),
+                RULE,
+            ),
+            (
+                "rule_ui",
+                pretty(&ui::RuleView {
+                    enabled: true,
+                    threshold: 5,
+                    window_min: 10,
+                }),
+                RULE,
+            ),
+            (
+                "tls_use",
+                pretty(&TenantTlsUse {
+                    tenant: "acme".into(),
+                    extensions: 3,
+                    phones: 2,
+                    trunks: 1,
+                }),
+                TLS_USE,
+            ),
+            (
+                "tls_use_ui",
+                pretty(&ui::SipTlsUseRow {
+                    tenant: "acme".into(),
+                    extensions: 3,
+                    phones: 2,
+                    trunks: 1,
+                }),
+                TLS_USE,
+            ),
+            (
+                "smtp",
+                pretty(&SmtpTestOutcome {
+                    sent: false,
+                    error: Some("connessione rifiutata".into()),
+                }),
+                SMTP,
+            ),
+            (
+                "smtp_ui",
+                pretty(&ui::SmtpTestView {
+                    sent: false,
+                    error: Some("connessione rifiutata".into()),
+                }),
+                SMTP,
+            ),
+            (
+                "smtp_sent",
+                pretty(&SmtpTestOutcome {
+                    sent: true,
+                    error: None,
+                }),
+                SMTP_SENT,
+            ),
+            (
+                "smtp_sent_ui",
+                pretty(&ui::SmtpTestView {
+                    sent: true,
+                    error: None,
+                }),
+                SMTP_SENT,
+            ),
+            (
+                "template_error",
+                pretty(&TemplateError {
+                    line: Some(4),
+                    message: "variabile sconosciuta".into(),
+                }),
+                TEMPLATE_ERROR,
+            ),
+            (
+                "template_error_ui",
+                pretty(&ui::TemplateErrorRow {
+                    line: Some(4),
+                    message: "variabile sconosciuta".into(),
+                }),
+                TEMPLATE_ERROR,
+            ),
+            (
+                "template_error_none",
+                pretty(&TemplateError {
+                    line: None,
+                    message: "template vuoto".into(),
+                }),
+                TEMPLATE_ERROR_NONE,
+            ),
+            (
+                "template_error_none_ui",
+                pretty(&ui::TemplateErrorRow {
+                    line: None,
+                    message: "template vuoto".into(),
+                }),
+                TEMPLATE_ERROR_NONE,
+            ),
+            (
+                "actions_ui",
+                pretty(&ui::UserActionsView {
+                    edit: actions.edit,
+                    toggle_active: actions.toggle_active,
+                    delete: actions.delete,
+                    reset_password: actions.reset_password,
+                    set_roles: actions.set_roles,
+                }),
+                ACTIONS,
+            ),
+            (
+                "box",
+                pretty(&BoxSummary {
+                    extension: "101".into(),
+                    enabled: true,
+                    new: 2,
+                    old: 5,
+                }),
+                BOX,
+            ),
+            (
+                "box_ui",
+                pretty(&ui::VoicemailBoxRow {
+                    extension: "101".into(),
+                    enabled: true,
+                    new: 2,
+                    old: 5,
+                }),
+                BOX,
+            ),
+            (
+                "greetings",
+                pretty(&Greetings {
+                    unavailable: true,
+                    busy: false,
+                    name: true,
+                }),
+                GREETINGS,
+            ),
+            (
+                "greetings_ui",
+                pretty(&ui::VoicemailGreetings {
+                    unavailable: true,
+                    busy: false,
+                    name: true,
+                }),
+                GREETINGS,
+            ),
+            (
+                "webhook_networks_ui",
+                format!(
+                    "{}\n{}",
+                    pretty(&ui::WebhookNetworkRow {
+                        network: networks[0].network.clone(),
+                        tenants: networks[0].tenants.clone(),
+                    }),
+                    pretty(&ui::WebhookNetworkRow {
+                        network: networks[1].network.clone(),
+                        tenants: networks[1].tenants.clone(),
+                    }),
+                ),
+                &format!("{WEBHOOK_NETWORK}\n{WEBHOOK_NETWORK_ALL}"),
+            ),
+            (
+                "queue_usage_ui",
+                pretty(&ui::QueueUsage {
+                    routes: vec!["entrata".into()],
+                    hidden_routes: 1,
+                    apps: vec!["ivr menu".into()],
+                    hidden_apps: 0,
+                }),
+                QUEUE_USAGE,
+            ),
+        ]);
+    }
+
+    /// Le impostazioni di rilevamento della UI senza `prov_scan` (risposta
+    /// di un servizio vecchio) prendono la regola predefinita: attiva, 10
+    /// eventi in 10 minuti.
+    #[test]
+    fn detection_without_prov_scan_reads_the_default_rule() {
+        let rule = r#"{"enabled":true,"threshold":5,"window_min":10}"#;
+        let text = format!(
+            r#"{{"sip_password":{rule},"sip_scan":{rule},"web_login":{rule},"ban_base_s":3600,"ban_max_s":604800,"recidive_s":86400}}"#
+        );
+        let settings: ui::DetectionSettings = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            pretty(&settings.prov_scan),
+            "{\n  \"enabled\": true,\n  \"threshold\": 10,\n  \"window_min\": 10\n}"
+        );
+    }
+}
