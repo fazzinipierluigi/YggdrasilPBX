@@ -94,10 +94,9 @@ pub fn ivr_digit_overlaps(
         .collect()
 }
 
-/// Durata leggibile: `"1:05"`.
+/// Durata leggibile: `"1:05"` (vedi [`crate::utils::clock`]).
 pub fn duration_label(ms: u32) -> String {
-    let seconds = ms / 1000;
-    format!("{}:{:02}", seconds / 60, seconds % 60)
+    crate::utils::clock(i64::from(ms / 1000))
 }
 
 /// Dimensione massima di un file audio (come il server).
@@ -382,9 +381,9 @@ pub fn filter_exit_label(value: &str) -> &'static str {
     }
 }
 
-/// Secondi leggibili: `"1:05"`.
+/// Secondi leggibili: `"1:05"` (vedi [`crate::utils::clock`]).
 pub fn seconds_label(seconds: u64) -> String {
-    format!("{}:{:02}", seconds / 60, seconds % 60)
+    crate::utils::clock(i64::try_from(seconds).unwrap_or(i64::MAX))
 }
 
 pub const PARKING_DESCRIPTION: &str = "Chi trasferisce una chiamata al numero del lotto la mette in attesa sul primo slot libero; un interno la riprende componendo il numero dello slot.";

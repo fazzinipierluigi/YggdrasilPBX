@@ -42,6 +42,7 @@ use crate::pages::manage::{
     SelectField, SuccessNotice, TextInput, Toast, field_error, general_error, link_button_class,
     notice, use_hydrated, when,
 };
+use crate::pages::manage::{DestructiveAlert, WarningAlert};
 use crate::pages::users::reload_when_closed;
 use crate::pages::{ActionError, ConfirmActionDialog, PageHeader, TenantShell, go, path_param};
 use crate::server::{
@@ -248,11 +249,11 @@ fn SecretShown(
 ) -> impl IntoView {
     view! {
         <div class="flex flex-col gap-3" data-name="NewWebhookSecret">
-            <Alert class="border-amber-500/50 text-amber-800 dark:text-amber-300" attr:role="alert">
+            <WarningAlert attr:role="alert">
                 <TriangleAlert />
                 <AlertTitle>{texts::SECRET_COPY_NOW}</AlertTitle>
                 <AlertDescription>{texts::SECRET_USAGE}</AlertDescription>
-            </Alert>
+            </WarningAlert>
             <CopyField label=texts::SECRET_VALUE_LABEL id=id value=created.secret />
         </div>
         <DialogFooter>
@@ -973,7 +974,7 @@ fn ReactivateAlert(
         }
     });
     view! {
-        <Alert class="border-destructive/50 text-destructive" attr:role="alert" attr:data-name="WebhookSuspended">
+        <DestructiveAlert attr:role="alert" attr:data-name="WebhookSuspended">
             <TriangleAlert />
             <AlertTitle>{texts::SUSPENDED_TITLE}</AlertTitle>
             <AlertDescription>
@@ -1001,7 +1002,7 @@ fn ReactivateAlert(
                         })}
                 </span>
             </AlertDescription>
-        </Alert>
+        </DestructiveAlert>
     }
     .into_any()
 }

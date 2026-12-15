@@ -13,7 +13,7 @@
 //! vivono in segnali, quindi un errore del server lascia ogni Select sulla
 //! scelta dell'utente.
 
-use crate::components::ui::alert::{Alert, AlertDescription, AlertTitle};
+use crate::components::ui::alert::{AlertDescription, AlertTitle};
 use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
 use crate::components::ui::dialog::use_dialog_trigger_id;
 use crate::components::ui::field::{
@@ -27,6 +27,7 @@ use crate::pages::manage::{
     DeleteCard, EmptyState, ErrorAlert, GridColumn, ListGrid, Loading, NoScriptNotice, SectionCard,
     SuccessNotice, link_button_class, use_hydrated,
 };
+use crate::pages::manage::{DestructiveAlert, WarningAlert};
 use crate::pages::phones::model_label;
 use crate::pages::{PageHeader, TenantShell, path_param};
 use crate::phones::{
@@ -454,9 +455,9 @@ fn RowErrorsNotice(#[prop(into)] errors: Signal<Vec<KeyErrorRow>>) -> impl IntoV
     move || {
         (!errors.with(Vec::is_empty)).then(|| {
             view! {
-                <Alert class="border-destructive/50 text-destructive" attr:role="alert">
+                <DestructiveAlert attr:role="alert">
                     <AlertDescription>{INVALID_KEYS}</AlertDescription>
-                </Alert>
+                </DestructiveAlert>
             }
         })
     }
@@ -475,8 +476,7 @@ pub fn CopyErrorsNotice(#[prop(into)] errors: Signal<Vec<KeyErrorRow>>) -> impl 
                 .map(|row| view! { <li>{key_error_text(row.module, row.index, &row.message)}</li> })
                 .collect_view();
             view! {
-                <Alert
-                    class="border-destructive/50 text-destructive"
+                <DestructiveAlert
                     attr:role="alert"
                     attr:data-name="CopyErrorsNotice"
                 >
@@ -484,7 +484,7 @@ pub fn CopyErrorsNotice(#[prop(into)] errors: Signal<Vec<KeyErrorRow>>) -> impl 
                     <AlertDescription>
                         <ul class="list-disc pl-4">{items}</ul>
                     </AlertDescription>
-                </Alert>
+                </DestructiveAlert>
             }
         })
     }
@@ -501,8 +501,7 @@ pub fn CopySkippedNotice(rows: Vec<KeyErrorRow>) -> impl IntoView {
             .map(|row| view! { <li>{key_error_text(row.module, row.index, &row.message)}</li> })
             .collect_view();
         view! {
-            <Alert
-                class="border-amber-500/60 text-amber-800 dark:text-amber-300"
+            <WarningAlert
                 attr:role="status"
                 attr:data-name="CopySkippedNotice"
             >
@@ -510,7 +509,7 @@ pub fn CopySkippedNotice(rows: Vec<KeyErrorRow>) -> impl IntoView {
                 <AlertDescription>
                     <ul class="list-disc pl-4">{items}</ul>
                 </AlertDescription>
-            </Alert>
+            </WarningAlert>
         }
     })
 }
@@ -560,13 +559,12 @@ pub fn KeyWarnings(warnings: Vec<KeyWarningRow>) -> impl IntoView {
         .map(|w| {
             let text = key_warning_text(&w.kind, w.module, w.index, w.line, w.reason.as_deref());
             view! {
-                <Alert
-                    class="border-amber-500/60 text-amber-800 dark:text-amber-300"
+                <WarningAlert
                     attr:role="status"
                     attr:data-warning=w.kind
                 >
                     <AlertDescription>{text}</AlertDescription>
-                </Alert>
+                </WarningAlert>
             }
         })
         .collect_view();

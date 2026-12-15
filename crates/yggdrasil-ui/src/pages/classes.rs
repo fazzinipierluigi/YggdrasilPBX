@@ -5,6 +5,7 @@
 //! gestiscono con `Routes: Scrittura`.
 
 use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
+use crate::components::ui::card::{Card, CardSize};
 use crate::components::ui::checkbox::Checkbox;
 use crate::components::ui::dialog::use_dialog_trigger_id;
 use crate::components::ui::field::{FieldDescription, FieldError, FieldLegend, FieldLegendVariant};
@@ -392,7 +393,7 @@ fn RoutesPicker(
             <span class="text-sm" data-name="RoutesCount">{count}</span>
             {if has_options {
                 view! {
-                    <div class="flex flex-col gap-2 rounded-md border p-2">
+                    <Card size=CardSize::Sm class="gap-2 rounded-md p-2 shadow-none">
                         <div class="flex flex-wrap items-center gap-2">
                             <Button
                                 variant=ButtonVariant::Outline
@@ -412,7 +413,7 @@ fn RoutesPicker(
                             </Button>
                         </div>
                         <ul class="grid max-h-64 overflow-auto sm:grid-cols-2 xl:grid-cols-3">{list}</ul>
-                    </div>
+                    </Card>
                 }
                     .into_any()
             } else {

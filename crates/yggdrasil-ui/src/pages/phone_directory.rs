@@ -8,7 +8,7 @@
 //!   con i Badge e gli URL serviti al telefono. Mai i contatti personali:
 //!   il server non li manda alle pagine dei telefoni.
 
-use crate::components::ui::alert::{Alert, AlertDescription, AlertTitle};
+use crate::components::ui::alert::{AlertDescription, AlertTitle};
 use crate::components::ui::badge::{Badge, BadgeVariant};
 use crate::components::ui::button::{Button, ButtonSize};
 use crate::components::ui::input::InputType;
@@ -20,6 +20,7 @@ use crate::pages::manage::{
     CheckField, CopyButton, DetailItem, ErrorAlert, FORM_GRID, SectionCard, TextField,
     general_error, use_hydrated,
 };
+use crate::pages::manage::{DestructiveAlert, WarningAlert};
 use crate::phones::{
     COPY, DIRECTORY_CARD, DIRECTORY_CARD_DESCRIPTION, DIRECTORY_ENABLE, DIRECTORY_ENABLE_HINT,
     DIRECTORY_ENTRIES, DIRECTORY_FANVIL_NOTE, DIRECTORY_FORMAT_LABEL, DIRECTORY_FORMAT_NAMES,
@@ -53,24 +54,22 @@ pub fn DirectoryCard(
     can_write: bool,
 ) -> impl IntoView {
     let snom = view! {
-        <Alert
-            class="border-amber-500/60 text-amber-800 dark:text-amber-300"
+        <WarningAlert
             attr:role="status"
             attr:data-name="DirectorySnomWarning"
         >
             <AlertDescription>{DIRECTORY_SNOM_TBOOK_WARNING}</AlertDescription>
-        </Alert>
+        </WarningAlert>
     };
     let plain = view.plain_http.then(|| {
         view! {
-            <Alert
-                class="border-destructive/60 text-destructive"
+            <DestructiveAlert
                 attr:role="alert"
                 attr:data-name="DirectoryPlainHttp"
             >
                 <AlertTitle>{DIRECTORY_PLAIN_HTTP_WARNING}</AlertTitle>
                 <AlertDescription>{DIRECTORY_PLAIN_HTTP_DETAIL}</AlertDescription>
-            </Alert>
+            </DestructiveAlert>
         }
     });
     let body = if can_write {

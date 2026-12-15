@@ -13,6 +13,7 @@ use crate::components::ui::card::{Card, CardContent, CardDescription, CardHeader
 use crate::components::ui::field::{Field, FieldDescription, FieldGroup, FieldLabel};
 use crate::components::ui::input::{Input, InputType};
 use crate::pages::login::AuthLayout;
+use crate::pages::manage::DestructiveAlert;
 use crate::server::{
     SetupCreatePlatformAdmin, SetupCreateTenant, SetupOutcome, SetupSaveConfig, SetupStep,
     error_message,
@@ -91,12 +92,11 @@ pub fn SetupPage() -> impl IntoView {
                         {earlier_error
                             .map(|message| {
                                 view! {
-                                    <Alert
-                                        class="border-destructive/50 text-destructive"
+                                    <DestructiveAlert
                                         attr:role="alert"
                                     >
                                         <AlertDescription>{message}</AlertDescription>
-                                    </Alert>
+                                    </DestructiveAlert>
                                 }
                             })}
                         {content}
@@ -260,9 +260,9 @@ fn StepError(value: Signal<Option<Result<(), ServerFnError>>>) -> impl IntoView 
     move || {
         value.get().and_then(Result::err).map(|error| {
             view! {
-                <Alert class="border-destructive/50 text-destructive" attr:role="alert">
+                <DestructiveAlert attr:role="alert">
                     <AlertDescription>{error_message(&error)}</AlertDescription>
-                </Alert>
+                </DestructiveAlert>
             }
         })
     }

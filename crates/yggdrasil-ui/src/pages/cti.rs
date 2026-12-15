@@ -21,7 +21,7 @@
 //! «Il mio interno» ha la riga «Browser»; ogni «Chiama» passa da
 //! [`Cti::place_call`], che usa il telefono nel browser se è pronto.
 
-use crate::components::ui::alert::{Alert, AlertDescription};
+use crate::components::ui::alert::AlertDescription;
 use crate::components::ui::alert_dialog::{
     AlertDialog, AlertDialogBody, AlertDialogClose, AlertDialogContent, AlertDialogFooter,
     AlertDialogHeader, AlertDialogTitle,
@@ -55,6 +55,7 @@ use crate::components::ui::table::{Table, TableBody, TableCell, TableHead, Table
 use crate::components::ui::tabs::{Tabs, TabsContent, TabsList, TabsTrigger, TabsVariant};
 use crate::components::ui::tooltip::{Tooltip, TooltipContent};
 use crate::cti::{self as texts, fill};
+use crate::pages::manage::{DestructiveAlert, WarningAlert};
 use crate::pages::manage::{
     ErrorAlert, Loading, SectionCard, Toast, link_button_class, use_hydrated,
 };
@@ -420,9 +421,9 @@ pub fn CtiBody(
             when=move || !forbidden.get()
             fallback=|| {
                 view! {
-                    <Alert class="border-destructive/50 text-destructive" attr:role="alert" attr:data-name="CtiForbidden">
+                    <DestructiveAlert attr:role="alert" attr:data-name="CtiForbidden">
                         <AlertDescription>{texts::ERR_NO_ACCESS}</AlertDescription>
-                    </Alert>
+                    </DestructiveAlert>
                 }
             }
         >
@@ -473,9 +474,9 @@ fn LinkAlert(cti: Cti) -> impl IntoView {
             Link::Open | Link::Forbidden => return None,
         };
         Some(view! {
-            <Alert class="border-amber-500/60 text-amber-800 dark:text-amber-300" attr:role="status" attr:data-name="CtiLinkAlert">
+            <WarningAlert attr:role="status" attr:data-name="CtiLinkAlert">
                 <AlertDescription>{text}</AlertDescription>
-            </Alert>
+            </WarningAlert>
         })
     }
 }

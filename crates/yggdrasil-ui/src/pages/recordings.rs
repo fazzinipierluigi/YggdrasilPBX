@@ -8,12 +8,13 @@
 //! Numeri e nomi esterni arrivano già censurati dal server, come nel
 //! registro chiamate.
 
-use crate::components::ui::alert::{Alert, AlertDescription};
+use crate::components::ui::alert::AlertDescription;
 use crate::components::ui::badge::{Badge, BadgeVariant};
 use crate::components::ui::button::{Button, ButtonClass, ButtonSize, ButtonVariant};
 use crate::components::ui::field::{Field, FieldError, FieldLabel};
 use crate::components::ui::input::{Input, InputType};
 use crate::pages::destination::{NumberInput, SoundField};
+use crate::pages::manage::WarningAlert;
 use crate::pages::manage::{
     DateField, DetailItem, EmptyState, ErrorAlert, GridColumn, InfoNotice, ListGrid, Loading,
     PaginationBar, SectionCard, SelectField, SuccessNotice, field_error, general_error,
@@ -450,7 +451,7 @@ pub fn RetentionConfirm(
     retention_confirmation(count).map(|text| {
         view! {
             <div data-name="RetentionConfirm">
-                <Alert class="border-amber-500/60 text-amber-800 dark:text-amber-300" attr:role="alert">
+                <WarningAlert attr:role="alert">
                     <AlertDescription>
                         <div class="flex flex-col gap-3">
                             <p>{text}</p>
@@ -474,7 +475,7 @@ pub fn RetentionConfirm(
                             </div>
                         </div>
                     </AlertDescription>
-                </Alert>
+                </WarningAlert>
             </div>
         }
     })

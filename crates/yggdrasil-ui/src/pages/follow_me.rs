@@ -3,6 +3,7 @@
 
 use crate::call_apps::{DestinationContext, FOLLOW_ME_CONFIRM_HINT};
 use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
+use crate::components::ui::card::{Card, CardSize};
 use crate::pages::destination::{DestinationEditor, NumberInput, RefusedExitsNotice, ToggleField};
 use crate::pages::ivrs::destination_summary;
 use crate::pages::manage::{
@@ -254,16 +255,18 @@ fn FollowMeStepRow(
         }
     };
     view! {
-        <div class="flex flex-col gap-3 rounded-md border p-3" data-name="FollowMeStep">
-            <div class="flex items-center justify-between gap-2">
-                <span class="text-sm font-semibold">{move || format!("Passo {}", position())}</span>
-                <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm attr:r#type="button" on:click=remove>
-                    <Trash2 />
-                    "Rimuovi"
-                </Button>
-            </div>
-            <DestinationEditor id=format!("follow-step-{id}") label="Destinazione" context=DestinationContext::FollowMeStep value=row.destination choices=choices />
-            {ring_field}
+        <div data-name="FollowMeStep">
+            <Card size=CardSize::Sm class="gap-3 rounded-md p-3 shadow-none">
+                <div class="flex items-center justify-between gap-2">
+                    <span class="text-sm font-semibold">{move || format!("Passo {}", position())}</span>
+                    <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm attr:r#type="button" on:click=remove>
+                        <Trash2 />
+                        "Rimuovi"
+                    </Button>
+                </div>
+                <DestinationEditor id=format!("follow-step-{id}") label="Destinazione" context=DestinationContext::FollowMeStep value=row.destination choices=choices />
+                {ring_field}
+            </Card>
         </div>
     }
 }

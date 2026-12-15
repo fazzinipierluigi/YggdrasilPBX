@@ -4,6 +4,7 @@
 
 use crate::components::ui::badge::{Badge, BadgeVariant};
 use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
+use crate::components::ui::card::{Card, CardSize};
 use crate::components::ui::checkbox::Checkbox;
 use crate::components::ui::collapsible::{Collapsible, CollapsibleContent, CollapsibleTrigger};
 use crate::components::ui::dialog::use_dialog_trigger_id;
@@ -646,7 +647,7 @@ pub fn NumberPicker(
             </div>
             {if has_options {
                 view! {
-                    <div class="flex flex-col gap-2 rounded-md border p-2">
+                    <Card size=CardSize::Sm class="gap-2 rounded-md p-2 shadow-none">
                         <div class="flex flex-wrap items-center gap-2">
                             <div class="min-w-48 flex-1">
                                 <Input
@@ -670,7 +671,7 @@ pub fn NumberPicker(
                             </Button>
                         </div>
                         <ul class="grid max-h-64 overflow-auto sm:grid-cols-2 xl:grid-cols-3">{list}</ul>
-                    </div>
+                    </Card>
                 }
                     .into_any()
             } else {

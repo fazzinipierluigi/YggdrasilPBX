@@ -8,6 +8,7 @@
 //! modulo non vede mai il dato completo di chi non lo può vedere.
 
 use super::manage::ManageError;
+use crate::utils::clock;
 use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -188,16 +189,6 @@ fn label(table: &[(&str, &str)], value: &str) -> String {
 /// Secondi interi di `ms` (negativi come 0).
 fn whole_seconds(ms: i64) -> i64 {
     ms.max(0) / 1000
-}
-
-/// `m:ss`, oppure `h:mm:ss` da un'ora in su.
-fn clock(seconds: i64) -> String {
-    let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
-    if hours > 0 {
-        format!("{hours}:{minutes:02}:{seconds:02}")
-    } else {
-        format!("{minutes}:{seconds:02}")
-    }
 }
 
 /// Durata breve: `20s` sotto il minuto, altrimenti come [`format_duration`].

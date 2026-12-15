@@ -3,7 +3,7 @@
 //! mostrate una sola volta; dettaglio con modifica, rigenerazione della
 //! password SIP ed eliminazione.
 
-use crate::components::ui::alert::{Alert, AlertDescription};
+use crate::components::ui::alert::AlertDescription;
 use crate::components::ui::alert_dialog::{
     AlertDialog, AlertDialogBody, AlertDialogClose, AlertDialogContent, AlertDialogDescription,
     AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger,
@@ -24,6 +24,7 @@ use crate::components::ui::tooltip::{Tooltip, TooltipContent};
 use crate::pages::encryption::EncryptionChoice;
 use crate::pages::extension_link::LinkedUserCard;
 use crate::pages::follow_me::{FollowMeCard, FollowMeData};
+use crate::pages::manage::WarningAlert;
 use crate::pages::manage::{
     CheckField, CopyField, CredentialsPanel, DeleteCard, DetailItem, EditPageHeader, EmptyState,
     ErrorAlert, FORM_GRID, GridColumn, InfoNotice, ListGrid, Loading, NewButton, NoScriptNotice,
@@ -1333,9 +1334,9 @@ fn MobileWarning(current: Signal<ExtensionDevices>) -> impl IntoView {
         mobile_warning(&current.get()).map(|text| {
             view! {
                 <div data-name="MobileWarning">
-                    <Alert class="border-amber-500/60 text-amber-800 dark:text-amber-300" attr:role="alert">
+                    <WarningAlert attr:role="alert">
                         <AlertDescription>{text}</AlertDescription>
-                    </Alert>
+                    </WarningAlert>
                 </div>
             }
         })

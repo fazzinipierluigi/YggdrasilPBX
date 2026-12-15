@@ -16,7 +16,7 @@
 //! Dopo un'azione riuscita la pagina si ricarica con l'avviso e il toast
 //! (`?esito=…`).
 
-use crate::components::ui::alert::{Alert, AlertDescription, AlertTitle};
+use crate::components::ui::alert::{AlertDescription, AlertTitle};
 use crate::components::ui::alert_dialog::{
     AlertDialog, AlertDialogBody, AlertDialogClose, AlertDialogContent, AlertDialogDescription,
     AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger,
@@ -36,6 +36,7 @@ use crate::pages::manage::{
     CellFn, CopyButton, EmptyState, ErrorAlert, FORM_GRID, GridColumn, ListGrid, Loading,
     NoScriptNotice, RowFn, SectionCard, SuccessNotice, encode_query, general_error, use_hydrated,
 };
+use crate::pages::manage::{DestructiveAlert, WarningAlert};
 use crate::pages::phones::model_label;
 use crate::pages::{PageHeader, PlatformShell};
 use crate::phones::{
@@ -446,10 +447,10 @@ fn UploadCard(models: Vec<ModelView>, max_file: u64) -> impl IntoView {
                 })}
                 {move || match state.get() {
                     Upload::Failed(text, detail) => Some(view! {
-                        <Alert class="border-destructive/50 text-destructive" attr:role="alert" attr:data-name="FirmwareUploadError">
+                        <DestructiveAlert attr:role="alert" attr:data-name="FirmwareUploadError">
                             <AlertTitle>{text}</AlertTitle>
                             {detail.map(|detail| view! { <AlertDescription>{detail}</AlertDescription> })}
-                        </Alert>
+                        </DestructiveAlert>
                     }),
                     _ => None,
                 }}
@@ -478,11 +479,11 @@ fn InUseAlert(by: Vec<String>) -> impl IntoView {
         .map(|text| view! { <li class="font-mono text-xs">{text}</li> })
         .collect_view();
     view! {
-        <Alert class="border-amber-500/60 text-amber-800 dark:text-amber-300" attr:role="alert" attr:data-name="FirmwareInUse">
+        <WarningAlert attr:role="alert" attr:data-name="FirmwareInUse">
             <AlertTitle>{FIRMWARE_IN_USE_TITLE}</AlertTitle>
             <AlertDescription>{FIRMWARE_IN_USE}</AlertDescription>
             <ul class="mt-1 list-disc pl-4">{items}</ul>
-        </Alert>
+        </WarningAlert>
     }
 }
 

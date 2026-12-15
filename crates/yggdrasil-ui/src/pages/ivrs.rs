@@ -5,13 +5,15 @@ use crate::call_apps::{
     CALL_APP_NAME_HINT, DestinationContext, IVR_DELETE_DESCRIPTION, IVR_DIRECT_HINT,
     IVR_NUMBER_HINT, IVR_OPTIONS_DESCRIPTION, ivr_digit_overlaps, ivr_duplicate_keys,
 };
-use crate::components::ui::alert::{Alert, AlertDescription};
+use crate::components::ui::alert::AlertDescription;
 use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
+use crate::components::ui::card::{Card, CardSize};
 use crate::components::ui::dialog::use_dialog_trigger_id;
 use crate::pages::destination::{
     ChoiceField, DestinationEditor, ExternalClassField, NumberInput, RefusedExitsNotice,
     SoundField, TextInput, ToggleField, UsedByList,
 };
+use crate::pages::manage::WarningAlert;
 use crate::pages::manage::{
     DeleteCard, EditPageHeader, EmptyState, ErrorAlert, FORM_GRID, GridColumn, ListGrid, Loading,
     NewButton, NoScriptNotice, RepeatableRows, RowEditButton, RowList, SearchBox, SectionCard,
@@ -457,11 +459,11 @@ fn IvrEditor(
                             let warnings = overlaps();
                             (!warnings.is_empty()).then(|| view! {
                                 <div data-name="IvrOverlap">
-                                    <Alert class="border-amber-500/60 text-amber-800 dark:text-amber-300">
+                                    <WarningAlert>
                                         <AlertDescription>
                                             {format!("{}: l'IVR aspetterà le cifre successive prima di decidere.", warnings.join("; "))}
                                         </AlertDescription>
-                                    </Alert>
+                                    </WarningAlert>
                                 </div>
                             })
                         }}
@@ -516,24 +518,26 @@ fn IvrOptionRow(
         .collect();
     let remove = move |_| rows.remove(id);
     view! {
-        <div class="flex flex-col gap-3 rounded-md border p-3" data-name="IvrOptionRow">
-            <div class="flex items-end justify-between gap-2">
-                <div class="w-36">
-                    <ChoiceField id=format!("ivr-option-{id}-key") label="Tasto" value=row.key options=keys />
+        <div data-name="IvrOptionRow">
+            <Card size=CardSize::Sm class="gap-3 rounded-md p-3 shadow-none">
+                <div class="flex items-end justify-between gap-2">
+                    <div class="w-36">
+                        <ChoiceField id=format!("ivr-option-{id}-key") label="Tasto" value=row.key options=keys />
+                    </div>
+                    <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm attr:r#type="button" on:click=remove>
+                        <Trash2 />
+                        "Rimuovi"
+                    </Button>
                 </div>
-                <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm attr:r#type="button" on:click=remove>
-                    <Trash2 />
-                    "Rimuovi"
-                </Button>
-            </div>
-            <DestinationEditor
-                id=format!("ivr-option-{id}")
-                label="Va a"
-                context=DestinationContext::Ivr
-                value=row.destination
-                choices=choices
-                class_missing=class_missing
-            />
+                <DestinationEditor
+                    id=format!("ivr-option-{id}")
+                    label="Va a"
+                    context=DestinationContext::Ivr
+                    value=row.destination
+                    choices=choices
+                    class_missing=class_missing
+                />
+            </Card>
         </div>
     }
 }

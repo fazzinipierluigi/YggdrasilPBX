@@ -34,6 +34,7 @@ use crate::components::ui::textarea::Textarea;
 use crate::contacts::{
     self as texts, CallerNameMode, ImportMode, NumberType, caller_name_label, number_type_label,
 };
+use crate::pages::manage::{DESTRUCTIVE_ALERT_CLASS, WarningAlert};
 use crate::pages::manage::{
     EditPageHeader, EmptyState, ErrorAlert, FORM_GRID, GridColumn, ListGrid, Loading, NewButton,
     NoScriptNotice, RowEditButton, SectionCard, TextField, Toast, encode_query, field_error,
@@ -1095,7 +1096,7 @@ fn ImportReport(summary: ImportSummary, dry_run: bool) -> impl IntoView {
     };
     let counts = texts::report_text(summary.created, summary.updated, summary.deleted);
     let tone = if has_errors {
-        "border-destructive/50 text-destructive"
+        DESTRUCTIVE_ALERT_CLASS
     } else {
         "border-green-600/40 text-green-700 dark:text-green-400"
     };
@@ -1106,12 +1107,12 @@ fn ImportReport(summary: ImportSummary, dry_run: bool) -> impl IntoView {
             .map(|warning| view! { <li>{warning.clone()}</li> })
             .collect_view();
         view! {
-            <Alert class="border-amber-500/60 text-amber-800 dark:text-amber-300" attr:role="status">
+            <WarningAlert attr:role="status">
                 <AlertDescription>
                     <strong>{texts::WARNINGS_TITLE}</strong>
                     <ul class="list-disc pl-5">{items}</ul>
                 </AlertDescription>
-            </Alert>
+            </WarningAlert>
         }
     });
     let error_list = summary.errors.clone();
@@ -1239,9 +1240,9 @@ fn SettingsTab(view: ContactSettingsView, tenant: String, can_write: bool) -> im
     };
     let inactive = (!lookup.active).then(|| {
         view! {
-            <Alert class="border-amber-500/60 text-amber-800 dark:text-amber-300" attr:role="status">
+            <WarningAlert attr:role="status">
                 <AlertDescription>{texts::LOOKUP_INACTIVE_HINT}</AlertDescription>
-            </Alert>
+            </WarningAlert>
         }
     });
     let save_button = can_write.then(|| {
@@ -1676,7 +1677,7 @@ pub fn ContactFormView(
                     .collect_view();
                 let back = list_path.clone();
                 view! {
-                    <Alert class="border-amber-500/60 text-amber-800 dark:text-amber-300" attr:role="status" attr:data-name="Duplicates">
+                    <WarningAlert attr:role="status" attr:data-name="Duplicates">
                         <AlertDescription>
                             <p>{texts::DUPLICATES_NOTE}</p>
                             <ul class="list-disc pl-5">{items}</ul>
@@ -1684,7 +1685,7 @@ pub fn ContactFormView(
                                 {scope.back_label()}
                             </a>
                         </AlertDescription>
-                    </Alert>
+                    </WarningAlert>
                 }
             })
         }

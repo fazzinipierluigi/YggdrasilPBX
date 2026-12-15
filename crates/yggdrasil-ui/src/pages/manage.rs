@@ -502,7 +502,7 @@ pub fn ErrorAlert(error: ManageError, #[prop(into)] tenant: String) -> impl Into
     let error = error.sanitized();
     let login = (error.message == SESSION_MISSING).then(|| format!("/{tenant}/login"));
     view! {
-        <Alert class="border-destructive/50 text-destructive" attr:role="alert">
+        <DestructiveAlert attr:role="alert">
             <AlertDescription>
                 {error.message}
                 {login
@@ -515,7 +515,7 @@ pub fn ErrorAlert(error: ManageError, #[prop(into)] tenant: String) -> impl Into
                         }
                     })}
             </AlertDescription>
-        </Alert>
+        </DestructiveAlert>
     }
     .into_any()
 }
@@ -651,6 +651,31 @@ pub fn InfoNotice(#[prop(into)] message: String) -> impl IntoView {
         </Alert>
     }
     .into_any()
+}
+
+/// Classi dell'`Alert` di avvertimento (ambra).
+pub const WARNING_ALERT_CLASS: &str = "border-amber-500/60 text-amber-800 dark:text-amber-300";
+
+/// Classi dell'`Alert` di errore o pericolo.
+pub const DESTRUCTIVE_ALERT_CLASS: &str = "border-destructive/60 text-destructive";
+
+/// `Alert` di avvertimento (ambra). Ruolo e `data-name` si passano con
+/// `attr:`, come all'`Alert`.
+#[component]
+pub fn WarningAlert(#[prop(optional, into)] class: String, children: Children) -> impl IntoView {
+    let class = tw_merge::tw_merge!(WARNING_ALERT_CLASS, class);
+    view! { <Alert class=class>{children()}</Alert> }
+}
+
+/// `Alert` di errore o pericolo. Ruolo e `data-name` si passano con
+/// `attr:`, come all'`Alert`.
+#[component]
+pub fn DestructiveAlert(
+    #[prop(optional, into)] class: String,
+    children: Children,
+) -> impl IntoView {
+    let class = tw_merge::tw_merge!(DESTRUCTIVE_ALERT_CLASS, class);
+    view! { <Alert class=class>{children()}</Alert> }
 }
 
 /// Avviso per chi ha JavaScript disattivato: le modifiche lo richiedono.
@@ -1518,12 +1543,12 @@ pub fn CredentialsPanel(credentials: SipCredentials) -> impl IntoView {
     );
     view! {
         <div data-name="SipCredentials" class="@container flex flex-col gap-3">
-            <Alert class="border-amber-500/60 text-amber-800 dark:text-amber-300" attr:role="alert">
+            <WarningAlert attr:role="alert">
                 <AlertTitle>"Copia ora la password"</AlertTitle>
                 <AlertDescription>
                     "La password SIP non verrà più mostrata. Se la perdi dovrai rigenerarla, e il telefono andrà riconfigurato."
                 </AlertDescription>
-            </Alert>
+            </WarningAlert>
             // Due colonne solo se il contenitore è largo (anche nella colonna
             // stretta della pagina dell'interno).
             <div class="grid gap-3 @lg:grid-cols-2">

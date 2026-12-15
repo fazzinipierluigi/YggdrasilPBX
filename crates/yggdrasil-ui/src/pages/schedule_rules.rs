@@ -7,6 +7,7 @@
 //! nascosto `rules`.
 
 use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
+use crate::components::ui::card::{Card, CardSize};
 use crate::components::ui::checkbox::Checkbox;
 use crate::components::ui::field::{
     Field, FieldDescription, FieldError, FieldLabel, FieldLegend, FieldLegendVariant,
@@ -256,37 +257,39 @@ fn RuleCard(
     let exclude_id = format!("rule-{id}-exclude");
     let exclude_label = exclude_id.clone();
     view! {
-        <div data-name="ScheduleRuleCard" class="flex flex-col gap-3 rounded-md border p-3">
-            <div class="flex flex-wrap items-center justify-between gap-2">
-                <span class="text-sm font-semibold">{move || format!("Regola {}", number())}</span>
-                <div class="flex flex-wrap items-center gap-3">
-                    <label for=exclude_label class="flex cursor-pointer items-center gap-2 text-sm">
-                        <Checkbox
-                            attr:id=exclude_id
-                            attr:data-field="exclude"
-                            aria_label="Regola di esclusione"
-                            checked=Signal::derive(move || row.exclude.get())
-                            on_checked_change=Callback::new(move |on: bool| row.exclude.set(on))
-                        />
-                        {EXCLUDE_LABEL}
-                    </label>
-                    <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm attr:r#type="button" on:click=remove>
-                        <Trash2 />
-                        "Rimuovi"
-                    </Button>
+        <div data-name="ScheduleRuleCard">
+            <Card size=CardSize::Sm class="gap-3 rounded-md p-3 shadow-none">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <span class="text-sm font-semibold">{move || format!("Regola {}", number())}</span>
+                    <div class="flex flex-wrap items-center gap-3">
+                        <label for=exclude_label class="flex cursor-pointer items-center gap-2 text-sm">
+                            <Checkbox
+                                attr:id=exclude_id
+                                attr:data-field="exclude"
+                                aria_label="Regola di esclusione"
+                                checked=Signal::derive(move || row.exclude.get())
+                                on_checked_change=Callback::new(move |on: bool| row.exclude.set(on))
+                            />
+                            {EXCLUDE_LABEL}
+                        </label>
+                        <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm attr:r#type="button" on:click=remove>
+                            <Trash2 />
+                            "Rimuovi"
+                        </Button>
+                    </div>
                 </div>
-            </div>
-            <div class="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-                {fields}
-                <Field class="gap-1.5" attr:data-field="schedule_ref">
-                    <FieldLabel html_for=ref_id.clone()>{SCHEDULE_REF_LABEL}</FieldLabel>
-                    <ChoiceSelect id=ref_id choices=ref_choices value=row.schedule_ref />
-                </Field>
-            </div>
-            <p data-name="RuleSentence" class="text-sm text-muted-foreground">
-                <span class="font-medium text-foreground">{RULE_SENTENCE_LABEL}</span>
-                {sentence}
-            </p>
+                <div class="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+                    {fields}
+                    <Field class="gap-1.5" attr:data-field="schedule_ref">
+                        <FieldLabel html_for=ref_id.clone()>{SCHEDULE_REF_LABEL}</FieldLabel>
+                        <ChoiceSelect id=ref_id choices=ref_choices value=row.schedule_ref />
+                    </Field>
+                </div>
+                <p data-name="RuleSentence" class="text-sm text-muted-foreground">
+                    <span class="font-medium text-foreground">{RULE_SENTENCE_LABEL}</span>
+                    {sentence}
+                </p>
+            </Card>
         </div>
     }
     .into_any()

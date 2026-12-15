@@ -15,7 +15,7 @@
 //! già come `can_write`, `can_act` e `max_level`.
 
 use crate::applications as texts;
-use crate::components::ui::alert::{Alert, AlertDescription, AlertTitle};
+use crate::components::ui::alert::{AlertDescription, AlertTitle};
 use crate::components::ui::alert_dialog::AlertDialogTrigger;
 use crate::components::ui::badge::{Badge, BadgeVariant};
 use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
@@ -26,6 +26,7 @@ use crate::components::ui::dialog::{
 use crate::components::ui::field::{Field, FieldDescription, FieldError, FieldLabel};
 use crate::components::ui::switch::Switch;
 use crate::pages::dashboard::format_restart;
+use crate::pages::manage::WarningAlert;
 use crate::pages::manage::{
     CopyField, DateField, ErrorAlert, GridColumn, InfoNotice, ListGrid, Loading, NoScriptNotice,
     SearchBox, SectionCard, SuccessNotice, TextInput, encode_query, field_error, general_error,
@@ -906,11 +907,11 @@ fn RevokeTokenDialog(app: ApplicationRow, token: TokenRow, tenant: String) -> im
 pub(crate) fn TokenShown(value: String, #[prop(into)] close_href: String) -> impl IntoView {
     view! {
         <div class="flex flex-col gap-3" data-name="NewTokenValue">
-            <Alert class="border-amber-500/50 text-amber-800 dark:text-amber-300" attr:role="alert">
+            <WarningAlert attr:role="alert">
                 <TriangleAlert />
                 <AlertTitle>{texts::TOKEN_COPY_NOW}</AlertTitle>
                 <AlertDescription>{texts::TOKEN_USAGE}</AlertDescription>
-            </Alert>
+            </WarningAlert>
             <CopyField label=texts::TOKEN_VALUE_LABEL id="new-token-value" value=value />
         </div>
         <DialogFooter>

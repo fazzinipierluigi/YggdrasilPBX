@@ -7,6 +7,7 @@ use crate::call_apps::{
     ring_strategy_label,
 };
 use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
+use crate::components::ui::card::{Card, CardSize};
 use crate::components::ui::dialog::use_dialog_trigger_id;
 use crate::pages::destination::{
     ChoiceField, DestinationEditor, ExternalClassField, NumberInput, RefusedExitsNotice, TextInput,
@@ -392,13 +393,15 @@ fn RingMemberRow(
         }
     };
     view! {
-        <div class="grid items-end gap-3 rounded-md border p-3 sm:grid-cols-[11rem_minmax(0,1fr)_auto]" data-name="RingMemberRow">
-            <ChoiceField id=format!("ring-member-{id}-kind") label="Tipo" value=row.kind options=kinds />
-            <div class="min-w-0">{target}</div>
-            <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm attr:r#type="button" on:click=remove>
-                <Trash2 />
-                "Rimuovi"
-            </Button>
+        <div data-name="RingMemberRow">
+            <Card size=CardSize::Sm class="grid items-end gap-3 rounded-md p-3 shadow-none sm:grid-cols-[11rem_minmax(0,1fr)_auto]">
+                <ChoiceField id=format!("ring-member-{id}-kind") label="Tipo" value=row.kind options=kinds />
+                <div class="min-w-0">{target}</div>
+                <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm attr:r#type="button" on:click=remove>
+                    <Trash2 />
+                    "Rimuovi"
+                </Button>
+            </Card>
         </div>
     }
 }

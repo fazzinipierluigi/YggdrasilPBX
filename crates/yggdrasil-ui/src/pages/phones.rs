@@ -39,6 +39,7 @@ use crate::pages::manage::{
     RowEditButton, RowFn, SectionCard, SelectField, SuccessNotice, TextField, encode_query,
     field_error, general_error, link_button_class, notice, tab_of, use_hydrated,
 };
+use crate::pages::manage::{WARNING_ALERT_CLASS, WarningAlert};
 use crate::pages::phone_directory::{DirectoryCard, DirectoryPhoneCard};
 use crate::pages::phone_files::{FilesTab, FirmwareTab};
 use crate::pages::phone_keys::{KeyWarnings, KeysTab};
@@ -241,9 +242,9 @@ pub fn slot_label(slot: &ExtensionSlot) -> String {
 #[component]
 fn NotConfigured() -> impl IntoView {
     view! {
-        <Alert class="border-amber-500/60 text-amber-800 dark:text-amber-300" attr:role="status">
+        <WarningAlert attr:role="status">
             <AlertDescription>{NOT_CONFIGURED}</AlertDescription>
-        </Alert>
+        </WarningAlert>
     }
 }
 
@@ -2021,7 +2022,7 @@ fn WarningsCard(
                 _ => warning_label(&warning),
             };
             let class = if serious {
-                "border-amber-500/60 text-amber-800 dark:text-amber-300"
+                WARNING_ALERT_CLASS
             } else {
                 "text-muted-foreground"
             };

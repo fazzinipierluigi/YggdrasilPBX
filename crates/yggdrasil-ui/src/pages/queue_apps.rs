@@ -7,6 +7,7 @@ use crate::call_apps::{
 };
 use crate::components::ui::badge::{Badge, BadgeVariant};
 use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
+use crate::components::ui::card::{Card, CardSize};
 use crate::components::ui::checkbox::Checkbox;
 use crate::pages::destination::{
     DestinationEditor, NumberInput, SoundField, TextInput, ToggleField,
@@ -172,12 +173,12 @@ fn QueueExit(
 ) -> impl IntoView {
     let toggle_id = format!("{id}-on");
     view! {
-        <div class="flex flex-col gap-2 rounded-md border p-3">
+        <Card size=CardSize::Sm class="gap-2 rounded-md p-3 shadow-none">
             <ToggleField id=toggle_id label=label.clone() value=enabled description="Spenta: si riaggancia o si continua ad attendere." />
             <div class:hidden=move || !enabled.get()>
                 <DestinationEditor id=id label=label context=DestinationContext::QueueExit value=value choices=choices />
             </div>
-        </div>
+        </Card>
     }
 }
 

@@ -47,6 +47,7 @@ use crate::pages::manage::{
     CheckField, CopyField, ErrorAlert, Loading, NoScriptNotice, SectionCard, SuccessNotice,
     TextField, general_error, use_hydrated,
 };
+use crate::pages::manage::{DestructiveAlert, WarningAlert};
 use crate::pages::{PageHeader, PlatformShell};
 use crate::server::{
     BackupFileRow, BackupOutcomeView, BackupSettingsView, BackupStatusView, ManageError,
@@ -391,10 +392,10 @@ fn OutcomeSummary(outcome: BackupOutcomeView) -> impl IntoView {
                 .errore
                 .map(|error| {
                     view! {
-                        <Alert class="border-destructive/50 text-destructive">
+                        <DestructiveAlert>
                             <AlertTitle>{ERROR_LABEL}</AlertTitle>
                             <AlertDescription>{error}</AlertDescription>
-                        </Alert>
+                        </DestructiveAlert>
                     }
                 })}
         </div>
@@ -421,7 +422,7 @@ fn KeyWarning() -> impl IntoView {
     let pending = saved.pending();
     report_errors(saved);
     view! {
-        <Alert class="border-amber-500/60 text-amber-800 dark:text-amber-300" attr:role="alert" attr:data-name="KeyNotSaved">
+        <WarningAlert attr:role="alert" attr:data-name="KeyNotSaved">
             <AlertDescription>
                 <div class="flex flex-col gap-3">
                     <p>{KEY_NOT_SAVED}</p>
@@ -438,7 +439,7 @@ fn KeyWarning() -> impl IntoView {
                     </ActionForm>
                 </div>
             </AlertDescription>
-        </Alert>
+        </WarningAlert>
     }
     .into_any()
 }
@@ -504,10 +505,10 @@ fn RevealKey() -> impl IntoView {
         reveal.value().get().and_then(Result::ok).map(|key| {
             view! {
                 <div class="flex w-full flex-col gap-3" data-name="RecoveryKey">
-                    <Alert class="border-amber-500/60 text-amber-800 dark:text-amber-300" attr:role="alert">
+                    <WarningAlert attr:role="alert">
                         <AlertTitle>{SHOW_KEY}</AlertTitle>
                         <AlertDescription>{KEY_SHOWN_HINT}</AlertDescription>
-                    </Alert>
+                    </WarningAlert>
                     <CopyField label=RECOVERY_KEY_LABEL id="recovery-key" value=key.chiave />
                 </div>
             }

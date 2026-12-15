@@ -22,6 +22,7 @@ use crate::components::ui::alert_dialog::{
 };
 use crate::components::ui::badge::{Badge, BadgeVariant};
 use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
+use crate::components::ui::card::{Card, CardSize};
 use crate::components::ui::dialog::use_dialog_trigger_id;
 use crate::components::ui::empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle};
 use crate::components::ui::input::InputType;
@@ -896,32 +897,34 @@ fn RuleFields(
         ),
     };
     view! {
-        <div class="flex flex-col gap-3 rounded-md border p-3" data-name="RuleFields">
-            <CheckField name=enabled_name label=label description=description checked=enabled />
-            <div class="mt-auto grid gap-4 sm:grid-cols-2">
-                <TextField
-                    name=threshold_name
-                    label=THRESHOLD_LABEL
-                    value=threshold.to_string()
-                    required=true
-                    input_type=InputType::Number
-                    min="1"
-                    max="1000"
-                    hint="Eventi che fanno scattare il blocco, da 1 a 1000."
-                    error=error
-                />
-                <TextField
-                    name=window_name
-                    label=WINDOW_LABEL
-                    value=window.to_string()
-                    required=true
-                    input_type=InputType::Number
-                    min="1"
-                    max="1440"
-                    hint="Per quanti minuti si contano, da 1 a 1440."
-                    error=error
-                />
-            </div>
+        <div data-name="RuleFields">
+            <Card size=CardSize::Sm class="gap-3 rounded-md p-3 shadow-none">
+                <CheckField name=enabled_name label=label description=description checked=enabled />
+                <div class="mt-auto grid gap-4 sm:grid-cols-2">
+                    <TextField
+                        name=threshold_name
+                        label=THRESHOLD_LABEL
+                        value=threshold.to_string()
+                        required=true
+                        input_type=InputType::Number
+                        min="1"
+                        max="1000"
+                        hint="Eventi che fanno scattare il blocco, da 1 a 1000."
+                        error=error
+                    />
+                    <TextField
+                        name=window_name
+                        label=WINDOW_LABEL
+                        value=window.to_string()
+                        required=true
+                        input_type=InputType::Number
+                        min="1"
+                        max="1440"
+                        hint="Per quanti minuti si contano, da 1 a 1440."
+                        error=error
+                    />
+                </div>
+            </Card>
         </div>
     }
     .into_any()
