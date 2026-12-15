@@ -254,20 +254,20 @@ pub fn validate_grants(
         if !grantable_to_personal_tokens(grant.module) {
             return Err(ServiceError::invalid(
                 "grants",
-                &format!("{label}: modulo non concedibile a un token personale"),
+                format!("{label}: modulo non concedibile a un token personale"),
             ));
         }
         if seen.contains(&grant.module) {
             return Err(ServiceError::invalid(
                 "grants",
-                &format!("{label}: un solo livello per modulo"),
+                format!("{label}: un solo livello per modulo"),
             ));
         }
         seen.push(grant.module);
         if grant.level > level_of(own, grant.module) {
             return Err(ServiceError::invalid(
                 "grants",
-                &format!("{label}: livello sopra i tuoi permessi"),
+                format!("{label}: livello sopra i tuoi permessi"),
             ));
         }
     }

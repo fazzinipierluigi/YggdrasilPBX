@@ -148,7 +148,7 @@ impl Slots {
 type SharedSlots = Arc<Mutex<Slots>>;
 
 fn slots(shared: &SharedSlots) -> MutexGuard<'_, Slots> {
-    crate::util::lock_unpoisoned(&shared)
+    crate::util::lock_unpoisoned(shared)
 }
 
 /// Il worker: rimette in coda le consegne `pending` di ogni tenant, poi
