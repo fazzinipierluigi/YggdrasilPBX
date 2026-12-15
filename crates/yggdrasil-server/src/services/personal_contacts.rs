@@ -16,9 +16,10 @@ use crate::tenant::{AppState, TenantContext};
 use mongodb::bson::{Document, doc};
 use serde::{Deserialize, Serialize};
 use yggdrasil_telephony::contacts::{
-    Contact, ContactFields, ContactPage, ContactPatch, ContactStore, ImportMode, LinkedExtension,
-    MAX_DELETE_IDS, MAX_PERSONAL_CONTACTS, MAX_PERSONAL_IMPORT_BYTES, MAX_PERSONAL_IMPORT_ROWS,
-    PersonalSettings, extension_of, load_personal_settings, purge_orphans, save_personal_settings,
+    Contact, ContactFields, ContactPage, ContactPatch, ContactStore, ImportMode, MAX_DELETE_IDS,
+    MAX_PERSONAL_CONTACTS, MAX_PERSONAL_IMPORT_BYTES, MAX_PERSONAL_IMPORT_ROWS,
+    PersonalExtensionView, PersonalSettings, extension_of, load_personal_settings, purge_orphans,
+    save_personal_settings,
 };
 use yggdrasil_telephony::provisioning::directory::store::last_personal_of;
 
@@ -28,7 +29,7 @@ pub struct Me {
     pub id: String,
     pub username: String,
     pub display_name: String,
-    pub extension: Option<LinkedExtension>,
+    pub extension: Option<PersonalExtensionView>,
     pub settings: PersonalSettings,
     /// Ultimo scaricamento dei propri contatti da un telefono (pezzo 8,
     /// spec §8.6); `null` se mai.

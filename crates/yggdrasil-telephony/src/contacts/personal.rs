@@ -53,12 +53,7 @@ impl Default for PersonalSettings {
     }
 }
 
-/// L'interno legato a un utente, come lo mostra «me».
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LinkedExtension {
-    pub number: String,
-    pub display_name: String,
-}
+pub use yggdrasil_wire::personal_contacts::PersonalExtensionView;
 
 pub use yggdrasil_wire::extensions::LinkableUserView;
 
@@ -144,7 +139,7 @@ pub async fn linked_user(db: &Database, extension: &str) -> Result<Option<String
 pub async fn extension_of(
     db: &Database,
     user_id: &str,
-) -> Result<Option<LinkedExtension>, TelephonyError> {
+) -> Result<Option<PersonalExtensionView>, TelephonyError> {
     let Some(found) = db
         .collection::<Document>(EXTENSIONS)
         .find_one(doc! { "user_id": user_id })
@@ -153,7 +148,7 @@ pub async fn extension_of(
     else {
         return Ok(None);
     };
-    Ok(Some(LinkedExtension {
+    Ok(Some(PersonalExtensionView {
         number: found.get_str("_id").unwrap_or_default().to_string(),
         display_name: found
             .get_str("display_name")

@@ -19,8 +19,7 @@ use yggdrasil_telephony::extension::find_extension;
 use yggdrasil_telephony::provisioning::directory::store::load_directory_settings;
 use yggdrasil_ui::server::{
     ContactDetail, ContactForm, ContactsView, DuplicateView, LookupOutcome, ManageError,
-    ManageFuture, PersonalContactsBackend, PersonalExtensionView, PersonalMeView,
-    PhoneDirectoryLastView, SavedContact,
+    ManageFuture, PersonalContactsBackend, PersonalMeView, PhoneDirectoryLastView, SavedContact,
 };
 
 pub const BACKEND: PersonalContactsBackend = PersonalContactsBackend {
@@ -83,10 +82,7 @@ async fn me_view(context: &TenantContext, me: Me) -> Result<PersonalMeView, Mana
     Ok(PersonalMeView {
         username: me.username,
         display_name: me.display_name,
-        extension: me.extension.map(|extension| PersonalExtensionView {
-            number: extension.number,
-            display_name: extension.display_name,
-        }),
+        extension: me.extension,
         caller_name: me.settings.caller_name,
         phone_directory: me.settings.phone_directory,
         phone_directory_last: me.phone_directory_last.and_then(|last| {

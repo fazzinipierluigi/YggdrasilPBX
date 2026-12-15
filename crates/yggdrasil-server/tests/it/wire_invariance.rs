@@ -2368,7 +2368,7 @@ mod ui_twins {
     use yggdrasil_server::services::voicemail::BoxSummary;
     use yggdrasil_server::services::webhooks::WebhookNetworkRow;
     use yggdrasil_server::voicemail::spool::Greetings;
-    use yggdrasil_telephony::contacts::{LinkableUserView, LinkedExtension};
+    use yggdrasil_telephony::contacts::{LinkableUserView, PersonalExtensionView};
     use yggdrasil_telephony::security::RuleSettings;
     use yggdrasil_telephony::sip_tls::TenantTlsUse;
     use yggdrasil_ui::server as ui;
@@ -2828,7 +2828,7 @@ mod ui_twins {
             ),
             (
                 "personal_extension",
-                pretty(&LinkedExtension {
+                pretty(&PersonalExtensionView {
                     number: "206".into(),
                     display_name: "Carla".into(),
                 }),

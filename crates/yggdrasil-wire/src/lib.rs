@@ -13,6 +13,7 @@ pub mod cti;
 pub mod extensions;
 pub mod firmware;
 pub mod mac;
+pub mod personal_contacts;
 pub mod phone_files;
 pub mod phone_keys;
 pub mod phones;

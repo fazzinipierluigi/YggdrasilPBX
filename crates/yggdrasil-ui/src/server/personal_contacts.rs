@@ -11,12 +11,7 @@ use super::manage::ManageError;
 use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 
-/// L'interno collegato all'utente.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PersonalExtensionView {
-    pub number: String,
-    pub display_name: String,
-}
+pub use yggdrasil_wire::personal_contacts::PersonalExtensionView;
 
 /// L'utente della sessione, il suo interno e la sua scelta sul nome del
 /// chiamante.
