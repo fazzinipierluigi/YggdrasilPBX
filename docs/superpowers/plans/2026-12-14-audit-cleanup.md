@@ -232,8 +232,14 @@
 
 ### Task 11: Tipi condivisi fra server, UI e TUI (V-01, U-13, decisioni 7 e 8)
 
-- [ ] **Passo 1:** spec `docs/superpowers/specs/2026-12-1x-shared-wire-types-design.md`, scritta con `superpowers:brainstorming` insieme all'utente. Crate nuovo e separato `crates/yggdrasil-wire` (decisione dell'utente del 2026-12-14: non `yggdrasil-shared`), solo serde, compilabile in WASM. Contenuto: criteri per unire una struct, conversioni che restano, migrazione per moduli. Si parte dal censimento delle 298 struct di `yggdrasil-ui/src/server` e dei 48 tipi della TUI, divisi fra gemelli esatti, gemelli con conversione e tipi propri.
-- [ ] **Passo 2:** piano dalla spec (`superpowers:writing-plans`), con i suoi task. Si aggiungono a questo piano come sotto-caselle.
+- [x] **Passo 1:** spec `docs/superpowers/specs/2026-12-15-shared-wire-types-design.md`, scritta con `superpowers:brainstorming` insieme all'utente. Crate nuovo e separato `crates/yggdrasil-wire` (decisione dell'utente del 2026-12-14: non `yggdrasil-shared`), solo serde, compilabile in WASM. Contenuto: criteri per unire una struct, conversioni che restano, migrazione per moduli. Si parte dal censimento delle 298 struct di `yggdrasil-ui/src/server` e dei 48 tipi della TUI, divisi fra gemelli esatti, gemelli con conversione e tipi propri.
+- [x] **Passo 2:** piano dalla spec (`superpowers:writing-plans`), con i suoi task. Si aggiungono a questo piano come sotto-caselle.
+- [ ] **11.W1:** crate `yggdrasil-wire`, `Timestamp`, nucleo del MAC, prove di invarianza (piano `docs/superpowers/plans/2026-12-15-shared-wire-types.md`, Task W1).
+- [ ] **11.W2:** dominio telefoni, V-01 (Task W2).
+- [ ] **11.W3:** file dei telefoni, tasti, firmware, provisioning (Task W3).
+- [ ] **11.W4:** segreteria, registrazioni, conferenze (Task W4).
+- [ ] **11.W5:** test di contratto della TUI (Task W5).
+- [ ] **11.W6:** gemelli UI-server e involucri (Task W6).
 
 ### Task 12: Script e CI (V-03, V-04, V-08)
 
