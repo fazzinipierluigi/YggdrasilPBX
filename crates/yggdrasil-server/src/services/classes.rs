@@ -6,23 +6,12 @@
 
 use super::{ServiceError, non_empty, regenerate_and_reload};
 use crate::tenant::{AppState, TenantContext};
-use serde::Serialize;
-use utoipa::ToSchema;
 use yggdrasil_telephony::TelephonyError;
 use yggdrasil_telephony::class_of_service::{self as domain, ClassOfService};
 use yggdrasil_telephony::route::list_outbound_routes;
 use yggdrasil_telephony::validation::validate_identifier;
 
-/// Classe come appare in elenco e in dettaglio. `allowed_routes` contiene
-/// solo le rotte che esistono ancora: una rotta cancellata o rinominata
-/// sparisce dalla classe (la generazione la salta con un `warn`). È anche
-/// la risorsa della v1 (schema `ClassInfo`, spec 7a §12).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
-pub struct ClassInfo {
-    pub name: String,
-    pub description: Option<String>,
-    pub allowed_routes: Vec<String>,
-}
+pub use yggdrasil_wire::classes::ClassInfo;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewClass {

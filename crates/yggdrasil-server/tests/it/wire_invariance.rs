@@ -2628,7 +2628,7 @@ mod ui_twins {
             ),
             (
                 "class_ui",
-                pretty(&ui::ClassRow {
+                pretty(&ui::ClassInfo {
                     name: "uscite".into(),
                     description: Some("Solo nazionali".into()),
                     allowed_routes: routes,
@@ -2646,7 +2646,7 @@ mod ui_twins {
             ),
             (
                 "class_none_ui",
-                pretty(&ui::ClassRow {
+                pretty(&ui::ClassInfo {
                     name: "vuota".into(),
                     description: None,
                     allowed_routes: Vec::new(),

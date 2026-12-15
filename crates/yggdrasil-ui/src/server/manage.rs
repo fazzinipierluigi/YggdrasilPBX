@@ -1074,7 +1074,7 @@ mod backend {
     use crate::server::cdr::{
         CdrPage, CdrQuery, CdrViewSettings, PathViewChoice, TenantSettingsForm,
     };
-    use crate::server::classes::{ClassDetail, ClassInput, ClassRow, RouteOption};
+    use crate::server::classes::{ClassDetail, ClassInfo, ClassInput, RouteOption};
     use crate::server::dashboard::{PlatformCounts, TenantCounts};
     use crate::server::extensions::{
         ExtensionChoices, ExtensionDetail, ExtensionInput, ExtensionList, ExtensionSettingsInput,
@@ -1153,7 +1153,7 @@ mod backend {
         pub extension_linkable_users: fn(String) -> ManageFuture<Vec<LinkableUserView>>,
         /// Tenant, interno e utente (`None`: scollega).
         pub extension_link_set: fn(String, String, Option<String>) -> ManageFuture<()>,
-        pub classes_list: fn(String) -> ManageFuture<Vec<ClassRow>>,
+        pub classes_list: fn(String) -> ManageFuture<Vec<ClassInfo>>,
         pub class_get: fn(String, String) -> ManageFuture<Option<ClassDetail>>,
         pub class_route_options: fn(String) -> ManageFuture<Vec<RouteOption>>,
         pub class_create: fn(String, ClassInput) -> ManageFuture<()>,

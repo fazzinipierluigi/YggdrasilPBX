@@ -5,6 +5,7 @@
 //! tipi dal percorso di prima. I moduli per dominio hanno gli stessi nomi
 //! di `yggdrasil-ui/src/server/`.
 
+pub mod classes;
 pub mod conferences;
 pub mod firmware;
 pub mod mac;

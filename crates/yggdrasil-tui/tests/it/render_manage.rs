@@ -2037,18 +2037,18 @@ mod cdr {
 mod classes_devices {
     use super::*;
     use yggdrasil_ui::server::{
-        ASTERISK_DOWN, ClassDetail, ClassInput, ClassRow, ExtensionChoices, ExtensionDevices,
+        ASTERISK_DOWN, ClassDetail, ClassInfo, ClassInput, ExtensionChoices, ExtensionDevices,
         ExtensionSettingsInput, LinkableUserView, LinkedUserView, Pin, RouteOption,
     };
 
     fn class_list() -> Value {
         to_json(&vec![
-            ClassRow {
+            ClassInfo {
                 name: "italia".into(),
                 description: Some("Solo chiamate in Italia".into()),
                 allowed_routes: vec!["nazionali".into(), "cellulari".into()],
             },
-            ClassRow {
+            ClassInfo {
                 name: "interni".into(),
                 description: None,
                 allowed_routes: Vec::new(),
@@ -2376,7 +2376,7 @@ mod classes_devices {
             &mut app,
             Section::Classes,
             Fetch::List,
-            to_json(&Vec::<ClassRow>::new()),
+            to_json(&Vec::<ClassInfo>::new()),
         );
         let out = screen(&app);
         assert!(out.contains("Nessuna classe di servizio"), "{out}");
@@ -2391,7 +2391,7 @@ mod classes_devices {
             &mut app,
             Section::Classes,
             Fetch::List,
-            to_json(&vec![ClassRow {
+            to_json(&vec![ClassInfo {
                 name: "c".repeat(64),
                 description: Some("Descrizione lunghissima con accenti àèìòù ".repeat(4)),
                 allowed_routes: (0..7)
