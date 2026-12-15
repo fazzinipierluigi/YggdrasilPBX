@@ -247,9 +247,14 @@ async fn pjsip_party(astdb: Option<&dyn AstDb>, slug: &str, rest: &str) -> Optio
     let Some(astdb) = astdb else {
         return Some(number.to_string());
     };
-    match astdb.get(&format!("ygg/{slug}/hotdesk"), number).await {
+    match astdb
+        .get(&yggdrasil_telephony::astdb::family_hotdesk(slug), number)
+        .await
+    {
         Ok(Some(occupant)) if !occupant.is_empty() => {
-            let at = astdb.get(&format!("ygg/{slug}/at"), &occupant).await;
+            let at = astdb
+                .get(&yggdrasil_telephony::astdb::family_at(slug), &occupant)
+                .await;
             matches!(at, Ok(Some(ref desk)) if desk == number).then_some(occupant)
         }
         // Non è una postazione occupata (o AstDB non risponde): il numero

@@ -18,7 +18,6 @@ use mongodb::Database;
 use std::collections::BTreeSet;
 use yggdrasil_telephony::TelephonyError;
 use yggdrasil_telephony::cdr::number::normalize;
-use yggdrasil_telephony::config_gen::filter_key;
 use yggdrasil_telephony::secretary_filter::{
     self as domain, FilterExit, FilterStrategy, SecretaryFilter,
 };
@@ -55,8 +54,7 @@ impl SecretaryFilterInput {
 
 fn family(slug: &str) -> String {
     // La chiave del dialplan è `ygg/{slug}/secretary/{interno}`.
-    let key = filter_key(slug, "");
-    key.trim_end_matches('/').to_string()
+    yggdrasil_telephony::astdb::family_secretary(slug)
 }
 
 fn asterisk_down() -> ServiceError {

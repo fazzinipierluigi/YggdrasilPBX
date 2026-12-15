@@ -27,7 +27,7 @@ pub struct FollowMeInput {
 }
 
 fn family(slug: &str) -> String {
-    format!("ygg/{slug}/followme")
+    yggdrasil_telephony::astdb::family_followme(slug)
 }
 
 fn write_error(error: TelephonyError) -> ServiceError {

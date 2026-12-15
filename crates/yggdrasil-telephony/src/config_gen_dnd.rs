@@ -26,9 +26,11 @@
 use super::apps::{AppTargets, DENIED_SOUND, caller_steps, follow_me_on_test};
 use super::{
     DIAL_HANGUP, DND_CONTROL_CONTEXT, DND_DESK_EVENT, DND_EVENT, DND_OFF_CODE, DND_ON_CODE,
-    DND_TOGGLE_CODE, MARKER_DND, STEP_EVENT, dnd_context, dnd_device, dnd_key, dnd_queue_device,
-    dnd_set_context, exten_block,
+    DND_TOGGLE_CODE, MARKER_DND, STEP_EVENT, desk_check_steps, desk_occupant_crossed_step,
+    desk_occupant_step, dnd_context, dnd_device, dnd_key, dnd_queue_device, dnd_set_context,
+    exten_block,
 };
+use crate::astdb;
 use crate::extension::Extension;
 use crate::follow_me::FollowMe;
 use crate::route::DestinationKind;
@@ -88,7 +90,7 @@ pub(super) fn dnd_exit(
     });
     let mut final_steps = Vec::new();
     if let Some((active_copy, destination)) = final_step {
-        let key = format!("ygg/{slug}/followme/{number}");
+        let key = astdb::key(&astdb::family_followme(slug), number);
         steps.push(format!(
             "GotoIf($[{}]?{FOLLOW_ME_LABEL})",
             follow_me_on_test(&key, active_copy)
@@ -176,11 +178,9 @@ pub(super) fn dnd_dialplan(
         let mut steps = vec!["Set(YGG_DND_OP=toggle)".to_string()];
         steps.extend(caller_steps(slug));
         steps.extend([
-            format!("Set(YGG_U=${{FILTER(0-9a-zA-Z_,${{DB(ygg/{slug}/hotdesk/{desk})}})}})"),
+            desk_occupant_step(slug, desk, "YGG_U"),
             "GotoIf($[\"${YGG_U}\"=\"\"]?refuse)".to_string(),
-            format!(
-                "GotoIf($[\"${{FILTER(0-9a-zA-Z_,${{DB(ygg/{slug}/at/${{YGG_U}})}})}}\"!=\"{desk}\"]?refuse)"
-            ),
+            desk_occupant_crossed_step(slug, desk, "YGG_U", "refuse"),
             "GotoIf($[\"${YGG_AGENT}\"!=\"${YGG_U}\"]?refuse)".to_string(),
             format!("GotoIf($[! ${{DIALPLAN_EXISTS({sys_dnd},${{YGG_U}},1)}}]?refuse)"),
             format!("Goto({sys_dnd},${{YGG_U}},1)"),
@@ -219,37 +219,33 @@ pub(super) fn dnd_dialplan(
     contexts.push_str(&format!("[{sys_dndset}]\n"));
     for number in numbers {
         let key = dnd_key(slug, number);
-        contexts.push_str(&exten_block(
-            number,
-            &[
-                format!("Set(YGG_PREV=${{IF($[\"${{DB({key})}}\"=\"1\"]?1:0)}})"),
-                format!("Set(DB({key})=${{ARG1}})"),
-                format!(
-                    "Set(DEVICE_STATE({})=${{IF($[${{ARG1}}=1]?INUSE:NOT_INUSE)}})",
-                    dnd_device(slug, number)
-                ),
-                // Device delle code: spento `UNAVAILABLE`, così l'hint di
-                // `sys_agent` resta irraggiungibile con il telefono non
-                // registrato (fix round 1).
-                format!(
-                    "Set(DEVICE_STATE({})=${{IF($[${{ARG1}}=1]?INUSE:UNAVAILABLE)}})",
-                    dnd_queue_device(slug, number)
-                ),
-                format!("Set(YGG_AT=${{FILTER(0-9a-zA-Z_,${{DB(ygg/{slug}/at/{number})}})}})"),
-                "GotoIf($[\"${YGG_AT}\"=\"\"]?done)".to_string(),
-                format!(
-                    "GotoIf($[\"${{FILTER(0-9a-zA-Z_,${{DB(ygg/{slug}/hotdesk/${{YGG_AT}})}})}}\"!=\"{number}\"]?done)"
-                ),
-                format!(
-                    "Set(DEVICE_STATE({})=${{IF($[${{ARG1}}=1]?INUSE:NOT_INUSE)}})",
-                    dnd_device(slug, "${YGG_AT}")
-                ),
-                format!(
-                    "(done)UserEvent({DND_EVENT},slug: {slug},extension: {number},dnd: ${{ARG1}},prev: ${{YGG_PREV}},source: ${{ARG2}},req: ${{ARG3}})"
-                ),
-                "Return()".to_string(),
-            ],
-        ));
+        let mut steps = vec![
+            format!("Set(YGG_PREV=${{IF($[\"${{DB({key})}}\"=\"1\"]?1:0)}})"),
+            format!("Set(DB({key})=${{ARG1}})"),
+            format!(
+                "Set(DEVICE_STATE({})=${{IF($[${{ARG1}}=1]?INUSE:NOT_INUSE)}})",
+                dnd_device(slug, number)
+            ),
+            // Device delle code: spento `UNAVAILABLE`, così l'hint di
+            // `sys_agent` resta irraggiungibile con il telefono non
+            // registrato (fix round 1).
+            format!(
+                "Set(DEVICE_STATE({})=${{IF($[${{ARG1}}=1]?INUSE:UNAVAILABLE)}})",
+                dnd_queue_device(slug, number)
+            ),
+        ];
+        steps.extend(desk_check_steps(slug, number, "done"));
+        steps.extend([
+            format!(
+                "Set(DEVICE_STATE({})=${{IF($[${{ARG1}}=1]?INUSE:NOT_INUSE)}})",
+                dnd_device(slug, "${YGG_AT}")
+            ),
+            format!(
+                "(done)UserEvent({DND_EVENT},slug: {slug},extension: {number},dnd: ${{ARG1}},prev: ${{YGG_PREV}},source: ${{ARG2}},req: ${{ARG3}})"
+            ),
+            "Return()".to_string(),
+        ]);
+        contexts.push_str(&exten_block(number, &steps));
     }
     contexts.push('\n');
     (internal, contexts)
@@ -259,8 +255,9 @@ pub(super) fn dnd_dialplan(
 /// non disturbare dell'occupante (§7).
 pub(super) fn hotdesk_login_step(slug: &str) -> String {
     format!(
-        "Set(DEVICE_STATE({})=${{IF($[\"${{DB(ygg/{slug}/dnd/${{YGG_USER}})}}\"=\"1\"]?INUSE:NOT_INUSE)}})",
-        dnd_device(slug, "${YGG_DESK}")
+        "Set(DEVICE_STATE({})=${{IF($[\"${{DB({})}}\"=\"1\"]?INUSE:NOT_INUSE)}})",
+        dnd_device(slug, "${YGG_DESK}"),
+        dnd_key(slug, "${YGG_USER}")
     )
 }
 

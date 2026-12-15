@@ -70,9 +70,11 @@
 //! verso un elemento inesistente riagganciano; sempre con un `warn`.
 
 use super::{
-    DIAL_HANGUP, RoutePlan, WEB_DIAL, allowed_routes, contacts_steps, context_name, desk_steps,
-    dial_step, dialplan_name, exten_block, pattern_matches, web_dial_steps,
+    DIAL_HANGUP, RoutePlan, WEB_DIAL, allowed_routes, contacts_steps, context_name,
+    desk_check_steps, desk_steps, dial_step, dialplan_name, exten_block, pattern_matches,
+    web_dial_steps,
 };
+use crate::astdb;
 use crate::conference::ConferenceRoom;
 use crate::extension::{Extension, MobileMode};
 use crate::follow_me::{FollowMe, INITIAL_RING_RANGE, STEP_RING_RANGE, validate_follow_me};
@@ -189,7 +191,17 @@ pub(super) fn desk_device(slug: &str, extension: &str) -> String {
 /// la pausa dei soli membri dinamici: per i fissi si perde al riavvio
 /// (provato su 22.11) e torna da qui.
 fn pause_key(slug: &str, queue: &str, extension: &str) -> String {
-    format!("ygg/{slug}/qpause/{queue}/{extension}")
+    astdb::key(&astdb::family_qpause(slug, queue), extension)
+}
+
+/// Chiave AstDB del follow-me dell'interno (`1` attivo, `0` spento).
+fn followme_key(slug: &str, number: &str) -> String {
+    astdb::key(&astdb::family_followme(slug), number)
+}
+
+/// Chiave AstDB dell'ultimo membro che ha risposto nel ring group `name`.
+fn rg_key(slug: &str, name: &str) -> String {
+    astdb::key(&astdb::family_rg(slug), name)
 }
 
 /// `AddQueueMember` dell'operatore con il suo [`agent_state`]: un operatore
@@ -906,7 +918,10 @@ impl<'a> AppTargets<'a> {
                 RingStrategy::Memory => {
                     // Dal successivo dell'ultimo che ha risposto, in giro.
                     steps.extend([
-                        format!("Set(YGG_RG_S=${{FILTER(0-9,${{DB(ygg/{slug}/rg/{name})}})}})"),
+                        format!(
+                            "Set(YGG_RG_S=${{FILTER(0-9,${{DB({})}})}})",
+                            rg_key(slug, name)
+                        ),
                         "Set(YGG_RG_K=0)".to_string(),
                         format!("(next)GotoIf($[${{YGG_RG_K}} >= {count}]?none)"),
                         format!("Set(YGG_RG_I=$[(0${{YGG_RG_S}} + ${{YGG_RG_K}}) % {count} + 1])"),
@@ -958,7 +973,7 @@ impl<'a> AppTargets<'a> {
             "{label}{marker},result: answered,member: ${{ARG1}})"
         ));
         if group.strategy == RingStrategy::Memory {
-            answered.push(format!("Set(DB(ygg/{slug}/rg/{name})=${{ARG2}})"));
+            answered.push(format!("Set(DB({})=${{ARG2}})", rg_key(slug, name)));
         }
         answered.push("Return()".to_string());
         text.push_str(&format!("[{answer}]\n{}\n", exten_block("s", &answered)));
@@ -1337,13 +1352,12 @@ impl<'a> AppTargets<'a> {
             .collect();
         let mut steps = Vec::new();
         for (index, agent) in agents.into_iter().enumerate() {
+            // `YGG_DS` vale `UNAVAILABLE` subito dopo la lettura di `YGG_AT`,
+            // prima dei salti del controllo.
+            let mut check = desk_check_steps(slug, agent, &format!("d{index}"));
+            check.insert(1, "Set(YGG_DS=UNAVAILABLE)".to_string());
+            steps.extend(check);
             steps.extend([
-                format!("Set(YGG_AT=${{FILTER(0-9a-zA-Z_,${{DB(ygg/{slug}/at/{agent})}})}})"),
-                "Set(YGG_DS=UNAVAILABLE)".to_string(),
-                format!("GotoIf($[\"${{YGG_AT}}\"=\"\"]?d{index})"),
-                format!(
-                    "GotoIf($[\"${{FILTER(0-9a-zA-Z_,${{DB(ygg/{slug}/hotdesk/${{YGG_AT}})}})}}\"!=\"{agent}\"]?d{index})"
-                ),
                 format!("GotoIf($[! ${{DIALPLAN_EXISTS(tenant-{slug}-desk_${{YGG_AT}})}}]?d{index})"),
                 format!("Set(YGG_DS=${{DEVICE_STATE(PJSIP/{slug}-${{YGG_AT}})}})"),
                 format!(
@@ -1566,7 +1580,7 @@ impl<'a> AppTargets<'a> {
             let mut text = format!("[{context}]\n");
             for extension in followers {
                 let number = extension.number.as_str();
-                let key = format!("ygg/{slug}/followme/{number}");
+                let key = followme_key(slug, number);
                 let mut steps = prologue();
                 steps.extend([
                     format!(
@@ -2262,7 +2276,7 @@ pub(super) fn follow_me_on_test(key: &str, active_copy: bool) -> String {
 pub(super) fn follow_me_check(slug: &str, number: &str, active_copy: bool) -> String {
     format!(
         "GotoIf($[{}]?{},s,1)",
-        follow_me_on_test(&format!("ygg/{slug}/followme/{number}"), active_copy),
+        follow_me_on_test(&followme_key(slug, number), active_copy),
         follow_me_context(slug, number)
     )
 }

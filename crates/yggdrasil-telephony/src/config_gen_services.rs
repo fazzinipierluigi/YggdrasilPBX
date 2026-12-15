@@ -155,6 +155,7 @@ use super::apps::{
 use super::{
     CALLER_NUMBER, DIAL_HANGUP, FILTER_PASS_PATTERN, context_name, dial_step, exten_block,
 };
+use crate::astdb;
 use crate::conference::ConferenceRoom;
 use crate::extension::{Extension, is_numeric_number};
 use crate::page_group::{PAGE_SECONDS_RANGE, PageGroup};
@@ -275,7 +276,7 @@ pub const FILTER_INTERNAL_VAR: &str = "YGG_SF_INTERNAL";
 
 /// Chiave AstDB dello stato «attivo» del filtro dell'interno `extension`.
 pub fn filter_key(slug: &str, extension: &str) -> String {
-    format!("ygg/{slug}/secretary/{extension}")
+    astdb::key(&astdb::family_secretary(slug), extension)
 }
 
 /// Context del filtro dell'interno `extension`, con [`FILTER_PASS_EXTEN`],

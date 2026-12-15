@@ -208,7 +208,7 @@ pub const MARKER_API_TRANSFER: &str = "api_transfer";
 /// Chiave AstDB del non disturbare dell'interno `number` (`1` attivo, `0`
 /// spento, assente = spento): la scrive solo il dialplan (spec §6.1).
 pub fn dnd_key(slug: &str, number: &str) -> String {
-    format!("ygg/{slug}/dnd/{number}")
+    astdb::key(&astdb::family_dnd(slug), number)
 }
 
 /// Stato di device della spia del non disturbare di un interno o di una
@@ -354,6 +354,7 @@ fn dial_leg_text(slug: &str) -> String {
     )
 }
 
+use crate::astdb;
 use crate::class_of_service::{ClassOfService, list_classes_of_service};
 use crate::conference::{ConferenceRoom, list_rooms};
 use crate::config_gen_contacts::{cnam_context, cnam_gosub};
@@ -2741,15 +2742,52 @@ fn extension_exten(
 /// `number` (vedi [`extension_exten`]), poi saltano all'etichetta `dial`, che
 /// il chiamante mette sul `Dial`. Usati anche dai membri dei ring group.
 fn desk_steps(slug: &str, number: &str) -> Vec<String> {
-    vec![
-        format!("Set(YGG_AT=${{FILTER(0-9a-zA-Z_,${{DB(ygg/{slug}/at/{number})}})}})"),
-        "GotoIf($[\"${YGG_AT}\"=\"\"]?dial)".to_string(),
-        format!(
-            "GotoIf($[\"${{FILTER(0-9a-zA-Z_,${{DB(ygg/{slug}/hotdesk/${{YGG_AT}})}})}}\"!=\"{number}\"]?dial)"
-        ),
+    let mut steps = desk_check_steps(slug, number, "dial");
+    steps.extend([
         format!("GotoIf($[! ${{DIALPLAN_EXISTS(tenant-{slug}-desk_${{YGG_AT}})}}]?dial)"),
         format!("Set(YGG_DIAL=${{YGG_DIAL}}&PJSIP/{slug}-${{YGG_AT}})"),
+    ]);
+    steps
+}
+
+/// Valore AstDB `{family}/{key}` ridotto ai caratteri di un identificatore.
+fn db_ident(family: &str, key: &str) -> String {
+    format!(
+        "${{FILTER(0-9a-zA-Z_,${{DB({})}})}}",
+        astdb::key(family, key)
+    )
+}
+
+/// Postazione occupata dall'interno `who` in `YGG_AT`; salto a `label` se
+/// non ne occupa nessuna o se la postazione non lo conferma
+/// (`hotdesk/{postazione}` diverso da `who`: un accesso rimasto a metà).
+pub(crate) fn desk_check_steps(slug: &str, who: &str, label: &str) -> Vec<String> {
+    vec![
+        format!("Set(YGG_AT={})", db_ident(&astdb::family_at(slug), who)),
+        format!("GotoIf($[\"${{YGG_AT}}\"=\"\"]?{label})"),
+        format!(
+            "GotoIf($[\"{}\"!=\"{who}\"]?{label})",
+            db_ident(&astdb::family_hotdesk(slug), "${YGG_AT}")
+        ),
     ]
+}
+
+/// Occupante della postazione `desk` nella variabile `var`
+/// (`hotdesk/{desk}`).
+fn desk_occupant_step(slug: &str, desk: &str, var: &str) -> String {
+    format!(
+        "Set({var}={})",
+        db_ident(&astdb::family_hotdesk(slug), desk)
+    )
+}
+
+/// Salto a `label` se l'occupante in `var` non conferma la postazione
+/// `desk` (`at/{occupante}` diverso da `desk`).
+fn desk_occupant_crossed_step(slug: &str, desk: &str, var: &str, label: &str) -> String {
+    format!(
+        "GotoIf($[\"{}\"!=\"{desk}\"]?{label})",
+        db_ident(&astdb::family_at(slug), &format!("${{{var}}}"))
+    )
 }
 
 /// Passi che mettono in `YGG_DIAL` un canale per ogni contatto registrato
@@ -2860,15 +2898,12 @@ fn desk_context(slug: &str, plan: &ExtensionPlan<'_>) -> Option<String> {
     }
     let desk = plan.extension.number.as_str();
     let exten = "${YGG_EXTEN}";
-    let occupant =
-        format!("Set(YGG_USER=${{FILTER(0-9a-zA-Z_,${{DB(ygg/{slug}/hotdesk/{desk})}})}})");
+    let occupant = desk_occupant_step(slug, desk, "YGG_USER");
     let known = format!("GotoIf($[! ${{DIALPLAN_EXISTS(tenant-{slug}-as_${{YGG_USER}})}}]?free)");
     // Occupata solo se anche `at/{occupante}` indica questa postazione
     // (stessa regola del servizio): un valore rimasto da un accesso a metà
     // non fa uscire le chiamate come un altro interno.
-    let crossed = format!(
-        "GotoIf($[\"${{FILTER(0-9a-zA-Z_,${{DB(ygg/{slug}/at/${{YGG_USER}})}})}}\"!=\"{desk}\"]?free)"
-    );
+    let crossed = desk_occupant_crossed_step(slug, desk, "YGG_USER", "free");
     let steps = [
         "Set(YGG_EXTEN=${FILTER(0-9a-zA-Z+*#,${EXTEN})})".to_string(),
         "GotoIf($[\"${YGG_EXTEN}\"=\"\" | \"${YGG_EXTEN}\"=\"s\"]?end)".to_string(),
@@ -2950,7 +2985,8 @@ fn refuse_steps() -> [String; 4] {
 /// I valori numerici letti da AstDB passano da `FILTER` e lo `0` davanti
 /// li rende numeri anche se mancano.
 fn hotdesk_context(slug: &str) -> String {
-    let db = |family: &str, key: &str| format!("ygg/{slug}/{family}/${{{key}}}");
+    let db =
+        |family: &str, key: &str| astdb::key(&astdb::family(slug, family), &format!("${{{key}}}"));
     let mut login = desk_guard(slug);
     login.extend([
         "Answer()".to_string(),
