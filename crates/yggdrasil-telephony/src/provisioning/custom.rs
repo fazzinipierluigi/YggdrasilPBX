@@ -30,30 +30,7 @@ pub const FUEL: u64 = 150_000;
 /// Limite di ricorsione del motore.
 pub const RECURSION: usize = 16;
 
-/// `extra` = «Aggiunte», `replace` = «File intero».
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TemplateMode {
-    Extra,
-    Replace,
-}
-
-crate::wire_name::wire_names!(TemplateMode {
-    Extra => "extra",
-    Replace => "replace",
-});
-
-/// Il file personalizzato del modello come lo mostra il dettaglio del
-/// telefono.
-impl From<TemplateMode> for yggdrasil_wire::phones::FileTemplateKind {
-    fn from(mode: TemplateMode) -> Self {
-        match mode {
-            TemplateMode::Extra => Self::Extra,
-            TemplateMode::Replace => Self::Replace,
-        }
-    }
-}
+pub use yggdrasil_wire::phone_files::{TemplateError, TemplateMode};
 
 /// Formato del file, dal produttore: escape e controllo dell'uscita.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,26 +49,6 @@ pub fn format_of(vendor: Vendor) -> FileFormat {
         }
     }
 }
-
-/// Errore del template: riga (se nota) e messaggio, mai con i valori delle
-/// variabili dopo [`redact`].
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TemplateError {
-    pub line: Option<u32>,
-    pub message: String,
-}
-
-impl fmt::Display for TemplateError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.line {
-            Some(line) => write!(f, "riga {line}: {}", self.message),
-            None => f.write_str(&self.message),
-        }
-    }
-}
-
-impl std::error::Error for TemplateError {}
 
 fn template_error(message: &str) -> TemplateError {
     TemplateError {

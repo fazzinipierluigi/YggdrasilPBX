@@ -1,19 +1,10 @@
 //! Catalogo dei modelli e riconoscimento dei nomi dei file richiesti.
 
-use serde::{Deserialize, Serialize};
-
 use super::mac::Mac;
 
 pub use yggdrasil_wire::phones::{FetchScheme, Transport, Vendor};
 
-/// Telefono fisso o base DECT (la linea N va al portatile N).
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DeviceKind {
-    Desk,
-    DectBase,
-}
+pub use yggdrasil_wire::phone_keys::DeviceKind;
 
 /// Modulo di espansione: tasti per modulo (pagine comprese) e moduli montabili.
 #[derive(Debug, PartialEq, Eq)]

@@ -13,7 +13,6 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use serde::Deserialize;
 use serde_json::Value;
 use yggdrasil_ui::pages::dashboard::format_restart;
 
@@ -35,21 +34,15 @@ use crate::ui::form::{Field, Form};
 use crate::ui::layout::{KeyHint, error_style, muted_style, ok_style, wrapped};
 use crate::ui::manage::form_overlay;
 use crate::ui::poll::Poll;
+use yggdrasil_wire::provisioning::PlatformProvisioning;
 
-/// Risposta di `PlatformProvisioningGet`.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct PlatformItem {
-    #[serde(default)]
-    pub public_url: Option<String>,
-    #[serde(default)]
-    pub sip_host: Option<String>,
-    #[serde(default)]
-    pub allow_plain_http: bool,
-}
+// La risposta di `PlatformProvisioningGet` è `PlatformProvisioning` di
+// `yggdrasil-wire`, lo stesso tipo che il servizio serializza (Task 11
+// della revisione).
 
 #[derive(Debug, Clone)]
 pub struct ProvisioningView {
-    item: Option<PlatformItem>,
+    item: Option<PlatformProvisioning>,
     error: Option<String>,
     tftp: Option<TftpSettingsView>,
     tftp_error: Option<String>,
@@ -95,7 +88,7 @@ impl ProvisioningView {
 
     pub fn on_reply(&mut self, result: Result<Value, ManageError>) {
         self.poll.done();
-        match result.and_then(decode::<PlatformItem>) {
+        match result.and_then(decode::<PlatformProvisioning>) {
             Ok(item) => {
                 self.item = Some(item);
                 self.error = None;
@@ -281,7 +274,7 @@ pub fn tftp_done() -> String {
     TFTP_SAVED.to_string()
 }
 
-fn form(item: &PlatformItem) -> FormOverlay {
+fn form(item: &PlatformProvisioning) -> FormOverlay {
     let form = Form::new(
         PLATFORM_TITLE,
         vec![
@@ -326,7 +319,7 @@ pub fn plain_http_check(op: &Op) -> Option<Op> {
 /// [`plain_http_check`]).
 pub fn plain_http_on(result: Result<Value, ManageError>) -> Result<bool, ManageError> {
     result
-        .and_then(decode::<PlatformItem>)
+        .and_then(decode::<PlatformProvisioning>)
         .map(|item| item.allow_plain_http)
 }
 

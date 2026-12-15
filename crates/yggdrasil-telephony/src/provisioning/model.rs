@@ -356,19 +356,16 @@ fn validate_sip_host(host: &str) -> Result<(), TelephonyError> {
     }
 }
 
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct PlatformProvisioning {
-    #[serde(default)]
-    pub public_url: Option<String>,
-    #[serde(default)]
-    pub sip_host: Option<String>,
-    #[serde(default)]
-    pub allow_plain_http: bool,
+pub use yggdrasil_wire::provisioning::PlatformProvisioning;
+
+/// Validazione delle impostazioni di piattaforma: il tipo sta in
+/// `yggdrasil-wire`, la regola qui.
+pub trait PlatformProvisioningExt {
+    fn validate(&self) -> Result<(), TelephonyError>;
 }
 
-impl PlatformProvisioning {
-    pub fn validate(&self) -> Result<(), TelephonyError> {
+impl PlatformProvisioningExt for PlatformProvisioning {
+    fn validate(&self) -> Result<(), TelephonyError> {
         if let Some(url) = &self.public_url {
             let rest = if let Some(r) = url.strip_prefix("https://") {
                 r

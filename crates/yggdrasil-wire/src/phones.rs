@@ -7,7 +7,7 @@
 //! REST (`ToSchema`) i campi che la TUI riceveva come facoltativi hanno
 //! `#[serde(default)]`, che agisce solo in lettura.
 
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 
 use crate::Timestamp;
 use crate::phone_files::{FirmwareDetail, FirmwareWarning};
@@ -285,25 +285,6 @@ impl PhoneWarning {
     }
 }
 
-/// Avvisi del dettaglio in lettura: un avviso che questa versione non
-/// conosce (servizio più nuovo della TUI) si scarta, come facevano le copie
-/// della TUI.
-fn known_warnings<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<PhoneWarning>, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Read {
-        Known(PhoneWarning),
-        Unknown(serde::de::IgnoredAny),
-    }
-    Ok(Vec::<Read>::deserialize(d)?
-        .into_iter()
-        .filter_map(|warning| match warning {
-            Read::Known(warning) => Some(warning),
-            Read::Unknown(_) => None,
-        })
-        .collect())
-}
-
 /// File personalizzato del modello del telefono.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -442,7 +423,7 @@ pub struct PhoneDetail {
     pub last_fetch: Option<FetchView>,
     #[serde(default)]
     pub last_refused: Option<RefusedView>,
-    #[serde(default, deserialize_with = "known_warnings")]
+    #[serde(default, deserialize_with = "crate::known_only")]
     pub warnings: Vec<PhoneWarning>,
     /// Linee con un interno, la linea 1 per prima, con trasporto, porta e
     /// SRTP effettivi.

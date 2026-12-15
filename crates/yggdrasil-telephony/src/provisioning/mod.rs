@@ -40,13 +40,14 @@ pub use firmware_store::{
 };
 pub use keys::{
     DIRECTORY_KEY_LABEL, Key, KeyAction, KeyContext, KeyError, KeyKind, KeyWarning, ResolvedKey,
-    ServiceCode, resolve_keys, validate_keys,
+    ServiceCode, ServiceCodeExt, resolve_keys, validate_keys,
 };
 pub use mac::Mac;
 pub use model::{
     Account, Effective, ExtraLine, GeneratedFile, InvalidSetting, LastFetch, LineAccount, Phone,
-    PhoneInput, PhoneProfile, PlatformProvisioning, ProvLanguage, ProvisioningSettings,
-    RefusedFetch, RefusedReason, SettingsInput, effective, effective_line, provisioning_url,
+    PhoneInput, PhoneProfile, PlatformProvisioning, PlatformProvisioningExt, ProvLanguage,
+    ProvisioningSettings, RefusedFetch, RefusedReason, SettingsInput, effective, effective_line,
+    provisioning_url,
 };
 pub use settings::{
     EffectiveSettings, PhoneOverrides, PhoneOverridesExt, Ringtone, TimeFormat, effective_settings,

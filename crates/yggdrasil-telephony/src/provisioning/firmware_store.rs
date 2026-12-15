@@ -40,14 +40,7 @@ pub struct FirmwareDefaults {
     pub defaults: BTreeMap<String, String>,
 }
 
-/// Chi usa una voce della libreria: il predefinito di piattaforma di un
-/// modello o la scelta di un tenant (`model` è `"<vendor>/<modello>"`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum FirmwareReference {
-    Platform { model: String },
-    Tenant { slug: String, model: String },
-}
+pub use yggdrasil_wire::firmware::FirmwareReference;
 
 fn invalid(error: InvalidSetting) -> TelephonyError {
     TelephonyError::InvalidValue(error.message)

@@ -777,3 +777,1024 @@ mod phones {
         }
     }
 }
+
+// ---------------------------- file, tasti, firmware, provisioning (W3) ----
+
+/// Date e stampa comuni ai moduli del W3: le stesse del dominio telefoni.
+mod w3 {
+    use mongodb::bson::DateTime;
+    use yggdrasil_server::services::timestamp;
+    use yggdrasil_wire::Timestamp;
+
+    /// Senza millisecondi, con millisecondi, fuori dagli anni 0-9999 (`null`).
+    pub const WHOLE: i64 = 1_700_000_000_000;
+    pub const MILLIS: i64 = 1_700_000_000_123;
+    pub const OUT_OF_RANGE: i64 = 253_402_300_800_000;
+
+    /// Data come la mette il servizio nella vista: la data di MongoDB
+    /// convertita con `services::timestamp` (`None` fuori dagli anni 0-9999).
+    pub fn at(ms: i64) -> Option<Timestamp> {
+        timestamp(DateTime::from_millis(ms))
+    }
+
+    pub fn pretty<T: serde::Serialize>(value: &T) -> String {
+        serde_json::to_string_pretty(value).unwrap()
+    }
+
+    pub fn check(cases: &[(&str, String, &str)]) {
+        for (name, text, expected) in cases {
+            assert_eq!(text, expected, "{name}");
+        }
+    }
+}
+
+mod phone_files {
+    // JSON atteso, scritto sul codice di partenza (96b1b75).
+    const ROW_FULL: &str = r#"{
+  "vendor": "yealink",
+  "model": "T54W",
+  "mode": "extra",
+  "updated_at": "2023-11-14T22:13:20.123Z",
+  "error": true,
+  "phones": 3
+}"#;
+
+    const ROW_NONE: &str = r#"{
+  "vendor": "snom",
+  "model": "D785",
+  "mode": "replace",
+  "updated_at": null,
+  "error": false,
+  "phones": 0
+}"#;
+
+    const FAILURE_FULL: &str = r#"{
+  "at": "2023-11-14T22:13:20Z",
+  "mac": "80:5e:c0:aa:16:01",
+  "message": "riga 3: variabile sconosciuta"
+}"#;
+
+    const FAILURE_NONE: &str = r#"{
+  "at": null,
+  "mac": "80:5e:c0:aa:16:01",
+  "message": "errore"
+}"#;
+
+    const VIEW_FULL: &str = r#"{
+  "vendor": "yealink",
+  "model": "T54W",
+  "mode": "extra",
+  "source": "account.1.label = {{ line.label }}",
+  "updated_at": "2023-11-14T22:13:20.123Z",
+  "last_error": {
+    "at": "2023-11-14T22:13:20Z",
+    "mac": "80:5e:c0:aa:16:01",
+    "message": "riga 3: variabile sconosciuta"
+  }
+}"#;
+
+    const VIEW_NONE: &str = r#"{
+  "vendor": "gigaset",
+  "model": "N670",
+  "mode": "replace",
+  "source": "",
+  "updated_at": null,
+  "last_error": null
+}"#;
+
+    const PREVIEW: &str = r#"{
+  "text": "account.1.password = ********",
+  "errors": [
+    {
+      "line": 4,
+      "message": "filtro sconosciuto"
+    },
+    {
+      "line": null,
+      "message": "uscita troppo lunga"
+    }
+  ],
+  "warnings": [
+    "Fanvil e Poly"
+  ]
+}"#;
+
+    const PREVIEW_EMPTY: &str = r#"{
+  "text": "",
+  "errors": [],
+  "warnings": []
+}"#;
+
+    const FIRMWARE_FULL: &str = r#"{
+  "vendor": "yealink",
+  "model": "T54W",
+  "platform_default": "96.86.0.10",
+  "choice": {
+    "type": "version",
+    "version": "96.86.0.20"
+  },
+  "effective": "96.86.0.20",
+  "source": "tenant",
+  "warning": {
+    "type": "firmware_mancante",
+    "version": "96.86.0.20"
+  },
+  "available": [
+    "96.86.0.10",
+    "96.86.0.20"
+  ],
+  "phones": 4,
+  "outdated": 1
+}"#;
+
+    const FIRMWARE_PLATFORM: &str = r#"{
+  "vendor": "snom",
+  "model": "D785",
+  "platform_default": null,
+  "choice": {
+    "type": "platform"
+  },
+  "effective": null,
+  "source": "none",
+  "warning": null,
+  "available": [],
+  "phones": 0,
+  "outdated": 0
+}"#;
+
+    const FIRMWARE_OFF: &str = r#"{
+  "vendor": "snom",
+  "model": "D785",
+  "platform_default": null,
+  "choice": {
+    "type": "off"
+  },
+  "effective": null,
+  "source": "off",
+  "warning": null,
+  "available": [],
+  "phones": 0,
+  "outdated": 0
+}"#;
+
+    use super::w3::{MILLIS, OUT_OF_RANGE, WHOLE, at, check, pretty};
+    use yggdrasil_server::services::phones::{
+        FileTemplateRow, FileTemplateView, FirmwareChoiceInput, FirmwareRow, TemplateFailureView,
+        TemplatePreview,
+    };
+    use yggdrasil_telephony::provisioning::custom::{TemplateError, TemplateMode};
+    use yggdrasil_telephony::provisioning::{FirmwareSource, FirmwareWarning, Vendor};
+
+    fn row_full() -> FileTemplateRow {
+        FileTemplateRow {
+            vendor: Vendor::Yealink,
+            model: "T54W".into(),
+            mode: TemplateMode::Extra,
+            updated_at: at(MILLIS),
+            error: true,
+            phones: 3,
+        }
+    }
+
+    fn row_none() -> FileTemplateRow {
+        FileTemplateRow {
+            vendor: Vendor::Snom,
+            model: "D785".into(),
+            mode: TemplateMode::Replace,
+            updated_at: None,
+            error: false,
+            phones: 0,
+        }
+    }
+
+    fn failure_full() -> TemplateFailureView {
+        TemplateFailureView {
+            at: at(WHOLE),
+            mac: "80:5e:c0:aa:16:01".into(),
+            message: "riga 3: variabile sconosciuta".into(),
+        }
+    }
+
+    fn failure_none() -> TemplateFailureView {
+        TemplateFailureView {
+            at: at(OUT_OF_RANGE),
+            mac: "80:5e:c0:aa:16:01".into(),
+            message: "errore".into(),
+        }
+    }
+
+    fn view_full() -> FileTemplateView {
+        FileTemplateView {
+            vendor: Vendor::Yealink,
+            model: "T54W".into(),
+            mode: TemplateMode::Extra,
+            source: "account.1.label = {{ line.label }}".into(),
+            updated_at: at(MILLIS),
+            last_error: Some(failure_full()),
+        }
+    }
+
+    fn view_none() -> FileTemplateView {
+        FileTemplateView {
+            vendor: Vendor::Gigaset,
+            model: "N670".into(),
+            mode: TemplateMode::Replace,
+            source: String::new(),
+            updated_at: None,
+            last_error: None,
+        }
+    }
+
+    fn preview() -> TemplatePreview {
+        TemplatePreview {
+            text: "account.1.password = ********".into(),
+            errors: vec![
+                TemplateError {
+                    line: Some(4),
+                    message: "filtro sconosciuto".into(),
+                },
+                TemplateError {
+                    line: None,
+                    message: "uscita troppo lunga".into(),
+                },
+            ],
+            warnings: vec!["Fanvil e Poly".into()],
+        }
+    }
+
+    fn preview_empty() -> TemplatePreview {
+        TemplatePreview {
+            text: String::new(),
+            errors: Vec::new(),
+            warnings: Vec::new(),
+        }
+    }
+
+    fn firmware_full() -> FirmwareRow {
+        FirmwareRow {
+            vendor: Vendor::Yealink,
+            model: "T54W".into(),
+            platform_default: Some("96.86.0.10".into()),
+            choice: FirmwareChoiceInput::Version {
+                version: "96.86.0.20".into(),
+            },
+            effective: Some("96.86.0.20".into()),
+            source: FirmwareSource::Tenant,
+            warning: Some(FirmwareWarning::Missing {
+                version: "96.86.0.20".into(),
+            }),
+            available: vec!["96.86.0.10".into(), "96.86.0.20".into()],
+            phones: 4,
+            outdated: 1,
+        }
+    }
+
+    fn firmware_platform() -> FirmwareRow {
+        FirmwareRow {
+            vendor: Vendor::Snom,
+            model: "D785".into(),
+            platform_default: None,
+            choice: FirmwareChoiceInput::Platform,
+            effective: None,
+            source: FirmwareSource::None,
+            warning: None,
+            available: Vec::new(),
+            phones: 0,
+            outdated: 0,
+        }
+    }
+
+    fn firmware_off() -> FirmwareRow {
+        FirmwareRow {
+            choice: FirmwareChoiceInput::Off,
+            source: FirmwareSource::Off,
+            ..firmware_platform()
+        }
+    }
+
+    #[test]
+    fn phone_files_json_unchanged() {
+        check(&[
+            ("row_full", pretty(&row_full()), ROW_FULL),
+            ("row_none", pretty(&row_none()), ROW_NONE),
+            ("failure_full", pretty(&failure_full()), FAILURE_FULL),
+            ("failure_none", pretty(&failure_none()), FAILURE_NONE),
+            ("view_full", pretty(&view_full()), VIEW_FULL),
+            ("view_none", pretty(&view_none()), VIEW_NONE),
+            ("preview", pretty(&preview()), PREVIEW),
+            ("preview_empty", pretty(&preview_empty()), PREVIEW_EMPTY),
+            ("firmware_full", pretty(&firmware_full()), FIRMWARE_FULL),
+            (
+                "firmware_platform",
+                pretty(&firmware_platform()),
+                FIRMWARE_PLATFORM,
+            ),
+            ("firmware_off", pretty(&firmware_off()), FIRMWARE_OFF),
+        ]);
+    }
+
+    /// Il `Debug` della vista con la sorgente non mostra mai la sorgente.
+    #[test]
+    fn file_template_debug_never_shows_the_source() {
+        let text = format!("{:?}", view_full());
+        assert!(!text.contains("line.label"), "{text}");
+        assert!(text.contains("source_len"), "{text}");
+    }
+}
+
+mod phone_keys {
+    // JSON atteso, scritto sul codice di partenza (96b1b75).
+    const MODEL_FULL: &str = r#"{
+  "vendor": "yealink",
+  "model": "T54W",
+  "kind": "desk",
+  "lines": 16,
+  "keys": 27,
+  "line_keys": 27,
+  "expansion": {
+    "name": "EXP50",
+    "keys": 60,
+    "max_modules": 3
+  }
+}"#;
+
+    const MODEL_NONE: &str = r#"{
+  "vendor": "gigaset",
+  "model": "N670",
+  "kind": "dect_base",
+  "lines": 20,
+  "keys": 0,
+  "line_keys": 0,
+  "expansion": null
+}"#;
+
+    const KEYS_CUSTOM: &str = r#"{
+  "mode": "custom",
+  "keys": [
+    {
+      "module": 0,
+      "index": 1,
+      "kind": {
+        "type": "line",
+        "line": 1
+      },
+      "label": "Linea 1"
+    },
+    {
+      "module": 0,
+      "index": 2,
+      "kind": {
+        "type": "blf",
+        "extension": "201"
+      },
+      "label": null
+    },
+    {
+      "module": 0,
+      "index": 3,
+      "kind": {
+        "type": "park",
+        "slot": 701
+      },
+      "label": null
+    },
+    {
+      "module": 0,
+      "index": 4,
+      "kind": {
+        "type": "speed_dial",
+        "number": "0612345678"
+      },
+      "label": "Banca"
+    },
+    {
+      "module": 0,
+      "index": 5,
+      "kind": {
+        "type": "service",
+        "code": "hotdesk_login"
+      },
+      "label": null
+    },
+    {
+      "module": 0,
+      "index": 6,
+      "kind": {
+        "type": "service",
+        "code": "dnd"
+      },
+      "label": null
+    },
+    {
+      "module": 1,
+      "index": 7,
+      "kind": {
+        "type": "directory"
+      },
+      "label": null
+    }
+  ],
+  "effective": [
+    {
+      "module": 0,
+      "index": 1,
+      "action": {
+        "type": "line",
+        "line": 1
+      },
+      "label": "Linea 1"
+    },
+    {
+      "module": 0,
+      "index": 2,
+      "action": {
+        "type": "blf",
+        "number": "201"
+      },
+      "label": "Mario"
+    },
+    {
+      "module": 0,
+      "index": 3,
+      "action": {
+        "type": "speed_dial",
+        "number": "*11"
+      },
+      "label": "Accedi postazione"
+    },
+    {
+      "module": 0,
+      "index": 4,
+      "action": {
+        "type": "directory"
+      },
+      "label": "Rubrica"
+    }
+  ],
+  "warnings": [
+    {
+      "type": "tasto_orfano",
+      "module": 0,
+      "index": 2,
+      "reason": "interno 201 sparito"
+    },
+    {
+      "type": "linea_senza_interno",
+      "index": 1,
+      "line": 2
+    },
+    {
+      "type": "modulo_non_montato",
+      "module": 2
+    },
+    {
+      "type": "codice_coda_senza_code",
+      "index": 9
+    }
+  ]
+}"#;
+
+    const KEYS_INHERIT: &str = r#"{
+  "mode": "inherit",
+  "keys": [],
+  "effective": [],
+  "warnings": []
+}"#;
+
+    const TEMPLATE_ROW: &str = r#"{
+  "vendor": "snom",
+  "model": "D785",
+  "keys": 7,
+  "phones": 2
+}"#;
+
+    const TEMPLATE_FULL: &str = r#"{
+  "vendor": "yealink",
+  "model": "T54W",
+  "keys": [
+    {
+      "module": 0,
+      "index": 1,
+      "kind": {
+        "type": "line",
+        "line": 1
+      },
+      "label": "Linea 1"
+    },
+    {
+      "module": 0,
+      "index": 2,
+      "kind": {
+        "type": "blf",
+        "extension": "201"
+      },
+      "label": null
+    },
+    {
+      "module": 0,
+      "index": 3,
+      "kind": {
+        "type": "park",
+        "slot": 701
+      },
+      "label": null
+    },
+    {
+      "module": 0,
+      "index": 4,
+      "kind": {
+        "type": "speed_dial",
+        "number": "0612345678"
+      },
+      "label": "Banca"
+    },
+    {
+      "module": 0,
+      "index": 5,
+      "kind": {
+        "type": "service",
+        "code": "hotdesk_login"
+      },
+      "label": null
+    },
+    {
+      "module": 0,
+      "index": 6,
+      "kind": {
+        "type": "service",
+        "code": "dnd"
+      },
+      "label": null
+    },
+    {
+      "module": 1,
+      "index": 7,
+      "kind": {
+        "type": "directory"
+      },
+      "label": null
+    }
+  ],
+  "updated_at": "2023-11-14T22:13:20.123Z"
+}"#;
+
+    const TEMPLATE_NONE: &str = r#"{
+  "vendor": "yealink",
+  "model": "T54W",
+  "keys": [],
+  "updated_at": null
+}"#;
+
+    use super::w3::{MILLIS, check, pretty};
+    use yggdrasil_server::services::phones::{
+        ExpansionRow, KeysMode, ModelRow, PhoneKeysView, TemplateRow, TemplateView,
+    };
+    use yggdrasil_telephony::provisioning::{
+        DeviceKind, Key, KeyAction, KeyKind, KeyWarning, ResolvedKey, ServiceCode, Vendor,
+    };
+
+    fn model_full() -> ModelRow {
+        ModelRow {
+            vendor: Vendor::Yealink,
+            model: "T54W".into(),
+            kind: DeviceKind::Desk,
+            lines: 16,
+            keys: 27,
+            line_keys: 27,
+            expansion: Some(ExpansionRow {
+                name: "EXP50".into(),
+                keys: 60,
+                max_modules: 3,
+            }),
+        }
+    }
+
+    fn model_none() -> ModelRow {
+        ModelRow {
+            vendor: Vendor::Gigaset,
+            model: "N670".into(),
+            kind: DeviceKind::DectBase,
+            lines: 20,
+            keys: 0,
+            line_keys: 0,
+            expansion: None,
+        }
+    }
+
+    fn keys() -> Vec<Key> {
+        let key = |index: u16, kind: KeyKind, label: Option<&str>| Key {
+            module: u8::from(index > 6),
+            index,
+            kind,
+            label: label.map(str::to_string),
+        };
+        vec![
+            key(1, KeyKind::Line { line: 1 }, Some("Linea 1")),
+            key(
+                2,
+                KeyKind::Blf {
+                    extension: "201".into(),
+                },
+                None,
+            ),
+            key(3, KeyKind::Park { slot: 701 }, None),
+            key(
+                4,
+                KeyKind::SpeedDial {
+                    number: "0612345678".into(),
+                },
+                Some("Banca"),
+            ),
+            key(
+                5,
+                KeyKind::Service {
+                    code: ServiceCode::HotdeskLogin,
+                },
+                None,
+            ),
+            key(
+                6,
+                KeyKind::Service {
+                    code: ServiceCode::Dnd,
+                },
+                None,
+            ),
+            key(7, KeyKind::Directory, None),
+        ]
+    }
+
+    fn effective() -> Vec<ResolvedKey> {
+        let key = |index: u16, action: KeyAction, label: &str| ResolvedKey {
+            module: 0,
+            index,
+            action,
+            label: label.into(),
+        };
+        vec![
+            key(1, KeyAction::Line { line: 1 }, "Linea 1"),
+            key(
+                2,
+                KeyAction::Blf {
+                    number: "201".into(),
+                },
+                "Mario",
+            ),
+            key(
+                3,
+                KeyAction::SpeedDial {
+                    number: "*11".into(),
+                },
+                "Accedi postazione",
+            ),
+            key(4, KeyAction::Directory, "Rubrica"),
+        ]
+    }
+
+    fn warnings() -> Vec<KeyWarning> {
+        vec![
+            KeyWarning::Orphan {
+                module: 0,
+                index: 2,
+                reason: "interno 201 sparito".into(),
+            },
+            KeyWarning::LineWithoutExtension { index: 1, line: 2 },
+            KeyWarning::ModuleNotMounted { module: 2 },
+            KeyWarning::QueueCodeWithoutQueues { index: 9 },
+        ]
+    }
+
+    fn keys_custom() -> PhoneKeysView {
+        PhoneKeysView {
+            mode: KeysMode::Custom,
+            keys: keys(),
+            effective: effective(),
+            warnings: warnings(),
+        }
+    }
+
+    fn keys_inherit() -> PhoneKeysView {
+        PhoneKeysView {
+            mode: KeysMode::Inherit,
+            keys: Vec::new(),
+            effective: Vec::new(),
+            warnings: Vec::new(),
+        }
+    }
+
+    fn template_row() -> TemplateRow {
+        TemplateRow {
+            vendor: Vendor::Snom,
+            model: "D785".into(),
+            keys: 7,
+            phones: 2,
+        }
+    }
+
+    fn template_full() -> TemplateView {
+        TemplateView {
+            vendor: Vendor::Yealink,
+            model: "T54W".into(),
+            keys: keys(),
+            updated_at: super::w3::at(MILLIS),
+        }
+    }
+
+    fn template_none() -> TemplateView {
+        TemplateView {
+            vendor: Vendor::Yealink,
+            model: "T54W".into(),
+            keys: Vec::new(),
+            updated_at: None,
+        }
+    }
+
+    #[test]
+    fn phone_keys_json_unchanged() {
+        check(&[
+            ("model_full", pretty(&model_full()), MODEL_FULL),
+            ("model_none", pretty(&model_none()), MODEL_NONE),
+            ("keys_custom", pretty(&keys_custom()), KEYS_CUSTOM),
+            ("keys_inherit", pretty(&keys_inherit()), KEYS_INHERIT),
+            ("template_row", pretty(&template_row()), TEMPLATE_ROW),
+            ("template_full", pretty(&template_full()), TEMPLATE_FULL),
+            ("template_none", pretty(&template_none()), TEMPLATE_NONE),
+        ]);
+    }
+}
+
+mod firmware {
+    // JSON atteso, scritto sul codice di partenza (96b1b75).
+    const ENTRY_FULL: &str = r#"{
+  "short_id": "a1b2c3d4",
+  "sha256": "abababababababababababababababababababababababababababababababab",
+  "vendor": "yealink",
+  "models": [
+    "T54W",
+    "T57W"
+  ],
+  "version": "96.86.0.20",
+  "file_name": "T54W-96.86.0.20.rom",
+  "size": 41943040,
+  "uploaded_at": "2023-11-14T22:13:20.123Z",
+  "note": "correzione BLF",
+  "file_present": true,
+  "used_by": [
+    {
+      "type": "platform",
+      "model": "yealink/T54W"
+    },
+    {
+      "type": "tenant",
+      "slug": "acme",
+      "model": "yealink/T57W"
+    }
+  ]
+}"#;
+
+    const ENTRY_NONE: &str = r#"{
+  "short_id": "e5f6a7b8",
+  "sha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+  "vendor": "snom",
+  "models": [
+    "D785"
+  ],
+  "version": "10.1.175.10",
+  "file_name": "snomD785-10.1.175.10-r.bin",
+  "size": 0,
+  "uploaded_at": "2023-11-14T22:13:20Z",
+  "note": null,
+  "file_present": false,
+  "used_by": []
+}"#;
+
+    const LIBRARY: &str = r#"{
+  "entries": [
+    {
+      "short_id": "a1b2c3d4",
+      "sha256": "abababababababababababababababababababababababababababababababab",
+      "vendor": "yealink",
+      "models": [
+        "T54W",
+        "T57W"
+      ],
+      "version": "96.86.0.20",
+      "file_name": "T54W-96.86.0.20.rom",
+      "size": 41943040,
+      "uploaded_at": "2023-11-14T22:13:20.123Z",
+      "note": "correzione BLF",
+      "file_present": true,
+      "used_by": [
+        {
+          "type": "platform",
+          "model": "yealink/T54W"
+        },
+        {
+          "type": "tenant",
+          "slug": "acme",
+          "model": "yealink/T57W"
+        }
+      ]
+    },
+    {
+      "short_id": "e5f6a7b8",
+      "sha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+      "vendor": "snom",
+      "models": [
+        "D785"
+      ],
+      "version": "10.1.175.10",
+      "file_name": "snomD785-10.1.175.10-r.bin",
+      "size": 0,
+      "uploaded_at": "2023-11-14T22:13:20Z",
+      "note": null,
+      "file_present": false,
+      "used_by": []
+    }
+  ],
+  "total_size": 41943040,
+  "quota": 2147483648
+}"#;
+
+    const TUI_LIBRARY: &str = r#"{
+  "entries": [
+    {
+      "short_id": "a1b2c3d4",
+      "sha256": "abababababababababababababababababababababababababababababababab",
+      "vendor": "yealink",
+      "models": [
+        "T54W",
+        "T57W"
+      ],
+      "version": "96.86.0.20",
+      "file_name": "T54W-96.86.0.20.rom",
+      "size": 41943040,
+      "uploaded_at": "2023-11-14T22:13:20.123Z",
+      "note": "correzione BLF",
+      "file_present": true,
+      "used_by": [
+        {
+          "type": "platform",
+          "model": "yealink/T54W"
+        },
+        {
+          "type": "tenant",
+          "slug": "acme",
+          "model": "yealink/T57W"
+        }
+      ]
+    },
+    {
+      "short_id": "e5f6a7b8",
+      "sha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+      "vendor": "snom",
+      "models": [
+        "D785"
+      ],
+      "version": "10.1.175.10",
+      "file_name": "snomD785-10.1.175.10-r.bin",
+      "size": 0,
+      "uploaded_at": "2023-11-14T22:13:20Z",
+      "note": null,
+      "file_present": false,
+      "used_by": []
+    }
+  ],
+  "total_size": 41943040,
+  "quota": 2147483648,
+  "defaults": {
+    "snom/D785": "10.1.175.10",
+    "yealink/T54W": "96.86.0.20"
+  }
+}"#;
+
+    const LIBRARY_EMPTY: &str = r#"{
+  "entries": [],
+  "total_size": 0,
+  "quota": 2147483648
+}"#;
+
+    use super::w3::{check, pretty};
+    use yggdrasil_server::services::firmware::{EntryRow, LibraryView, LibraryWithDefaults};
+    use yggdrasil_telephony::provisioning::Vendor;
+    use yggdrasil_telephony::provisioning::firmware_store::FirmwareReference;
+
+    fn entry_full() -> EntryRow {
+        EntryRow {
+            short_id: "a1b2c3d4".into(),
+            sha256: "ab".repeat(32),
+            vendor: Vendor::Yealink,
+            models: vec!["T54W".into(), "T57W".into()],
+            version: "96.86.0.20".into(),
+            file_name: "T54W-96.86.0.20.rom".into(),
+            size: 41_943_040,
+            uploaded_at: "2023-11-14T22:13:20.123Z".into(),
+            note: Some("correzione BLF".into()),
+            file_present: true,
+            used_by: vec![
+                FirmwareReference::Platform {
+                    model: "yealink/T54W".into(),
+                },
+                FirmwareReference::Tenant {
+                    slug: "acme".into(),
+                    model: "yealink/T57W".into(),
+                },
+            ],
+        }
+    }
+
+    fn entry_none() -> EntryRow {
+        EntryRow {
+            short_id: "e5f6a7b8".into(),
+            sha256: "cd".repeat(32),
+            vendor: Vendor::Snom,
+            models: vec!["D785".into()],
+            version: "10.1.175.10".into(),
+            file_name: "snomD785-10.1.175.10-r.bin".into(),
+            size: 0,
+            uploaded_at: "2023-11-14T22:13:20Z".into(),
+            note: None,
+            file_present: false,
+            used_by: Vec::new(),
+        }
+    }
+
+    fn library() -> LibraryView {
+        LibraryView {
+            entries: vec![entry_full(), entry_none()],
+            total_size: 41_943_040,
+            quota: 2_147_483_648,
+        }
+    }
+
+    fn library_empty() -> LibraryView {
+        LibraryView {
+            entries: Vec::new(),
+            total_size: 0,
+            quota: 2_147_483_648,
+        }
+    }
+
+    /// Risposta di `FirmwareLibrary` sul canale della TUI: la libreria con
+    /// i predefiniti, passata da `serde_json::Value` come fa il canale.
+    fn tui_library() -> serde_json::Value {
+        let defaults: std::collections::BTreeMap<String, String> = [
+            ("snom/D785".to_string(), "10.1.175.10".to_string()),
+            ("yealink/T54W".to_string(), "96.86.0.20".to_string()),
+        ]
+        .into();
+        serde_json::to_value(LibraryWithDefaults {
+            library: library(),
+            defaults,
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn firmware_json_unchanged() {
+        check(&[
+            ("entry_full", pretty(&entry_full()), ENTRY_FULL),
+            ("entry_none", pretty(&entry_none()), ENTRY_NONE),
+            ("library", pretty(&library()), LIBRARY),
+            ("library_empty", pretty(&library_empty()), LIBRARY_EMPTY),
+            ("tui_library", pretty(&tui_library()), TUI_LIBRARY),
+        ]);
+    }
+}
+
+mod provisioning {
+    // JSON atteso, scritto sul codice di partenza (96b1b75).
+    const PLATFORM_FULL: &str = r#"{
+  "public_url": "https://pbx.example.it:8443",
+  "sip_host": "sip.example.it",
+  "allow_plain_http": true
+}"#;
+
+    const PLATFORM_NONE: &str = r#"{
+  "public_url": null,
+  "sip_host": null,
+  "allow_plain_http": false
+}"#;
+
+    use super::w3::{check, pretty};
+    use yggdrasil_telephony::provisioning::PlatformProvisioning;
+
+    fn platform_full() -> PlatformProvisioning {
+        PlatformProvisioning {
+            public_url: Some("https://pbx.example.it:8443".into()),
+            sip_host: Some("sip.example.it".into()),
+            allow_plain_http: true,
+        }
+    }
+
+    #[test]
+    fn provisioning_json_unchanged() {
+        check(&[
+            ("platform_full", pretty(&platform_full()), PLATFORM_FULL),
+            (
+                "platform_none",
+                pretty(&PlatformProvisioning::default()),
+                PLATFORM_NONE,
+            ),
+        ]);
+    }
+}

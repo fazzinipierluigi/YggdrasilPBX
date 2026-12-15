@@ -234,6 +234,34 @@ fn keys_view_lists_saved_and_effective_keys_with_the_warnings() {
     );
 }
 
+/// Un avviso dei tasti con un tipo che questa versione non conosce
+/// (servizio più nuovo della TUI) si scarta: la vista mostra i tasti e gli
+/// avvisi noti, non un errore di decodifica. `PhoneKeysView` è un corpo
+/// della REST (`ToSchema`): la tolleranza è solo il `deserialize_with` degli
+/// avvisi, che lo schema non vede.
+#[test]
+fn key_warning_unknown_kind_is_skipped() {
+    let mut app = tenant();
+    let mut keys = keys_json();
+    keys["warnings"] = json!([
+        {"type": "tasto_futuro", "module": 0, "index": 7},
+        {"type": "tasto_orfano", "module": 0, "index": 5, "reason": "interno cancellato"}
+    ]);
+    open_keys(&mut app, keys);
+    let out = draw(&app, 100, 30);
+    let orphan = key_warning_text(
+        "tasto_orfano",
+        Some(0),
+        Some(5),
+        None,
+        Some("interno cancellato"),
+    );
+    for text in [KEYS_CUSTOM, "Interno 102", &orphan[..30]] {
+        assert!(out.contains(text), "manca «{text}»:\n{out}");
+    }
+    assert!(!out.contains("tasto_futuro"), "{out}");
+}
+
 #[test]
 fn key_form_follows_the_kind_validates_and_rereads_before_saving() {
     let mut app = tenant();

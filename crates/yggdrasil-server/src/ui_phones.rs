@@ -1479,7 +1479,8 @@ fn template(
                 .as_ref()
                 .map(|t| t.keys.iter().map(key_row).collect())
                 .unwrap_or_default(),
-            updated_at_unix: saved.and_then(|t| t.updated_at.map(crate::ui_manage::unix_seconds)),
+            updated_at_unix: saved
+                .and_then(|t| t.updated_at.map(crate::ui_manage::timestamp_seconds)),
             choices: key_choices(&ctx),
         }))
     })
@@ -1624,7 +1625,7 @@ fn files(tenant: String) -> ManageFuture<Vec<FileTemplateRowView>> {
                     model: info.model.to_string(),
                     mode: template.map(|t| t.mode.as_str().to_string()),
                     updated_at_unix: template
-                        .and_then(|t| t.updated_at.map(crate::ui_manage::unix_seconds)),
+                        .and_then(|t| t.updated_at.map(crate::ui_manage::timestamp_seconds)),
                     error: template.is_some_and(|t| t.error),
                     phones: u32::try_from(count).unwrap_or(u32::MAX),
                 })
@@ -1663,9 +1664,9 @@ fn file(
                 saved: true,
                 mode: saved.mode.as_str().to_string(),
                 source: saved.source,
-                updated_at_unix: saved.updated_at.map(crate::ui_manage::unix_seconds),
+                updated_at_unix: saved.updated_at.map(crate::ui_manage::timestamp_seconds),
                 last_error: saved.last_error.map(|failure| TemplateFailureRow {
-                    at_unix: failure.at.map(crate::ui_manage::unix_seconds),
+                    at_unix: failure.at.map(crate::ui_manage::timestamp_seconds),
                     mac: failure.mac,
                     message: failure.message,
                 }),

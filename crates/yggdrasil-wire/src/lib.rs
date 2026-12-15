@@ -5,11 +5,39 @@
 //! tipi dal percorso di prima. I moduli per dominio hanno gli stessi nomi
 //! di `yggdrasil-ui/src/server/`.
 
+pub mod firmware;
 pub mod mac;
 pub mod phone_files;
 pub mod phone_keys;
 pub mod phones;
+pub mod provisioning;
 mod timestamp;
 pub mod wire_name;
 
 pub use timestamp::Timestamp;
+
+use serde::{Deserialize, Deserializer};
+
+/// Elenco in lettura: un elemento che questa versione non conosce (servizio
+/// più nuovo della TUI) si scarta, gli altri restano, come facevano le copie
+/// della TUI. Agisce solo in lettura e non cambia lo schema OpenAPI (utoipa
+/// non legge `deserialize_with`).
+pub(crate) fn known_only<'de, D, T>(d: D) -> Result<Vec<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Read<T> {
+        Known(T),
+        Unknown(serde::de::IgnoredAny),
+    }
+    Ok(Vec::<Read<T>>::deserialize(d)?
+        .into_iter()
+        .filter_map(|item| match item {
+            Read::Known(item) => Some(item),
+            Read::Unknown(_) => None,
+        })
+        .collect())
+}

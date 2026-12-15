@@ -14,7 +14,6 @@
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Line;
-use serde::Deserialize;
 use serde_json::Value;
 
 use yggdrasil_ui::phones::{
@@ -37,118 +36,13 @@ use crate::ui::confirm::{Confirm, Then};
 use crate::ui::form::{Field, Form};
 use crate::ui::layout::{KeyHint, error_style, muted_style};
 use crate::ui::manage::form_overlay;
-use crate::ui::phones::{PhonesCall, model_name, when};
-use yggdrasil_wire::phone_files::FirmwareDetail;
+use crate::ui::phones::{PhonesCall, model_name, when_at};
+use yggdrasil_wire::Timestamp;
+use yggdrasil_wire::phone_files::{
+    FileTemplateRow, FileTemplateView, FirmwareChoiceInput, FirmwareDetail, FirmwareRow,
+    FirmwareWarning, TemplateMode, TemplatePreview,
+};
 use yggdrasil_wire::phones::PhoneRow;
-
-// --- Risposte del servizio ---------------------------------------------------
-
-/// Riga di `PhoneFilesList` (la forma della REST): mai la sorgente.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct FileRowItem {
-    pub vendor: String,
-    pub model: String,
-    /// `extra` o `replace`.
-    pub mode: String,
-    #[serde(default)]
-    pub updated_at: Option<String>,
-    /// Errore di rendering su un telefono vero.
-    #[serde(default)]
-    pub error: bool,
-    #[serde(default)]
-    pub phones: u32,
-}
-
-/// Ultimo errore del template su un telefono vero (già ripulito).
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct FailureItem {
-    #[serde(default)]
-    pub at: Option<String>,
-    pub mac: String,
-    pub message: String,
-}
-
-/// Risposta di `PhoneFileGet`. `Debug` scritto a mano: mai la sorgente.
-#[derive(Clone, PartialEq, Eq, Deserialize)]
-pub struct FileSourceItem {
-    pub vendor: String,
-    pub model: String,
-    pub mode: String,
-    pub source: String,
-    #[serde(default)]
-    pub updated_at: Option<String>,
-    #[serde(default)]
-    pub last_error: Option<FailureItem>,
-}
-
-impl std::fmt::Debug for FileSourceItem {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("FileSourceItem")
-            .field("vendor", &self.vendor)
-            .field("model", &self.model)
-            .field("mode", &self.mode)
-            .field("source_len", &self.source.len())
-            .field("updated_at", &self.updated_at)
-            .field("last_error", &self.last_error)
-            .finish()
-    }
-}
-
-/// Errore del template con la riga.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct TemplateErrorItem {
-    #[serde(default)]
-    pub line: Option<u32>,
-    pub message: String,
-}
-
-impl TemplateErrorItem {
-    fn text(&self) -> String {
-        match self.line {
-            Some(line) => format!("riga {line}: {}", self.message),
-            None => self.message.clone(),
-        }
-    }
-}
-
-/// Risposta di `PhoneFilePreview`: password e token già mascherati.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct PreviewItem {
-    pub text: String,
-    #[serde(default)]
-    pub errors: Vec<TemplateErrorItem>,
-    #[serde(default)]
-    pub warnings: Vec<String>,
-}
-
-/// Avviso `firmware_mancante`.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct FirmwareWarningItem {
-    #[serde(rename = "type")]
-    pub kind: String,
-    pub version: String,
-}
-
-/// Riga di `FirmwareList` (la forma della REST).
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct FirmwareRowItem {
-    pub vendor: String,
-    pub model: String,
-    #[serde(default)]
-    pub platform_default: Option<String>,
-    pub choice: FirmwareChoice,
-    #[serde(default)]
-    pub effective: Option<String>,
-    pub source: String,
-    #[serde(default)]
-    pub warning: Option<FirmwareWarningItem>,
-    #[serde(default)]
-    pub available: Vec<String>,
-    #[serde(default)]
-    pub phones: u32,
-    #[serde(default)]
-    pub outdated: u32,
-}
 
 // --- Scheda «File personalizzati» --------------------------------------------
 
@@ -159,21 +53,21 @@ pub struct FileLine {
     pub vendor: String,
     pub model: String,
     /// `None`: il file generato.
-    pub mode: Option<String>,
-    pub updated_at: Option<String>,
+    pub mode: Option<TemplateMode>,
+    pub updated_at: Option<Timestamp>,
     pub error: bool,
-    pub phones: u32,
+    pub phones: usize,
 }
 
 /// I modelli con un file personalizzato, poi quelli in uso senza.
-pub fn file_lines(files: &[FileRowItem], phones: &[PhoneRow]) -> Vec<FileLine> {
+pub fn file_lines(files: &[FileTemplateRow], phones: &[PhoneRow]) -> Vec<FileLine> {
     let mut rows: Vec<FileLine> = files
         .iter()
         .map(|row| FileLine {
-            vendor: row.vendor.clone(),
+            vendor: row.vendor.as_str().to_string(),
             model: row.model.clone(),
-            mode: Some(row.mode.clone()),
-            updated_at: row.updated_at.clone(),
+            mode: Some(row.mode),
+            updated_at: row.updated_at,
             error: row.error,
             phones: row.phones,
         })
@@ -218,8 +112,11 @@ fn pointer(selected: bool) -> &'static str {
     if selected { "›" } else { " " }
 }
 
-fn mode_label(mode: Option<&str>) -> String {
-    mode.map_or_else(|| MODE_GENERATED.to_string(), |m| label_of(&FILE_MODES, m))
+fn mode_label(mode: Option<TemplateMode>) -> String {
+    mode.map_or_else(
+        || MODE_GENERATED.to_string(),
+        |m| label_of(&FILE_MODES, m.as_str()),
+    )
 }
 
 pub fn files_lines(
@@ -248,14 +145,14 @@ pub fn files_lines(
                 "{} {}  {MODE_LABEL}: {}{badge}",
                 pointer(is_selected),
                 model_name(&row.vendor, &row.model),
-                mode_label(row.mode.as_deref()),
+                mode_label(row.mode),
             ),
             row_style(is_selected),
         ));
         let updated = row
             .mode
             .as_ref()
-            .map(|_| format!("{UPDATED_LABEL}: {} · ", when(row.updated_at.as_deref())))
+            .map(|_| format!("{UPDATED_LABEL}: {} · ", when_at(row.updated_at)))
             .unwrap_or_default();
         lines.push(Line::styled(
             format!("    {updated}{PHONES_COUNT_LABEL}: {}", row.phones),
@@ -295,8 +192,8 @@ pub struct FileView {
     phones: Vec<String>,
     /// 0: il telefono d'esempio; `n`: `phones[n - 1]`.
     target: usize,
-    item: Option<FileSourceItem>,
-    preview: Option<PreviewItem>,
+    item: Option<FileTemplateView>,
+    preview: Option<TemplatePreview>,
     error: Option<String>,
     preview_error: Option<String>,
     /// Prima riga mostrata.
@@ -335,8 +232,8 @@ impl FileView {
     }
 
     pub fn on_source(&mut self, result: Result<Value, ManageError>) {
-        match result.and_then(decode::<FileSourceItem>) {
-            Ok(item) if item.vendor == self.vendor && item.model == self.model => {
+        match result.and_then(decode::<FileTemplateView>) {
+            Ok(item) if item.vendor.as_str() == self.vendor && item.model == self.model => {
                 self.item = Some(item);
                 self.error = None;
             }
@@ -346,7 +243,7 @@ impl FileView {
     }
 
     pub fn on_preview(&mut self, result: Result<Value, ManageError>) {
-        match result.and_then(decode::<PreviewItem>) {
+        match result.and_then(decode::<TemplatePreview>) {
             Ok(preview) => {
                 self.preview = Some(preview);
                 self.preview_error = None;
@@ -363,7 +260,7 @@ impl FileView {
         FileLine {
             vendor: self.vendor.clone(),
             model: self.model.clone(),
-            mode: self.item.as_ref().map(|item| item.mode.clone()),
+            mode: self.item.as_ref().map(|item| item.mode),
             updated_at: None,
             error: false,
             phones: 0,
@@ -435,10 +332,10 @@ impl FileView {
         };
         lines.push(Line::raw(format!(
             "{MODE_LABEL}: {} · {UPDATED_LABEL}: {}",
-            label_of(&FILE_MODES, &item.mode),
-            when(item.updated_at.as_deref())
+            label_of(&FILE_MODES, item.mode.as_str()),
+            when_at(item.updated_at)
         )));
-        if item.mode == "extra" {
+        if item.mode == TemplateMode::Extra {
             lines.push(Line::styled(insertion_point(&self.vendor), muted_style()));
         }
         if let Some(failure) = &item.last_error {
@@ -446,7 +343,7 @@ impl FileView {
                 format!(
                     "! {LAST_ERROR_TITLE}: {} · {}",
                     last_error_phone(&format_mac(&failure.mac)),
-                    when(failure.at.as_deref())
+                    when_at(failure.at)
                 ),
                 warning_style(),
             ));
@@ -475,7 +372,7 @@ impl FileView {
             if !preview.errors.is_empty() {
                 lines.push(Line::styled(TEMPLATE_ERRORS_TITLE, error_style()));
                 for error in &preview.errors {
-                    lines.push(Line::styled(format!("  {}", error.text()), error_style()));
+                    lines.push(Line::styled(format!("  {error}"), error_style()));
                 }
             }
             for warning in &preview.warnings {
@@ -491,7 +388,7 @@ impl FileView {
 // --- Scheda «Firmware» ------------------------------------------------------
 
 pub fn firmware_lines(
-    rows: &[FirmwareRowItem],
+    rows: &[FirmwareRow],
     selected: usize,
     lines: &mut Vec<Line<'static>>,
     selected_line: &mut usize,
@@ -511,7 +408,7 @@ pub fn firmware_lines(
             format!(
                 "{} {}  {CHOICE_LABEL}: {} · {EFFECTIVE_FIRMWARE_LABEL}: {}",
                 pointer(is_selected),
-                model_name(&row.vendor, &row.model),
+                model_name(row.vendor.as_str(), &row.model),
                 choice_text(&row.choice),
                 version(&row.effective),
             ),
@@ -526,9 +423,9 @@ pub fn firmware_lines(
             ),
             muted_style(),
         ));
-        if let Some(warning) = &row.warning {
+        if let Some(FirmwareWarning::Missing { version }) = &row.warning {
             lines.push(Line::styled(
-                format!("    ! {}", firmware_missing_text(&warning.version)),
+                format!("    ! {}", firmware_missing_text(version)),
                 warning_style(),
             ));
         }
@@ -537,19 +434,19 @@ pub fn firmware_lines(
     lines.push(Line::styled(NO_FIRMWARE_VENDOR, muted_style()));
 }
 
-fn choice_text(choice: &FirmwareChoice) -> String {
+fn choice_text(choice: &FirmwareChoiceInput) -> String {
     match choice {
-        FirmwareChoice::Platform => choice_label("platform", None),
-        FirmwareChoice::Off => choice_label("off", None),
-        FirmwareChoice::Version { version } => choice_label("version", Some(version)),
+        FirmwareChoiceInput::Platform => choice_label("platform", None),
+        FirmwareChoiceInput::Off => choice_label("off", None),
+        FirmwareChoiceInput::Version { version } => choice_label("version", Some(version)),
     }
 }
 
-fn choice_select_value(choice: &FirmwareChoice) -> String {
+fn choice_select_value(choice: &FirmwareChoiceInput) -> String {
     match choice {
-        FirmwareChoice::Platform => choice_value("platform", None),
-        FirmwareChoice::Off => choice_value("off", None),
-        FirmwareChoice::Version { version } => choice_value("version", Some(version)),
+        FirmwareChoiceInput::Platform => choice_value("platform", None),
+        FirmwareChoiceInput::Off => choice_value("off", None),
+        FirmwareChoiceInput::Version { version } => choice_value("version", Some(version)),
     }
 }
 
@@ -562,7 +459,7 @@ pub struct ChoiceSave {
 
 /// Modulo della scelta: «Come la piattaforma», «Non gestire» e le versioni
 /// della libreria per il modello.
-pub fn choice_form(row: &FirmwareRowItem) -> FormOverlay {
+pub fn choice_form(row: &FirmwareRow) -> FormOverlay {
     let mut options = vec![
         (choice_value("platform", None), CHOICE_PLATFORM.to_string()),
         (choice_value("off", None), CHOICE_OFF.to_string()),
@@ -573,7 +470,10 @@ pub fn choice_form(row: &FirmwareRowItem) -> FormOverlay {
             .map(|version| (choice_value("version", Some(version)), version.clone())),
     );
     let form = Form::new(
-        &format!("{FIRMWARE_LABEL}: {}", model_name(&row.vendor, &row.model)),
+        &format!(
+            "{FIRMWARE_LABEL}: {}",
+            model_name(row.vendor.as_str(), &row.model)
+        ),
         vec![
             Field::select("choice", CHOICE_LABEL, options)
                 .with_value(choice_select_value(&row.choice)),
@@ -583,7 +483,7 @@ pub fn choice_form(row: &FirmwareRowItem) -> FormOverlay {
         vec![FIRMWARE_DESCRIPTION.to_string()],
         form,
         Submit::FirmwareChoice(ChoiceSave {
-            vendor: row.vendor.clone(),
+            vendor: row.vendor.as_str().to_string(),
             model: row.model.clone(),
         }),
     )
@@ -647,22 +547,6 @@ mod tests {
     use yggdrasil_wire::phones::Vendor;
 
     #[test]
-    fn source_item_debug_never_shows_the_source() {
-        let item = FileSourceItem {
-            vendor: "yealink".into(),
-            model: "T54W".into(),
-            mode: "extra".into(),
-            source: "account.1.password = segretissima".into(),
-            updated_at: None,
-            last_error: None,
-        };
-        for text in [format!("{item:?}"), format!("{item:#?}")] {
-            assert!(!text.contains("segretissima"), "{text}");
-            assert!(text.contains("source_len"), "{text}");
-        }
-    }
-
-    #[test]
     fn models_in_use_follow_the_custom_files() {
         let phone = |vendor: Vendor, model: &str| PhoneRow {
             mac: "805ec0aa1601".into(),
@@ -675,10 +559,10 @@ mod tests {
             last_fetch_scheme: None,
             last_directory_at: None,
         };
-        let files = vec![FileRowItem {
-            vendor: "yealink".into(),
+        let files = vec![FileTemplateRow {
+            vendor: Vendor::Yealink,
             model: "T54W".into(),
-            mode: "replace".into(),
+            mode: TemplateMode::Replace,
             updated_at: None,
             error: false,
             phones: 1,

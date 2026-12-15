@@ -61,7 +61,7 @@ use yggdrasil_ui::phones::{
     DIRECTORY_PLAIN_HTTP_DETAIL, DIRECTORY_PLAIN_HTTP_WARNING, DIRECTORY_PROVISIONING_OFF,
     DIRECTORY_REFRESH, DIRECTORY_REFRESH_HINT, DIRECTORY_SAVED, DIRECTORY_SEARCH,
     DIRECTORY_SNOM_TBOOK_WARNING, DIRECTORY_TOKEN_MASKED, DIRECTORY_TRUNCATED, DIRECTORY_UNCHANGED,
-    directory_vendor_label, key_warning_text,
+    directory_vendor_label,
 };
 use yggdrasil_ui::server::{
     AccessLevel, DirectoryForm, DirectorySettingsView, ExtraLineRow, ManageError, OverridesForm,
@@ -69,7 +69,8 @@ use yggdrasil_ui::server::{
 };
 
 use yggdrasil_wire::Timestamp;
-use yggdrasil_wire::phone_keys::KeyWarning;
+use yggdrasil_wire::phone_files::{FileTemplateRow, FirmwareRow};
+use yggdrasil_wire::phone_keys::{ModelRow, TemplateRow};
 use yggdrasil_wire::phones::{
     PhoneDetail, PhoneDetailWithPreview, PhoneRow, PhoneWarning, ProvisioningView, TimeFormat,
     UnknownRow,
@@ -82,10 +83,9 @@ use crate::ui::form::{Field, Form};
 use crate::ui::layout::{KeyHint, error_style, muted_style, wrapped};
 use crate::ui::manage::form_overlay;
 use crate::ui::phone_files::{
-    FileLine, FileRowItem, FileView, FirmwareRowItem, choice_form, file_lines, files_lines,
-    firmware_lines, reset_confirm,
+    FileLine, FileView, choice_form, file_lines, files_lines, firmware_lines, reset_confirm,
 };
-use crate::ui::phone_keys::{KeysView, ModelItem, TemplateRowItem, find_model};
+use crate::ui::phone_keys::{KeysView, ModelRowExt, find_model, key_warning_label};
 use crate::ui::poll::Poll;
 use crate::ui::shell::Ctx;
 
@@ -105,32 +105,6 @@ fn warning_text(warning: &PhoneWarning) -> String {
             version,
         }) => firmware_missing_text(version),
         other => warning_label(other.name().unwrap_or_default()),
-    }
-}
-
-/// Testo condiviso di un avviso dei tasti, con la posizione.
-fn key_warning_label(warning: &KeyWarning) -> String {
-    match warning {
-        KeyWarning::Orphan {
-            module,
-            index,
-            reason,
-        } => key_warning_text(
-            "tasto_orfano",
-            Some(*module),
-            Some(*index),
-            None,
-            Some(reason),
-        ),
-        KeyWarning::LineWithoutExtension { index, line } => {
-            key_warning_text("linea_senza_interno", None, Some(*index), Some(*line), None)
-        }
-        KeyWarning::ModuleNotMounted { module } => {
-            key_warning_text("modulo_non_montato", Some(*module), None, None, None)
-        }
-        KeyWarning::QueueCodeWithoutQueues { index } => {
-            key_warning_text("codice_coda_senza_code", None, Some(*index), None, None)
-        }
     }
 }
 
@@ -241,15 +215,15 @@ pub struct PhonesView {
     directory: Option<DirectorySettingsView>,
     directory_error: Option<String>,
     /// Catalogo dei modelli, dal servizio.
-    models: Option<Vec<ModelItem>>,
-    templates: Option<Vec<TemplateRowItem>>,
+    models: Option<Vec<ModelRow>>,
+    templates: Option<Vec<TemplateRow>>,
     /// Dettaglio aperto (MAC, poi la risposta).
     detail_mac: Option<String>,
     detail: Option<PhoneDetailWithPreview>,
     /// Vista «Tasti» aperta, sopra il dettaglio o la scheda dei modelli.
     keys: Option<KeysView>,
-    files: Option<Vec<FileRowItem>>,
-    firmware: Option<Vec<FirmwareRowItem>>,
+    files: Option<Vec<FileTemplateRow>>,
+    firmware: Option<Vec<FirmwareRow>>,
     /// Sorgente aperta di un file personalizzato.
     file: Option<FileView>,
     /// `Phones: Scrittura`: sorgente, ripristino e scelta del firmware.
@@ -366,7 +340,7 @@ impl PhonesView {
     }
 
     /// Modelli fissi del catalogo: le righe della scheda «Modelli dei tasti».
-    fn desk_models(&self) -> Vec<&ModelItem> {
+    fn desk_models(&self) -> Vec<&ModelRow> {
         self.models
             .iter()
             .flatten()
@@ -397,11 +371,11 @@ impl PhonesView {
         self.file_rows().into_iter().nth(self.selected)
     }
 
-    fn selected_firmware(&self) -> Option<&FirmwareRowItem> {
+    fn selected_firmware(&self) -> Option<&FirmwareRow> {
         self.firmware.as_ref()?.get(self.selected)
     }
 
-    fn model_of(&self, vendor: &str, model: &str) -> Option<&ModelItem> {
+    fn model_of(&self, vendor: &str, model: &str) -> Option<&ModelRow> {
         find_model(self.models.as_deref().unwrap_or_default(), vendor, model)
     }
 
@@ -431,7 +405,7 @@ impl PhonesView {
                     self.poll.done();
                 }
             }
-            PhonesCall::Models => match result.and_then(decode::<Vec<ModelItem>>) {
+            PhonesCall::Models => match result.and_then(decode::<Vec<ModelRow>>) {
                 Ok(models) => self.models = Some(models),
                 Err(error) => self.error = Some(error.message),
             },
@@ -439,7 +413,7 @@ impl PhonesView {
                 if self.tab == PhonesTab::Templates {
                     self.poll.done();
                 }
-                match result.and_then(decode::<Vec<TemplateRowItem>>) {
+                match result.and_then(decode::<Vec<TemplateRow>>) {
                     Ok(rows) => {
                         self.templates = Some(rows);
                         if self.tab == PhonesTab::Templates {
@@ -466,11 +440,11 @@ impl PhonesView {
                 }
                 let outcome = if call == PhonesCall::Files {
                     result
-                        .and_then(decode::<Vec<FileRowItem>>)
+                        .and_then(decode::<Vec<FileTemplateRow>>)
                         .map(|rows| self.files = Some(rows))
                 } else {
                     result
-                        .and_then(decode::<Vec<FirmwareRowItem>>)
+                        .and_then(decode::<Vec<FirmwareRow>>)
                         .map(|rows| self.firmware = Some(rows))
                 };
                 if self.tab == tab {
@@ -568,12 +542,12 @@ impl PhonesView {
         self.unknown.as_ref()?.get(self.selected)
     }
 
-    fn selected_model(&self) -> Option<&ModelItem> {
+    fn selected_model(&self) -> Option<&ModelRow> {
         self.desk_models().get(self.selected).copied()
     }
 
     /// Il modello scelto ha un modello dei tasti salvato.
-    fn selected_template(&self) -> Option<&ModelItem> {
+    fn selected_template(&self) -> Option<&ModelRow> {
         let model = self.selected_model()?;
         self.templates
             .iter()
@@ -1225,8 +1199,8 @@ fn lan_lines(settings: &ProvisioningView, lines: &mut Vec<Line<'static>>) {
 /// Righe della scheda «Modelli dei tasti»: ogni modello fisso del catalogo,
 /// con i tasti del modello del tenant e i telefoni che lo seguono.
 fn templates_lines(
-    models: &[&ModelItem],
-    rows: &[TemplateRowItem],
+    models: &[&ModelRow],
+    rows: &[TemplateRow],
     selected: usize,
     lines: &mut Vec<Line<'static>>,
     selected_line: &mut usize,
@@ -1247,7 +1221,7 @@ fn templates_lines(
             format!(
                 "{} {}  {KEYS_COUNT_LABEL}: {keys} · {TEMPLATE_PHONES_LABEL}: {phones}",
                 pointer(is_selected),
-                model_name(&model.vendor, &model.model),
+                model_name(model.vendor.as_str(), &model.model),
             ),
             row_style(is_selected),
         ));
@@ -1256,7 +1230,7 @@ fn templates_lines(
 
 fn detail_lines(
     reply: &PhoneDetailWithPreview,
-    model: Option<&ModelItem>,
+    model: Option<&ModelRow>,
     lines: &mut Vec<Line<'static>>,
 ) {
     let detail = &reply.detail;
@@ -1303,7 +1277,7 @@ fn detail_lines(
     directory_fetch_lines(detail, lines);
     if !detail.lines.is_empty() {
         lines.push(Line::raw(format!("{EFFECTIVE_LINES_LABEL}:")));
-        let dect = model.is_some_and(ModelItem::dect);
+        let dect = model.is_some_and(ModelRow::dect);
         for line in &detail.lines {
             lines.push(Line::raw(format!(
                 "  {} · {}: {} · {} {} · {LINE_PORT_LABEL} {} · {LINE_SRTP_LABEL} {}",
@@ -1323,7 +1297,7 @@ fn detail_lines(
             warning_style(),
         ));
     }
-    let dect = model.is_some_and(ModelItem::dect);
+    let dect = model.is_some_and(ModelRow::dect);
     if !detail.extra_lines.is_empty() {
         lines.push(Line::raw(format!("{EXTRA_LINES_LABEL}:")));
         for line in &detail.extra_lines {
@@ -1413,13 +1387,13 @@ fn options_of(table: &[(&str, &str)]) -> Vec<(String, String)> {
 
 /// Il modello è un solo campo («yealink:T54W»): il produttore segue. Il
 /// catalogo viene dal servizio.
-fn model_options(models: &[ModelItem]) -> Vec<(String, String)> {
+fn model_options(models: &[ModelRow]) -> Vec<(String, String)> {
     models
         .iter()
         .map(|m| {
             (
-                format!("{}:{}", m.vendor, m.model),
-                model_name(&m.vendor, &m.model),
+                format!("{}:{}", m.vendor.as_str(), m.model),
+                model_name(m.vendor.as_str(), &m.model),
             )
         })
         .collect()
@@ -1463,7 +1437,7 @@ fn phone_form(
     save: PhoneSave,
     detail: Option<&PhoneDetail>,
     unknown: Option<&UnknownRow>,
-    models: &[ModelItem],
+    models: &[ModelRow],
 ) -> FormOverlay {
     let current = detail.map(|d| &d.phone);
     let mut fields: Vec<Field> = Vec::new();
@@ -1535,7 +1509,7 @@ fn phone_form(
                 );
             }
             intro.extend(
-                settings_notes(&info.vendor, info.dect())
+                settings_notes(info.vendor.as_str(), info.dect())
                     .into_iter()
                     .map(str::to_string),
             );
@@ -1875,15 +1849,15 @@ pub fn directory_done() -> String {
 }
 
 /// Cancellazione del modello dei tasti di un modello di telefono.
-fn template_confirm(model: &ModelItem) -> Confirm {
+fn template_confirm(model: &ModelRow) -> Confirm {
     Confirm::new(
         delete_template_question(&model.model),
-        vec![model_name(&model.vendor, &model.model)],
+        vec![model_name(model.vendor.as_str(), &model.model)],
         "elimina",
         Then::Call {
             done: TEMPLATE_DELETED.to_string(),
             op: Box::new(Op::PhoneTemplateDelete {
-                vendor: model.vendor.clone(),
+                vendor: model.vendor.as_str().to_string(),
                 model: model.model.clone(),
             }),
         },

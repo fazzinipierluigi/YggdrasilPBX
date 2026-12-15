@@ -180,13 +180,12 @@ fn choice_error(error: ServiceError) -> ManageError {
 
 /// La libreria con i predefiniti per modello.
 async fn library(state: &crate::tenant::AppState) -> Result<Value, ManageError> {
-    let view = firmware::library(state).await.map_err(phones_error)?;
+    let library = firmware::library(state).await.map_err(phones_error)?;
     let defaults = firmware::defaults(state).await.map_err(phones_error)?;
-    let mut value = json(view)?;
-    if let Some(object) = value.as_object_mut() {
-        object.insert("defaults".to_string(), json(defaults.defaults)?);
-    }
-    Ok(value)
+    json(firmware::LibraryWithDefaults {
+        library,
+        defaults: defaults.defaults,
+    })
 }
 
 /// Errori del predefinito di piattaforma: modello fuori catalogo, Fanvil o
