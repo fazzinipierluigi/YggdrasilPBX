@@ -71,6 +71,7 @@ fn status(state: AsteriskState) -> serde_json::Value {
             last_health_ok: Some(true),
             reloads: 0,
             last_reload: None,
+            last_regeneration: None,
         },
         mongo_ok: true,
     })

@@ -455,6 +455,7 @@ fn dashboard_cards_have_icons_and_status() {
             last_health_ok: Some(true),
             reloads: 0,
             last_reload: None,
+            last_regeneration: None,
         },
         mongo_ok: false,
     };

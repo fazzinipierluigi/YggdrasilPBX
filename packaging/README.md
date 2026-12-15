@@ -697,7 +697,10 @@ Reload: dopo ogni modifica di interni, trunk, code e rotte `yggdrasil` rigenera
 ciascuno); le chiamate in corso restano in piedi e il PID di Asterisk non cambia. Solo se un
 reload fallisce o ARI non risponde `yggdrasil` riavvia Asterisk (e le chiamate cadono). La
 dashboard di piattaforma mostra i reload (`reloads`, `last_reload`) accanto ai riavvii
-(`restarts`). I trasporti (porte, protocolli) non si ricaricano a caldo: cambiarli
+(`restarts`). Il reload parte solo se un file generato è cambiato; lo stato riporta anche
+l'ultima rigenerazione, `last_regeneration` (`at_unix`, `ok`, `reloaded`): registrata anche
+senza file cambiati (`reloaded` falso), `ok` vero se i file sono scritti e l'eventuale reload è
+riuscito. I trasporti (porte, protocolli) non si ricaricano a caldo: cambiarli
 richiederebbe un riavvio, ma oggi non sono configurabili.
 
 ### Interni avanzati (Fase 2, pezzo 1)

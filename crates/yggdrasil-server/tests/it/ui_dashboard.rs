@@ -297,7 +297,8 @@ async fn system_status_returns_the_published_status_and_mongo_ok() {
                 "last_restart_unix": 1_792_159_380_i64,
                 "last_health_ok": true,
                 "reloads": 5,
-                "last_reload": { "at_unix": 1_792_159_400_i64, "ok": true }
+                "last_reload": { "at_unix": 1_792_159_400_i64, "ok": true },
+                "last_regeneration": null
             },
             "mongo_ok": true
         })
@@ -490,7 +491,8 @@ async fn every_supervisor_state_is_returned_with_its_own_name() {
                     "last_restart_unix": 42,
                     "last_health_ok": false,
                     "reloads": 1,
-                    "last_reload": { "at_unix": 43, "ok": false }
+                    "last_reload": { "at_unix": 43, "ok": false },
+                    "last_regeneration": null
                 }),
                 "{name} {body:?}"
             );

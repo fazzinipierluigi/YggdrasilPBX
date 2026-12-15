@@ -118,6 +118,9 @@ pub struct AppState {
     /// TFTP integrato: configurazione, stato del listener e contatori. Il
     /// predefinito è spento.
     pub tftp: std::sync::Arc<crate::tftp::TftpShared>,
+    /// Rigenerazioni della configurazione: ultimo esito (stato del sistema,
+    /// `asterisk.last_regeneration`) e reload atteso.
+    pub regeneration: std::sync::Arc<crate::services::RegenerationShared>,
 }
 
 #[cfg(any(test, feature = "test-fixtures"))]
@@ -147,6 +150,7 @@ impl AppState {
             sip_tls: Default::default(),
             contacts_lookup: Default::default(),
             tftp: Default::default(),
+            regeneration: Default::default(),
         }
     }
 }

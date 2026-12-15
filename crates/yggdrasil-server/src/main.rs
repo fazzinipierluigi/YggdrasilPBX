@@ -410,6 +410,7 @@ async fn service_main() {
             sip_tls: Default::default(),
             provisioning: Default::default(),
             tftp: Default::default(),
+            regeneration: Default::default(),
         };
 
         // Canale locale della TUI: in setup mode dice `Setup` e rifiuta il
@@ -550,6 +551,7 @@ async fn service_main() {
         )),
         provisioning: Default::default(),
         tftp: Default::default(),
+        regeneration: Default::default(),
     };
 
     // Dati e legami dei contatti personali di utenti che non esistono più,

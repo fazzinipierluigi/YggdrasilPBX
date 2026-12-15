@@ -1,5 +1,6 @@
 //! Server function `tenant_system_status` e `platform_system_status` della dashboard: stato di Asterisk
-//! (canale `AppState.asterisk_status`) e raggiungibilità di MongoDB (`ping`).
+//! (canale `AppState.asterisk_status`, ultima rigenerazione da
+//! `AppState.regeneration`) e raggiungibilità di MongoDB (`ping`).
 //!
 //! La prima richiede `Stato: Lettura` sul tenant, la seconda la sessione di
 //! piattaforma. Il controllo avviene prima di leggere qualunque dato.
@@ -13,7 +14,8 @@ use std::time::Duration;
 use yggdrasil_asterisk_supervisor as supervisor;
 use yggdrasil_db::MongoContext;
 use yggdrasil_ui::server::{
-    AsteriskState, AsteriskStatus, ReloadOutcome, SERVICE_UNAVAILABLE, StatusFuture, SystemStatus,
+    AsteriskState, AsteriskStatus, RegenerationOutcome, ReloadOutcome, SERVICE_UNAVAILABLE,
+    StatusFuture, SystemStatus,
 };
 
 /// Attesa massima della risposta di MongoDB al `ping`. La dashboard si
@@ -63,11 +65,14 @@ async fn read_status(login: LoginPage<'_>) -> Result<SystemStatus, ServerFnError
             false
         }
     };
-    let asterisk = convert(&state.asterisk_status.borrow());
+    let asterisk = convert(&state.asterisk_status.borrow(), state.regeneration.last());
     Ok(SystemStatus { asterisk, mongo_ok })
 }
 
-fn convert(status: &supervisor::AsteriskStatus) -> AsteriskStatus {
+fn convert(
+    status: &supervisor::AsteriskStatus,
+    regeneration: Option<crate::services::RegenerationOutcome>,
+) -> AsteriskStatus {
     AsteriskStatus {
         state: match status.state {
             supervisor::AsteriskState::Installing => AsteriskState::Installing,
@@ -84,6 +89,11 @@ fn convert(status: &supervisor::AsteriskStatus) -> AsteriskStatus {
         last_reload: status.last_reload.as_ref().map(|outcome| ReloadOutcome {
             at_unix: outcome.at_unix,
             ok: outcome.ok,
+        }),
+        last_regeneration: regeneration.map(|outcome| RegenerationOutcome {
+            at_unix: outcome.at_unix,
+            ok: outcome.ok,
+            reloaded: outcome.reloaded,
         }),
     }
 }
