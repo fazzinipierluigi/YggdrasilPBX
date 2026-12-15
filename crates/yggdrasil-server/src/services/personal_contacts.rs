@@ -345,20 +345,8 @@ pub async fn import_csv(
 /// browser compresa). Un tenant che fallisce è
 /// solo un avviso nel log e non ferma gli altri. Restituisce i legami tolti.
 pub async fn purge_orphans_all(state: &AppState) -> u64 {
-    use futures::TryStreamExt;
-    use yggdrasil_db::{TenantDocument, TenantSlug, TenantStatus};
-    let tenants: Result<Vec<TenantDocument>, mongodb::error::Error> = async {
-        state
-            .mongo
-            .control()
-            .collection::<TenantDocument>("tenants")
-            .find(doc! {})
-            .await?
-            .try_collect()
-            .await
-    }
-    .await;
-    let tenants = match tenants {
+    use yggdrasil_db::{TenantSlug, list_active_tenants};
+    let tenants = match list_active_tenants(&state.mongo).await {
         Ok(tenants) => tenants,
         Err(error) => {
             tracing::warn!("pulizia dei contatti personali: tenant non letti: {error}");
@@ -366,10 +354,7 @@ pub async fn purge_orphans_all(state: &AppState) -> u64 {
         }
     };
     let mut links = 0u64;
-    for tenant in tenants
-        .into_iter()
-        .filter(|t| t.status == TenantStatus::Active)
-    {
+    for tenant in tenants {
         let Ok(slug) = TenantSlug::parse(&tenant.slug) else {
             continue;
         };
