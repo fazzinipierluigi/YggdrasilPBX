@@ -112,65 +112,98 @@ fn outbound_references(route: &OutboundRoute) -> Vec<Ref> {
 /// Le classi delle condizioni delle rotte in uscita non contano: una classe
 /// cancellata lì è saltata dalla generazione.
 pub async fn uses(db: &Database, target: &Ref) -> Result<Vec<Ref>, TelephonyError> {
-    let mut holders: Vec<(Ref, Vec<Ref>)> = Vec::new();
-    match target {
-        Ref::InboundRoute(_) | Ref::OutboundRoute(_) => return Ok(Vec::new()),
-        Ref::Schedule(_) => {
-            for schedule in crate::schedule::list_schedules(db).await? {
-                let references = schedule
-                    .rules
-                    .iter()
-                    .filter_map(|rule| rule.schedule_ref.clone().map(Ref::Schedule))
-                    .collect();
-                holders.push((Ref::Schedule(schedule.name), references));
-            }
-            for route in list_outbound_routes(db).await? {
-                holders.push((
-                    Ref::OutboundRoute(route.name.clone()),
-                    outbound_references(&route),
-                ));
-            }
-        }
-        _ => {}
+    collect_uses(db, target, false).await
+}
+
+/// Come [`uses`]; con `skip_inbound` le rotte in entrata non si leggono
+/// nemmeno (chi le elenca già per nome, come i blocchi delle destinazioni,
+/// le scarta). Le collezioni si leggono insieme.
+async fn collect_uses(
+    db: &Database,
+    target: &Ref,
+    skip_inbound: bool,
+) -> Result<Vec<Ref>, TelephonyError> {
+    if matches!(target, Ref::InboundRoute(_) | Ref::OutboundRoute(_)) {
+        return Ok(Vec::new());
     }
-    if !matches!(target, Ref::Schedule(_)) {
-        for extension in crate::extension::list_extensions(db).await? {
+    let inbound = async {
+        if skip_inbound {
+            Ok(Vec::new())
+        } else {
+            list_inbound_routes(db).await
+        }
+    };
+    let mut holders: Vec<(Ref, Vec<Ref>)> = Vec::new();
+    let inbound = if matches!(target, Ref::Schedule(_)) {
+        let (schedules, outbound, inbound) = futures::try_join!(
+            crate::schedule::list_schedules(db),
+            list_outbound_routes(db),
+            inbound
+        )?;
+        for schedule in schedules {
+            let references = schedule
+                .rules
+                .iter()
+                .filter_map(|rule| rule.schedule_ref.clone().map(Ref::Schedule))
+                .collect();
+            holders.push((Ref::Schedule(schedule.name), references));
+        }
+        for route in outbound {
+            let references = outbound_references(&route);
+            holders.push((Ref::OutboundRoute(route.name), references));
+        }
+        inbound
+    } else {
+        let (extensions, queues, ivrs, ring_groups, lots, page_groups, filters, inbound) = futures::try_join!(
+            crate::extension::list_extensions(db),
+            crate::queue::list_queues(db),
+            list_ivrs(db),
+            list_ring_groups(db),
+            crate::parking::list_lots(db),
+            crate::page_group::list_page_groups(db),
+            crate::secretary_filter::list_filters(db),
+            inbound
+        )?;
+        for extension in extensions {
             let references = extension.references();
             holders.push((Ref::Extension(extension.number), references));
         }
-        for queue in crate::queue::list_queues(db).await? {
+        for queue in queues {
             let references = queue.references();
             holders.push((Ref::Queue(queue.number), references));
         }
-        for ivr in list_ivrs(db).await? {
-            holders.push((Ref::Ivr(ivr.name.clone()), ivr.references()));
+        for ivr in ivrs {
+            let references = ivr.references();
+            holders.push((Ref::Ivr(ivr.name), references));
         }
-        for group in list_ring_groups(db).await? {
-            holders.push((Ref::RingGroup(group.name.clone()), group.references()));
+        for group in ring_groups {
+            let references = group.references();
+            holders.push((Ref::RingGroup(group.name), references));
         }
-        for lot in crate::parking::list_lots(db).await? {
-            holders.push((Ref::ParkingLot(lot.name.clone()), lot.references()));
+        for lot in lots {
+            let references = lot.references();
+            holders.push((Ref::ParkingLot(lot.name), references));
         }
-        for group in crate::page_group::list_page_groups(db).await? {
-            holders.push((Ref::PageGroup(group.name.clone()), group.references()));
+        for group in page_groups {
+            let references = group.references();
+            holders.push((Ref::PageGroup(group.name), references));
         }
-        for filter in crate::secretary_filter::list_filters(db).await? {
+        for filter in filters {
             let references = filter.references();
             holders.push((Ref::SecretaryFilter(filter.extension), references));
         }
-    }
-    for route in list_inbound_routes(db).await? {
-        holders.push((
-            Ref::InboundRoute(route.name.clone()),
-            inbound_references(&route),
-        ));
+        inbound
+    };
+    for route in inbound {
+        let references = inbound_references(&route);
+        holders.push((Ref::InboundRoute(route.name), references));
     }
     let mut users: Vec<Ref> = holders
         .into_iter()
         .filter(|(holder, references)| holder != target && references.contains(target))
         .map(|(holder, _)| holder)
         .collect();
-    users.sort_by_key(ToString::to_string);
+    users.sort_by_cached_key(ToString::to_string);
     users.dedup();
     Ok(users)
 }
@@ -179,10 +212,9 @@ pub async fn uses(db: &Database, target: &Ref) -> Result<Vec<Ref>, TelephonyErro
 /// loro uscite, interni con i passi del follow-me), in ordine: le rotte in
 /// entrata sono escluse perché i chiamanti le elencano già per nome.
 pub async fn destination_users(db: &Database, target: &Ref) -> Result<Vec<String>, TelephonyError> {
-    Ok(uses(db, target)
+    Ok(collect_uses(db, target, true)
         .await?
         .iter()
-        .filter(|user| !matches!(user, Ref::InboundRoute(_)))
         .map(ToString::to_string)
         .collect())
 }
