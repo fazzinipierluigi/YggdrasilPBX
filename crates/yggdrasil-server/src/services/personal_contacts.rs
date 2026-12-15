@@ -9,21 +9,16 @@
 //! contatti al momento della chiamata.
 
 use super::contacts::{ImportReport, LookupResult, Saved};
+use super::contacts_common::{self as common, AuditActions, ContactScope, Limits};
 use super::page::{Page, PageRequest};
 use super::{ServiceError, audit};
 use crate::tenant::{AppState, TenantContext};
-use mongodb::bson::oid::ObjectId;
 use mongodb::bson::{Document, doc};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
-use yggdrasil_telephony::TelephonyError;
 use yggdrasil_telephony::contacts::{
-    Contact, ContactFields, ContactMatch, ContactPage, ContactPatch, ContactStore, ImportMode,
-    LinkedExtension, MAX_DELETE_IDS, MAX_PERSONAL_CONTACTS, MAX_PERSONAL_IMPORT_BYTES,
-    MAX_PERSONAL_IMPORT_ROWS, MAX_QUERY_CHARS, PAGE_SIZE, PersonalSettings, caller_label,
-    dialplan_safe_name, export_header, export_row, extension_of, load_personal_settings,
-    lookup_keys, parse_import, plan_import_with_limit, purge_orphans, save_personal_settings,
-    validate_contact,
+    Contact, ContactFields, ContactPage, ContactPatch, ContactStore, ImportMode, LinkedExtension,
+    MAX_DELETE_IDS, MAX_PERSONAL_CONTACTS, MAX_PERSONAL_IMPORT_BYTES, MAX_PERSONAL_IMPORT_ROWS,
+    PersonalSettings, extension_of, load_personal_settings, purge_orphans, save_personal_settings,
 };
 use yggdrasil_telephony::provisioning::directory::store::last_personal_of;
 
@@ -56,75 +51,63 @@ pub struct PersonalSettingsPatch {
     pub phone_directory: Option<bool>,
 }
 
-/// Pagine possibili dell'elenco (da 0): oltre non ci può essere nulla.
-fn page_count() -> u64 {
-    MAX_PERSONAL_CONTACTS.div_ceil(PAGE_SIZE)
+/// I contatti personali di `owner`; `actor` agisce (lo `user_id` per la
+/// sessione, il pannello e la TUI, `personale:<user_id>:<token_id>` per un
+/// token personale nella v1, pezzo 10, spec §15).
+struct Personal<'a> {
+    owner: &'a str,
+    actor: &'a str,
 }
 
-fn check_query(q: &str) -> Result<(), ServiceError> {
-    if q.chars().count() > MAX_QUERY_CHARS {
-        return Err(ServiceError::Invalid {
-            field: "q",
-            message: format!("La ricerca può avere al massimo {MAX_QUERY_CHARS} caratteri"),
-        });
+impl<'a> Personal<'a> {
+    /// Lettura: chi legge è il proprietario.
+    fn reader(owner: &'a str) -> Self {
+        Personal {
+            owner,
+            actor: owner,
+        }
     }
-    Ok(())
+}
+
+impl ContactScope for Personal<'_> {
+    fn store(&self, tenant: &TenantContext) -> ContactStore {
+        store(tenant, self.owner)
+    }
+
+    fn limits() -> Limits {
+        Limits {
+            max_contacts: MAX_PERSONAL_CONTACTS,
+            max_import_bytes: MAX_PERSONAL_IMPORT_BYTES,
+            too_large: "Il file supera 1 MiB",
+            max_import_rows: Some(MAX_PERSONAL_IMPORT_ROWS),
+        }
+    }
+
+    fn audit() -> AuditActions {
+        AuditActions {
+            create: audit::PERSONAL_CONTACT_CREATE,
+            update: audit::PERSONAL_CONTACT_UPDATE,
+            delete: audit::PERSONAL_CONTACT_DELETE,
+            delete_many: audit::PERSONAL_CONTACTS_DELETE,
+            import: audit::PERSONAL_CONTACTS_IMPORT,
+        }
+    }
+
+    fn author(&self) -> &str {
+        self.owner
+    }
+
+    fn actor(&self) -> &str {
+        self.actor
+    }
+
+    fn regenerates() -> bool {
+        false
+    }
 }
 
 fn store(tenant: &TenantContext, owner: &str) -> ContactStore {
     ContactStore::personal(&tenant.db, owner)
-}
-
-async fn country(state: &AppState, tenant: &TenantContext) -> Result<String, ServiceError> {
-    Ok(super::cdr::settings_get(state, tenant)
-        .await?
-        .default_country)
-}
-
-/// Un id malformato risponde come uno inesistente o altrui.
-fn parse_id(id: &str) -> Result<ObjectId, ServiceError> {
-    ObjectId::parse_str(id).map_err(|_| ServiceError::NotFound)
-}
-
-/// Errore dell'archivio verso il chiamante: `field` è il campo che la
-/// validazione ha indicato. Il testo di un errore interno resta nel log.
-fn store_error(error: TelephonyError, field: &'static str) -> ServiceError {
-    match error {
-        TelephonyError::InvalidValue(message) => ServiceError::Invalid { field, message },
-        TelephonyError::Conflict(message) => ServiceError::Invalid {
-            field: "contacts",
-            message,
-        },
-        TelephonyError::NotFound(_) => ServiceError::NotFound,
-        error => ServiceError::internal(error),
-    }
-}
-
-fn invalid_field(fields: &ContactFields) -> &'static str {
-    validate_contact(fields)
-        .err()
-        .map_or("numbers", |e| e.field)
-}
-
-/// Voce d'audit con `user` come attore. Le scritture ricevono l'attore a
-/// parte dal proprietario (`actor`): lo `user_id` per la sessione, il
-/// pannello e la TUI, `personale:<user_id>:<token_id>` per un token
-/// personale nella v1 (pezzo 10, spec §15).
-async fn record(tenant: &TenantContext, user: &str, action: &str, subject: &str) {
-    if let Err(error) = audit::record(&tenant.db, user, action, subject).await {
-        tracing::warn!("audit del tenant non scritto ({action}, utente {user}): {error:?}");
-    }
-}
-
-async fn duplicates_of(
-    store: &ContactStore,
-    contact: &Contact,
-) -> Result<Vec<ContactMatch>, ServiceError> {
-    let keys: Vec<String> = contact.numbers.iter().map(|n| n.key.clone()).collect();
-    store
-        .duplicates(&keys, Some(contact.id))
-        .await
-        .map_err(ServiceError::internal)
 }
 
 pub async fn me(
@@ -183,7 +166,7 @@ pub async fn settings_set(
     save_personal_settings(&tenant.db, owner, &settings)
         .await
         .map_err(ServiceError::internal)?;
-    record(
+    common::record(
         tenant,
         actor,
         audit::PERSONAL_SETTINGS_UPDATE,
@@ -213,17 +196,7 @@ pub async fn list(
     q: &str,
     page: u64,
 ) -> Result<ContactPage, ServiceError> {
-    check_query(q)?;
-    if page >= page_count() {
-        return Err(ServiceError::Invalid {
-            field: "page",
-            message: "Pagina fuori intervallo".to_string(),
-        });
-    }
-    store(tenant, owner)
-        .list(q, page)
-        .await
-        .map_err(ServiceError::internal)
+    common::list(&Personal::reader(owner), tenant, q, page).await
 }
 
 /// Pagina a cursore dei contatti personali di `user_id` (`sort_key`,
@@ -235,7 +208,7 @@ pub async fn list_page(
     q: &str,
     page: PageRequest,
 ) -> Result<Page<Contact>, ServiceError> {
-    super::contacts::contacts_page(&store(tenant, user_id), q, &page).await
+    common::contacts_page(&store(tenant, user_id), q, &page).await
 }
 
 pub async fn get(
@@ -244,11 +217,7 @@ pub async fn get(
     owner: &str,
     id: &str,
 ) -> Result<Contact, ServiceError> {
-    store(tenant, owner)
-        .get(parse_id(id)?)
-        .await
-        .map_err(ServiceError::internal)?
-        .ok_or(ServiceError::NotFound)
+    common::get(&Personal::reader(owner), tenant, id).await
 }
 
 pub async fn create(
@@ -258,25 +227,7 @@ pub async fn create(
     actor: &str,
     fields: ContactFields,
 ) -> Result<Saved, ServiceError> {
-    let country = country(state, tenant).await?;
-    let store = store(tenant, owner);
-    let field = invalid_field(&fields);
-    let contact = store
-        .create(fields, owner, &country)
-        .await
-        .map_err(|error| store_error(error, field))?;
-    record(
-        tenant,
-        actor,
-        audit::PERSONAL_CONTACT_CREATE,
-        &contact.id.to_hex(),
-    )
-    .await;
-    let duplicates = duplicates_of(&store, &contact).await?;
-    Ok(Saved {
-        contact,
-        duplicates,
-    })
+    common::create(state, tenant, &Personal { owner, actor }, fields).await
 }
 
 pub async fn update(
@@ -287,90 +238,27 @@ pub async fn update(
     id: &str,
     patch: ContactPatch,
 ) -> Result<Saved, ServiceError> {
-    let id = parse_id(id)?;
-    let country = country(state, tenant).await?;
-    let store = store(tenant, owner);
-    let existing = store
-        .get(id)
-        .await
-        .map_err(ServiceError::internal)?
-        .ok_or(ServiceError::NotFound)?;
-    let mut merged = existing.fields();
-    patch.clone().apply(&mut merged);
-    let field = invalid_field(&merged);
-    let contact = store
-        .update(id, patch, owner, &country)
-        .await
-        .map_err(|error| store_error(error, field))?;
-    record(
-        tenant,
-        actor,
-        audit::PERSONAL_CONTACT_UPDATE,
-        &contact.id.to_hex(),
-    )
-    .await;
-    let duplicates = duplicates_of(&store, &contact).await?;
-    Ok(Saved {
-        contact,
-        duplicates,
-    })
+    common::update(state, tenant, &Personal { owner, actor }, id, patch).await
 }
 
 pub async fn delete(
-    _state: &AppState,
+    state: &AppState,
     tenant: &TenantContext,
     owner: &str,
     actor: &str,
     id: &str,
 ) -> Result<(), ServiceError> {
-    let id = parse_id(id)?;
-    if !store(tenant, owner)
-        .delete(id)
-        .await
-        .map_err(ServiceError::internal)?
-    {
-        return Err(ServiceError::NotFound);
-    }
-    record(tenant, actor, audit::PERSONAL_CONTACT_DELETE, &id.to_hex()).await;
-    Ok(())
+    common::delete(state, tenant, &Personal { owner, actor }, id).await
 }
 
 pub async fn delete_many(
-    _state: &AppState,
+    state: &AppState,
     tenant: &TenantContext,
     owner: &str,
     actor: &str,
     ids: &[String],
 ) -> Result<u64, ServiceError> {
-    if ids.len() > MAX_DELETE_IDS {
-        return Err(ServiceError::Invalid {
-            field: "ids",
-            message: format!("Al massimo {MAX_DELETE_IDS} contatti per cancellazione"),
-        });
-    }
-    let ids: Vec<ObjectId> = ids
-        .iter()
-        .map(|id| {
-            ObjectId::parse_str(id).map_err(|_| ServiceError::Invalid {
-                field: "ids",
-                message: "Identificativo non valido".to_string(),
-            })
-        })
-        .collect::<Result<_, _>>()?;
-    let deleted = store(tenant, owner)
-        .delete_many(&ids)
-        .await
-        .map_err(ServiceError::internal)?;
-    if deleted > 0 {
-        record(
-            tenant,
-            actor,
-            audit::PERSONAL_CONTACTS_DELETE,
-            &deleted.to_string(),
-        )
-        .await;
-    }
-    Ok(deleted)
+    common::delete_many(state, tenant, &Personal { owner, actor }, ids).await
 }
 
 /// Cancella tutti i contatti dell'utente (diritto alla cancellazione).
@@ -390,7 +278,7 @@ pub async fn delete_all(
             .map_err(ServiceError::internal)?;
     }
     if deleted > 0 {
-        record(
+        common::record(
             tenant,
             actor,
             audit::PERSONAL_CONTACTS_DELETE_ALL,
@@ -407,18 +295,7 @@ pub async fn lookup(
     owner: &str,
     number: &str,
 ) -> Result<LookupResult, ServiceError> {
-    let country = country(state, tenant).await?;
-    let keys = lookup_keys(number, &country);
-    let found = store(tenant, owner)
-        .find_by_keys(&keys)
-        .await
-        .map_err(ServiceError::internal)?;
-    let label = caller_label(&found);
-    Ok(LookupResult {
-        keys,
-        matched: found.first().cloned(),
-        name: label.as_deref().and_then(dialplan_safe_name),
-    })
+    common::lookup(state, tenant, &Personal::reader(owner), number).await
 }
 
 pub async fn export_csv(
@@ -428,28 +305,15 @@ pub async fn export_csv(
     actor: &str,
     q: &str,
 ) -> Result<Vec<u8>, ServiceError> {
-    check_query(q)?;
-    let contacts = store(tenant, owner)
-        .search_all(q)
-        .await
-        .map_err(ServiceError::internal)?;
-    let mut text = export_header();
-    for contact in &contacts {
-        text.push_str(&export_row(contact));
-    }
-    let filter = if q.trim().is_empty() {
-        "tutti"
-    } else {
-        "con filtro"
-    };
-    record(
+    let (bytes, rows) = common::build_export(&store(tenant, owner), q).await?;
+    common::record(
         tenant,
         actor,
         audit::PERSONAL_CONTACTS_EXPORT,
-        &format!("{} righe, {filter}", contacts.len()),
+        &common::export_subject(rows, q, "tutti"),
     )
     .await;
-    Ok(text.into_bytes())
+    Ok(bytes)
 }
 
 pub async fn import_csv(
@@ -461,79 +325,15 @@ pub async fn import_csv(
     mode: ImportMode,
     dry_run: bool,
 ) -> Result<ImportReport, ServiceError> {
-    if bytes.len() > MAX_PERSONAL_IMPORT_BYTES {
-        return Err(ServiceError::TooLarge {
-            field: "file",
-            message: "Il file supera 1 MiB".to_string(),
-        });
-    }
-    let parsed = parse_import(bytes).map_err(|reject| ServiceError::Invalid {
-        field: "file",
-        message: reject.message,
-    })?;
-    // Ogni riga di dati è in `rows` o in `errors`, mai in entrambi.
-    if parsed.rows.len() + parsed.errors.len() > MAX_PERSONAL_IMPORT_ROWS {
-        return Err(ServiceError::Invalid {
-            field: "file",
-            message: format!("Il file supera le {MAX_PERSONAL_IMPORT_ROWS} righe di contatti"),
-        });
-    }
-    let country = country(state, tenant).await?;
-    let store = store(tenant, owner);
-    let ids: HashSet<ObjectId> = store
-        .all_ids()
-        .await
-        .map_err(ServiceError::internal)?
-        .into_iter()
-        .collect();
-    let count = ids.len() as u64;
-    let (max, full) = store.capacity();
-    // Campi salvati dei contatti del file: le colonne assenti li lasciano.
-    let in_file: Vec<ObjectId> = parsed
-        .rows
-        .iter()
-        .filter_map(|row| row.id)
-        .filter(|id| ids.contains(id))
-        .collect::<HashSet<_>>()
-        .into_iter()
-        .collect();
-    let stored = store
-        .fields_by_ids(&in_file)
-        .await
-        .map_err(ServiceError::internal)?;
-    let plan = plan_import_with_limit(&ids, &stored, count, parsed, mode, max, &full);
-    let mut report = ImportReport {
-        warnings: plan.warnings.clone(),
-        errors: plan.errors.clone(),
-        more: plan.more,
-        ..ImportReport::default()
-    };
-    if !plan.errors.is_empty() || dry_run {
-        report.created = plan.create.len() as u64;
-        report.updated = plan.update.len() as u64;
-        report.deleted = plan.delete.len() as u64;
-        return Ok(report);
-    }
-    let counts = store
-        .apply_import(&plan, owner, &country)
-        .await
-        .map_err(|error| store_error(error, "file"))?;
-    report.created = counts.created;
-    report.updated = counts.updated;
-    report.deleted = counts.deleted;
-    let mode_name = match mode {
-        ImportMode::Aggiungi => "aggiungi",
-        ImportMode::Sostituisci => "sostituisci",
-    };
-    let mut subject = format!(
-        "{mode_name}: {} nuovi, {} aggiornati",
-        counts.created, counts.updated
-    );
-    if counts.deleted > 0 {
-        subject.push_str(&format!(", {} tolti", counts.deleted));
-    }
-    record(tenant, actor, audit::PERSONAL_CONTACTS_IMPORT, &subject).await;
-    Ok(report)
+    common::import_csv(
+        state,
+        tenant,
+        &Personal { owner, actor },
+        bytes,
+        mode,
+        dry_run,
+    )
+    .await
 }
 
 /// Pulizia di sistema di tutti i tenant attivi: dati e legami di utenti che

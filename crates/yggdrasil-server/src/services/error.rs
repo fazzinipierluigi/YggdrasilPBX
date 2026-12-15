@@ -153,6 +153,14 @@ impl ServiceError {
         }
     }
 
+    /// Valore non ammesso su `field` (422).
+    pub(crate) fn invalid(field: &'static str, message: impl Into<String>) -> Self {
+        ServiceError::Invalid {
+            field,
+            message: message.into(),
+        }
+    }
+
     /// Errore interno: il dettaglio va nel log, mai al chiamante.
     pub(crate) fn internal(error: impl std::fmt::Display) -> Self {
         tracing::error!("errore interno: {error}");
