@@ -35,7 +35,7 @@ const TIMEOUT: Duration = Duration::from_secs(15);
 
 // --- Client di prova -------------------------------------------------------
 
-struct Client {
+pub(crate) struct Client {
     reader: BufReader<OwnedReadHalf>,
     writer: OwnedWriteHalf,
     next_id: u64,
@@ -53,7 +53,7 @@ impl Client {
     }
 
     /// Connessione con lo scambio di `Hello`; il modo del servizio.
-    async fn connect(path: &Path) -> (Self, ServiceMode) {
+    pub(crate) async fn connect(path: &Path) -> (Self, ServiceMode) {
         let mut client = Self::raw(path).await;
         client
             .send(&ClientMsg::Hello {
@@ -90,7 +90,12 @@ impl Client {
         assert!(matches!(res, Ok(0) | Err(_)), "{res:?}");
     }
 
-    async fn login(&mut self, tenant: Option<&str>, username: &str, password: &str) -> ServerMsg {
+    pub(crate) async fn login(
+        &mut self,
+        tenant: Option<&str>,
+        username: &str,
+        password: &str,
+    ) -> ServerMsg {
         self.send(&ClientMsg::Login {
             tenant: tenant.map(str::to_string),
             username: username.to_string(),
@@ -100,7 +105,7 @@ impl Client {
         self.recv().await
     }
 
-    async fn call(&mut self, op: Op) -> Result<serde_json::Value, ManageError> {
+    pub(crate) async fn call(&mut self, op: Op) -> Result<serde_json::Value, ManageError> {
         self.next_id += 1;
         let id = self.next_id;
         self.send(&ClientMsg::Call { id, op }).await;
@@ -124,18 +129,18 @@ fn missing() -> Result<serde_json::Value, ManageError> {
 
 // --- Servizio di prova -----------------------------------------------------
 
-struct Service {
+pub(crate) struct Service {
     dir: tempfile::TempDir,
-    socket: PathBuf,
+    pub(crate) socket: PathBuf,
     logs: LogPaths,
-    state: AppState,
+    pub(crate) state: AppState,
     stop: tokio_util::sync::CancellationToken,
     handle: tokio::task::JoinHandle<()>,
     control: tokio::sync::watch::Receiver<AsteriskDesired>,
 }
 
 impl Service {
-    async fn shutdown(self) -> tempfile::TempDir {
+    pub(crate) async fn shutdown(self) -> tempfile::TempDir {
         self.stop.cancel();
         tokio::time::timeout(TIMEOUT, self.handle)
             .await
@@ -145,7 +150,7 @@ impl Service {
     }
 }
 
-fn state_with(
+pub(crate) fn state_with(
     mongo: yggdrasil_db::MongoContext,
     config_dir: PathBuf,
 ) -> (AppState, tokio::sync::watch::Receiver<AsteriskDesired>) {
@@ -196,7 +201,7 @@ async fn start_in(
 }
 
 /// Canale su uno stato già pronto (per esempio con il contesto dei backup).
-async fn start_with_state(
+pub(crate) async fn start_with_state(
     dir: tempfile::TempDir,
     state: AppState,
     control: tokio::sync::watch::Receiver<AsteriskDesired>,
@@ -234,7 +239,7 @@ async fn start(mongo: yggdrasil_db::MongoContext, mode: ServiceMode) -> Service 
 
 // --- Dati di prova ---------------------------------------------------------
 
-async fn add_tenant(state: &AppState, slug: &str, status: TenantStatus) {
+pub(crate) async fn add_tenant(state: &AppState, slug: &str, status: TenantStatus) {
     state
         .mongo
         .control()
@@ -256,7 +261,7 @@ async fn add_tenant(state: &AppState, slug: &str, status: TenantStatus) {
 /// Utente di `tenant` (password `password123`) con un ruolo che ha solo le
 /// grant indicate.
 /// Crea l'utente con un ruolo dei permessi dati e ne restituisce l'id.
-async fn add_user(
+pub(crate) async fn add_user(
     state: &AppState,
     tenant: &str,
     username: &str,
@@ -302,7 +307,7 @@ fn all_write() -> Vec<(Module, Level)> {
     .collect()
 }
 
-async fn add_extension(state: &AppState, tenant: &str, number: &str) {
+pub(crate) async fn add_extension(state: &AppState, tenant: &str, number: &str) {
     let slug = TenantSlug::parse(tenant).unwrap();
     let db = state.mongo.tenant(&slug);
     create_extension(
@@ -2821,7 +2826,7 @@ async fn dispatch_enforces_permissions() {
 // --- Segreteria e conferenze (Fase 2, pezzo 5) -------------------------------
 
 /// Scrive un messaggio nello spool della casella `number` di acme.
-fn put_message(spool: &Path, number: &str, folder: &str, index: u32, callerid: &str) {
+pub(crate) fn put_message(spool: &Path, number: &str, folder: &str, index: u32, callerid: &str) {
     let dir = spool.join("tenant-acme").join(number).join(folder);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
@@ -2835,7 +2840,7 @@ fn put_message(spool: &Path, number: &str, folder: &str, index: u32, callerid: &
 }
 
 /// Riferimento di un messaggio dalla riga JSON dell'elenco.
-fn message_ref(row: &serde_json::Value) -> yggdrasil_tui::MessageRef {
+pub(crate) fn message_ref(row: &serde_json::Value) -> yggdrasil_tui::MessageRef {
     yggdrasil_tui::MessageRef {
         folder: serde_json::from_value(row["folder"].clone()).unwrap(),
         index: u32::try_from(row["index"].as_u64().unwrap()).unwrap(),
@@ -3592,7 +3597,7 @@ async fn tui_can_restrict_access_without_lockout_check() {
 
 /// Documento della configurazione di Asterisk (come dopo il setup): il
 /// contesto dei backup ne legge le cartelle.
-fn asterisk_document(data_dir: &Path, config_dir: &Path) -> mongodb::bson::Document {
+pub(crate) fn asterisk_document(data_dir: &Path, config_dir: &Path) -> mongodb::bson::Document {
     let key_b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, [0u8; 32]);
     mongodb::bson::doc! {
         "_id": "asterisk",
@@ -3675,7 +3680,7 @@ fn backup_ops(name: &str) -> Vec<Op> {
 }
 
 /// Aspetta che il backup `name` sia scritto e il lucchetto libero.
-async fn wait_for_backup(dir: &Path, name: &str) {
+pub(crate) async fn wait_for_backup(dir: &Path, name: &str) {
     use yggdrasil_server::backup::ops::BackupLock;
     for _ in 0..600 {
         if dir.join(name).is_file() && BackupLock::try_acquire(dir).is_ok() {
@@ -3830,7 +3835,7 @@ async fn backup_ops_run_the_shared_service() {
 
 // --- Telefoni e provisioning (Fase 3, pezzo 1, Task 10) --------------------
 
-fn phone_form(mac: &str, model: &str, extension: &str) -> ui::PhoneForm {
+pub(crate) fn phone_form(mac: &str, model: &str, extension: &str) -> ui::PhoneForm {
     ui::PhoneForm {
         mac: mac.into(),
         vendor: "yealink".into(),
@@ -4410,7 +4415,7 @@ async fn phones_ops_run_the_shared_service_with_its_permissions_and_messages() {
 
 // --- Tasti e modelli dei tasti (Fase 3, pezzo 2, Task 14) -------------------
 
-fn key_row(index: u16, kind: &str, value: &str, label: &str) -> ui::KeyRow {
+pub(crate) fn key_row(index: u16, kind: &str, value: &str, label: &str) -> ui::KeyRow {
     ui::KeyRow {
         module: 0,
         index,
@@ -4872,7 +4877,13 @@ fn firmware_entry(fill: char, vendor: &str, models: &[&str], version: &str) -> s
     })
 }
 
-async fn add_firmware(state: &AppState, fill: char, vendor: &str, models: &[&str], version: &str) {
+pub(crate) async fn add_firmware(
+    state: &AppState,
+    fill: char,
+    vendor: &str,
+    models: &[&str],
+    version: &str,
+) {
     use yggdrasil_telephony::provisioning::{FirmwareEntry, Vendor, firmware_store};
     let value = firmware_entry(fill, vendor, models, version);
     let entry = FirmwareEntry {
@@ -5616,7 +5627,7 @@ async fn tui_writes_extension_encryption_and_trunk_transport() {
 
 // --- Rubrica (Fase 3, pezzo 6, Task 7) --------------------------------------
 
-fn contact_payload(first: &str, company: &str, numbers: &[(&str, &str)]) -> String {
+pub(crate) fn contact_payload(first: &str, company: &str, numbers: &[(&str, &str)]) -> String {
     serde_json::json!({
         "first_name": first,
         "last_name": "",
@@ -6412,7 +6423,7 @@ async fn personal_contacts_ops_do_not_exist_in_the_channel() {
 
 // --- Rubrica sui telefoni (Fase 3, pezzo 8, Task 7) -------------------------
 
-fn directory_form(enabled: &str, lists: [&str; 3], max: &str) -> ui::DirectoryForm {
+pub(crate) fn directory_form(enabled: &str, lists: [&str; 3], max: &str) -> ui::DirectoryForm {
     ui::DirectoryForm {
         enabled: enabled.into(),
         extensions: lists[0].into(),
@@ -6557,7 +6568,7 @@ async fn login_as(service: &Service, tenant: &str, username: &str) -> Client {
     client
 }
 
-fn user_input(username: &str, password: &str, roles: &[&str]) -> UserInput {
+pub(crate) fn user_input(username: &str, password: &str, roles: &[&str]) -> UserInput {
     UserInput {
         username: username.to_string(),
         display_name: format!("Utente {username}"),
@@ -6567,7 +6578,7 @@ fn user_input(username: &str, password: &str, roles: &[&str]) -> UserInput {
     }
 }
 
-fn role_input(slug: &str, name: &str, grants: &[(&str, AccessLevel)]) -> RoleInput {
+pub(crate) fn role_input(slug: &str, name: &str, grants: &[(&str, AccessLevel)]) -> RoleInput {
     RoleInput {
         slug: slug.to_string(),
         name: name.to_string(),
@@ -7353,7 +7364,7 @@ async fn disabled_user_cannot_open_or_keep_a_tui_session() {
 
 // --- Applicazioni e loro token (Fase 4, pezzo 2) ----------------------------
 
-fn app_input(name: &str, grants: &[(Module, AccessLevel)]) -> ui::ApplicationInput {
+pub(crate) fn app_input(name: &str, grants: &[(Module, AccessLevel)]) -> ui::ApplicationInput {
     ui::ApplicationInput {
         name: name.to_string(),
         description: String::new(),
@@ -7367,7 +7378,7 @@ fn app_input(name: &str, grants: &[(Module, AccessLevel)]) -> ui::ApplicationInp
     }
 }
 
-fn token_input(label: &str, expires_on: &str) -> ui::TokenInput {
+pub(crate) fn token_input(label: &str, expires_on: &str) -> ui::TokenInput {
     ui::TokenInput {
         label: label.to_string(),
         expires_on: expires_on.to_string(),
@@ -7988,7 +7999,7 @@ async fn presence_ops_keep_permissions_and_source() {
 
 // --- Webhook (Fase 4, pezzo 9) ----------------------------------------------
 
-fn webhook_input(url: &str) -> ui::WebhookInput {
+pub(crate) fn webhook_input(url: &str) -> ui::WebhookInput {
     ui::WebhookInput {
         url: url.to_string(),
         description: String::new(),
@@ -7998,12 +8009,12 @@ fn webhook_input(url: &str) -> ui::WebhookInput {
 
 /// Destinatario locale su 127.0.0.1: 200, o 500 se `ok` è spento.
 #[derive(Clone)]
-struct WebhookSink {
+pub(crate) struct WebhookSink {
     hits: std::sync::Arc<std::sync::atomic::AtomicUsize>,
-    ok: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pub(crate) ok: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
-async fn webhook_sink() -> (std::net::SocketAddr, WebhookSink) {
+pub(crate) async fn webhook_sink() -> (std::net::SocketAddr, WebhookSink) {
     use std::sync::atomic::Ordering;
     let sink = WebhookSink {
         hits: Default::default(),
@@ -8439,7 +8450,7 @@ async fn webhook_networks_ops_are_platform_only() {
 
 // --- Token personali (Fase 4, pezzo 10) --------------------------------------
 
-fn my_token_input(label: &str) -> ui::NewPersonalTokenInput {
+pub(crate) fn my_token_input(label: &str) -> ui::NewPersonalTokenInput {
     ui::NewPersonalTokenInput {
         label: label.to_string(),
         days: 30,

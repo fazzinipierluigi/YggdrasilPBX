@@ -128,6 +128,7 @@ mod tftp_server;
 mod tls;
 mod trunks;
 mod tui_channel;
+mod tui_contract;
 mod ui_applications;
 mod ui_assets;
 mod ui_auth;
