@@ -38,6 +38,13 @@ pub struct AsteriskStatus {
     /// notifiche), riusciti o no.
     #[serde(default)]
     pub reloads: u32,
+    /// Reload via ARI iniziati: cresce quando la finestra di accorpamento
+    /// si chiude, prima delle richieste ARI. Una notifica arrivata dopo
+    /// quel punto vale per il reload seguente, quindi i file scritti prima
+    /// di leggere questo valore `n` sono caricati al più tardi dal reload
+    /// numero `n + 1` (contato in `reloads` alla fine).
+    #[serde(default)]
+    pub reloads_started: u32,
     /// Ora ed esito dell'ultimo reload via ARI, `None` se mai tentato. Un
     /// esito negativo è seguito da un riavvio (contato in `restarts`).
     #[serde(default)]
@@ -62,6 +69,7 @@ impl AsteriskStatus {
             last_restart_unix: None,
             last_health_ok: None,
             reloads: 0,
+            reloads_started: 0,
             last_reload: None,
         }
     }

@@ -108,6 +108,7 @@ async fn the_dashboard_page_is_complete_on_a_multi_thread_runtime() {
         last_restart_unix: None,
         last_health_ok: Some(true),
         reloads: 0,
+        reloads_started: 0,
         last_reload: None,
     });
 

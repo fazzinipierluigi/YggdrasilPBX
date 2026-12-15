@@ -225,6 +225,7 @@ fn running() -> AsteriskStatus {
         last_restart_unix: Some(1_792_159_380),
         last_health_ok: Some(true),
         reloads: 5,
+        reloads_started: 5,
         last_reload: Some(ReloadOutcome {
             at_unix: 1_792_159_400,
             ok: true,
@@ -311,6 +312,7 @@ async fn system_status_returns_the_published_status_and_mongo_ok() {
         last_restart_unix: Some(1_792_159_999),
         last_health_ok: Some(true),
         reloads: 0,
+        reloads_started: 0,
         last_reload: None,
     });
     let reply = status_call(
@@ -424,6 +426,7 @@ async fn the_dashboard_pages_show_asterisk_and_mongo() {
         last_restart_unix: Some(1_792_159_380),
         last_health_ok: Some(true),
         reloads: 0,
+        reloads_started: 0,
         last_reload: None,
     });
     let reply = page(ui::router(fixture.state.clone()), "/acme/", &fixture.reader).await;
@@ -474,6 +477,7 @@ async fn every_supervisor_state_is_returned_with_its_own_name() {
             last_restart_unix: Some(42),
             last_health_ok: Some(false),
             reloads: 1,
+            reloads_started: 1,
             last_reload: Some(ReloadOutcome {
                 at_unix: 43,
                 ok: false,

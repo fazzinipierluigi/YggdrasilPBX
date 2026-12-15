@@ -151,6 +151,7 @@ fn fake_supervisor(state: &AppState) -> tokio::sync::watch::Sender<AsteriskStatu
         loop {
             reload.notified().await;
             publisher.send_modify(|current| {
+                current.reloads_started += 1;
                 current.reloads += 1;
                 current.last_reload = Some(ReloadOutcome {
                     at_unix: 1,

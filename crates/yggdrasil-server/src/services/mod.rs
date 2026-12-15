@@ -206,10 +206,10 @@ async fn generate_once(state: AppState) -> Result<bool, ServiceError> {
         }
     };
     if changed {
-        // Il reload che caricherà questi file è il primo contato dopo
-        // questo punto: il conteggio va letto prima della notifica.
-        let reloads = state.asterisk_status.borrow().reloads;
-        state.regeneration.expect_reload(reloads.saturating_add(1));
+        // I file sono scritti: li carica al più tardi il reload che inizia
+        // dopo questo punto. Il conteggio va letto prima della notifica.
+        let started = state.asterisk_status.borrow().reloads_started;
+        state.regeneration.expect_reload(started.saturating_add(1));
         state.asterisk_reload.notify_one();
     }
     // Follow-me e operatori: la semina di AstDB segue ogni generazione.
