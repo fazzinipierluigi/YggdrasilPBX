@@ -37,9 +37,9 @@ use crate::contacts::{
 use crate::pages::manage::{
     EditPageHeader, EmptyState, ErrorAlert, FORM_GRID, GridColumn, ListGrid, Loading, NewButton,
     NoScriptNotice, RowEditButton, SectionCard, TextField, Toast, encode_query, field_error,
-    general_error, link_button_class, use_hydrated,
+    general_error, link_button_class, notice, tab_of, use_hydrated,
 };
-use crate::pages::{PageHeader, TenantShell, path_param};
+use crate::pages::{PageHeader, TenantShell, go, path_param};
 use crate::personal_contacts as personal;
 use crate::server::{
     AccessLevel, ContactDetail, ContactForm, ContactRow, ContactSettingsView, ContactsSettingsSave,
@@ -202,24 +202,15 @@ impl Scope {
     }
 }
 
-/// La scheda dall'URL (`?scheda=…`), fra quelle visibili; la prima se manca.
-pub fn tab_of(value: Option<String>, with_read: bool) -> &'static str {
-    value
-        .and_then(|value| {
-            TABS.iter()
-                .find(|(tab, _)| *tab == value && (with_read || *tab == "contatti"))
-                .map(|(tab, _)| *tab)
-        })
-        .unwrap_or(TABS[0].0)
-}
-
 /// Avviso dell'esito dall'URL (`?esito=…`): solo valori noti, testo fisso.
 pub fn contacts_notice(outcome: Option<String>) -> Option<&'static str> {
-    match outcome.as_deref()? {
-        "salvato" => Some(texts::CONTACT_SAVED),
-        "cancellato" => Some(texts::CONTACT_DELETED),
-        _ => None,
-    }
+    notice(
+        outcome,
+        &[
+            ("salvato", texts::CONTACT_SAVED),
+            ("cancellato", texts::CONTACT_DELETED),
+        ],
+    )
 }
 
 /// Pagina dell'URL (`?pagina=…`, da 1), come indice da 0.
@@ -284,7 +275,9 @@ pub fn ContactsPage() -> impl IntoView {
     let can_write = level >= AccessLevel::Scrittura;
     let query = use_query_map().read_untracked();
     let notice = contacts_notice(query.get("esito"));
-    let tab = tab_of(query.get("scheda"), with_read);
+    let tab = tab_of(&TABS, query.get("scheda").as_deref(), |tab| {
+        with_read || tab == "contatti"
+    });
     let initial_q = query.get("q").unwrap_or_default();
     let initial_page = page_of(query.get("pagina"));
     let settings = with_read.then(|| {
@@ -1424,13 +1417,6 @@ fn form_of(
                 number: row.number.get_untracked(),
             })
             .collect(),
-    }
-}
-
-/// Va alla pagina `path` caricandola dal server.
-fn go(path: &str) {
-    if let Some(window) = web_sys::window() {
-        let _ = window.location().set_href(path);
     }
 }
 

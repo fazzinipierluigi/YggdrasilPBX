@@ -763,7 +763,7 @@ pub fn KeysTab(
 
 /// Esito dall'URL (`?esito=modello_salvato`): solo valori noti.
 pub fn template_notice(outcome: Option<String>) -> Option<&'static str> {
-    (outcome.as_deref() == Some("modello_salvato")).then_some(TEMPLATE_SAVED)
+    crate::pages::manage::notice(outcome, &[("modello_salvato", TEMPLATE_SAVED)])
 }
 
 /// Pagina dell'editor del modello dei tasti (`Phones: Lettura`;

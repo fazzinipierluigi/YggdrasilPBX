@@ -28,8 +28,8 @@ use crate::components::ui::input::InputType;
 use crate::components::ui::tabs::{Tabs, TabsContent, TabsList, TabsTrigger, TabsVariant};
 use crate::pages::dashboard::format_restart;
 use crate::pages::manage::{
-    CheckField, ErrorAlert, GridColumn, ListGrid, Loading, NoScriptNotice, SectionCard,
-    SelectField, SuccessNotice, TextField, general_error, link_button_class, use_hydrated,
+    self, CheckField, ErrorAlert, GridColumn, ListGrid, Loading, NoScriptNotice, SectionCard,
+    SelectField, SuccessNotice, TextField, general_error, link_button_class, notice, use_hydrated,
 };
 use crate::pages::{PageHeader, PlatformShell};
 use crate::security::{
@@ -69,28 +69,32 @@ pub const TABS: [(&str, &str); 4] = [
 /// Avviso dell'esito dall'URL (`?esito=…`): solo valori noti, il testo è
 /// fisso, perché l'URL lo può scrivere chiunque.
 pub fn security_notice(outcome: Option<String>) -> Option<&'static str> {
-    let text = match outcome.as_deref()? {
-        "rete_aggiunta" => "Rete aggiunta: la configurazione è già stata aggiornata.",
-        "rete_tolta" => "Rete tolta: la configurazione è già stata aggiornata.",
-        "accesso_cambiato" => "Accesso al servizio cambiato.",
-        "blocco_messo" => "IP bloccato.",
-        "blocco_tolto" => "Blocco tolto: l'IP può di nuovo accedere.",
-        "impostazioni_salvate" => "Impostazioni del rilevamento salvate.",
-        "reti_webhook" => crate::webhooks::NETWORKS_SAVED,
-        _ => return None,
-    };
-    Some(text)
+    notice(
+        outcome,
+        &[
+            (
+                "rete_aggiunta",
+                "Rete aggiunta: la configurazione è già stata aggiornata.",
+            ),
+            (
+                "rete_tolta",
+                "Rete tolta: la configurazione è già stata aggiornata.",
+            ),
+            ("accesso_cambiato", "Accesso al servizio cambiato."),
+            ("blocco_messo", "IP bloccato."),
+            ("blocco_tolto", "Blocco tolto: l'IP può di nuovo accedere."),
+            (
+                "impostazioni_salvate",
+                "Impostazioni del rilevamento salvate.",
+            ),
+            ("reti_webhook", crate::webhooks::NETWORKS_SAVED),
+        ],
+    )
 }
 
 /// La scheda scelta dall'URL (`?scheda=…`); le Reti se manca o non è nota.
 pub fn tab_of(value: Option<String>) -> &'static str {
-    value
-        .and_then(|value| {
-            TABS.iter()
-                .find(|(tab, _)| *tab == value)
-                .map(|(tab, _)| *tab)
-        })
-        .unwrap_or(TABS[0].0)
+    manage::tab_of(&TABS, value.as_deref(), |_| true)
 }
 
 /// Sicurezza della piattaforma (sessione di piattaforma).

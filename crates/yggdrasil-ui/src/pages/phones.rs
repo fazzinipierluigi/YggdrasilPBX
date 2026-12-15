@@ -37,7 +37,7 @@ use crate::pages::manage::{
     CellFn, CheckField, CopyField, DeleteCard, DetailItem, EditPageHeader, EmptyState, ErrorAlert,
     FORM_GRID, GridColumn, ListGrid, Loading, NewButton, NoScriptNotice, ReadOnlyField,
     RowEditButton, RowFn, SectionCard, SelectField, SuccessNotice, TextField, encode_query,
-    field_error, general_error, link_button_class, use_hydrated,
+    field_error, general_error, link_button_class, notice, tab_of, use_hydrated,
 };
 use crate::pages::phone_directory::{DirectoryCard, DirectoryPhoneCard};
 use crate::pages::phone_files::{FilesTab, FirmwareTab};
@@ -187,29 +187,19 @@ pub const TABS: [(&str, &str); 6] = [
 
 /// Avviso dell'esito dall'URL (`?esito=…`): solo valori noti, testo fisso.
 pub fn phones_notice(outcome: Option<String>) -> Option<&'static str> {
-    let text = match outcome.as_deref()? {
-        "eliminato" => crate::phones::PHONE_DELETED,
-        "sconosciuto_tolto" => crate::phones::UNKNOWN_DELETED,
-        "impostazioni_salvate" => crate::phones::SETTINGS_SAVED,
-        "url_nuovo" => crate::phones::URL_ROTATED,
-        "modello_eliminato" => crate::phones::TEMPLATE_DELETED,
-        "file_ripristinato" => crate::phones::FILE_RESET,
-        "firmware_scelto" => crate::phones::FIRMWARE_CHOICE_SAVED,
-        "rubrica_salvata" => crate::phones::DIRECTORY_SAVED,
-        _ => return None,
-    };
-    Some(text)
-}
-
-/// La scheda dall'URL (`?scheda=…`), fra quelle visibili; la prima se manca.
-pub fn tab_of(value: Option<String>, with_read: bool) -> &'static str {
-    value
-        .and_then(|value| {
-            TABS.iter()
-                .find(|(tab, _)| *tab == value && (with_read || *tab == "telefoni"))
-                .map(|(tab, _)| *tab)
-        })
-        .unwrap_or(TABS[0].0)
+    notice(
+        outcome,
+        &[
+            ("eliminato", crate::phones::PHONE_DELETED),
+            ("sconosciuto_tolto", crate::phones::UNKNOWN_DELETED),
+            ("impostazioni_salvate", crate::phones::SETTINGS_SAVED),
+            ("url_nuovo", crate::phones::URL_ROTATED),
+            ("modello_eliminato", crate::phones::TEMPLATE_DELETED),
+            ("file_ripristinato", crate::phones::FILE_RESET),
+            ("firmware_scelto", crate::phones::FIRMWARE_CHOICE_SAVED),
+            ("rubrica_salvata", crate::phones::DIRECTORY_SAVED),
+        ],
+    )
 }
 
 /// «Yealink T54W».
@@ -268,7 +258,9 @@ pub fn PhonesPage() -> impl IntoView {
     let can_write = level >= AccessLevel::Scrittura;
     let query = use_query_map().read_untracked();
     let notice = phones_notice(query.get("esito"));
-    let tab = tab_of(query.get("scheda"), with_read);
+    let tab = tab_of(&TABS, query.get("scheda").as_deref(), |tab| {
+        with_read || tab == "telefoni"
+    });
     let phones = {
         let tenant = tenant.clone();
         Resource::new(|| (), move |_| phones_list(tenant.clone()))
@@ -1631,7 +1623,7 @@ pub const PHONE_TABS: [(&str, &str); 2] = [("telefono", TAB_PHONE), ("tasti", TA
 
 /// Avviso dell'esito dall'URL della pagina del telefono.
 pub fn phone_notice(outcome: Option<String>) -> Option<&'static str> {
-    (outcome.as_deref() == Some("tasti_salvati")).then_some(crate::phones::KEYS_SAVED)
+    notice(outcome, &[("tasti_salvati", crate::phones::KEYS_SAVED)])
 }
 
 /// Pagina del telefono (`Phones: Lettura`; modifica ed eliminazione con

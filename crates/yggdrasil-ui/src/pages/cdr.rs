@@ -20,7 +20,7 @@ use crate::components::ui::input::{Input, InputType};
 use crate::layout::PathViewMenuState;
 use crate::pages::manage::{
     DateField, EmptyState, ErrorAlert, GridColumn, InfoNotice, ListGrid, Loading, PaginationBar,
-    SelectField, encode_query, field_error, general_error, link_button_class,
+    SelectField, field_error, general_error, link_button_class, query_string,
 };
 use crate::pages::recordings::audio_url;
 use crate::pages::sounds::ListenButton;
@@ -58,25 +58,23 @@ fn query_from_url() -> CdrQuery {
 /// Collegamento alla pagina `page` con gli stessi filtri (solo quelli non
 /// vuoti).
 pub fn page_href(tenant: &str, query: &CdrQuery, page: u32) -> String {
-    let mut parts = Vec::new();
-    for (name, value) in [
-        ("number", &query.number),
-        ("from", &query.from),
-        ("to", &query.to),
-        ("direction", &query.direction),
-        ("outcome", &query.outcome),
-    ] {
-        if !value.is_empty() {
-            parts.push(format!("{name}={}", encode_query(value)));
-        }
-    }
-    if page > 0 {
-        parts.push(format!("page={page}"));
-    }
-    if parts.is_empty() {
+    let page = if page > 0 {
+        page.to_string()
+    } else {
+        String::new()
+    };
+    let search = query_string(&[
+        ("number", query.number.as_str()),
+        ("from", query.from.as_str()),
+        ("to", query.to.as_str()),
+        ("direction", query.direction.as_str()),
+        ("outcome", query.outcome.as_str()),
+        ("page", page.as_str()),
+    ]);
+    if search.is_empty() {
         format!("/{tenant}/admin/cdr")
     } else {
-        format!("/{tenant}/admin/cdr?{}", parts.join("&"))
+        format!("/{tenant}/admin/cdr?{search}")
     }
 }
 

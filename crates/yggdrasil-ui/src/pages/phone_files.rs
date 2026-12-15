@@ -321,7 +321,7 @@ pub fn FirmwareTab(rows: Vec<FirmwareRowView>, tenant: String, can_write: bool) 
 
 /// Avviso dell'esito dall'URL dell'editor.
 pub fn file_notice(outcome: Option<String>) -> Option<&'static str> {
-    (outcome.as_deref() == Some("file_salvato")).then_some(crate::phones::FILE_SAVED)
+    crate::pages::manage::notice(outcome, &[("file_salvato", crate::phones::FILE_SAVED)])
 }
 
 /// Editor del file personalizzato (`Phones: Scrittura`).

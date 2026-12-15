@@ -16,8 +16,8 @@ use crate::components::ui::input::{Input, InputType};
 use crate::pages::destination::{NumberInput, SoundField};
 use crate::pages::manage::{
     DateField, DetailItem, EmptyState, ErrorAlert, GridColumn, InfoNotice, ListGrid, Loading,
-    PaginationBar, SectionCard, SelectField, SuccessNotice, encode_query, field_error,
-    general_error, use_hydrated,
+    PaginationBar, SectionCard, SelectField, SuccessNotice, field_error, general_error,
+    query_string, use_hydrated,
 };
 use crate::pages::sounds::ListenButton;
 use crate::pages::{PageHeader, TenantShell, path_param};
@@ -60,25 +60,23 @@ fn query_from_url() -> RecordingsQuery {
 /// Collegamento alla pagina `page` con gli stessi filtri (solo quelli non
 /// vuoti).
 pub fn page_href(tenant: &str, query: &RecordingsQuery, page: u32) -> String {
-    let mut parts = Vec::new();
-    for (name, value) in [
-        ("number", &query.number),
-        ("from", &query.from),
-        ("to", &query.to),
-        ("extension", &query.extension),
-        ("origin", &query.origin),
-    ] {
-        if !value.is_empty() {
-            parts.push(format!("{name}={}", encode_query(value)));
-        }
-    }
-    if page > 0 {
-        parts.push(format!("page={page}"));
-    }
-    if parts.is_empty() {
+    let page = if page > 0 {
+        page.to_string()
+    } else {
+        String::new()
+    };
+    let search = query_string(&[
+        ("number", query.number.as_str()),
+        ("from", query.from.as_str()),
+        ("to", query.to.as_str()),
+        ("extension", query.extension.as_str()),
+        ("origin", query.origin.as_str()),
+        ("page", page.as_str()),
+    ]);
+    if search.is_empty() {
         format!("/{tenant}/admin/recordings")
     } else {
-        format!("/{tenant}/admin/recordings?{}", parts.join("&"))
+        format!("/{tenant}/admin/recordings?{search}")
     }
 }
 

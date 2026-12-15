@@ -61,13 +61,14 @@ const EXPIRES_LABEL: &str = "Scadenza";
 
 /// Avviso dell'esito dall'URL (`?esito=…`): solo valori noti, testo fisso.
 pub fn sip_tls_notice(outcome: Option<String>) -> Option<&'static str> {
-    let text = match outcome.as_deref()? {
-        "acceso" => ENABLED_TOAST,
-        "spento" => DISABLED_TOAST,
-        "ricaricato" => RELOADED_TOAST,
-        _ => return None,
-    };
-    Some(text)
+    crate::pages::manage::notice(
+        outcome,
+        &[
+            ("acceso", ENABLED_TOAST),
+            ("spento", DISABLED_TOAST),
+            ("ricaricato", RELOADED_TOAST),
+        ],
+    )
 }
 
 /// Pagina «SIP cifrato» (sessione di piattaforma).

@@ -127,9 +127,7 @@ pub fn backup_notice(
 
 /// La scheda dall'URL; «Stato» se manca o non è nota.
 pub fn tab_of(value: Option<&str>) -> &'static str {
-    value
-        .and_then(|value| TABS.iter().find(|(tab, _)| *tab == value))
-        .map_or(TABS[0].0, |(tab, _)| *tab)
+    crate::pages::manage::tab_of(&TABS, value, |_| true)
 }
 
 /// Backup della piattaforma (sessione di piattaforma).

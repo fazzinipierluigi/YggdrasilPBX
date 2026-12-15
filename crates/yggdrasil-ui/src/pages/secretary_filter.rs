@@ -103,12 +103,8 @@ pub fn SecretaryFilterCard(
 }
 
 fn state_badge(active: bool) -> impl IntoView {
-    let (variant, text) = if active {
-        (BadgeVariant::Default, "Attivo")
-    } else {
-        (BadgeVariant::Secondary, "Non attivo")
-    };
-    view! { <span data-name="SecretaryFilterState"><Badge variant=variant>{text}</Badge></span> }
+    let badge = crate::pages::manage::state_badge(active, "Attivo", "Non attivo");
+    view! { <span data-name="SecretaryFilterState">{badge}</span> }
 }
 
 /// Numeri che passano censurati: si leggono, non si scrivono.

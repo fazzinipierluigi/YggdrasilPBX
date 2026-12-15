@@ -12,10 +12,6 @@
 //! tenant della piattaforma ([`UsersTarget::Platform`]), che crea utenti,
 //! reimposta password e assegna ruoli ma non modifica, disattiva o elimina.
 
-use crate::components::ui::alert_dialog::{
-    AlertDialog, AlertDialogBody, AlertDialogClose, AlertDialogContent, AlertDialogDescription,
-    AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
-};
 use crate::components::ui::badge::{Badge, BadgeVariant};
 use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
 use crate::components::ui::checkbox::Checkbox;
@@ -28,9 +24,9 @@ use crate::components::ui::input::{Input, InputType};
 use crate::pages::dashboard::format_restart;
 use crate::pages::manage::{
     CopyField, ErrorAlert, GridColumn, ListGrid, Loading, NoScriptNotice, SearchBox, SuccessNotice,
-    field_error, general_error, matches_search, shown_label, use_hydrated,
+    field_error, general_error, matches_search, notice, shown_label, use_hydrated,
 };
-use crate::pages::{PageHeader, TenantShell, path_param};
+use crate::pages::{ConfirmActionDialog, PageHeader, TenantShell, go, path_param};
 use crate::server::{
     CreatedUserView, ManageError, PasswordResetView, RoleChoice, UserRow, UsersView,
     ui_platform_tenant_users_create, ui_platform_tenant_users_reset_password,
@@ -80,23 +76,18 @@ impl UsersTarget {
 
 /// Avviso dell'esito dall'URL (`?esito=…`).
 pub fn users_notice(outcome: Option<String>) -> Option<&'static str> {
-    Some(match outcome.as_deref()? {
-        "creato" => texts::USER_CREATED,
-        "salvato" => texts::USER_SAVED,
-        "disattivato" => texts::USER_DISABLED,
-        "riattivato" => texts::USER_ENABLED,
-        "eliminato" => texts::USER_DELETED,
-        "ruoli" => texts::ROLES_SAVED,
-        "password" => texts::PASSWORD_RESET_DONE,
-        _ => return None,
-    })
-}
-
-/// Va alla pagina `path` caricandola dal server.
-fn go(path: &str) {
-    if let Some(window) = web_sys::window() {
-        let _ = window.location().set_href(path);
-    }
+    notice(
+        outcome,
+        &[
+            ("creato", texts::USER_CREATED),
+            ("salvato", texts::USER_SAVED),
+            ("disattivato", texts::USER_DISABLED),
+            ("riattivato", texts::USER_ENABLED),
+            ("eliminato", texts::USER_DELETED),
+            ("ruoli", texts::ROLES_SAVED),
+            ("password", texts::PASSWORD_RESET_DONE),
+        ],
+    )
 }
 
 /// L'utente corrisponde alla ricerca (nome, utente, email, ruoli).
@@ -1093,52 +1084,36 @@ fn EditUserDialog(row: UserRow, target: UsersTarget) -> impl IntoView {
     .into_any()
 }
 
-/// Errore di un'azione confermata in un `AlertDialog`, sotto le domande.
-#[component]
-fn ActionError(#[prop(into)] error: Signal<Option<ManageError>>, login: String) -> impl IntoView {
-    move || {
-        error
-            .get()
-            .map(|error| view! { <ErrorAlert error=error tenant=login.clone() /> })
-    }
-}
-
 /// «Disattiva» o «Riattiva».
 #[component]
 fn ToggleActiveDialog(row: UserRow, target: UsersTarget) -> impl IntoView {
-    let hydrated = use_hydrated();
     let activate = !row.active;
     let save = {
         let (target, row) = (target.clone(), row.clone());
         Action::new(move |_: &()| {
-            update(
+            let task = update(
                 target.clone(),
                 row.id.clone(),
                 row.display_name.clone(),
                 row.email.clone().unwrap_or_default(),
                 activate,
-            )
+            );
+            async move { task.await.map(|_| ()) }
         })
     };
-    let pending = save.pending();
-    let error = Signal::derive(move || save.value().get().and_then(Result::err));
     let done_href = target.list_href(if activate {
         "riattivato"
     } else {
         "disattivato"
     });
-    Effect::new(move |_| {
-        if let Some(Ok(_)) = save.value().get() {
-            go(&done_href);
-        }
-    });
-    let (label, kind, description) = if activate {
-        (texts::ENABLE_USER, "enable", None)
+    let (label, kind, description, variant) = if activate {
+        (texts::ENABLE_USER, "enable", None, ButtonVariant::Default)
     } else {
         (
             texts::DISABLE_USER,
             "disable",
             Some(texts::DISABLE_USER_DESCRIPTION),
+            ButtonVariant::Destructive,
         )
     };
     let question = format!(
@@ -1146,31 +1121,17 @@ fn ToggleActiveDialog(row: UserRow, target: UsersTarget) -> impl IntoView {
         texts::user_label(&row.display_name, &row.username)
     );
     view! {
-        <AlertDialog>
+        <ConfirmActionDialog
+            title=question
+            description=description
+            action=save
+            done_href=done_href
+            tenant=target.login()
+            confirm=label
+            variant=variant
+        >
             <RowDialogKey key=action_marker(kind, &row) />
-            <AlertDialogContent class="max-w-lg">
-                <AlertDialogBody>
-                    <AlertDialogHeader>
-                        <AlertDialogTitle>{question}</AlertDialogTitle>
-                        {description.map(|text| view! { <AlertDialogDescription>{text}</AlertDialogDescription> })}
-                    </AlertDialogHeader>
-                    <ActionError error=error login=target.login() />
-                    <AlertDialogFooter>
-                        <AlertDialogClose>{texts::CANCEL}</AlertDialogClose>
-                        <Button
-                            variant=if activate { ButtonVariant::Default } else { ButtonVariant::Destructive }
-                            attr:r#type="button"
-                            attr:disabled=move || !hydrated.get() || pending.get()
-                            on:click=move |_| {
-                                save.dispatch(());
-                            }
-                        >
-                            {label}
-                        </Button>
-                    </AlertDialogFooter>
-                </AlertDialogBody>
-            </AlertDialogContent>
-        </AlertDialog>
+        </ConfirmActionDialog>
     }
     .into_any()
 }
@@ -1178,50 +1139,27 @@ fn ToggleActiveDialog(row: UserRow, target: UsersTarget) -> impl IntoView {
 /// «Elimina».
 #[component]
 fn DeleteUserDialog(row: UserRow, target: UsersTarget) -> impl IntoView {
-    let hydrated = use_hydrated();
     let delete = {
         let (tenant, id) = (target.slug(), row.id.clone());
         Action::new(move |_: &()| ui_users_delete(tenant.clone(), id.clone()))
     };
-    let pending = delete.pending();
-    let error = Signal::derive(move || delete.value().get().and_then(Result::err));
     let done_href = target.list_href("eliminato");
-    Effect::new(move |_| {
-        if let Some(Ok(())) = delete.value().get() {
-            go(&done_href);
-        }
-    });
     let question = format!(
         "{} {}?",
         texts::DELETE_USER,
         texts::user_label(&row.display_name, &row.username)
     );
     view! {
-        <AlertDialog>
+        <ConfirmActionDialog
+            title=question
+            description=Some(texts::DELETE_USER_DESCRIPTION)
+            action=delete
+            done_href=done_href
+            tenant=target.login()
+            confirm=texts::DELETE_USER
+        >
             <RowDialogKey key=action_marker("delete", &row) />
-            <AlertDialogContent class="max-w-lg">
-                <AlertDialogBody>
-                    <AlertDialogHeader>
-                        <AlertDialogTitle>{question}</AlertDialogTitle>
-                        <AlertDialogDescription>{texts::DELETE_USER_DESCRIPTION}</AlertDialogDescription>
-                    </AlertDialogHeader>
-                    <ActionError error=error login=target.login() />
-                    <AlertDialogFooter>
-                        <AlertDialogClose>{texts::CANCEL}</AlertDialogClose>
-                        <Button
-                            variant=ButtonVariant::Destructive
-                            attr:r#type="button"
-                            attr:disabled=move || !hydrated.get() || pending.get()
-                            on:click=move |_| {
-                                delete.dispatch(());
-                            }
-                        >
-                            {texts::DELETE_USER}
-                        </Button>
-                    </AlertDialogFooter>
-                </AlertDialogBody>
-            </AlertDialogContent>
-        </AlertDialog>
+        </ConfirmActionDialog>
     }
     .into_any()
 }

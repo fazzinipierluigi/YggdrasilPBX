@@ -62,7 +62,7 @@ use crate::pages::presence::PRESENCE_STATUSES;
 use crate::pages::sounds::ListenButton;
 use crate::pages::users::RowDialogKey;
 use crate::pages::webphone::WebPhoneCard;
-use crate::pages::{PageHeader, TenantShell, arm_scripts, path_param};
+use crate::pages::{PageHeader, TenantShell, arm_scripts, go, path_param};
 use crate::server::{
     ACCESS_DENIED, CtiCallView, CtiContactRow, CtiContactsView, CtiHistoryRowView, CtiHistoryView,
     CtiMessageView, CtiOverviewView, CtiPresenceView, CtiVoicemailView, ManageError, OUTCOMES,
@@ -123,13 +123,6 @@ fn browser_now() -> String {
     let unix = (date.get_time() / 1000.0).floor() as i64;
     let offset = -(date.get_timezone_offset() as i64) * 60;
     texts::rfc3339_at(unix, offset)
-}
-
-/// Va a `path` caricando la pagina dal server.
-fn go(path: &str) {
-    if let Some(window) = web_sys::window() {
-        let _ = window.location().set_href(path);
-    }
 }
 
 /// Ricarica la pagina (l'interno legato è cambiato: §8.9).

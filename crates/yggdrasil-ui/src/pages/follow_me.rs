@@ -2,7 +2,6 @@
 //! e catena di passi.
 
 use crate::call_apps::{DestinationContext, FOLLOW_ME_CONFIRM_HINT};
-use crate::components::ui::badge::{Badge, BadgeVariant};
 use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
 use crate::pages::destination::{DestinationEditor, NumberInput, RefusedExitsNotice, ToggleField};
 use crate::pages::ivrs::destination_summary;
@@ -58,12 +57,8 @@ pub fn FollowMeCard(data: FollowMeData, tenant: String, number: String) -> impl 
 }
 
 fn state_badge(active: bool) -> impl IntoView {
-    let (variant, text) = if active {
-        (BadgeVariant::Default, "Attivo")
-    } else {
-        (BadgeVariant::Secondary, "Non attivo")
-    };
-    view! { <span data-name="FollowMeState"><Badge variant=variant>{text}</Badge></span> }
+    let badge = crate::pages::manage::state_badge(active, "Attivo", "Non attivo");
+    view! { <span data-name="FollowMeState">{badge}</span> }
 }
 
 #[component]

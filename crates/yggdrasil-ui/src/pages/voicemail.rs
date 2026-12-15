@@ -13,7 +13,7 @@ use crate::components::ui::badge::{Badge, BadgeVariant};
 use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
 use crate::pages::manage::{
     EmptyState, ErrorAlert, GridColumn, InfoNotice, ListGrid, Loading, SectionCard, SuccessNotice,
-    link_button_class, use_hydrated,
+    link_button_class, state_badge, use_hydrated,
 };
 use crate::pages::sounds::ListenButton;
 use crate::pages::{PageHeader, TenantShell, path_param};
@@ -55,15 +55,6 @@ pub fn VoicemailPage() -> impl IntoView {
     .into_any()
 }
 
-fn state_badge(enabled: bool) -> AnyView {
-    let (variant, text) = if enabled {
-        (BadgeVariant::Default, "Attiva")
-    } else {
-        (BadgeVariant::Secondary, "Spenta")
-    };
-    view! { <Badge variant=variant>{text}</Badge> }.into_any()
-}
-
 #[component]
 fn BoxesGrid(rows: Vec<VoicemailBoxRow>, tenant: String) -> impl IntoView {
     if rows.is_empty() {
@@ -90,7 +81,7 @@ fn BoxesGrid(rows: Vec<VoicemailBoxRow>, tenant: String) -> impl IntoView {
     ];
     let cell = Arc::new(|row: &VoicemailBoxRow, column: &'static str| match column {
         "extension" => row.extension.clone().into_any(),
-        "state" => state_badge(row.enabled),
+        "state" => state_badge(row.enabled, "Attiva", "Spenta"),
         _ => message_counts_label(row.new, row.old).into_any(),
     });
     let href = move |row: &VoicemailBoxRow| format!("/{tenant}/admin/voicemail/{}", row.extension);

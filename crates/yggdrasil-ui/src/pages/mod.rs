@@ -61,10 +61,15 @@ pub mod voicemail_box;
 pub mod webhooks;
 pub mod webphone;
 
+use crate::components::ui::alert_dialog::{
+    AlertDialog, AlertDialogBody, AlertDialogClose, AlertDialogContent, AlertDialogDescription,
+    AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+};
 use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
 use crate::layout::{AppShell, PathViewMenuState, platform_nav, tenant_nav_groups};
 use crate::pages::dashboard::{PlatformCountsPanel, SystemStatusPanel, TenantCountsPanel};
-use crate::server::{AccessLevel, PlatformLogout, TenantLogout, current_permissions};
+use crate::pages::manage::{ErrorAlert, use_hydrated};
+use crate::server::{AccessLevel, ManageError, PlatformLogout, TenantLogout, current_permissions};
 use icons::LogOut;
 use leptos::form::ActionForm;
 use leptos::prelude::*;
@@ -76,6 +81,81 @@ pub fn path_param(name: &str) -> String {
         .read_untracked()
         .get(name)
         .unwrap_or_default()
+}
+
+/// Va alla pagina `path` caricandola dal server.
+pub fn go(path: &str) {
+    if let Some(window) = web_sys::window() {
+        let _ = window.location().set_href(path);
+    }
+}
+
+/// Errore di un'azione confermata, sotto la domanda.
+#[component]
+pub fn ActionError(
+    #[prop(into)] error: Signal<Option<ManageError>>,
+    tenant: String,
+) -> impl IntoView {
+    move || {
+        error
+            .get()
+            .map(|error| view! { <ErrorAlert error=error tenant=tenant.clone() /> })
+    }
+}
+
+/// Dialogo di conferma di un'azione: la domanda `title`, la spiegazione
+/// facoltativa, l'errore dell'azione e i pulsanti «Annulla» e `confirm`
+/// (spento prima dell'idratazione e durante l'azione). Riuscita l'azione,
+/// carica `done_href` dal server. `children` è il pulsante o la chiave che
+/// apre il dialogo: si costruisce dentro il dialogo, di cui legge il
+/// contesto.
+#[component]
+pub fn ConfirmActionDialog(
+    children: Children,
+    #[prop(into)] title: String,
+    #[prop(default = None)] description: Option<&'static str>,
+    action: Action<(), Result<(), ManageError>>,
+    #[prop(into)] done_href: String,
+    #[prop(into)] tenant: String,
+    confirm: &'static str,
+    #[prop(default = ButtonVariant::Destructive)] variant: ButtonVariant,
+) -> impl IntoView {
+    let hydrated = use_hydrated();
+    let pending = action.pending();
+    let error = Signal::derive(move || action.value().get().and_then(Result::err));
+    Effect::new(move |_| {
+        if let Some(Ok(())) = action.value().get() {
+            go(&done_href);
+        }
+    });
+    view! {
+        <AlertDialog>
+            {children()}
+            <AlertDialogContent class="max-w-lg">
+                <AlertDialogBody>
+                    <AlertDialogHeader>
+                        <AlertDialogTitle>{title}</AlertDialogTitle>
+                        {description.map(|text| view! { <AlertDialogDescription>{text}</AlertDialogDescription> })}
+                    </AlertDialogHeader>
+                    <ActionError error=error tenant=tenant />
+                    <AlertDialogFooter>
+                        <AlertDialogClose>"Annulla"</AlertDialogClose>
+                        <Button
+                            variant=variant
+                            attr:r#type="button"
+                            attr:disabled=move || !hydrated.get() || pending.get()
+                            on:click=move |_| {
+                                action.dispatch(());
+                            }
+                        >
+                            {confirm}
+                        </Button>
+                    </AlertDialogFooter>
+                </AlertDialogBody>
+            </AlertDialogContent>
+        </AlertDialog>
+    }
+    .into_any()
 }
 
 /// Avvia gli script dei componenti di rust-ui sotto `root` creati dal

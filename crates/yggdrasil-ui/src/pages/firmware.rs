@@ -70,14 +70,15 @@ pub const CHECK_URL: &str = "/platform/firmware/check";
 
 /// Avviso dell'esito dall'URL (`?esito=…`): solo valori noti, testo fisso.
 pub fn firmware_notice(outcome: Option<String>) -> Option<&'static str> {
-    let text = match outcome.as_deref()? {
-        "firmware_caricato" => crate::phones::FIRMWARE_UPLOADED,
-        "firmware_aggiornato" => crate::phones::FIRMWARE_UPDATED,
-        "firmware_eliminato" => crate::phones::FIRMWARE_DELETED,
-        "predefinito_salvato" => crate::phones::DEFAULT_SAVED,
-        _ => return None,
-    };
-    Some(text)
+    crate::pages::manage::notice(
+        outcome,
+        &[
+            ("firmware_caricato", crate::phones::FIRMWARE_UPLOADED),
+            ("firmware_aggiornato", crate::phones::FIRMWARE_UPDATED),
+            ("firmware_eliminato", crate::phones::FIRMWARE_DELETED),
+            ("predefinito_salvato", crate::phones::DEFAULT_SAVED),
+        ],
+    )
 }
 
 /// Pagina «Firmware» (sessione di piattaforma).

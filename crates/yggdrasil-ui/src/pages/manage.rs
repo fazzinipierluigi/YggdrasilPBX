@@ -624,6 +624,101 @@ pub fn encode_query(value: &str) -> String {
         .collect()
 }
 
+/// Query dell'URL (senza `?`) con i parametri non vuoti di `params`, nel
+/// loro ordine e con i valori codificati; vuota se lo sono tutti.
+pub fn query_string(params: &[(&str, &str)]) -> String {
+    params
+        .iter()
+        .filter(|(_, value)| !value.is_empty())
+        .map(|(name, value)| format!("{name}={}", encode_query(value)))
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+/// Avviso dell'esito dall'URL (`?esito=…`): solo i valori di `table`, con
+/// il loro testo fisso, perché l'URL lo può scrivere chiunque.
+pub fn notice(outcome: Option<String>, table: &[(&str, &'static str)]) -> Option<&'static str> {
+    let outcome = outcome?;
+    table
+        .iter()
+        .find(|(value, _)| *value == outcome)
+        .map(|(_, text)| *text)
+}
+
+/// La scheda dall'URL (`?scheda=…`) fra le `tabs` (valore dell'URL ed
+/// etichetta) per cui `allowed` è vera; la prima se manca, non è nota o non
+/// è permessa.
+pub fn tab_of(
+    tabs: &[(&'static str, &'static str)],
+    value: Option<&str>,
+    allowed: impl Fn(&str) -> bool,
+) -> &'static str {
+    let first = tabs.first().map_or("", |(tab, _)| *tab);
+    value
+        .and_then(|value| tabs.iter().find(|(tab, _)| *tab == value && allowed(tab)))
+        .map_or(first, |(tab, _)| *tab)
+}
+
+/// Data e ora, o `never`.
+pub fn when(unix: Option<i64>, never: &'static str) -> AnyView {
+    match unix {
+        Some(unix) => crate::pages::dashboard::format_restart(unix).into_any(),
+        None => view! { <span class="text-muted-foreground">{never}</span> }.into_any(),
+    }
+}
+
+/// `Badge` di un interruttore: `on_label` pieno se acceso, `off_label`
+/// secondario se spento.
+pub fn state_badge(on: bool, on_label: &'static str, off_label: &'static str) -> AnyView {
+    let (variant, text) = if on {
+        (BadgeVariant::Default, on_label)
+    } else {
+        (BadgeVariant::Secondary, off_label)
+    };
+    view! { <Badge variant=variant>{text}</Badge> }.into_any()
+}
+
+/// `Badge` dello stato di un'applicazione o di un token: secondario se
+/// attivo, con il contorno altrimenti.
+pub fn status_badge(active: bool, label: &'static str) -> AnyView {
+    let variant = if active {
+        BadgeVariant::Secondary
+    } else {
+        BadgeVariant::Outline
+    };
+    view! { <Badge variant=variant>{label}</Badge> }.into_any()
+}
+
+/// Campo di testo, con l'errore del campo `field` del server.
+#[component]
+pub fn TextInput(
+    #[prop(into)] id: String,
+    field: &'static str,
+    label: &'static str,
+    #[prop(optional)] hint: Option<&'static str>,
+    #[prop(optional)] read_only: bool,
+    value: RwSignal<String>,
+    #[prop(into)] error: Signal<Option<ManageError>>,
+) -> impl IntoView {
+    let message = move || field_error(error.get(), field);
+    let invalid = move || if message().is_some() { "true" } else { "false" };
+    view! {
+        <Field class="gap-2" attr:data-invalid=invalid>
+            <FieldLabel html_for=id.clone()>{label}</FieldLabel>
+            <Input
+                id=id
+                readonly=read_only
+                autocomplete="off"
+                bind_value=value
+                attr:aria-invalid=invalid
+            />
+            {hint.map(|hint| view! { <FieldDescription class="text-xs">{hint}</FieldDescription> })}
+            {move || message().map(|message| view! { <FieldError>{message}</FieldError> })}
+        </Field>
+    }
+    .into_any()
+}
+
 /// Stato di registrazione come `Badge`: registrato, non registrato, non
 /// noto o non disponibile.
 #[component]
@@ -2314,4 +2409,38 @@ pub fn DateField(
         </Field>
     }
     .into_any()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TABS: [(&str, &str); 3] = [("uno", "Uno"), ("due", "Due"), ("tre", "Tre")];
+
+    #[test]
+    fn query_string_keeps_only_filled_values_encoded_and_in_order() {
+        assert_eq!(
+            query_string(&[("q", "mario rossi"), ("vuoto", ""), ("page", "2")]),
+            "q=mario%20rossi&page=2"
+        );
+        assert_eq!(query_string(&[("q", ""), ("page", "")]), "");
+        assert_eq!(query_string(&[]), "");
+    }
+
+    #[test]
+    fn notice_takes_only_known_outcomes() {
+        let table = [("salvato", "Salvato."), ("eliminato", "Eliminato.")];
+        assert_eq!(notice(Some("eliminato".into()), &table), Some("Eliminato."));
+        assert_eq!(notice(Some("<b>x</b>".into()), &table), None);
+        assert_eq!(notice(None, &table), None);
+    }
+
+    #[test]
+    fn tab_of_falls_back_to_the_first_allowed_or_known_tab() {
+        assert_eq!(tab_of(&TABS, Some("due"), |_| true), "due");
+        assert_eq!(tab_of(&TABS, Some("altro"), |_| true), "uno");
+        assert_eq!(tab_of(&TABS, None, |_| true), "uno");
+        assert_eq!(tab_of(&TABS, Some("tre"), |tab| tab == "uno"), "uno");
+        assert_eq!(tab_of(&[], Some("uno"), |_| true), "");
+    }
 }
