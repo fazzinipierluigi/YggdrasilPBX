@@ -372,8 +372,8 @@ use crate::queue::{Queue, list_queues};
 use crate::ring_group::{RingGroup, list_ring_groups};
 use crate::route::validate_destination;
 use crate::route::{
-    Destination, DestinationKind, InboundRoute, OutboundRoute, OutboundRule, TrunkGroup,
-    TrunkStrategy, list_inbound_routes, list_outbound_routes,
+    Destination, DestinationKind, InboundRoute, OutboundRoute, OutboundRule, TrunkStrategy,
+    list_inbound_routes, list_outbound_routes,
 };
 use crate::schedule::{
     Schedule, ScheduleRule, day_matches, list_schedules, parse_hhmm, reaches_cycle,
@@ -1403,15 +1403,10 @@ fn group_orders<'t>(trunks: &[&'t Trunk], strategy: TrunkStrategy) -> GroupOrder
             branches: Vec::new(),
         };
     }
-    let group = TrunkGroup {
-        trunks: trunks.iter().map(|trunk| trunk.name.clone()).collect(),
-        strategy,
-    };
-    let owned: Vec<Trunk> = trunks.iter().map(|trunk| (*trunk).clone()).collect();
     let order = |number: &str| -> Vec<&'t Trunk> {
-        order_by_cost(&group, &owned, number)
-            .iter()
-            .filter_map(|name| trunks.iter().copied().find(|trunk| &trunk.name == name))
+        order_by_cost(trunks, number)
+            .into_iter()
+            .filter_map(|index| trunks.get(index).copied())
             .collect()
     };
     let mut prefixes: Vec<&'t str> = trunks

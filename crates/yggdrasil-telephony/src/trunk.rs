@@ -232,28 +232,19 @@ pub fn trunk_cost(trunk: &Trunk, number: &str) -> (u32, u32) {
         .map_or((0, 0), |line| (line.per_minute, line.setup))
 }
 
-/// Trunk del gruppo dal più economico per `number` ([`trunk_cost`]: prezzo
-/// al minuto, poi scatto), a parità nell'ordine dell'elenco. La strategia
-/// del gruppo non conta. I trunk del gruppo che non sono in `trunks` (per
-/// esempio cancellati o non utilizzabili) sono tolti.
-pub fn order_by_cost(
-    group: &crate::route::TrunkGroup,
-    trunks: &[Trunk],
-    number: &str,
-) -> Vec<String> {
-    let mut found: Vec<(&String, (u32, u32))> = group
-        .trunks
+/// Indici in `trunks` (i trunk di un gruppo, nell'ordine dell'elenco) dal
+/// più economico per `number` ([`trunk_cost`]: prezzo al minuto, poi
+/// scatto), a parità nell'ordine dell'elenco. La strategia del gruppo non
+/// conta.
+pub fn order_by_cost(trunks: &[&Trunk], number: &str) -> Vec<usize> {
+    let mut found: Vec<(usize, (u32, u32))> = trunks
         .iter()
-        .filter_map(|name| {
-            trunks
-                .iter()
-                .find(|trunk| &trunk.name == name)
-                .map(|trunk| (name, trunk_cost(trunk, number)))
-        })
+        .map(|trunk| trunk_cost(trunk, number))
+        .enumerate()
         .collect();
     // Ordinamento stabile: a parità resta l'ordine dell'elenco.
     found.sort_by_key(|(_, cost)| *cost);
-    found.into_iter().map(|(name, _)| name.clone()).collect()
+    found.into_iter().map(|(index, _)| index).collect()
 }
 
 /// Campi del trunk introdotti in Fase 1. `TrunkOptions::default()` è il
