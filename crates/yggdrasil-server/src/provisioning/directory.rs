@@ -82,10 +82,7 @@ pub(crate) fn lock_bucket<T>(
     shared: &ProvisioningShared,
     f: impl FnOnce(&mut PhoneBucket) -> T,
 ) -> T {
-    match shared.directory_bucket.lock() {
-        Ok(mut bucket) => f(&mut bucket),
-        Err(poisoned) => f(&mut poisoned.into_inner()),
-    }
+    f(&mut crate::util::lock_unpoisoned(&shared.directory_bucket))
 }
 
 /// Elenchi della directory nel profilo del telefono e nel menu Snom (spec
@@ -179,9 +176,11 @@ fn parse_query(raw: Option<&str>) -> Option<DirectoryQuery> {
     Some(query)
 }
 
-/// MAC del percorso: 12 cifre esadecimali (maiuscole ammesse).
+/// MAC del percorso: 12 cifre esadecimali (maiuscole ammesse), senza
+/// separatori (con 12 caratteri, [`Mac::parse`] li accetta solo se sono
+/// tutti cifre).
 fn path_mac(text: &str) -> Option<Mac> {
-    if text.len() == 12 && text.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if text.len() == 12 {
         Mac::parse(text).ok()
     } else {
         None

@@ -89,7 +89,7 @@ use crate::services::ServiceError;
 use mongodb::Database;
 use mongodb::bson::DateTime;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::{Arc, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{Mutex, OwnedMutexGuard};
 use tokio::time::Instant;
@@ -511,7 +511,7 @@ pub struct Rooms(Arc<std::sync::Mutex<Registry>>);
 impl Rooms {
     fn registry(&self) -> std::sync::MutexGuard<'_, Registry> {
         // Nessuna sezione critica lascia il registro a metà.
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        crate::util::lock_unpoisoned(&self.0)
     }
 
     fn get(&self, slug: &str, number: &str) -> Option<Shared> {

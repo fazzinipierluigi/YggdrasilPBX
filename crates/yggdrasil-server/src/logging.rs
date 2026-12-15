@@ -66,10 +66,7 @@ impl ReopenableFileWriter {
         // fallibile viene eseguito mentre il lock è tenuto), ma recuperare
         // invece di propagare il panico è comunque l'idioma standard: non
         // panica mai, a differenza di `.unwrap()`.
-        let mut guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut guard = crate::util::lock_unpoisoned(&self.inner);
         *guard = file;
         Ok(())
     }

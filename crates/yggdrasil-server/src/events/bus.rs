@@ -420,10 +420,7 @@ fn envelope(id: &str, tail: &str) -> Envelope {
 
 impl EventBus {
     fn state(&self) -> MutexGuard<'_, State> {
-        self.inner
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        crate::util::lock_unpoisoned(&self.inner.state)
     }
 
     /// Pubblica un evento: sotto un solo lucchetto applica la sua modifica
@@ -604,10 +601,7 @@ impl EventBus {
     }
 
     fn connections(&self) -> MutexGuard<'_, Connections> {
-        self.inner
-            .connections
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        crate::util::lock_unpoisoned(&self.inner.connections)
     }
 
     /// Un posto per una connessione del WebSocket con la credenziale
@@ -671,20 +665,12 @@ impl EventBus {
 
     /// Tempi del protocollo per le connessioni che si aprono da ora.
     pub fn protocol_timings(&self) -> ProtocolTimings {
-        *self
-            .inner
-            .timings
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        *crate::util::lock_unpoisoned(&self.inner.timings)
     }
 
     /// Cambia i tempi del protocollo (i test li accorciano).
     pub fn set_protocol_timings(&self, timings: ProtocolTimings) {
-        *self
-            .inner
-            .timings
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = timings;
+        *crate::util::lock_unpoisoned(&self.inner.timings) = timings;
     }
 }
 

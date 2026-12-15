@@ -359,10 +359,8 @@ fn client_ip(parts: &Parts) -> Option<IpAddr> {
 /// applicazioni, [`limit_key`] per i token personali): `rate_limited` se è
 /// vuoto.
 fn check_limits(state: &AppState, key: &str) -> Result<(), ApiError> {
-    let allowed = match state.security.api_limits.lock() {
-        Ok(mut limits) => limits.check(key, Instant::now()),
-        Err(poisoned) => poisoned.into_inner().check(key, Instant::now()),
-    };
+    let allowed =
+        crate::util::lock_unpoisoned(&state.security.api_limits).check(key, Instant::now());
     allowed.map_err(|wait| ApiError::rate_limited(ceil_secs(wait)))
 }
 

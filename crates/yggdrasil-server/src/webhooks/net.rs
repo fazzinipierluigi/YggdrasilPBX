@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::error::Error as StdError;
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
@@ -426,10 +426,7 @@ impl ClientCache {
     /// Toglie tutti i client: i successivi si ricostruiscono alla prima
     /// richiesta, con un pool vuoto.
     pub fn clear(&self) {
-        self.clients
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clear();
+        crate::util::lock_unpoisoned(&self.clients).clear();
     }
 
     /// Il client del tenant per lo schema dato (`https`), costruito alla
@@ -443,7 +440,7 @@ impl ClientCache {
         tenant: &str,
         https: bool,
     ) -> Result<reqwest::Client, AttemptError> {
-        let mut clients = self.clients.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut clients = crate::util::lock_unpoisoned(&self.clients);
         let key = (tenant.to_string(), https);
         if let Some(client) = clients.get(&key) {
             return Ok(client.clone());

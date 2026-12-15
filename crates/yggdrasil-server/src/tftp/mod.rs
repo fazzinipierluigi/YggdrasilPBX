@@ -70,18 +70,12 @@ impl Default for TftpShared {
 impl TftpShared {
     /// Aggiorna lo stato; un mutex avvelenato si riprende comunque.
     pub fn set_status(&self, status: ListenerStatus) {
-        *self
-            .status
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = status;
+        *crate::util::lock_unpoisoned(&self.status) = status;
     }
 
     /// Copia dello stato.
     pub fn status(&self) -> ListenerStatus {
-        self.status
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+        crate::util::lock_unpoisoned(&self.status).clone()
     }
 }
 

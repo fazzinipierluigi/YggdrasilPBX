@@ -280,9 +280,7 @@ impl CallSessions {
 
     fn lock(&self) -> MutexGuard<'_, HashMap<String, Sender>> {
         // Nessuna sezione critica può lasciare la mappa a metà.
-        self.map
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        crate::util::lock_unpoisoned(&self.map)
     }
 
     pub(crate) fn shared(&self) -> &Shared {

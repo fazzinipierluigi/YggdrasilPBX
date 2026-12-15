@@ -132,9 +132,7 @@ static FLIGHTS: std::sync::LazyLock<
 
 /// Il lucchetto di [`FLIGHTS`], tenuto sempre senza `await`.
 fn lock_flights() -> std::sync::MutexGuard<'static, std::collections::HashMap<FlightKey, Flight>> {
-    FLIGHTS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    crate::util::lock_unpoisoned(&FLIGHTS)
 }
 
 /// Il compito delle generazioni di `key`: finché qualcuno aspetta, prende
@@ -281,9 +279,7 @@ impl RegenerationShared {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, RegenerationInner> {
-        self.inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        crate::util::lock_unpoisoned(&self.inner)
     }
 
     fn expect_reload(&self, target: u32) {

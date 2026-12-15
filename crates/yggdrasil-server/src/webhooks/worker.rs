@@ -11,7 +11,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::future::Future;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use mongodb::Database;
@@ -59,7 +59,7 @@ fn after(wait: Duration) -> i64 {
 
 impl DeliveryQueue {
     fn entries(&self) -> MutexGuard<'_, BTreeSet<QueuedDelivery>> {
-        self.entries.lock().unwrap_or_else(PoisonError::into_inner)
+        crate::util::lock_unpoisoned(&self.entries)
     }
 
     /// Mette in coda (una voce identica non si ripete) e sveglia il worker.
@@ -148,7 +148,7 @@ impl Slots {
 type SharedSlots = Arc<Mutex<Slots>>;
 
 fn slots(shared: &SharedSlots) -> MutexGuard<'_, Slots> {
-    shared.lock().unwrap_or_else(PoisonError::into_inner)
+    crate::util::lock_unpoisoned(&shared)
 }
 
 /// Il worker: rimette in coda le consegne `pending` di ogni tenant, poi

@@ -136,10 +136,11 @@ pub fn masked_path(file: &str) -> String {
 /// normalizzato e nome solo se validi, **mai la query** (`q` è testo
 /// dell'utente).
 pub fn masked_path_dir(mac: &str, name: &str) -> String {
-    let mac = if mac.len() == 12 && mac.bytes().all(|b| b.is_ascii_hexdigit()) {
-        mac.to_ascii_lowercase()
-    } else {
-        "<mac non valido>".to_string()
+    // 12 caratteri senza separatori: con questa lunghezza `Mac::parse`
+    // accetta solo 12 cifre esadecimali.
+    let mac = match yggdrasil_telephony::provisioning::Mac::parse(mac) {
+        Ok(parsed) if mac.len() == 12 => parsed.as_str().to_string(),
+        _ => "<mac non valido>".to_string(),
     };
     let name = if is_valid_file_name(name) {
         name

@@ -446,9 +446,7 @@ impl Runner {
     }
 
     fn state(&self) -> MutexGuard<'_, RunnerState> {
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        crate::util::lock_unpoisoned(&self.state)
     }
 
     /// Lega `key` a questa sessione.

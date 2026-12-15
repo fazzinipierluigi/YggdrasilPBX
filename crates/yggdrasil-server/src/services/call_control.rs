@@ -154,9 +154,7 @@ struct PendingEntry {
 
 impl PendingClickToCalls {
     fn lock(&self) -> std::sync::MutexGuard<'_, PendingState> {
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        crate::util::lock_unpoisoned(&self.0)
     }
 
     /// Riserva un posto per un click-to-call di `extension`, o il rifiuto.

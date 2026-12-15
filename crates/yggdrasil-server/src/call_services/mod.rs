@@ -541,9 +541,7 @@ pub struct Sessions(Arc<Mutex<HashMap<String, Sender>>>);
 impl Sessions {
     fn lock(&self) -> MutexGuard<'_, HashMap<String, Sender>> {
         // Nessuna sezione critica può lasciare la mappa a metà.
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        crate::util::lock_unpoisoned(&self.0)
     }
 
     /// Lega `channel` a `sender`; restituisce la sessione che lo possedeva
