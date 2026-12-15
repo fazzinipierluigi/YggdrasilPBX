@@ -1,8 +1,7 @@
 //! Migrazioni dei database dei tenant all'avvio in modalità normale.
 
-use mongodb::bson::{Bson, doc};
 use yggdrasil_db::{
-    DbError, MigrationSet, MongoContext, TenantDocument, TenantSlug, apply_pending,
+    DbError, MigrationSet, MongoContext, TenantSlug, apply_pending, list_tenant_slugs,
 };
 
 /// Migrazioni del database di ogni tenant, nell'ordine di applicazione: il
@@ -26,15 +25,8 @@ pub(crate) const TENANT_MIGRATIONS: [&MigrationSet; 3] = [
 /// migrazione fallita, slug registrato non valido) va propagato: il chiamante
 /// ferma l'avvio, perché un tenant a metà migrazione non va servito.
 pub async fn migrate_tenants(mongo: &MongoContext) -> Result<usize, DbError> {
-    let slugs = mongo
-        .control()
-        .collection::<TenantDocument>("tenants")
-        .distinct("_id", doc! {})
-        .await?;
-    for value in &slugs {
-        let Bson::String(raw) = value else {
-            return Err(DbError::InvalidSlug(value.to_string()));
-        };
+    let slugs = list_tenant_slugs(mongo).await?;
+    for raw in &slugs {
         let slug = TenantSlug::parse(raw)?;
         let db = mongo.tenant(&slug);
         for set in TENANT_MIGRATIONS {
@@ -59,20 +51,15 @@ pub async fn migrate_tenants(mongo: &MongoContext) -> Result<usize, DbError> {
 /// `warn` per quel tenant e non ferma l'avvio: senza indice nessun record
 /// scade, e il registro resta utilizzabile.
 pub async fn reconcile_cdr_retention(mongo: &MongoContext) {
-    let slugs = match mongo
-        .control()
-        .collection::<TenantDocument>("tenants")
-        .distinct("_id", doc! {})
-        .await
-    {
+    let slugs = match list_tenant_slugs(mongo).await {
         Ok(slugs) => slugs,
         Err(error) => {
             tracing::warn!("conservazione del registro chiamate non riallineata: {error}");
             return;
         }
     };
-    for value in &slugs {
-        let Some(slug) = value.as_str().and_then(|raw| TenantSlug::parse(raw).ok()) else {
+    for raw in &slugs {
+        let Ok(slug) = TenantSlug::parse(raw) else {
             continue;
         };
         let db = mongo.tenant(&slug);

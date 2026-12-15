@@ -75,6 +75,11 @@ pub enum TrunkTransport {
     Tls,
 }
 
+crate::wire_name::wire_names!(TrunkTransport {
+    Udp => "udp",
+    Tls => "tls",
+});
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "lowercase")]

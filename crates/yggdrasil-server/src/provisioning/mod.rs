@@ -136,10 +136,7 @@ impl ProvisioningShared {
 
     /// Esegue `f` con il limitatore e il contatore, senza mai attendere.
     pub(crate) fn with_guard<T>(&self, f: impl FnOnce(&mut Guard) -> T) -> T {
-        match self.guard.lock() {
-            Ok(mut guard) => f(&mut guard),
-            Err(poisoned) => f(&mut poisoned.into_inner()),
-        }
+        f(&mut crate::util::lock_unpoisoned(&self.guard))
     }
 
     /// Esegue `f` sull'indice in lettura.

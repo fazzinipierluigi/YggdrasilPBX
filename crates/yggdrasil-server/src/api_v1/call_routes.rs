@@ -21,7 +21,7 @@ use super::page::{ListQuery, ListResponse, paginate};
 use super::users::double_option;
 use crate::api_v1::ApiError;
 use crate::services::ServiceError;
-use crate::services::config_audit::{self, ConfigAction};
+use crate::services::config_audit::ConfigAction;
 use crate::services::routes::{
     self as service, InboundRouteInfo, InboundRoutePatch, NewInboundRoute, NewOutboundRoute,
     OutboundRouteInfo, OutboundRoutePatch, RefusedIdentity,
@@ -598,10 +598,7 @@ pub async fn list_outbound(
     let page = paginate(
         routes,
         |route| format!("{:010}\u{0}{}", route.priority, route.name),
-        ListQuery {
-            limit: query.limit,
-            cursor: query.cursor,
-        },
+        ListQuery::new(query.limit, query.cursor),
     )?;
     Ok(Json(page))
 }
@@ -636,7 +633,9 @@ pub async fn create_outbound(
         caller_id: body.caller_id,
     };
     let route = service::create_outbound_route(&state, &session.ctx, input).await?;
-    audit(&session, ConfigAction::OutboundRouteCreate, &route.name).await;
+    session
+        .audit(ConfigAction::OutboundRouteCreate, &route.name)
+        .await;
     Ok((StatusCode::CREATED, Json(route)))
 }
 
@@ -723,7 +722,9 @@ pub async fn patch_outbound(
         caller_id: body.caller_id,
     };
     let route = service::patch_outbound(&state, &session.ctx, &name, patch).await?;
-    audit(&session, ConfigAction::OutboundRouteUpdate, &name).await;
+    session
+        .audit(ConfigAction::OutboundRouteUpdate, &name)
+        .await;
     Ok(Json(route))
 }
 
@@ -747,7 +748,9 @@ pub async fn delete_outbound(
     Path(name): Path<String>,
 ) -> Result<StatusCode, ApiError> {
     service::delete_outbound_route(&state, &session.ctx, &name).await?;
-    audit(&session, ConfigAction::OutboundRouteDelete, &name).await;
+    session
+        .audit(ConfigAction::OutboundRouteDelete, &name)
+        .await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -774,7 +777,7 @@ pub async fn set_outbound_rules(
     V1Json(body): V1Json<OutboundRulesBody>,
 ) -> Result<Json<OutboundRouteInfo>, ApiError> {
     service::set_outbound_rules(&state, &session.ctx, &name, &body.rules).await?;
-    audit(&session, ConfigAction::OutboundRouteRules, &name).await;
+    session.audit(ConfigAction::OutboundRouteRules, &name).await;
     outbound_reply(&state, &session, &name).await
 }
 
@@ -803,7 +806,9 @@ pub async fn reorder_outbound_rules(
     V1Json(body): V1Json<OutboundRulesBody>,
 ) -> Result<Json<OutboundRouteInfo>, ApiError> {
     service::reorder_outbound_rules(&state, &session.ctx, &name, &body.rules).await?;
-    audit(&session, ConfigAction::OutboundRouteRulesOrder, &name).await;
+    session
+        .audit(ConfigAction::OutboundRouteRulesOrder, &name)
+        .await;
     outbound_reply(&state, &session, &name).await
 }
 
@@ -830,7 +835,9 @@ pub async fn set_outbound_fallback(
     V1Json(body): V1Json<FallbackBody>,
 ) -> Result<Json<OutboundRouteInfo>, ApiError> {
     service::set_outbound_fallback(&state, &session.ctx, &name, &body.into()).await?;
-    audit(&session, ConfigAction::OutboundRouteFallback, &name).await;
+    session
+        .audit(ConfigAction::OutboundRouteFallback, &name)
+        .await;
     outbound_reply(&state, &session, &name).await
 }
 
@@ -858,7 +865,9 @@ pub async fn set_outbound_record(
     V1Json(record): V1Json<RecordBody>,
 ) -> Result<Json<OutboundRouteInfo>, ApiError> {
     service::set_outbound_record(&state, &session.ctx, &name, record.into()).await?;
-    audit(&session, ConfigAction::OutboundRouteRecord, &name).await;
+    session
+        .audit(ConfigAction::OutboundRouteRecord, &name)
+        .await;
     outbound_reply(&state, &session, &name).await
 }
 
@@ -909,10 +918,7 @@ pub async fn list_inbound(
     let page = paginate(
         routes,
         |route| route.name.clone(),
-        ListQuery {
-            limit: query.limit,
-            cursor: query.cursor,
-        },
+        ListQuery::new(query.limit, query.cursor),
     )?;
     Ok(Json(page))
 }
@@ -956,7 +962,9 @@ pub async fn create_inbound(
     let route = service::create_inbound_route(&state, &session.ctx, input)
         .await
         .map_err(inbound_error)?;
-    audit(&session, ConfigAction::InboundRouteCreate, &route.name).await;
+    session
+        .audit(ConfigAction::InboundRouteCreate, &route.name)
+        .await;
     Ok((StatusCode::CREATED, Json(route)))
 }
 
@@ -1019,7 +1027,7 @@ pub async fn patch_inbound(
     let route = service::patch_inbound(&state, &session.ctx, &name, patch)
         .await
         .map_err(inbound_error)?;
-    audit(&session, ConfigAction::InboundRouteUpdate, &name).await;
+    session.audit(ConfigAction::InboundRouteUpdate, &name).await;
     Ok(Json(route))
 }
 
@@ -1043,7 +1051,7 @@ pub async fn delete_inbound(
     Path(name): Path<String>,
 ) -> Result<StatusCode, ApiError> {
     service::delete_inbound_route(&state, &session.ctx, &name).await?;
-    audit(&session, ConfigAction::InboundRouteDelete, &name).await;
+    session.audit(ConfigAction::InboundRouteDelete, &name).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1070,7 +1078,7 @@ pub async fn set_inbound_rules(
     V1Json(body): V1Json<InboundRulesBody>,
 ) -> Result<Json<InboundRouteInfo>, ApiError> {
     service::set_inbound_rules(&state, &session.ctx, &name, &body.rules).await?;
-    audit(&session, ConfigAction::InboundRouteRules, &name).await;
+    session.audit(ConfigAction::InboundRouteRules, &name).await;
     inbound_reply(&state, &session, &name).await
 }
 
@@ -1099,7 +1107,9 @@ pub async fn reorder_inbound_rules(
     V1Json(body): V1Json<InboundRulesBody>,
 ) -> Result<Json<InboundRouteInfo>, ApiError> {
     service::reorder_inbound_rules(&state, &session.ctx, &name, &body.rules).await?;
-    audit(&session, ConfigAction::InboundRouteRulesOrder, &name).await;
+    session
+        .audit(ConfigAction::InboundRouteRulesOrder, &name)
+        .await;
     inbound_reply(&state, &session, &name).await
 }
 
@@ -1127,7 +1137,7 @@ pub async fn set_inbound_record(
     V1Json(record): V1Json<RecordBody>,
 ) -> Result<Json<InboundRouteInfo>, ApiError> {
     service::set_inbound_record(&state, &session.ctx, &name, record.into()).await?;
-    audit(&session, ConfigAction::InboundRouteRecord, &name).await;
+    session.audit(ConfigAction::InboundRouteRecord, &name).await;
     inbound_reply(&state, &session, &name).await
 }
 
@@ -1140,9 +1150,4 @@ async fn inbound_reply(
     Ok(Json(
         service::get_inbound_route(state, &session.ctx, name).await?,
     ))
-}
-
-/// Voce d'audit di una scrittura riuscita, soggetto il nome della rotta.
-async fn audit(session: &V1Tenant, action: ConfigAction, name: &str) {
-    config_audit::record(&session.ctx, &session.caller.audit_name(), action, name).await;
 }

@@ -333,7 +333,7 @@ fn failure_text(domain: &str) -> String {
 }
 
 fn backup_not_found() -> ApiError {
-    ApiError::new(StatusCode::NOT_FOUND, "not_found", "Il backup non esiste.")
+    ApiError::not_found("Il backup non esiste.")
 }
 
 /// Campo della v1 di un campo del servizio dei backup.
@@ -580,10 +580,7 @@ pub async fn list_files(
         .filter(|file| kind.is_none_or(|kind| file.tipo == Some(kind)))
         .collect();
     rows.sort_by_key(|file| newest_first_key(&file.nome));
-    let page = ListQuery {
-        limit: query.limit,
-        cursor: query.cursor,
-    };
+    let page = ListQuery::new(query.limit, query.cursor);
     let page = paginate(rows, |file| newest_first_key(&file.nome), page)?;
     Ok(Json(ListResponse {
         items: page.items.into_iter().map(Into::into).collect(),

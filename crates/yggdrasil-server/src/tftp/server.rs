@@ -67,10 +67,7 @@ struct IpSlot {
 
 impl PerIp {
     fn take(&self, ip: IpAddr) -> Option<IpSlot> {
-        let mut map = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut map = crate::util::lock_unpoisoned(&self.0);
         let count = map.entry(ip).or_insert(0);
         if *count >= MAX_PER_IP {
             return None;
@@ -85,11 +82,7 @@ impl PerIp {
 
 impl Drop for IpSlot {
     fn drop(&mut self) {
-        let mut map = self
-            .map
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut map = crate::util::lock_unpoisoned(&self.map.0);
         if let Some(count) = map.get_mut(&self.ip) {
             *count -= 1;
             if *count == 0 {

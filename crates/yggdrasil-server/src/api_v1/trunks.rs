@@ -18,7 +18,7 @@ use super::extract::{V1Json, V1Query, V1Tenant};
 use super::page::{ListQuery, ListResponse, paginate};
 use super::users::double_option;
 use crate::api_v1::ApiError;
-use crate::services::config_audit::{self, ConfigAction};
+use crate::services::config_audit::ConfigAction;
 use crate::services::trunks::{
     self as service, NewTrunk, TrunkInfo, TrunkPatch, TrunkTls, hidden_password,
 };
@@ -359,10 +359,7 @@ pub async fn list(
     let page = paginate(
         trunks,
         |trunk| trunk.name.clone(),
-        ListQuery {
-            limit: query.limit,
-            cursor: query.cursor,
-        },
+        ListQuery::new(query.limit, query.cursor),
     )?;
     Ok(Json(page))
 }
@@ -404,7 +401,7 @@ pub async fn create(
         encryption: body.encryption,
     };
     let trunk = service::create_trunk_with_tls(&state, &session.ctx, input, tls).await?;
-    audit(&session, ConfigAction::TrunkCreate, &trunk.name).await;
+    session.audit(ConfigAction::TrunkCreate, &trunk.name).await;
     Ok((StatusCode::CREATED, Json(trunk.into())))
 }
 
@@ -478,7 +475,7 @@ pub async fn update(
         accepts_foreign_cli: body.accepts_foreign_cli,
     };
     let trunk = service::patch(&state, &session.ctx, &name, patch).await?;
-    audit(&session, ConfigAction::TrunkUpdate, &name).await;
+    session.audit(ConfigAction::TrunkUpdate, &name).await;
     Ok(Json(trunk.into()))
 }
 
@@ -502,7 +499,7 @@ pub async fn remove(
     Path(name): Path<String>,
 ) -> Result<StatusCode, ApiError> {
     service::delete_trunk(&state, &session.ctx, &name).await?;
-    audit(&session, ConfigAction::TrunkDelete, &name).await;
+    session.audit(ConfigAction::TrunkDelete, &name).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -530,16 +527,10 @@ pub async fn set_tariff(
     V1Json(body): V1Json<TrunkTariffBody>,
 ) -> Result<Json<Trunk>, ApiError> {
     service::set_tariff(&state, &session.ctx, &name, &body.tariff).await?;
-    audit(&session, ConfigAction::TrunkTariff, &name).await;
+    session.audit(ConfigAction::TrunkTariff, &name).await;
     Ok(Json(
         service::get_trunk(&state, &session.ctx, &name)
             .await?
             .into(),
     ))
-}
-
-/// Voce d'audit di una scrittura riuscita, soggetto il nome del trunk (mai
-/// la password).
-async fn audit(session: &V1Tenant, action: ConfigAction, name: &str) {
-    config_audit::record(&session.ctx, &session.caller.audit_name(), action, name).await;
 }

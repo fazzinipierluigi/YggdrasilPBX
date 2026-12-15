@@ -242,6 +242,11 @@ pub enum ProvLanguage {
     En,
 }
 
+crate::wire_name::wire_names!(ProvLanguage {
+    It => "it",
+    En => "en",
+});
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ProvisioningSettings {
     pub token: String,

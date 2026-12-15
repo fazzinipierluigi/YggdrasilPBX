@@ -210,13 +210,6 @@ pub struct WebhookNetwork {
 // Validazione (spec §8.2, §8.3, §13)
 // ---------------------------------------------------------------------------
 
-fn invalid(field: &'static str, message: impl Into<String>) -> ServiceError {
-    ServiceError::Invalid {
-        field,
-        message: message.into(),
-    }
-}
-
 /// Testo dell'utente accorciato per un messaggio d'errore.
 fn shorten(text: &str) -> String {
     const MAX: usize = 64;
@@ -244,8 +237,10 @@ fn check_literal_ip(
     let class = classify(ip);
     if !admitted(ip, tenant, networks, &DestinationPolicy::default()) {
         return Err(match class {
-            AddressClass::Forbidden => invalid("url", "indirizzo non ammesso: mai raggiungibile"),
-            _ => invalid(
+            AddressClass::Forbidden => {
+                ServiceError::invalid("url", "indirizzo non ammesso: mai raggiungibile")
+            }
+            _ => ServiceError::invalid(
                 "url",
                 "indirizzo di una rete interna che la piattaforma non ha aperto per questo tenant",
             ),
@@ -263,26 +258,37 @@ pub fn validate_url(
     networks: &[OpenNetwork],
 ) -> Result<reqwest::Url, ServiceError> {
     if raw.chars().count() > MAX_URL_LEN {
-        return Err(invalid("url", "URL di al più 2048 caratteri"));
+        return Err(ServiceError::invalid("url", "URL di al più 2048 caratteri"));
     }
     let url = reqwest::Url::parse(raw)
-        .map_err(|_| invalid("url", "URL non valido: serve un URL assoluto"))?;
+        .map_err(|_| ServiceError::invalid("url", "URL non valido: serve un URL assoluto"))?;
     let https = match url.scheme() {
         "https" => true,
         "http" => false,
-        _ => return Err(invalid("url", "schema non ammesso: https (o http)")),
+        _ => {
+            return Err(ServiceError::invalid(
+                "url",
+                "schema non ammesso: https (o http)",
+            ));
+        }
     };
     if !url.username().is_empty() || url.password().is_some() {
-        return Err(invalid("url", "l'URL non può contenere utente e password"));
+        return Err(ServiceError::invalid(
+            "url",
+            "l'URL non può contenere utente e password",
+        ));
     }
     if url.fragment().is_some() {
-        return Err(invalid("url", "l'URL non può contenere un frammento (#)"));
+        return Err(ServiceError::invalid(
+            "url",
+            "l'URL non può contenere un frammento (#)",
+        ));
     }
     if url.port() == Some(0) {
-        return Err(invalid("url", "porta non valida"));
+        return Err(ServiceError::invalid("url", "porta non valida"));
     }
     let Some(host) = url.host_str() else {
-        return Err(invalid("url", "manca l'host"));
+        return Err(ServiceError::invalid("url", "manca l'host"));
     };
     // `Url` scrive gli IP in forma canonica (anche `0x7f.1` e `2130706433`);
     // gli IPv6 stanno fra parentesi quadre.
@@ -291,7 +297,10 @@ pub fn validate_url(
         Err(_) => {
             let name = host.trim_end_matches('.');
             if name == "localhost" || name.ends_with(".localhost") {
-                return Err(invalid("url", "localhost non è raggiungibile"));
+                return Err(ServiceError::invalid(
+                    "url",
+                    "localhost non è raggiungibile",
+                ));
             }
             None
         }
@@ -303,13 +312,13 @@ pub fn validate_url(
                 .is_none_or(|list| list.iter().any(|slug| slug == tenant))
         });
         if !open_for_tenant {
-            return Err(invalid(
+            return Err(ServiceError::invalid(
                 "url",
                 "http:// è ammesso solo se la piattaforma ha aperto una rete interna per questo tenant: usare https://",
             ));
         }
         if literal == Some(AddressClass::Public) {
-            return Err(invalid(
+            return Err(ServiceError::invalid(
                 "url",
                 "http:// verso un indirizzo pubblico non è ammesso: usare https://",
             ));
@@ -327,18 +336,18 @@ pub fn validate_events(
     grants: &[GrantEntry],
 ) -> Result<Vec<String>, ServiceError> {
     if events.is_empty() || events.len() > MAX_EVENTS {
-        return Err(invalid("events", "da 1 a 20 tipi di evento"));
+        return Err(ServiceError::invalid("events", "da 1 a 20 tipi di evento"));
     }
     let mut seen = HashSet::new();
     for name in events {
         if !seen.insert(name.as_str()) {
-            return Err(invalid(
+            return Err(ServiceError::invalid(
                 "events",
                 format!("tipo di evento ripetuto: {}", shorten(name)),
             ));
         }
         let Some(types) = catalog::expand(name) else {
-            return Err(invalid(
+            return Err(ServiceError::invalid(
                 "events",
                 format!("tipo di evento sconosciuto: {}", shorten(name)),
             ));
@@ -347,7 +356,7 @@ pub fn validate_events(
             .iter()
             .any(|kind| app_level(grants, kind.module) >= kind.level)
         {
-            return Err(invalid(
+            return Err(ServiceError::invalid(
                 "events",
                 format!("l'applicazione non ha il permesso per {}", shorten(name)),
             ));
@@ -359,7 +368,7 @@ pub fn validate_events(
 /// Descrizione facoltativa (vuota vale assente), al più 200 caratteri.
 fn validate_description(description: Option<String>) -> Result<Option<String>, ServiceError> {
     match super::non_empty(description.map(|text| text.trim().to_string())) {
-        Some(text) if text.chars().count() > MAX_DESCRIPTION => Err(invalid(
+        Some(text) if text.chars().count() > MAX_DESCRIPTION => Err(ServiceError::invalid(
             "description",
             "descrizione di al più 200 caratteri",
         )),
@@ -536,7 +545,7 @@ pub async fn list_deliveries(
     let status = status
         .map(|text| {
             DeliveryStatus::parse(&text).ok_or_else(|| {
-                invalid(
+                ServiceError::invalid(
                     "status",
                     "stato non valido: pending, delivered, failed, dropped o cancelled",
                 )
@@ -547,7 +556,7 @@ pub async fn list_deliveries(
         && kind != PING_TYPE
         && catalog::find(kind).is_none()
     {
-        return Err(invalid(
+        return Err(ServiceError::invalid(
             "type",
             "tipo di evento sconosciuto: un tipo del catalogo o webhook.ping",
         ));
@@ -985,7 +994,7 @@ pub async fn ping_webhook(
         ));
     };
     let url = reqwest::Url::parse(&webhook.url)
-        .map_err(|_| invalid("url", "l'URL salvato del webhook non è leggibile"))?;
+        .map_err(|_| ServiceError::invalid("url", "l'URL salvato del webhook non è leggibile"))?;
     let now = DateTime::now();
     let id = uuid::Uuid::new_v4().to_string();
     let body = serde_json::json!({
@@ -1176,12 +1185,12 @@ fn last_address(network: &Cidr) -> IpAddr {
 fn check_internal(network: &Cidr) -> Result<(), ServiceError> {
     let classes = [classify(network.addr()), classify(last_address(network))];
     if classes.contains(&AddressClass::Forbidden) {
-        Err(invalid(
+        Err(ServiceError::invalid(
             "networks",
             format!("la rete {network} non si apre mai"),
         ))
     } else if classes.contains(&AddressClass::Public) {
-        Err(invalid(
+        Err(ServiceError::invalid(
             "networks",
             format!(
                 "la rete {network} è pubblica o la tocca: una rete pubblica è già raggiungibile"
@@ -1221,7 +1230,7 @@ pub async fn set_webhook_networks(
     networks: Vec<WebhookNetwork>,
 ) -> Result<Vec<WebhookNetwork>, ServiceError> {
     if networks.len() > MAX_NETWORKS {
-        return Err(invalid("networks", "al più 50 reti"));
+        return Err(ServiceError::invalid("networks", "al più 50 reti"));
     }
     let known = yggdrasil_db::list_tenant_slugs(&state.mongo)
         .await
@@ -1230,19 +1239,22 @@ pub async fn set_webhook_networks(
     let mut seen = HashSet::new();
     for entry in networks {
         let network = Cidr::parse(entry.network.trim()).map_err(|_| {
-            invalid(
+            ServiceError::invalid(
                 "networks",
                 format!("rete non valida: {}", shorten(&entry.network)),
             )
         })?;
         check_internal(&network)?;
         if !seen.insert(network) {
-            return Err(invalid("networks", format!("rete ripetuta: {network}")));
+            return Err(ServiceError::invalid(
+                "networks",
+                format!("rete ripetuta: {network}"),
+            ));
         }
         let tenants = match entry.tenants {
             None => None,
             Some(list) if list.is_empty() => {
-                return Err(invalid(
+                return Err(ServiceError::invalid(
                     "networks",
                     format!("la rete {network} ha un elenco di tenant vuoto: usare null per tutti"),
                 ));
@@ -1251,7 +1263,7 @@ pub async fn set_webhook_networks(
                 let mut slugs: Vec<String> = Vec::with_capacity(list.len());
                 for slug in list {
                     if !known.contains(&slug) {
-                        return Err(invalid(
+                        return Err(ServiceError::invalid(
                             "networks",
                             format!(
                                 "la rete {network} nomina un tenant sconosciuto: {}",

@@ -3352,10 +3352,7 @@ pub(crate) async fn tenant_request(
         check_permission(&principal.roles, principal.elevated, required)
             .map_err(|_| server_fn_rejection(UiAuthError::Forbidden, login))?;
     }
-    let context = TenantContext {
-        db: state.mongo.tenant(&user.tenant),
-        slug: user.tenant,
-    };
+    let context = TenantContext::new(&state, user.tenant);
     Ok((state, jar, context, principal))
 }
 
@@ -3404,6 +3401,20 @@ pub async fn require_platform() -> Result<PlatformAdminId, ServerFnError> {
     authorize_platform(&state, &jar)
         .await
         .map_err(|error| server_fn_rejection(error, LoginPage::Platform))
+}
+
+/// Come [`require_platform`], con lo stato e i cookie della richiesta
+/// estratti una volta sola (il logout li usa entrambi).
+pub(crate) async fn platform_request() -> Result<(AppState, SignedCookieJar), ServerFnError> {
+    let (state, jar) = server_fn_request(LoginPage::Platform).await?;
+    let verified = use_context::<axum::http::request::Parts>()
+        .is_some_and(|parts| parts.extensions.get::<PlatformAdminId>().is_some());
+    if !verified {
+        authorize_platform(&state, &jar)
+            .await
+            .map_err(|error| server_fn_rejection(error, LoginPage::Platform))?;
+    }
+    Ok((state, jar))
 }
 
 /// Pagina di login verso cui un form senza JavaScript torna con l'errore.

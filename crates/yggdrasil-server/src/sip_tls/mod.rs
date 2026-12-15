@@ -8,7 +8,7 @@ pub mod pair;
 pub mod source;
 pub mod watch;
 
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use axum_server::tls_rustls::RustlsConfig;
@@ -21,6 +21,22 @@ pub const CHECK_INTERVAL: Duration = Duration::from_secs(600);
 /// Attesa massima dell'arresto di Asterisk nel riavvio dello spegnimento.
 pub const RESTART_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Parte mutabile di [`SipTlsShared`].
+#[derive(Default)]
+pub struct SipTlsState {
+    /// Ultimo stato letto dei file sorgente (`mtime` e dimensione).
+    pub last_seen: Option<SourceStamp>,
+    /// Listener HTTPS di `direct_tls`, ricaricato con la stessa coppia.
+    /// Lo imposta l'avvio del servizio, dopo la costruzione dello stato.
+    pub https: Option<RustlsConfig>,
+    /// Ora dell'ultimo controllo, per il prossimo mostrato dal pannello.
+    pub last_check: Option<mongodb::bson::DateTime>,
+    /// Coppia installata ma non ancora applicata ad Asterisk (ricarica
+    /// fallita): il soggetto dell'audit `sip_tls.cert_changed` da scrivere
+    /// quando la ricarica riesce. Il controllo successivo riprova.
+    pub apply_pending: Option<String>,
+}
+
 /// Stato condiviso del SIP su TLS, dentro `AppState` (in un `Arc`).
 pub struct SipTlsShared {
     /// Da dove viene la coppia; `None`: nessun certificato configurato.
@@ -29,17 +45,8 @@ pub struct SipTlsShared {
     pub check_lock: tokio::sync::Mutex<()>,
     /// Intervallo del controllo periodico (sostituibile nei test).
     pub interval: Duration,
-    /// Ultimo stato letto dei file sorgente (`mtime` e dimensione).
-    pub last_seen: Mutex<Option<SourceStamp>>,
-    /// Listener HTTPS di `direct_tls`, ricaricato con la stessa coppia.
-    /// Lo imposta l'avvio del servizio, dopo la costruzione dello stato.
-    pub https: Mutex<Option<RustlsConfig>>,
-    /// Ora dell'ultimo controllo, per il prossimo mostrato dal pannello.
-    pub last_check: Mutex<Option<mongodb::bson::DateTime>>,
-    /// Coppia installata ma non ancora applicata ad Asterisk (ricarica
-    /// fallita): il soggetto dell'audit `sip_tls.cert_changed` da scrivere
-    /// quando la ricarica riesce. Il controllo successivo riprova.
-    pub apply_pending: Mutex<Option<String>>,
+    /// Stato mutabile, sotto un solo lucchetto ([`SipTlsShared::state`]).
+    pub state: Mutex<SipTlsState>,
     /// Spegnimento salvato ma riavvio di Asterisk non confermato: un nuovo
     /// spegnimento con il riavvio confermato (`PATCH /api/v1/platform/sip-tls`
     /// `{"enabled": false, "confirm_restart": true}`, o il pannello) lo rifà.
@@ -61,20 +68,25 @@ impl SipTlsShared {
         }
     }
 
+    /// Lo stato mutabile, anche dopo il panico di chi lo teneva.
+    pub fn state(&self) -> MutexGuard<'_, SipTlsState> {
+        crate::util::lock_unpoisoned(&self.state)
+    }
+
     /// Listener HTTPS del pannello da ricaricare con la coppia, se c'è.
     pub fn https(&self) -> Option<RustlsConfig> {
-        self.https.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.state().https.clone()
     }
 
     /// Collega il listener HTTPS di `direct_tls` (una volta, all'avvio).
     pub fn set_https(&self, config: RustlsConfig) {
-        *self.https.lock().unwrap_or_else(|e| e.into_inner()) = Some(config);
+        self.state().https = Some(config);
     }
 
     /// Prossimo controllo periodico; `None` senza fonte o prima del primo.
     pub fn next_check(&self) -> Option<mongodb::bson::DateTime> {
         self.source.as_ref()?;
-        let last = (*self.last_check.lock().unwrap_or_else(|e| e.into_inner()))?;
+        let last = self.state().last_check?;
         let interval = i64::try_from(self.interval.as_millis()).unwrap_or(i64::MAX);
         Some(mongodb::bson::DateTime::from_millis(
             last.timestamp_millis().saturating_add(interval),
@@ -88,10 +100,7 @@ impl Default for SipTlsShared {
             source: None,
             check_lock: tokio::sync::Mutex::new(()),
             interval: CHECK_INTERVAL,
-            last_seen: Mutex::new(None),
-            https: Mutex::new(None),
-            last_check: Mutex::new(None),
-            apply_pending: Mutex::new(None),
+            state: Mutex::new(SipTlsState::default()),
             restart_pending: std::sync::atomic::AtomicBool::new(false),
             restart_stopped: std::sync::atomic::AtomicBool::new(false),
             restart_timeout: RESTART_TIMEOUT,

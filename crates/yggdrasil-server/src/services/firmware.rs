@@ -95,14 +95,7 @@ fn from_store(error: TelephonyError, field: &'static str) -> ServiceError {
 }
 
 fn parse_vendor(vendor: &str) -> Option<Vendor> {
-    serde_json::from_value(serde_json::Value::String(vendor.to_string())).ok()
-}
-
-fn vendor_name(vendor: Vendor) -> String {
-    match serde_json::to_value(vendor) {
-        Ok(serde_json::Value::String(name)) => name,
-        _ => format!("{vendor:?}").to_lowercase(),
-    }
+    vendor.parse().ok()
 }
 
 fn mib(bytes: u64) -> u64 {
@@ -495,7 +488,7 @@ pub async fn upload(
         }
         return Err(from_store(error, "version"));
     }
-    let vendor = vendor_name(entry.vendor);
+    let vendor = entry.vendor.as_str();
     tracing::info!(
         "firmware {vendor} {} caricato ({} byte, sha256:{})",
         entry.version,
@@ -583,7 +576,7 @@ pub async fn update(
         state,
         ctx,
         platform_audit::FIRMWARE_UPDATE,
-        &format!("{} {}", vendor_name(updated.vendor), updated.version),
+        &format!("{} {}", updated.vendor.as_str(), updated.version),
     )
     .await;
     Ok(updated)
@@ -625,7 +618,7 @@ pub async fn delete(
         state,
         ctx,
         platform_audit::FIRMWARE_DELETE,
-        &format!("{} {}", vendor_name(entry.vendor), entry.version),
+        &format!("{} {}", entry.vendor.as_str(), entry.version),
     )
     .await;
     Ok(())

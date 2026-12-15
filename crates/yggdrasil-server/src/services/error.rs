@@ -8,6 +8,9 @@ use yggdrasil_telephony::provisioning::KeyError;
 use yggdrasil_telephony::provisioning::custom::TemplateError;
 use yggdrasil_telephony::trunk::HostHolder;
 
+/// Messaggio di [`ServiceError::PasswordUnchanged`] verso la REST.
+pub const PASSWORD_UNCHANGED: &str = "la nuova password deve essere diversa da quella attuale";
+
 /// Errore di un'operazione dello strato di servizio.
 ///
 /// `field` è il nome del campo del modulo (lo stesso del form REST) a cui
@@ -107,6 +110,16 @@ pub enum ServiceError {
     /// Limite raggiunto (applicazioni del tenant, token attivi di
     /// un'applicazione): 409, `limit_reached` nella v1.
     LimitReached { message: String },
+    /// Limite dei token personali attivi: per utente o, con `per_tenant`,
+    /// per tenant. Come `LimitReached` (409, `limit_reached` nella v1).
+    TokenLimit { per_tenant: bool, message: String },
+    /// La nuova password è uguale a quella attuale: come `Invalid` su
+    /// `new_password` (422, messaggio [`PASSWORD_UNCHANGED`]).
+    PasswordUnchanged,
+    /// Manca la classe di servizio per le uscite esterne
+    /// ([`TelephonyError::ExternalClassRequired`]): come `Invalid` su
+    /// `field` (422, con il messaggio del dominio).
+    ExternalClassRequired { field: &'static str },
     /// Comando sulle chiamate rifiutato (spec §9.5 dei comandi sulle
     /// chiamate): stato, `code` stabile della v1 e messaggio.
     CallRefused {
@@ -123,6 +136,8 @@ impl ServiceError {
     pub fn status(&self) -> StatusCode {
         match self {
             ServiceError::Invalid { .. }
+            | ServiceError::PasswordUnchanged
+            | ServiceError::ExternalClassRequired { .. }
             | ServiceError::ReferenceMissing { .. }
             | ServiceError::TooMany { .. }
             | ServiceError::KeyErrors(_)
@@ -139,7 +154,8 @@ impl ServiceError {
             | ServiceError::Modified
             | ServiceError::LastUserManager
             | ServiceError::UnsupportedAuthSource
-            | ServiceError::LimitReached { .. } => StatusCode::CONFLICT,
+            | ServiceError::LimitReached { .. }
+            | ServiceError::TokenLimit { .. } => StatusCode::CONFLICT,
             ServiceError::Forbidden | ServiceError::PasswordChangeRequired => StatusCode::FORBIDDEN,
             ServiceError::Unavailable { .. } | ServiceError::RenderBusy => {
                 StatusCode::SERVICE_UNAVAILABLE
@@ -153,6 +169,14 @@ impl ServiceError {
         }
     }
 
+    /// Valore non ammesso su `field` (422).
+    pub(crate) fn invalid(field: &'static str, message: impl Into<String>) -> Self {
+        ServiceError::Invalid {
+            field,
+            message: message.into(),
+        }
+    }
+
     /// Errore interno: il dettaglio va nel log, mai al chiamante.
     pub(crate) fn internal(error: impl std::fmt::Display) -> Self {
         tracing::error!("errore interno: {error}");
@@ -161,8 +185,9 @@ impl ServiceError {
 
     /// Errore di formato del dominio attribuito a `field`: `InvalidIdentifier`
     /// diventa `malformed` (400 per le entità di Fase 0, 422 per le rotte),
-    /// `InvalidValue`, `ExternalClassRequired` e `Cycle` sempre `Invalid`
-    /// (422), `InUse` resta `InUse` (409); il resto è interno.
+    /// `InvalidValue` e `Cycle` sempre `Invalid` (422),
+    /// `ExternalClassRequired` la sua variante (422), `InUse` resta `InUse`
+    /// (409); il resto è interno.
     pub(crate) fn from_validation(
         error: TelephonyError,
         field: &'static str,
@@ -175,12 +200,11 @@ impl ServiceError {
             TelephonyError::InvalidIdentifier(message) | TelephonyError::InvalidValue(message) => {
                 ServiceError::Invalid { field, message }
             }
-            error @ (TelephonyError::ExternalClassRequired | TelephonyError::Cycle(_)) => {
-                ServiceError::Invalid {
-                    field,
-                    message: error.to_string(),
-                }
-            }
+            TelephonyError::ExternalClassRequired => ServiceError::ExternalClassRequired { field },
+            error @ TelephonyError::Cycle(_) => ServiceError::Invalid {
+                field,
+                message: error.to_string(),
+            },
             TelephonyError::InUse(by) => ServiceError::InUse { by },
             error => ServiceError::internal(error),
         }
@@ -207,8 +231,13 @@ impl IntoResponse for ServiceError {
             | ServiceError::Failed { message }
             | ServiceError::NoSpace { message }
             | ServiceError::LimitReached { message }
+            | ServiceError::TokenLimit { message, .. }
             | ServiceError::CallRefused { message, .. }
             | ServiceError::Unavailable { message } => (status, message).into_response(),
+            ServiceError::PasswordUnchanged => (status, PASSWORD_UNCHANGED).into_response(),
+            ServiceError::ExternalClassRequired { .. } => {
+                (status, TelephonyError::ExternalClassRequired.to_string()).into_response()
+            }
             ServiceError::LockOut { ip } => {
                 (status, super::security::lockout_message(&ip)).into_response()
             }

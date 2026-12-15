@@ -69,7 +69,7 @@ use axum::response::Response;
 use axum::routing::get;
 use futures::StreamExt;
 use std::time::Instant;
-use yggdrasil_telephony::provisioning::{FirmwareEntry, Vendor, is_valid_file_name};
+use yggdrasil_telephony::provisioning::{FirmwareEntry, is_valid_file_name};
 use yggdrasil_telephony::security::{Verdict, canonical_ip, verdict};
 
 /// Percorso della rotta pubblica.
@@ -136,10 +136,11 @@ pub fn masked_path(file: &str) -> String {
 /// normalizzato e nome solo se validi, **mai la query** (`q` è testo
 /// dell'utente).
 pub fn masked_path_dir(mac: &str, name: &str) -> String {
-    let mac = if mac.len() == 12 && mac.bytes().all(|b| b.is_ascii_hexdigit()) {
-        mac.to_ascii_lowercase()
-    } else {
-        "<mac non valido>".to_string()
+    // 12 caratteri senza separatori: con questa lunghezza `Mac::parse`
+    // accetta solo 12 cifre esadecimali.
+    let mac = match yggdrasil_telephony::provisioning::Mac::parse(mac) {
+        Ok(parsed) if mac.len() == 12 => parsed.as_str().to_string(),
+        _ => "<mac non valido>".to_string(),
     };
     let name = if is_valid_file_name(name) {
         name
@@ -271,11 +272,6 @@ pub(crate) async fn answer(
     }
 }
 
-/// Nome del produttore come nel JSON (`yealink`).
-fn vendor_name(vendor: Vendor) -> String {
-    format!("{vendor:?}").to_lowercase()
-}
-
 /// File del firmware assente o illeggibile: 404 (contato dal limitatore)
 /// e un `error` nel log, mai un 500 (spec §9.3, Review Focus 5).
 async fn firmware_missing(
@@ -286,7 +282,7 @@ async fn firmware_missing(
 ) -> Response {
     tracing::error!(
         "firmware {} {} (sha256:{}): file non leggibile nella libreria: {error}",
-        vendor_name(entry.vendor),
+        entry.vendor.as_str(),
         entry.version,
         entry.short_id
     );
@@ -347,7 +343,7 @@ async fn serve_firmware(
     };
     tracing::info!(
         "firmware {} {} scaricato da {}",
-        vendor_name(entry.vendor),
+        entry.vendor.as_str(),
         entry.version,
         asked.ip
     );

@@ -43,10 +43,7 @@ fn backup_error(error: ServiceError) -> ManageError {
 }
 
 fn json<T: Serialize>(value: T) -> Result<Value, ManageError> {
-    serde_json::to_value(value).map_err(|_| {
-        tracing::error!("risposta dei backup non serializzabile");
-        ManageError::general(SERVICE_UNAVAILABLE)
-    })
+    super::json(value, "risposta dei backup")
 }
 
 /// Esegue una `Op` dei backup con il servizio condiviso.

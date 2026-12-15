@@ -254,14 +254,35 @@ pub fn tenant_timezone_set(tenant: String, timezone: String) -> ManageFuture<()>
 /// Filtro del servizio dai campi del modulo. Il Paese predefinito e il
 /// permesso sui numeri esterni li mette lo strato di servizio.
 fn filter(query: &CdrQuery) -> Result<CdrFilter, ManageError> {
-    let number = query.number.trim();
-    let from =
-        day_start(&query.from, false).map_err(|()| rejected_field("from", ui::INVALID_DATE))?;
-    let to = day_start(&query.to, true).map_err(|()| rejected_field("to", ui::INVALID_DATE))?;
-    let direction = choice(&query.direction, &DIRECTIONS, |d| d.as_storage_str())
-        .map_err(|()| rejected_field("direction", ui::INVALID_VALUE))?;
-    let outcome = choice(&query.outcome, &OUTCOMES, |o| o.as_storage_str())
-        .map_err(|()| rejected_field("outcome", ui::INVALID_VALUE))?;
+    cdr_filter(
+        &query.number,
+        &query.from,
+        &query.to,
+        &query.direction,
+        &query.outcome,
+    )
+    .map_err(|field| match field {
+        "from" | "to" => rejected_field(field, ui::INVALID_DATE),
+        _ => rejected_field(field, ui::INVALID_VALUE),
+    })
+}
+
+/// Filtro dello storico dai campi del pannello (ricerca ed esportazione);
+/// l'errore è il campo non valido (`from`, `to`, `direction`, `outcome`).
+/// Il Paese predefinito e il permesso sui numeri li mette il servizio.
+pub(crate) fn cdr_filter(
+    number: &str,
+    from: &str,
+    to: &str,
+    direction: &str,
+    outcome: &str,
+) -> Result<CdrFilter, &'static str> {
+    let number = number.trim();
+    let from = day_start(from, false).map_err(|()| "from")?;
+    let to = day_start(to, true).map_err(|()| "to")?;
+    let direction =
+        choice(direction, &DIRECTIONS, |d| d.as_storage_str()).map_err(|()| "direction")?;
+    let outcome = choice(outcome, &OUTCOMES, |o| o.as_storage_str()).map_err(|()| "outcome")?;
     Ok(CdrFilter {
         number: (!number.is_empty()).then(|| number.to_string()),
         numbers_allowed: false,

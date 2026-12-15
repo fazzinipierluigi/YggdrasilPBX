@@ -1115,7 +1115,10 @@ async fn inbound_rules_accept_the_new_destinations() {
             .await
             .unwrap_err();
     assert!(
-        matches!(&error, ServiceError::Invalid { field: "rules", .. }),
+        matches!(
+            &error,
+            ServiceError::ExternalClassRequired { field: "rules" }
+        ),
         "{error:?}"
     );
     assert_eq!(error.status(), StatusCode::UNPROCESSABLE_ENTITY);

@@ -17,7 +17,7 @@ use super::page::{ListQuery, ListResponse, paginate};
 use super::users::double_option;
 use super::{ApiError, V1Route, v1_permission};
 use crate::services::ServiceError;
-use crate::services::config_audit::{self, ConfigAction};
+use crate::services::config_audit::ConfigAction;
 use crate::services::queues::{
     self as service, AgentLive, NewQueue, QueueLive, QueuePatch, QueueSettings,
 };
@@ -342,9 +342,7 @@ pub struct QueueListQuery {
 /// testo nostro (quello di AstDB è già nel log del servizio).
 fn queue_error(error: ServiceError) -> ApiError {
     match error {
-        ServiceError::NotFound => {
-            ApiError::new(StatusCode::NOT_FOUND, "not_found", "La coda non esiste.")
-        }
+        ServiceError::NotFound => ApiError::not_found("La coda non esiste."),
         ServiceError::Unavailable { message } => {
             tracing::warn!("v1: operazione sulla coda non eseguita: {message}");
             ApiError::new(
@@ -402,10 +400,7 @@ pub async fn list(
         .map(|(number, settings)| QueueView::new(number, settings))
         .collect();
     items.sort_by(|a, b| a.number.cmp(&b.number));
-    let page = ListQuery {
-        limit: query.limit,
-        cursor: query.cursor,
-    };
+    let page = ListQuery::new(query.limit, query.cursor);
     Ok(Json(paginate(items, |item| item.number.clone(), page)?))
 }
 
@@ -436,7 +431,9 @@ pub async fn create(
         members: body.members,
     };
     let created = service::create_queue(&state, &session.ctx, input).await?;
-    record(&session, ConfigAction::QueueCreate, &created.number).await;
+    session
+        .audit(ConfigAction::QueueCreate, &created.number)
+        .await;
     let settings = service::get_queue_settings(&state, &session.ctx, &created.number)
         .await
         .map_err(queue_error)?;
@@ -504,7 +501,7 @@ pub async fn patch_one(
     let settings = service::patch(&state, &session.ctx, &number, changes)
         .await
         .map_err(queue_error)?;
-    record(&session, ConfigAction::QueueUpdate, &number).await;
+    session.audit(ConfigAction::QueueUpdate, &number).await;
     Ok(Json(QueueView::new(number, settings)))
 }
 
@@ -531,7 +528,7 @@ pub async fn delete_one(
     service::delete_queue(&state, &session.ctx, &number)
         .await
         .map_err(queue_error)?;
-    record(&session, ConfigAction::QueueDelete, &number).await;
+    session.audit(ConfigAction::QueueDelete, &number).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -600,7 +597,9 @@ async fn agent(
         ),
     };
     result.map_err(queue_error)?;
-    record(session, action, &format!("{number} ← {extension}")).await;
+    session
+        .audit(action, &format!("{number} ← {extension}"))
+        .await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -710,8 +709,4 @@ pub async fn agent_resume(
     Path((number, extension)): Path<(String, String)>,
 ) -> Result<StatusCode, ApiError> {
     agent(&state, &session, &number, &extension, AgentCommand::Resume).await
-}
-
-async fn record(session: &V1Tenant, action: ConfigAction, subject: &str) {
-    config_audit::record(&session.ctx, &session.caller.audit_name(), action, subject).await;
 }

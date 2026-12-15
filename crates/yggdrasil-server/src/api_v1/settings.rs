@@ -19,7 +19,7 @@ use super::extract::{V1Json, V1Tenant};
 use super::{ApiError, V1Route, v1_permission};
 use crate::services::ServiceError;
 use crate::services::cdr::{self, SettingsPatch};
-use crate::services::config_audit::{self, ConfigAction};
+use crate::services::config_audit::ConfigAction;
 use crate::services::settings::{self as service, SmtpInput, SmtpTestOutcome, SmtpView};
 use crate::tenant::AppState;
 use axum::Json;
@@ -336,11 +336,7 @@ const NO_SUBJECT: &str = "-";
 
 /// 404 del server SMTP mancante.
 fn smtp_not_found() -> ApiError {
-    ApiError::new(
-        StatusCode::NOT_FOUND,
-        "not_found",
-        "Il server SMTP del tenant non è configurato.",
-    )
+    ApiError::not_found("Il server SMTP del tenant non è configurato.")
 }
 
 // --- Handler ---
@@ -392,13 +388,7 @@ pub async fn patch_settings(
     }
     let fields = changes.changed_fields().join(", ");
     let settings = cdr::settings_patch(&state, &session.ctx, changes).await?;
-    config_audit::record(
-        &session.ctx,
-        &session.caller.audit_name(),
-        ConfigAction::SettingsUpdate,
-        &fields,
-    )
-    .await;
+    session.audit(ConfigAction::SettingsUpdate, &fields).await;
     Ok(Json(settings.into()))
 }
 
@@ -444,13 +434,7 @@ pub async fn put_smtp(
     V1Json(body): V1Json<SmtpBody>,
 ) -> Result<Json<SmtpInfo>, ApiError> {
     let view = service::smtp_set(&state, &session.ctx, body.into()).await?;
-    config_audit::record(
-        &session.ctx,
-        &session.caller.audit_name(),
-        ConfigAction::SettingsSmtp,
-        &view.host,
-    )
-    .await;
+    session.audit(ConfigAction::SettingsSmtp, &view.host).await;
     Ok(Json(view.into()))
 }
 
@@ -481,13 +465,7 @@ pub async fn delete_smtp(
             ServiceError::NotFound => smtp_not_found(),
             error => error.into(),
         })?;
-    config_audit::record(
-        &session.ctx,
-        &session.caller.audit_name(),
-        ConfigAction::SettingsSmtpDelete,
-        &host,
-    )
-    .await;
+    session.audit(ConfigAction::SettingsSmtpDelete, &host).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -517,13 +495,12 @@ pub async fn test_smtp(
     if !outcome.sent {
         outcome.error = Some(SMTP_TEST_FAILED.to_string());
     }
-    config_audit::record(
-        &session.ctx,
-        &session.caller.audit_name(),
-        ConfigAction::SettingsSmtpTest,
-        host.as_deref().unwrap_or(NO_SUBJECT),
-    )
-    .await;
+    session
+        .audit(
+            ConfigAction::SettingsSmtpTest,
+            host.as_deref().unwrap_or(NO_SUBJECT),
+        )
+        .await;
     Ok(Json(outcome.into()))
 }
 
@@ -573,13 +550,9 @@ pub async fn put_email_template(
         body: body.body,
     };
     service::email_template_set(&state, &session.ctx, template).await?;
-    config_audit::record(
-        &session.ctx,
-        &session.caller.audit_name(),
-        ConfigAction::SettingsEmailTemplate,
-        NO_SUBJECT,
-    )
-    .await;
+    session
+        .audit(ConfigAction::SettingsEmailTemplate, NO_SUBJECT)
+        .await;
     Ok(Json(
         service::email_template_get(&state, &session.ctx)
             .await?

@@ -121,11 +121,7 @@ pub async fn receive(
     }
     file.flush().await?;
     file.sync_all().await?;
-    received.sha256 = hasher
-        .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    received.sha256 = crate::util::hex(&hasher.finalize());
     Ok(received)
 }
 

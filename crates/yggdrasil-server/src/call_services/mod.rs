@@ -50,15 +50,16 @@ pub mod paging;
 pub mod parking;
 pub mod reconcile;
 
+use crate::calls_common::{SessionRegistry, retry_with_backoff};
 use crate::recordings::RecordingPaths;
 use crate::services::ServiceError;
 use crate::sound_recorder::AriFuture;
 use mongodb::Database;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use yggdrasil_ari::{
@@ -535,62 +536,7 @@ pub enum SessionEvent {
 type Sender = UnboundedSender<SessionEvent>;
 
 /// Registro canale → coda della sessione che lo possiede.
-#[derive(Clone, Default)]
-pub struct Sessions(Arc<Mutex<HashMap<String, Sender>>>);
-
-impl Sessions {
-    fn lock(&self) -> MutexGuard<'_, HashMap<String, Sender>> {
-        // Nessuna sezione critica può lasciare la mappa a metà.
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    /// Lega `channel` a `sender`; restituisce la sessione che lo possedeva
-    /// prima, se era un'altra ed è ancora viva.
-    pub fn bind(&self, channel: &str, sender: &Sender) -> Option<Sender> {
-        self.lock()
-            .insert(channel.to_string(), sender.clone())
-            .filter(|old| !old.same_channel(sender) && !old.is_closed())
-    }
-
-    pub fn unbind(&self, channel: &str) {
-        self.lock().remove(channel);
-    }
-
-    /// Coda della sessione viva che possiede `channel`.
-    pub fn get(&self, channel: &str) -> Option<Sender> {
-        self.lock()
-            .get(channel)
-            .filter(|sender| !sender.is_closed())
-            .cloned()
-    }
-
-    /// Consegna `event` alla sessione di `channel`; `false` se non c'è.
-    pub fn send(&self, channel: &str, event: SessionEvent) -> bool {
-        self.get(channel)
-            .is_some_and(|sender| sender.send(event).is_ok())
-    }
-
-    /// Canali legati a una sessione viva.
-    pub fn channels(&self) -> Vec<String> {
-        let mut map = self.lock();
-        map.retain(|_, sender| !sender.is_closed());
-        map.keys().cloned().collect()
-    }
-
-    /// Una coda per ogni sessione viva.
-    fn senders(&self) -> Vec<Sender> {
-        let map = self.lock();
-        let mut unique: Vec<Sender> = Vec::new();
-        for sender in map.values() {
-            if !sender.is_closed() && !unique.iter().any(|seen| seen.same_channel(sender)) {
-                unique.push(sender.clone());
-            }
-        }
-        unique
-    }
-}
+pub type Sessions = SessionRegistry<SessionEvent>;
 
 /// Una sessione: il canale che l'ha aperta, la sua coda e ciò che serve.
 pub struct Session {
@@ -631,12 +577,7 @@ impl Session {
 
     /// Canali legati a questa sessione.
     pub fn channels(&self) -> Vec<String> {
-        self.sessions
-            .lock()
-            .iter()
-            .filter(|(_, sender)| sender.same_channel(&self.sender))
-            .map(|(channel, _)| channel.clone())
-            .collect()
+        self.sessions.keys_of(&self.sender)
     }
 
     /// Lega anche `channel` a questa sessione; la sessione che lo
@@ -820,24 +761,29 @@ async fn reconcile_until_done(
     sessions: Sessions,
     startup: Arc<AtomicBool>,
 ) {
-    let mut wait = RECONCILE_RETRY_START;
-    loop {
-        match reconcile(&context, &ari, &sessions, startup.load(Ordering::SeqCst)).await {
-            Ok(report) => {
-                startup.store(false, Ordering::SeqCst);
-                tracing::info!(?report, "servizi di chiamata riconciliati");
-                break;
-            }
+    let (live_context, live_ari, live, starting) = (&context, &ari, &sessions, &startup);
+    let report = retry_with_backoff(RECONCILE_RETRY_START, RECONCILE_RETRY_MAX, || async move {
+        match reconcile(
+            live_context,
+            live_ari,
+            live,
+            starting.load(Ordering::SeqCst),
+        )
+        .await
+        {
+            Ok(report) => Some(report),
             Err(error) => {
                 tracing::warn!(
                     ?error,
                     "servizi di chiamata: riconciliazione non riuscita; nuovo tentativo"
                 );
-                tokio::time::sleep(wait).await;
-                wait = (wait * 2).min(RECONCILE_RETRY_MAX);
+                None
             }
         }
-    }
+    })
+    .await;
+    startup.store(false, Ordering::SeqCst);
+    tracing::info!(?report, "servizi di chiamata riconciliati");
     for sender in sessions.senders() {
         let _ = sender.send(SessionEvent::Reconnected);
     }

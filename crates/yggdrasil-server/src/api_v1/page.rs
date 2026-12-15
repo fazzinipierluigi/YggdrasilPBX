@@ -41,6 +41,17 @@ pub struct ListQuery {
 }
 
 impl ListQuery {
+    /// Paginazione dai campi `limit` e `cursor` di una query più ampia.
+    pub fn new(limit: Option<u32>, cursor: Option<String>) -> Self {
+        ListQuery { limit, cursor }
+    }
+
+    /// Pagina richiesta dai campi `limit` e `cursor` di una query più
+    /// ampia, come [`ListQuery::to_page_request`].
+    pub fn page(limit: Option<u32>, cursor: Option<String>) -> Result<PageRequest, ApiError> {
+        Self::new(limit, cursor).to_page_request()
+    }
+
     pub fn to_page_request(self) -> Result<PageRequest, ApiError> {
         let limit = self.limit.unwrap_or(DEFAULT_LIMIT);
         if !(1..=MAX_LIMIT).contains(&limit) {

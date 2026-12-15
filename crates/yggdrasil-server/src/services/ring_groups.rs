@@ -222,7 +222,9 @@ pub async fn patch(
         return Err(ServiceError::NotFound);
     }
     regenerate_and_reload(state).await?;
-    get(state, tenant, name).await
+    // Il dominio scrive il gruppo così com'è (con il `created_at` letto, lo
+    // stesso di `merged`): niente rilettura.
+    Ok(RingGroupInfo::from(merged))
 }
 
 /// `InUse` con chi ha il ring group come destinazione.

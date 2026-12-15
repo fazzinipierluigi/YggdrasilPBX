@@ -20,7 +20,7 @@ pub mod sip;
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
@@ -149,6 +149,10 @@ struct Active {
 /// Registro in memoria delle connessioni attive, una per utente.
 static ACTIVE: LazyLock<Mutex<HashMap<UserKey, Active>>> = LazyLock::new(Default::default);
 
+/// Voci di [`OPENS`] oltre le quali un'apertura pulisce anche quelle degli
+/// altri utenti.
+const OPENS_SWEEP_AT: usize = 4096;
+
 /// Aperture recenti per utente, per il tetto al minuto.
 static OPENS: LazyLock<Mutex<HashMap<UserKey, VecDeque<Instant>>>> =
     LazyLock::new(Default::default);
@@ -163,12 +167,17 @@ pub fn router(state: AppState) -> Router {
 /// Un'apertura in più per l'utente adesso: `false` oltre [`OPENS_PER_MIN`]
 /// nell'ultimo minuto (l'apertura non conta).
 fn allow_open(key: &UserKey, now: Instant) -> bool {
-    let mut opens = OPENS.lock().unwrap_or_else(PoisonError::into_inner);
-    opens.retain(|_, times| {
-        sip::prune(times, now, OPEN_WINDOW);
-        !times.is_empty()
-    });
+    let mut opens = crate::util::lock_unpoisoned(&OPENS);
+    // Si pulisce solo la voce dell'utente; le altre solo quando le voci sono
+    // tante (utenti che non riaprono più).
+    if opens.len() >= OPENS_SWEEP_AT {
+        opens.retain(|_, times| {
+            sip::prune(times, now, OPEN_WINDOW);
+            !times.is_empty()
+        });
+    }
     let times = opens.entry(key.clone()).or_default();
+    sip::prune(times, now, OPEN_WINDOW);
     if times.len() >= OPENS_PER_MIN {
         return false;
     }
@@ -182,16 +191,13 @@ fn allow_open(key: &UserKey, now: Instant) -> bool {
 /// [`Claim::undo`].
 fn claim(key: &UserKey, id: u64) -> Claim {
     let replaced = CancellationToken::new();
-    let previous = ACTIVE
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .insert(
-            key.clone(),
-            Active {
-                id,
-                replaced: replaced.clone(),
-            },
-        );
+    let previous = crate::util::lock_unpoisoned(&ACTIVE).insert(
+        key.clone(),
+        Active {
+            id,
+            replaced: replaced.clone(),
+        },
+    );
     Claim { replaced, previous }
 }
 
@@ -211,9 +217,7 @@ async fn take_over(
     id: u64,
     record: impl AsyncFnOnce(bool) -> bool,
 ) -> Option<CancellationToken> {
-    let turn = TURNS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
+    let turn = crate::util::lock_unpoisoned(&TURNS)
         .entry(key.clone())
         .or_default()
         .clone();
@@ -227,7 +231,7 @@ async fn take_over(
             None
         }
     };
-    let mut turns = TURNS.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut turns = crate::util::lock_unpoisoned(&TURNS);
     // Solo la mappa e questa apertura lo tengono: nessuno aspetta il turno.
     if Arc::strong_count(&turn) == 2 {
         turns.remove(key);
@@ -258,7 +262,7 @@ impl Claim {
     /// Audit non scritto: la precedente torna la connessione attiva (se
     /// nel frattempo non ne è arrivata un'altra).
     fn undo(self, key: &UserKey, id: u64) {
-        let mut active = ACTIVE.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut active = crate::util::lock_unpoisoned(&ACTIVE);
         if active.get(key).is_some_and(|active| active.id == id) {
             match self.previous {
                 Some(previous) => {
@@ -274,7 +278,7 @@ impl Claim {
 
 /// Toglie la connessione `id` dal registro, se è ancora quella attiva.
 fn release(key: &UserKey, id: u64) {
-    let mut active = ACTIVE.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut active = crate::util::lock_unpoisoned(&ACTIVE);
     if active.get(key).is_some_and(|active| active.id == id) {
         active.remove(key);
     }
@@ -809,16 +813,11 @@ mod tests {
             "la prima resta viva fuori dal registro"
         );
         assert!(!third.is_cancelled());
-        let active = ACTIVE.lock().unwrap_or_else(PoisonError::into_inner);
+        let active = crate::util::lock_unpoisoned(&ACTIVE);
         assert_eq!(active.get(&key).map(|active| active.id), Some(3));
         drop(active);
         release(&key, 3);
-        assert!(
-            !TURNS
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .contains_key(&key)
-        );
+        assert!(!crate::util::lock_unpoisoned(&TURNS).contains_key(&key));
     }
 
     #[test]

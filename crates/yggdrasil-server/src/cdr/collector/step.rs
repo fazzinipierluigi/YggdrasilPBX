@@ -210,10 +210,7 @@ impl super::RawStep {
         use std::sync::{Mutex, OnceLock};
         static TEXTS: OnceLock<Mutex<HashSet<&'static str>>> = OnceLock::new();
         let text = self.outcome.as_ref()?.to_text();
-        let mut texts = TEXTS
-            .get_or_init(Default::default)
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut texts = crate::util::lock_unpoisoned(TEXTS.get_or_init(Default::default));
         if let Some(known) = texts.get(text.as_str()) {
             return Some(known);
         }

@@ -156,18 +156,12 @@ impl SecurityShared {
 
     /// Copia dello stato osservato.
     pub fn runtime(&self) -> RuntimeStatus {
-        match self.runtime.lock() {
-            Ok(guard) => guard.clone(),
-            Err(poisoned) => poisoned.into_inner().clone(),
-        }
+        crate::util::lock_unpoisoned(&self.runtime).clone()
     }
 
     /// Modifica lo stato osservato.
     pub fn update_runtime(&self, change: impl FnOnce(&mut RuntimeStatus)) {
-        match self.runtime.lock() {
-            Ok(mut guard) => change(&mut guard),
-            Err(poisoned) => change(&mut poisoned.into_inner()),
-        }
+        change(&mut crate::util::lock_unpoisoned(&self.runtime));
     }
 
     /// Annota che `security.log` è stato letto adesso.
@@ -177,28 +171,17 @@ impl SecurityShared {
 
     /// Registra un'osservazione nel rilevatore, con le regole dell'istantanea.
     pub fn observe(&self, obs: Observation, now: Instant, snap: &FirewallSnapshot) -> Outcome {
-        match self.detector.lock() {
-            Ok(mut guard) => guard.observe(obs, now, snap, &snap.settings),
-            Err(poisoned) => poisoned
-                .into_inner()
-                .observe(obs, now, snap, &snap.settings),
-        }
+        crate::util::lock_unpoisoned(&self.detector).observe(obs, now, snap, &snap.settings)
     }
 
     /// Azzera i contatori di `ip` dopo un blocco messo.
     pub fn clear_counters(&self, ip: IpAddr) {
-        match self.detector.lock() {
-            Ok(mut guard) => guard.clear_ip(ip),
-            Err(poisoned) => poisoned.into_inner().clear_ip(ip),
-        }
+        crate::util::lock_unpoisoned(&self.detector).clear_ip(ip);
     }
 
     /// Ultimi eventi del rilevamento (al massimo 500), dal più recente.
     pub fn recent_events(&self) -> Vec<EventRow> {
-        match self.detector.lock() {
-            Ok(guard) => guard.recent_events(),
-            Err(poisoned) => poisoned.into_inner().recent_events(),
-        }
+        crate::util::lock_unpoisoned(&self.detector).recent_events()
     }
 
     /// IP dei trunk approvati.

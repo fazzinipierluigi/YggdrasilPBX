@@ -91,10 +91,7 @@ fn sip_tls_error(error: SipTlsServiceError) -> ManageError {
 }
 
 fn json(status: &SipTlsStatus) -> Result<Value, ManageError> {
-    serde_json::to_value(view(status)).map_err(|_| {
-        tracing::error!("stato del SIP cifrato non serializzabile");
-        ManageError::general(SERVICE_UNAVAILABLE)
-    })
+    super::json(view(status), "stato del SIP cifrato")
 }
 
 /// Esegue una `Op` del SIP cifrato con il servizio condiviso.

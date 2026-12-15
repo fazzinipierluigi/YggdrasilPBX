@@ -18,7 +18,7 @@ use super::page::{ListQuery, ListResponse, paginate};
 use super::users::{double_option, rfc3339};
 use super::{ApiError, V1Route, v1_permission};
 use crate::services::ServiceError;
-use crate::services::config_audit::{self, ConfigAction};
+use crate::services::config_audit::ConfigAction;
 use crate::services::sounds::{self as service, NewSound, SoundInfo, SoundPatch, too_large};
 use crate::tenant::AppState;
 use axum::Json;
@@ -210,12 +210,7 @@ fn origin_filter(value: Option<&str>) -> Result<Option<SoundOrigin>, ApiError> {
 
 /// `NotFound` del servizio con il messaggio dell'audio.
 fn sound_not_found(error: ServiceError) -> ApiError {
-    match error {
-        ServiceError::NotFound => {
-            ApiError::new(StatusCode::NOT_FOUND, "not_found", "L'audio non esiste.")
-        }
-        error => error.into(),
-    }
+    ApiError::or_not_found(error, "L'audio non esiste.")
 }
 
 /// Errori del caricamento: come [`sound_not_found`], ma un file che non si
@@ -314,10 +309,7 @@ pub async fn list(
         .map(SoundView::from)
         .collect();
     items.sort_by(|a, b| a.name.cmp(&b.name));
-    let page = ListQuery {
-        limit: query.limit,
-        cursor: query.cursor,
-    };
+    let page = ListQuery::new(query.limit, query.cursor);
     Ok(Json(paginate(items, |item| item.name.clone(), page)?))
 }
 
@@ -347,13 +339,9 @@ pub async fn create(
         phone_code: body.phone_code,
     };
     let created = service::create_pending(&state, &session.ctx, input).await?;
-    config_audit::record(
-        &session.ctx,
-        &session.caller.audit_name(),
-        ConfigAction::SoundCreate,
-        &created.name,
-    )
-    .await;
+    session
+        .audit(ConfigAction::SoundCreate, &created.name)
+        .await;
     Ok((StatusCode::CREATED, Json(created.into())))
 }
 
@@ -418,13 +406,7 @@ pub async fn patch_one(
     let info = service::patch(&state, &session.ctx, &name, changes)
         .await
         .map_err(sound_not_found)?;
-    config_audit::record(
-        &session.ctx,
-        &session.caller.audit_name(),
-        ConfigAction::SoundUpdate,
-        &name,
-    )
-    .await;
+    session.audit(ConfigAction::SoundUpdate, &name).await;
     Ok(Json(info.into()))
 }
 
@@ -451,13 +433,7 @@ pub async fn delete_one(
     service::delete(&state, &session.ctx, &name)
         .await
         .map_err(sound_not_found)?;
-    config_audit::record(
-        &session.ctx,
-        &session.caller.audit_name(),
-        ConfigAction::SoundDelete,
-        &name,
-    )
-    .await;
+    session.audit(ConfigAction::SoundDelete, &name).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -535,12 +511,6 @@ pub async fn upload(
     let info = service::upload(&state, &session.ctx, &name, bytes.to_vec())
         .await
         .map_err(upload_error)?;
-    config_audit::record(
-        &session.ctx,
-        &session.caller.audit_name(),
-        ConfigAction::SoundUpload,
-        &name,
-    )
-    .await;
+    session.audit(ConfigAction::SoundUpload, &name).await;
     Ok(Json(info.into()))
 }

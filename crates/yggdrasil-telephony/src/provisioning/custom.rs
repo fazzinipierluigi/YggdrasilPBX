@@ -39,6 +39,11 @@ pub enum TemplateMode {
     Replace,
 }
 
+crate::wire_name::wire_names!(TemplateMode {
+    Extra => "extra",
+    Replace => "replace",
+});
+
 /// Formato del file, dal produttore: escape e controllo dell'uscita.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

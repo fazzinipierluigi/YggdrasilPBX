@@ -16,7 +16,7 @@ use super::page::{ListQuery, ListResponse, paginate};
 use super::users::double_option;
 use super::{ApiError, V1Route, v1_permission};
 use crate::services::ServiceError;
-use crate::services::config_audit::{self, ConfigAction};
+use crate::services::config_audit::ConfigAction;
 use crate::services::parking::{
     self as service, LiveSlot, ParkingLive, ParkingLotInput, ParkingLotPatch,
 };
@@ -207,14 +207,7 @@ pub struct ParkingListQuery {
 
 /// `NotFound` del servizio con il messaggio del lotto.
 fn lot_not_found(error: ServiceError) -> ApiError {
-    match error {
-        ServiceError::NotFound => ApiError::new(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "Il lotto di parcheggio non esiste.",
-        ),
-        error => error.into(),
-    }
+    ApiError::or_not_found(error, "Il lotto di parcheggio non esiste.")
 }
 
 /// Errore di una scrittura del lotto: come [`lot_not_found`], con il campo
@@ -287,10 +280,7 @@ pub async fn list(
         .map(ParkingLotView::from)
         .collect();
     items.sort_by(|a, b| a.name.cmp(&b.name));
-    let page = ListQuery {
-        limit: query.limit,
-        cursor: query.cursor,
-    };
+    let page = ListQuery::new(query.limit, query.cursor);
     Ok(Json(paginate(items, |item| item.name.clone(), page)?))
 }
 
@@ -329,7 +319,9 @@ pub async fn create(
     let created = service::create(&state, &session.ctx, &body.name, input)
         .await
         .map_err(|error| lot_write_error(error, Some(&number), music_class.as_deref()))?;
-    record(&session, ConfigAction::ParkingLotCreate, &created.name).await;
+    session
+        .audit(ConfigAction::ParkingLotCreate, &created.name)
+        .await;
     Ok((StatusCode::CREATED, Json(created.into())))
 }
 
@@ -431,7 +423,7 @@ pub async fn patch_one(
     let lot = service::patch(&state, &session.ctx, &name, changes)
         .await
         .map_err(|error| lot_write_error(error, number.as_deref(), music_class.as_deref()))?;
-    record(&session, ConfigAction::ParkingLotUpdate, &name).await;
+    session.audit(ConfigAction::ParkingLotUpdate, &name).await;
     Ok(Json(lot.into()))
 }
 
@@ -457,10 +449,6 @@ pub async fn delete_one(
     service::delete(&state, &session.ctx, &name)
         .await
         .map_err(lot_not_found)?;
-    record(&session, ConfigAction::ParkingLotDelete, &name).await;
+    session.audit(ConfigAction::ParkingLotDelete, &name).await;
     Ok(StatusCode::NO_CONTENT)
-}
-
-async fn record(session: &V1Tenant, action: ConfigAction, subject: &str) {
-    config_audit::record(&session.ctx, &session.caller.audit_name(), action, subject).await;
 }

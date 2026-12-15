@@ -154,9 +154,7 @@ struct PendingEntry {
 
 impl PendingClickToCalls {
     fn lock(&self) -> std::sync::MutexGuard<'_, PendingState> {
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        crate::util::lock_unpoisoned(&self.0)
     }
 
     /// Riserva un posto per un click-to-call di `extension`, o il rifiuto.
@@ -292,13 +290,6 @@ fn unavailable() -> ServiceError {
     command_error(CommandError::Unavailable)
 }
 
-fn invalid(field: &'static str, message: &str) -> ServiceError {
-    ServiceError::Invalid {
-        field,
-        message: message.to_string(),
-    }
-}
-
 /// Interno per conto di cui si agisce (vedi il commento del modulo):
 /// `required` per click-to-call, attesa, ripresa e trasferimento.
 pub fn effective_extension(
@@ -312,7 +303,9 @@ pub fn effective_extension(
         }
         (CallScope::Only(own), _) => Ok(Some(own.clone())),
         (CallScope::All, Some(given)) => Ok(Some(given.to_string())),
-        (CallScope::All, None) if required => Err(invalid("extension", "Indica l'interno.")),
+        (CallScope::All, None) if required => {
+            Err(ServiceError::invalid("extension", "Indica l'interno."))
+        }
         (CallScope::All, None) => Ok(None),
     }
 }
@@ -333,21 +326,21 @@ async fn check_caller_extension(
     message: &str,
 ) -> Result<(), ServiceError> {
     if validate_identifier(number).is_err() || !is_numeric_number(number) {
-        return Err(invalid("extension", message));
+        return Err(ServiceError::invalid("extension", message));
     }
     let Some(extension) = find_extension(&tenant.db, number)
         .await
         .map_err(ServiceError::internal)?
     else {
-        return Err(invalid("extension", message));
+        return Err(ServiceError::invalid("extension", message));
     };
     if extension.hot_desk || !is_numeric_number(&extension.number) {
-        return Err(invalid("extension", message));
+        return Err(ServiceError::invalid("extension", message));
     }
     if extension.encryption == Encryption::Obbligatoria
         && !super::extensions::tls_available(state).await?
     {
-        return Err(invalid("extension", message));
+        return Err(ServiceError::invalid("extension", message));
     }
     Ok(())
 }
@@ -356,13 +349,13 @@ async fn check_caller_extension(
 async fn check_command_extension(tenant: &TenantContext, number: &str) -> Result<(), ServiceError> {
     const UNKNOWN: &str = "L'interno non esiste.";
     if validate_identifier(number).is_err() {
-        return Err(invalid("extension", UNKNOWN));
+        return Err(ServiceError::invalid("extension", UNKNOWN));
     }
     find_extension(&tenant.db, number)
         .await
         .map_err(ServiceError::internal)?
         .map(|_| ())
-        .ok_or_else(|| invalid("extension", UNKNOWN))
+        .ok_or_else(|| ServiceError::invalid("extension", UNKNOWN))
 }
 
 fn link(state: &AppState) -> Result<CallControlLink, ServiceError> {
@@ -569,7 +562,7 @@ pub async fn click_to_call(
 ) -> Result<ControlledCallView, ServiceError> {
     let extension = effective_extension(scope, extension, true)?.unwrap_or_default();
     if !valid_target(to) {
-        return Err(invalid(
+        return Err(ServiceError::invalid(
             "to",
             "Il numero può avere solo cifre, «*» e «#» (al più 32), con un «+» iniziale.",
         ));
@@ -683,7 +676,7 @@ async fn run_command(
     let mode = match &command {
         Command::Transfer { to, mode } => {
             if !valid_target(to) {
-                return Err(invalid(
+                return Err(ServiceError::invalid(
                     "to",
                     "Il numero può avere solo cifre, «*» e «#» (al più 32), con un «+» iniziale.",
                 ));

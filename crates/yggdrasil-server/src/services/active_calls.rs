@@ -131,15 +131,7 @@ pub fn page_by_channel<T>(
     if let Some(after) = page.after.as_deref() {
         items.retain(|item| channel(item) > after);
     }
-    let limit = usize::try_from(page.limit.max(1)).unwrap_or(usize::MAX);
-    let more = items.len() > limit;
-    items.truncate(limit);
-    let next_after = if more {
-        items.last().map(|item| channel(item).to_string())
-    } else {
-        None
-    };
-    Page { items, next_after }
+    Page::from_overfetch(items, page.limit.max(1), |item| channel(item).to_string())
 }
 
 #[cfg(test)]

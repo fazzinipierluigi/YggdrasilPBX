@@ -79,6 +79,7 @@ use yggdrasil_ari::{
     tenant_of,
 };
 use yggdrasil_telephony::config_gen::STEP_EVENT;
+use yggdrasil_telephony::context_names::{self, ContextKind};
 
 /// Variabile della guardia scritta dal dialplan prima di `Stasis()`.
 pub const GUARD_VAR: &str = "TIMEOUT(absolute)";
@@ -258,10 +259,21 @@ async fn pjsip_party(astdb: Option<&dyn AstDb>, slug: &str, rest: &str) -> Optio
 }
 
 /// Regola 4 di [`resolve_party`]: `Local/…@tenant-{slug}-mob_{n}-…`.
+/// Il context si decodifica con [`context_names::parse`]: il suffisso del
+/// canale Local (`-{id};{n}`) resta in coda all'`app` e si scarta.
 fn mobile_party(name: &str, slug: &str) -> Option<String> {
     let (_, target) = name.split_once('@')?;
-    let rest = target.strip_prefix(&format!("tenant-{slug}-mob_"))?;
-    let number = rest.split(['-', ';', '/']).next()?;
+    let context = target.split([';', '/']).next()?;
+    let ContextKind::App {
+        slug: owner, app, ..
+    } = context_names::parse(context)?
+    else {
+        return None;
+    };
+    if owner != slug {
+        return None;
+    }
+    let number = app.strip_prefix("mob_")?.split('-').next()?;
     (!number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())).then(|| number.to_string())
 }
 
@@ -446,9 +458,7 @@ impl Runner {
     }
 
     fn state(&self) -> MutexGuard<'_, RunnerState> {
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        crate::util::lock_unpoisoned(&self.state)
     }
 
     /// Lega `key` a questa sessione.
@@ -1108,6 +1118,30 @@ mod tests {
 
     use super::*;
     use crate::services::astdb::{AstDb, AstDbError, AstDbFuture};
+
+    /// Il numero del cellulare dal canale Local del context `mob_` del
+    /// tenant, e solo da quello.
+    #[test]
+    fn mobile_party_reads_the_mob_context() {
+        let party = |name: &str, slug: &str| mobile_party(name, slug);
+        assert_eq!(
+            party("Local/0612345679@tenant-acme-mob_101-00000016;1", "acme").as_deref(),
+            Some("101")
+        );
+        assert_eq!(
+            party("Local/1@tenant-acme-due-mob_7-0000001a;2", "acme-due").as_deref(),
+            Some("7")
+        );
+        assert_eq!(
+            party("Local/1@tenant-acme-mob_101", "acme").as_deref(),
+            Some("101")
+        );
+        assert_eq!(party("Local/1@tenant-acme-due-mob_7-1;1", "acme"), None);
+        assert_eq!(party("Local/1@tenant-acme-rg_vendite-1;1", "acme"), None);
+        assert_eq!(party("Local/1@tenant-acme-mob_10a-1;1", "acme"), None);
+        assert_eq!(party("Local/1@tenant-acme-mob_-1;1", "acme"), None);
+        assert_eq!(party("PJSIP/101-00000001", "acme"), None);
+    }
 
     /// AstDB in memoria con la sola lettura.
     #[derive(Default)]

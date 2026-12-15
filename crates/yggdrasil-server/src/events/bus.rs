@@ -24,7 +24,9 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 use tokio::sync::broadcast;
 
-use super::model::{EventEnvelope, ExtensionStateData, PresenceStateData};
+use axum::extract::ws::Utf8Bytes;
+
+use super::model::{ExtensionStateData, PresenceStateData};
 use super::ws::Close;
 
 /// Eventi tenuti per tenant per la ripresa.
@@ -134,6 +136,63 @@ pub struct TenantEvent {
     pub snapshot: SnapshotChange,
 }
 
+/// Inizio del messaggio del WebSocket che porta una busta:
+/// `{"type":"event","event":<busta>}` (la forma di `ServerMessage::Event`).
+const FRAME_PREFIX: &str = r#"{"type":"event","event":"#;
+
+/// Busta serializzata di un evento, tenuta già dentro il messaggio del
+/// WebSocket `{"type":"event","event":<busta>}`: tutte le connessioni
+/// mandano lo stesso messaggio senza copiarlo ([`Envelope::frame`]), gli
+/// altri leggono la busta (`Deref` a `str`).
+#[derive(Clone, PartialEq, Eq)]
+pub struct Envelope {
+    frame: Utf8Bytes,
+}
+
+impl Envelope {
+    /// Il messaggio del WebSocket con la busta.
+    pub fn frame(&self) -> Utf8Bytes {
+        self.frame.clone()
+    }
+}
+
+impl From<&str> for Envelope {
+    fn from(envelope: &str) -> Self {
+        Envelope {
+            frame: format!("{FRAME_PREFIX}{envelope}}}").into(),
+        }
+    }
+}
+
+impl From<String> for Envelope {
+    fn from(envelope: String) -> Self {
+        Envelope::from(envelope.as_str())
+    }
+}
+
+impl std::ops::Deref for Envelope {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        let frame = self.frame.as_str();
+        frame
+            .get(FRAME_PREFIX.len()..frame.len().saturating_sub(1))
+            .unwrap_or_default()
+    }
+}
+
+impl std::fmt::Debug for Envelope {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(&**self, f)
+    }
+}
+
+impl std::fmt::Display for Envelope {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self)
+    }
+}
+
 /// Evento pubblicato: le due buste già serializzate.
 #[derive(Debug)]
 pub struct PublishedEvent {
@@ -144,9 +203,9 @@ pub struct PublishedEvent {
     pub tenant: String,
     pub kind: &'static str,
     /// Busta con `data` in chiaro.
-    pub full: Arc<str>,
+    pub full: Envelope,
     /// Busta con `data` mascherato.
-    pub masked: Arc<str>,
+    pub masked: Envelope,
 }
 
 /// Istantanea di un tenant.
@@ -319,37 +378,49 @@ pub struct EventBus {
     inner: Arc<Inner>,
 }
 
-/// Istante attuale in millisecondi Unix.
-pub(crate) fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
-}
+pub(crate) use crate::util::now_ms;
 
 fn rfc3339(at_ms: i64) -> String {
-    mongodb::bson::DateTime::from_millis(at_ms)
-        .try_to_rfc3339_string()
-        .unwrap_or_default()
+    crate::api_v1::users::rfc3339(mongodb::bson::DateTime::from_millis(at_ms))
 }
 
-fn envelope(id: &str, event: &TenantEvent, at: &str, data: Value) -> Arc<str> {
-    let envelope = EventEnvelope {
-        id: id.to_string(),
-        kind: event.kind.to_string(),
-        at: at.to_string(),
-        tenant: event.tenant.clone(),
-        data,
-    };
+/// La busta ([`super::model::EventEnvelope`]) dopo `id`: `,"type":…,"at":…,"tenant":…,"data":…}`.
+/// Si serializza fuori dal lucchetto del bus; sotto resta solo l'`id`
+/// ([`envelope`]).
+fn envelope_tail(kind: &str, at: &str, tenant: &str, data: &Value) -> String {
+    #[derive(serde::Serialize)]
+    struct Tail<'a> {
+        #[serde(rename = "type")]
+        kind: &'a str,
+        at: &'a str,
+        tenant: &'a str,
+        data: &'a Value,
+    }
     // Stringhe e `Value`: la serializzazione non può fallire.
-    serde_json::to_string(&envelope).unwrap_or_default().into()
+    let mut tail = serde_json::to_string(&Tail {
+        kind,
+        at,
+        tenant,
+        data,
+    })
+    .unwrap_or_default();
+    tail.replace_range(..1, ",");
+    tail
+}
+
+/// La busta con `id` e la coda di [`envelope_tail`], già nel messaggio del
+/// WebSocket: gli stessi byte di `serde_json::to_string` della
+/// [`super::model::EventEnvelope`].
+fn envelope(id: &str, tail: &str) -> Envelope {
+    let id = serde_json::to_string(id).unwrap_or_default();
+    Envelope {
+        frame: format!(r#"{FRAME_PREFIX}{{"id":{id}{tail}}}"#).into(),
+    }
 }
 
 impl EventBus {
     fn state(&self) -> MutexGuard<'_, State> {
-        self.inner
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        crate::util::lock_unpoisoned(&self.inner.state)
     }
 
     /// Pubblica un evento: sotto un solo lucchetto applica la sua modifica
@@ -360,23 +431,33 @@ impl EventBus {
     }
 
     pub(crate) fn publish_at(&self, event: TenantEvent, now: Instant) -> Arc<PublishedEvent> {
+        let TenantEvent {
+            tenant,
+            kind,
+            at_ms,
+            full,
+            masked,
+            snapshot,
+        } = event;
+        // Le due viste si serializzano prima del lucchetto: sotto restano
+        // solo `seq`, `id` e la busta composta.
+        let at = rfc3339(at_ms);
+        let full_tail = envelope_tail(kind, &at, &tenant, &full);
+        let masked_tail = envelope_tail(kind, &at, &tenant, &masked);
         let mut state = self.state();
         state.seq += 1;
         let seq = state.seq;
         let id = format!("{:x}-{seq}", self.inner.boot);
-        let at = rfc3339(event.at_ms);
-        let full = envelope(&id, &event, &at, event.full.clone());
-        let masked = envelope(&id, &event, &at, event.masked.clone());
         let published = Arc::new(PublishedEvent {
             seq,
+            full: envelope(&id, &full_tail),
+            masked: envelope(&id, &masked_tail),
             id,
-            tenant: event.tenant.clone(),
-            kind: event.kind,
-            full,
-            masked,
+            tenant: tenant.clone(),
+            kind,
         });
-        let tenant = state.tenants.entry(event.tenant).or_default();
-        tenant.apply(event.snapshot, seq);
+        let tenant = state.tenants.entry(tenant).or_default();
+        tenant.apply(snapshot, seq);
         tenant.window.push_back((now, published.clone()));
         tenant.prune(now);
         // Sotto il lucchetto: i ricevitori vedono gli eventi in ordine di
@@ -520,10 +601,7 @@ impl EventBus {
     }
 
     fn connections(&self) -> MutexGuard<'_, Connections> {
-        self.inner
-            .connections
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        crate::util::lock_unpoisoned(&self.inner.connections)
     }
 
     /// Un posto per una connessione del WebSocket con la credenziale
@@ -587,20 +665,12 @@ impl EventBus {
 
     /// Tempi del protocollo per le connessioni che si aprono da ora.
     pub fn protocol_timings(&self) -> ProtocolTimings {
-        *self
-            .inner
-            .timings
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        *crate::util::lock_unpoisoned(&self.inner.timings)
     }
 
     /// Cambia i tempi del protocollo (i test li accorciano).
     pub fn set_protocol_timings(&self, timings: ProtocolTimings) {
-        *self
-            .inner
-            .timings
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = timings;
+        *crate::util::lock_unpoisoned(&self.inner.timings) = timings;
     }
 }
 
@@ -620,6 +690,32 @@ mod tests {
             masked: json!({"n": n, "number": "+39 02 •••••67"}),
             snapshot: SnapshotChange::None,
         }
+    }
+
+    /// La busta composta fuori dal lucchetto ha gli stessi byte della
+    /// serializzazione di `EventEnvelope`, e il messaggio del WebSocket è
+    /// quello di `ServerMessage::Event`.
+    #[test]
+    fn envelope_bytes_match_serde() {
+        let data = json!({"n": 1, "name": "Nicolò \"D'Amico\"", "list": [1, null]});
+        let id = "18f2a-7";
+        let at = rfc3339(1_794_214_800_001);
+        let expected = serde_json::to_string(&super::super::model::EventEnvelope {
+            id: id.to_string(),
+            kind: "call.started".to_string(),
+            at: at.clone(),
+            tenant: "acme".to_string(),
+            data: data.clone(),
+        })
+        .unwrap();
+        let built = envelope(id, &envelope_tail("call.started", &at, "acme", &data));
+        assert_eq!(&*built, expected);
+        assert_eq!(built.to_string(), expected);
+        assert_eq!(
+            built.frame().as_str(),
+            format!(r#"{{"type":"event","event":{expected}}}"#)
+        );
+        assert_eq!(Envelope::from(expected.as_str()), built);
     }
 
     /// Evento di `tenant` che porta solo la modifica `change`.

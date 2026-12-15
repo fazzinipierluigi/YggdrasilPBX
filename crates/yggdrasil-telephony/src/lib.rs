@@ -36,6 +36,7 @@ pub mod sound_convert;
 pub mod trunk;
 pub mod validation;
 pub mod voicemail;
+pub mod wire_name;
 
 pub use error::TelephonyError;
 pub use migrations::TELEPHONY_MIGRATIONS;

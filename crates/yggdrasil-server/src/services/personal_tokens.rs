@@ -14,6 +14,7 @@
 use super::actor::Actor;
 use super::applications::TokenStatus;
 use super::page::{Page, PageRequest, join_key, split_key};
+use super::tokens_common::{self, BearerRejection, authenticate_bearer, validate_label};
 use super::users::{record_audit, require_within, require_writer, user_levels, with_admin_lock};
 use super::{ServiceError, audit};
 use crate::tenant::{AppState, TenantContext};
@@ -21,12 +22,11 @@ use futures::TryStreamExt;
 use mongodb::bson::{DateTime, Document, doc};
 use mongodb::{Collection, Database};
 use std::collections::{BTreeMap, HashMap};
-use std::time::Instant;
 use yggdrasil_acl::{GrantEntry, Level, Module, grantable_to_personal_tokens};
-use yggdrasil_auth::app_token::{TokenKind, generate_token_of, parse_token_of, token_prefix_of};
+use yggdrasil_auth::app_token::{TokenKind, generate_token_of, token_prefix_of};
 use yggdrasil_auth::personal_token::{PERSONAL_TOKENS_COLLECTION, PersonalTokenDoc};
 use yggdrasil_auth::user::{USERS_COLLECTION, User};
-use yggdrasil_db::{TenantSlug, TenantStatus, get_tenant};
+use yggdrasil_db::TenantSlug;
 use yggdrasil_telephony::extension::EXTENSIONS_COLLECTION;
 
 /// Token personali attivi (non revocati, non scaduti) per utente.
@@ -36,7 +36,7 @@ pub const MAX_ACTIVE_PER_TENANT: u64 = 500;
 /// Durata massima di un token dalla creazione, in giorni.
 pub const MAX_LIFETIME_DAYS: i64 = 366;
 /// Lunghezza massima dell'etichetta, dopo il `trim`.
-pub const MAX_LABEL: usize = 60;
+pub use super::tokens_common::MAX_LABEL;
 
 /// Chi agisce con un token personale valido, riletto a ogni richiesta (spec
 /// §11.2). `own` sono i livelli propri dell'utente dai ruoli assegnati
@@ -214,26 +214,6 @@ pub fn can_create(actor: &Actor) -> bool {
     }
 }
 
-fn invalid(field: &'static str, message: &str) -> ServiceError {
-    ServiceError::Invalid {
-        field,
-        message: message.to_string(),
-    }
-}
-
-/// Etichetta facoltativa: 1-60 caratteri dopo il `trim`.
-fn validate_label(label: Option<String>) -> Result<Option<String>, ServiceError> {
-    let Some(label) = label else {
-        return Ok(None);
-    };
-    let trimmed = label.trim();
-    if (1..=MAX_LABEL).contains(&trimmed.chars().count()) {
-        Ok(Some(trimmed.to_string()))
-    } else {
-        Err(invalid("label", "etichetta di 1-60 caratteri"))
-    }
-}
-
 /// Scadenza nel futuro e al più [`MAX_LIFETIME_DAYS`] giorni dopo `now`
 /// (§8.4).
 pub fn validate_expires_at(expires_at: DateTime, now: DateTime) -> Result<DateTime, ServiceError> {
@@ -241,9 +221,12 @@ pub fn validate_expires_at(expires_at: DateTime, now: DateTime) -> Result<DateTi
         .timestamp_millis()
         .saturating_add(MAX_LIFETIME_DAYS * 86_400_000);
     if expires_at <= now {
-        Err(invalid("expires_at", "la scadenza deve essere nel futuro"))
+        Err(ServiceError::invalid(
+            "expires_at",
+            "la scadenza deve essere nel futuro",
+        ))
     } else if expires_at.timestamp_millis() > limit {
-        Err(invalid(
+        Err(ServiceError::invalid(
             "expires_at",
             "la scadenza non può superare i 366 giorni",
         ))
@@ -269,22 +252,22 @@ pub fn validate_grants(
     for grant in &grants {
         let label = grant.module.label_it();
         if !grantable_to_personal_tokens(grant.module) {
-            return Err(invalid(
+            return Err(ServiceError::invalid(
                 "grants",
-                &format!("{label}: modulo non concedibile a un token personale"),
+                format!("{label}: modulo non concedibile a un token personale"),
             ));
         }
         if seen.contains(&grant.module) {
-            return Err(invalid(
+            return Err(ServiceError::invalid(
                 "grants",
-                &format!("{label}: un solo livello per modulo"),
+                format!("{label}: un solo livello per modulo"),
             ));
         }
         seen.push(grant.module);
         if grant.level > level_of(own, grant.module) {
-            return Err(invalid(
+            return Err(ServiceError::invalid(
                 "grants",
-                &format!("{label}: livello sopra i tuoi permessi"),
+                format!("{label}: livello sopra i tuoi permessi"),
             ));
         }
     }
@@ -298,7 +281,7 @@ pub fn validate_grants(
         })
         .collect();
     if useful.is_empty() && !me_access {
-        return Err(invalid(
+        return Err(ServiceError::invalid(
             "grants",
             "il token non aprirebbe niente: scegliere almeno un permesso o i dati personali",
         ));
@@ -401,7 +384,7 @@ fn status_filter(status: Option<&str>, now: DateTime) -> Result<Option<Document>
         Some("expired") => Some(doc! { "revoked_at": null, "expires_at": { "$lte": now } }),
         Some("revoked") => Some(doc! { "revoked_at": { "$ne": null } }),
         Some(_) => {
-            return Err(invalid(
+            return Err(ServiceError::invalid(
                 "status",
                 "stato non valido: active, expired o revoked",
             ));
@@ -429,24 +412,22 @@ async fn list_page(
             { "created_at": created, "_id": { "$lt": id } },
         ] });
     }
-    let limit = request.limit.max(1) as usize;
-    let mut docs: Vec<PersonalTokenDoc> = collection(&tenant.db)
+    let limit = request.limit.max(1);
+    let docs: Vec<PersonalTokenDoc> = collection(&tenant.db)
         .find(doc! { "$and": conditions })
         .sort(doc! { "created_at": -1, "_id": -1 })
-        .limit(i64::try_from(limit + 1).unwrap_or(i64::MAX))
+        .limit(i64::from(limit) + 1)
         .await
         .map_err(ServiceError::internal)?
         .try_collect()
         .await
         .map_err(ServiceError::internal)?;
-    let more = docs.len() > limit;
-    docs.truncate(limit);
-    let next_after = if more {
-        docs.last()
-            .map(|token| join_key(&token.created_at.timestamp_millis().to_string(), &token.id))
-    } else {
-        None
-    };
+    let Page {
+        items: docs,
+        next_after,
+    } = Page::from_overfetch(docs, limit, |token| {
+        join_key(&token.created_at.timestamp_millis().to_string(), &token.id)
+    });
     let owners = owners_of(&tenant.db, &docs).await?;
     let items = docs
         .into_iter()
@@ -639,7 +620,7 @@ pub async fn create_token(
     if !can_create(actor) {
         return Err(ServiceError::Forbidden);
     }
-    let label = validate_label(new.label)?;
+    let label = validate_label(new.label.as_deref())?;
     let expires_at = validate_expires_at(new.expires_at, DateTime::now())?;
     let grants = validate_grants(new.grants, new.me_access, own)?;
     let (user, doc, value) = with_admin_lock(&tenant.db, async {
@@ -659,7 +640,8 @@ pub async fn create_token(
             .await
             .map_err(ServiceError::internal)?;
         if mine >= MAX_ACTIVE_PER_USER {
-            return Err(ServiceError::LimitReached {
+            return Err(ServiceError::TokenLimit {
+                per_tenant: false,
                 message: format!(
                     "al massimo {MAX_ACTIVE_PER_USER} token personali attivi: revocarne uno"
                 ),
@@ -670,7 +652,8 @@ pub async fn create_token(
             .await
             .map_err(ServiceError::internal)?;
         if all >= MAX_ACTIVE_PER_TENANT {
-            return Err(ServiceError::LimitReached {
+            return Err(ServiceError::TokenLimit {
+                per_tenant: true,
                 message: format!(
                     "al massimo {MAX_ACTIVE_PER_TENANT} token personali attivi per tenant"
                 ),
@@ -879,6 +862,17 @@ fn internal_rejection(error: impl std::fmt::Debug) -> PersonalTokenRejection {
     PersonalTokenRejection::Internal
 }
 
+impl From<BearerRejection> for PersonalTokenRejection {
+    fn from(rejection: BearerRejection) -> Self {
+        match rejection {
+            BearerRejection::Unknown => PersonalTokenRejection::Unknown,
+            BearerRejection::Revoked { token_id } => PersonalTokenRejection::Revoked { token_id },
+            BearerRejection::Expired { token_id } => PersonalTokenRejection::Expired { token_id },
+            BearerRejection::Internal => PersonalTokenRejection::Internal,
+        }
+    }
+}
+
 /// Tenant e utente di un Bearer `yggp_…`, nell'ordine del §11.2: forma,
 /// slug, tenant attivo, documento, hash, poi revoca, scadenza, utente
 /// (assente: `Unknown`), utente attivo, senza obbligo di cambio password,
@@ -888,30 +882,10 @@ pub async fn authenticate(
     state: &AppState,
     raw: &str,
 ) -> Result<(TenantContext, PersonalPrincipal), PersonalTokenRejection> {
-    let parsed = parse_token_of(TokenKind::Personal, raw).ok_or(PersonalTokenRejection::Unknown)?;
-    let slug = TenantSlug::parse(parsed.slug).map_err(|_| PersonalTokenRejection::Unknown)?;
-    let tenant = get_tenant(&state.mongo, &slug)
-        .await
-        .map_err(internal_rejection)?;
-    if tenant.is_none_or(|tenant| tenant.status != TenantStatus::Active) {
-        return Err(PersonalTokenRejection::Unknown);
-    }
-    let db = state.mongo.tenant(&slug);
-    let token = collection(&db)
-        .find_one(doc! { "_id": parsed.id })
-        .await
-        .map_err(internal_rejection)?
-        .ok_or(PersonalTokenRejection::Unknown)?;
-    if !parsed.matches(&token.secret_hash) {
-        return Err(PersonalTokenRejection::Unknown);
-    }
+    let (slug, db, token) =
+        authenticate_bearer::<PersonalTokenDoc>(state, raw, TokenKind::Personal, "personale")
+            .await?;
     let token_id = token.id.clone();
-    if token.revoked_at.is_some() {
-        return Err(PersonalTokenRejection::Revoked { token_id });
-    }
-    if token.expires_at <= DateTime::now() {
-        return Err(PersonalTokenRejection::Expired { token_id });
-    }
     let user = db
         .collection::<User>(USERS_COLLECTION)
         .find_one(doc! { "_id": &token.user_id })
@@ -955,23 +929,14 @@ pub async fn authenticate(
 /// più una volta al minuto (§8.6), con la chiave [`limit_key`]. Un errore
 /// resta nel log: la richiesta non fallisce per questo.
 pub async fn touch_last_used(state: &AppState, tenant: &TenantContext, token_id: &str) {
-    let key = limit_key(token_id);
-    let due = match state.security.api_limits.lock() {
-        Ok(mut limits) => limits.should_touch(&key, Instant::now()),
-        Err(poisoned) => poisoned.into_inner().should_touch(&key, Instant::now()),
-    };
-    if !due {
-        return;
-    }
-    if let Err(error) = collection(&tenant.db)
-        .update_one(
-            doc! { "_id": token_id },
-            doc! { "$set": { "last_used_at": DateTime::now() } },
-        )
-        .await
-    {
-        tracing::warn!("ultimo uso del token personale {token_id} non scritto: {error}");
-    }
+    tokens_common::touch_last_used(
+        state,
+        collection(&tenant.db),
+        &limit_key(token_id),
+        token_id,
+        "personale ",
+    )
+    .await;
 }
 
 #[cfg(test)]

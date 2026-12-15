@@ -445,10 +445,7 @@ pub async fn list_unknown(
         .into_iter()
         .filter(|row| vendor.is_none_or(|vendor| row.vendor_hint == Some(vendor)))
         .collect();
-    let page = ListQuery {
-        limit: query.limit,
-        cursor: query.cursor,
-    };
+    let page = ListQuery::new(query.limit, query.cursor);
     Ok(Json(paginate_in_order(items, page)?))
 }
 

@@ -200,18 +200,37 @@ pub async fn landing_path(
 /// tenant, la cancella, rimuove il cookie e rimanda al login del tenant.
 pub async fn ui_tenant_logout(tenant: String) -> Result<(), leptos::prelude::ServerFnError> {
     let (_state, jar, context, _) = crate::ui_auth::tenant_request(&tenant, None).await?;
-    let login = crate::ui_auth::LoginPage::Tenant(&tenant);
-    if let Some(cookie) = jar.get(SESSION_COOKIE_NAME) {
+    end_session(
+        &context.db,
+        TENANT_SESSIONS_COLLECTION,
+        jar,
+        SESSION_COOKIE_NAME,
         // Valore `<slug>.<token>` o, di prima, solo il token.
-        delete_session(
-            &context.db,
-            TENANT_SESSIONS_COLLECTION,
-            split_session_cookie(cookie.value()).1,
-        )
-        .await
-        .map_err(|error| login_failure(internal(error), login))?;
+        |value| split_session_cookie(value).1,
+        crate::ui_auth::LoginPage::Tenant(&tenant),
+        &format!("/{}/login", context.slug.as_str()),
+    )
+    .await
+}
+
+/// Corpo comune dei logout delle server function: cancella da
+/// `collection` la sessione del cookie `cookie_name` (il token lo dà
+/// `token_of` dal valore), rimuove il cookie e rimanda a `redirect`.
+pub(crate) async fn end_session(
+    db: &mongodb::Database,
+    collection: &str,
+    jar: axum_extra::extract::cookie::SignedCookieJar,
+    cookie_name: &'static str,
+    token_of: fn(&str) -> &str,
+    login: crate::ui_auth::LoginPage<'_>,
+    redirect: &str,
+) -> Result<(), leptos::prelude::ServerFnError> {
+    if let Some(cookie) = jar.get(cookie_name) {
+        delete_session(db, collection, token_of(cookie.value()))
+            .await
+            .map_err(|error| login_failure(internal(error), login))?;
     }
-    crate::ui_auth::set_response_cookies(jar.remove(Cookie::build(SESSION_COOKIE_NAME).path("/")));
-    crate::ui_auth::redirect_after(&format!("/{}/login", context.slug.as_str()));
+    crate::ui_auth::set_response_cookies(jar.remove(Cookie::build(cookie_name).path("/")));
+    crate::ui_auth::redirect_after(redirect);
     Ok(())
 }

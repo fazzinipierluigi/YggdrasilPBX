@@ -272,9 +272,7 @@ fn call_id(id: &str) -> Result<&str, ManageError> {
 
 // ------------------------------------------------------------- viste ----
 
-fn rfc3339(at: DateTime) -> String {
-    at.try_to_rfc3339_string().unwrap_or_default()
-}
+use crate::api_v1::users::rfc3339;
 
 fn party_view(party: CtiParty) -> CtiPartyView {
     CtiPartyView {

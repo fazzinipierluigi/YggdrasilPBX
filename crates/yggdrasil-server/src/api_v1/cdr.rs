@@ -31,9 +31,7 @@ use yggdrasil_acl::{Level, Module};
 use yggdrasil_telephony::cdr::record::{CdrRecord, Direction, OutcomeKind, Party, PartyKind, Step};
 use yggdrasil_telephony::cdr::store::CdrFilter;
 
-fn rfc3339(date: DateTime) -> String {
-    date.try_to_rfc3339_string().unwrap_or_default()
-}
+use super::users::rfc3339;
 
 /// Una parte della chiamata.
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -225,10 +223,7 @@ pub struct CdrListQuery {
 impl CdrListQuery {
     fn into_parts(self) -> (ListQuery, CdrFilterQuery) {
         (
-            ListQuery {
-                limit: self.limit,
-                cursor: self.cursor,
-            },
+            ListQuery::new(self.limit, self.cursor),
             CdrFilterQuery {
                 number: self.number,
                 from: self.from,

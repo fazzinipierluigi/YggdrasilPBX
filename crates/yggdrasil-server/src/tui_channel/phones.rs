@@ -62,10 +62,7 @@ use yggdrasil_ui::server::{
 };
 
 fn json<T: Serialize>(value: T) -> Result<Value, ManageError> {
-    serde_json::to_value(value).map_err(|_| {
-        tracing::error!("risposta dei telefoni non serializzabile");
-        ManageError::general(SERVICE_UNAVAILABLE)
-    })
+    super::json(value, "risposta dei telefoni")
 }
 
 fn json_of<T: Serialize>(result: Result<T, ServiceError>) -> Result<Value, ManageError> {

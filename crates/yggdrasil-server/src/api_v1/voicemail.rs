@@ -23,7 +23,7 @@ use super::page::{ListQuery, ListResponse, paginate};
 use super::users::{double_option, rfc3339};
 use super::{ApiError, V1Route, v1_permission};
 use crate::services::ServiceError;
-use crate::services::config_audit::{self, ConfigAction};
+use crate::services::config_audit::ConfigAction;
 use crate::services::voicemail::{
     self as service, AudioUse, BoxPatch, BoxStatus, BoxSummary as ServiceBoxSummary, MessageRow,
 };
@@ -398,34 +398,15 @@ fn numbers_visible(session: &V1Tenant) -> bool {
 }
 
 fn extension_not_found(error: ServiceError) -> ApiError {
-    match error {
-        ServiceError::NotFound => {
-            ApiError::new(StatusCode::NOT_FOUND, "not_found", "L'interno non esiste.")
-        }
-        error => error.into(),
-    }
+    ApiError::or_not_found(error, "L'interno non esiste.")
 }
 
 fn box_not_found(error: ServiceError) -> ApiError {
-    match error {
-        ServiceError::NotFound => ApiError::new(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "La casella vocale non esiste.",
-        ),
-        error => error.into(),
-    }
+    ApiError::or_not_found(error, "La casella vocale non esiste.")
 }
 
 fn message_not_found(error: ServiceError) -> ApiError {
-    match error {
-        ServiceError::NotFound => ApiError::new(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "Il messaggio non esiste.",
-        ),
-        error => error.into(),
-    }
+    ApiError::or_not_found(error, "Il messaggio non esiste.")
 }
 
 // --- Handler ---
@@ -488,13 +469,9 @@ pub async fn patch_box(
     let status = service::patch_box(&state, &session.ctx, &number, changes)
         .await
         .map_err(extension_not_found)?;
-    config_audit::record(
-        &session.ctx,
-        &session.caller.audit_name(),
-        ConfigAction::VoicemailBoxUpdate,
-        &number,
-    )
-    .await;
+    session
+        .audit(ConfigAction::VoicemailBoxUpdate, &number)
+        .await;
     Ok(Json(status.into()))
 }
 
@@ -525,10 +502,7 @@ pub async fn list_boxes(
         .map(BoxSummary::from)
         .collect();
     items.sort_by(|a, b| a.extension.cmp(&b.extension));
-    let page = ListQuery {
-        limit: query.limit,
-        cursor: query.cursor,
-    };
+    let page = ListQuery::new(query.limit, query.cursor);
     Ok(Json(paginate(items, |item| item.extension.clone(), page)?))
 }
 
@@ -566,10 +540,7 @@ pub async fn list_messages(
             .filter(|row| folder.is_none_or(|folder| row.folder == folder))
             .collect();
     rows.sort_by_key(message_key);
-    let page = ListQuery {
-        limit: query.limit,
-        cursor: query.cursor,
-    };
+    let page = ListQuery::new(query.limit, query.cursor);
     let page = paginate(rows, message_key, page)?;
     Ok(Json(ListResponse {
         items: page.items.into_iter().map(VoicemailMessage::from).collect(),
@@ -666,13 +637,9 @@ pub async fn patch_message(
     service::move_message(&state, &session.ctx, &number, row, body.folder)
         .await
         .map_err(message_not_found)?;
-    config_audit::record(
-        &session.ctx,
-        &session.caller.audit_name(),
-        ConfigAction::VoicemailMessageMove,
-        &number,
-    )
-    .await;
+    session
+        .audit(ConfigAction::VoicemailMessageMove, &number)
+        .await;
     let message = service::messages(&state, &session.ctx, &number, numbers_visible(&session))
         .await
         .map_err(message_not_found)?
@@ -710,12 +677,8 @@ pub async fn delete_message(
     service::delete_message(&state, &session.ctx, &number, row)
         .await
         .map_err(message_not_found)?;
-    config_audit::record(
-        &session.ctx,
-        &session.caller.audit_name(),
-        ConfigAction::VoicemailMessageDelete,
-        &number,
-    )
-    .await;
+    session
+        .audit(ConfigAction::VoicemailMessageDelete, &number)
+        .await;
     Ok(StatusCode::NO_CONTENT)
 }

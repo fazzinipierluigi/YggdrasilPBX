@@ -39,8 +39,8 @@ use axum::routing::get;
 use mongodb::bson::DateTime;
 use serde::Deserialize;
 use std::net::{Ipv4Addr, SocketAddr};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 use yggdrasil_ari::{ActiveCalls, AriClient};
 use yggdrasil_db::{TenantSlug, TenantStatus, get_tenant};
@@ -99,7 +99,7 @@ impl LookupShared {
     }
 
     fn set_addr(&self, addr: Option<SocketAddr>) {
-        *self.addr.lock().unwrap_or_else(PoisonError::into_inner) = addr;
+        *crate::util::lock_unpoisoned(&self.addr) = addr;
     }
 }
 
@@ -207,10 +207,7 @@ async fn cnam(
             if source == Source::Personal {
                 shared.personal_hits.fetch_add(1, Ordering::Relaxed);
             }
-            *shared
-                .last_hit
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner) = Some(DateTime::now());
+            *crate::util::lock_unpoisoned(&shared.last_hit) = Some(DateTime::now());
             name
         }
         Ok(Ok(None)) => {

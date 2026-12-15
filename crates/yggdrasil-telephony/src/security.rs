@@ -181,6 +181,11 @@ pub enum Zone {
     Blocked,
 }
 
+crate::wire_name::wire_names!(Zone {
+    Trusted => "fidata",
+    Blocked => "bloccata",
+});
+
 /// Voce dell'elenco delle reti di piattaforma.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NetworkEntry {
@@ -216,6 +221,11 @@ pub enum Access {
     #[serde(rename = "solo_fidate")]
     TrustedOnly,
 }
+
+crate::wire_name::wire_names!(Access {
+    All => "tutti",
+    TrustedOnly => "solo_fidate",
+});
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServiceAccess {
@@ -255,6 +265,13 @@ pub enum RuleId {
     #[serde(rename = "prov_scan")]
     ProvScan,
 }
+
+crate::wire_name::wire_names!(RuleId {
+    SipPassword => "sip_password",
+    SipScan => "sip_scan",
+    WebLogin => "web_login",
+    ProvScan => "prov_scan",
+});
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -421,6 +438,12 @@ pub enum BanScope {
     All,
 }
 
+crate::wire_name::wire_names!(BanScope {
+    Sip => "sip",
+    Web => "web",
+    All => "tutti",
+});
+
 impl BanScope {
     pub fn covers_sip(self) -> bool {
         matches!(self, BanScope::Sip | BanScope::All)
@@ -446,6 +469,14 @@ pub enum BanRule {
     #[serde(rename = "manuale")]
     Manual,
 }
+
+crate::wire_name::wire_names!(BanRule {
+    SipPassword => "sip_password",
+    SipScan => "sip_scan",
+    WebLogin => "web_login",
+    ProvScan => "prov_scan",
+    Manual => "manuale",
+});
 
 /// Blocco di un IP (`security_bans`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

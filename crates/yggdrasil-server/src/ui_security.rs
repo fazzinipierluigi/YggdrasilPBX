@@ -18,8 +18,7 @@ use crate::ui_manage::{
 };
 use axum::http::StatusCode;
 use yggdrasil_telephony::security::{
-    Access, Ban, BanRule, BanScope, Cidr, NetworkEntry, RuleId, RuleSettings, Service,
-    ServiceAccess, Zone,
+    Access, Ban, BanScope, Cidr, NetworkEntry, RuleSettings, Service, ServiceAccess, Zone,
 };
 use yggdrasil_ui::pages::security::done_path;
 use yggdrasil_ui::security::{
@@ -138,53 +137,12 @@ fn webhook_networks_error(error: &ServiceError) -> ManageError {
     with_status(StatusCode::UNPROCESSABLE_ENTITY, shown)
 }
 
-fn zone_name(zone: Zone) -> &'static str {
-    match zone {
-        Zone::Trusted => "fidata",
-        Zone::Blocked => "bloccata",
-    }
-}
-
-fn access_name(access: Access) -> &'static str {
-    match access {
-        Access::All => "tutti",
-        Access::TrustedOnly => "solo_fidate",
-    }
-}
-
-fn rule_name(rule: RuleId) -> &'static str {
-    match rule {
-        RuleId::SipPassword => "sip_password",
-        RuleId::SipScan => "sip_scan",
-        RuleId::WebLogin => "web_login",
-        RuleId::ProvScan => "prov_scan",
-    }
-}
-
-fn ban_rule_name(rule: BanRule) -> &'static str {
-    match rule {
-        BanRule::SipPassword => "sip_password",
-        BanRule::SipScan => "sip_scan",
-        BanRule::WebLogin => "web_login",
-        BanRule::ProvScan => "prov_scan",
-        BanRule::Manual => "manuale",
-    }
-}
-
-fn scope_name(scope: BanScope) -> &'static str {
-    match scope {
-        BanScope::Sip => "sip",
-        BanScope::Web => "web",
-        BanScope::All => "tutti",
-    }
-}
-
 fn ban_row(ban: Ban) -> BanRow {
     BanRow {
         id: ban.id.to_hex(),
         ip: ban.ip,
-        rule: ban_rule_name(ban.rule).to_string(),
-        scope: scope_name(ban.scope).to_string(),
+        rule: ban.rule.as_str().to_string(),
+        scope: ban.scope.as_str().to_string(),
         start_unix: crate::ui_manage::unix_seconds(ban.start),
         end_unix: crate::ui_manage::unix_seconds(ban.end),
         recidive: ban.recidive,
@@ -216,7 +174,7 @@ fn event_view(row: EventRow) -> EventView {
     EventView {
         at_unix: row.at.as_second(),
         source: row.source.to_string(),
-        rule: row.rule.map(|rule| rule_name(rule).to_string()),
+        rule: row.rule.map(|rule| rule.as_str().to_string()),
         ip: row.ip.to_string(),
         outcome: row.outcome.name().to_string(),
         detail: row.detail,
@@ -235,7 +193,7 @@ fn networks() -> ManageFuture<NetworksView> {
                 .into_iter()
                 .map(|entry| NetworkRow {
                     network: entry.network.to_string(),
-                    zone: zone_name(entry.zone).to_string(),
+                    zone: entry.zone.as_str().to_string(),
                     note: entry.note.unwrap_or_default(),
                 })
                 .collect(),
@@ -248,10 +206,10 @@ fn networks() -> ManageFuture<NetworksView> {
                 })
                 .collect(),
             access: AccessView {
-                sip: access_name(access.sip).to_string(),
-                web_tenant: access_name(access.web_tenant).to_string(),
-                web_piattaforma: access_name(access.web_platform).to_string(),
-                provisioning: access_name(access.provisioning).to_string(),
+                sip: access.sip.as_str().to_string(),
+                web_tenant: access.web_tenant.as_str().to_string(),
+                web_piattaforma: access.web_platform.as_str().to_string(),
+                provisioning: access.provisioning.as_str().to_string(),
             },
         })
     })
@@ -265,11 +223,10 @@ fn network_add(input: NetworkInput) -> ManageFuture<()> {
             parse_network(&input.network).map_err(|text| rejected_field("network", text))?;
         let network =
             Cidr::parse(&network).map_err(|_| rejected_field("network", INVALID_NETWORK))?;
-        let zone = match input.zone.as_str() {
-            "fidata" => Zone::Trusted,
-            "bloccata" => Zone::Blocked,
-            _ => return Err(rejected_field("zone", INVALID_CHOICE)),
-        };
+        let zone: Zone = input
+            .zone
+            .parse()
+            .map_err(|_| rejected_field("zone", INVALID_CHOICE))?;
         let note = input.note.trim();
         let entry = NetworkEntry {
             network,
@@ -307,11 +264,9 @@ fn access_set(service_name: String, access: String) -> ManageFuture<()> {
             "provisioning" => Service::Provisioning,
             _ => return Err(rejected_field("service", INVALID_CHOICE)),
         };
-        let access = match access.as_str() {
-            "tutti" => Access::All,
-            "solo_fidate" => Access::TrustedOnly,
-            _ => return Err(rejected_field("access", INVALID_CHOICE)),
-        };
+        let access: Access = access
+            .parse()
+            .map_err(|_| rejected_field("access", INVALID_CHOICE))?;
         let current = service::access(&state).await.map_err(fail_security)?;
         let mut next: ServiceAccess = current;
         match service_id {
@@ -333,10 +288,9 @@ fn access_set_all(view: AccessView) -> ManageFuture<()> {
     Box::pin(async move {
         let ctx = platform_ctx().await?;
         let state = app_state()?;
-        let choice = |text: &str| match text {
-            "tutti" => Ok(Access::All),
-            "solo_fidate" => Ok(Access::TrustedOnly),
-            _ => Err(rejected_field("access", INVALID_CHOICE)),
+        let choice = |text: &str| {
+            text.parse::<Access>()
+                .map_err(|_| rejected_field("access", INVALID_CHOICE))
         };
         // Un client che non conosce il provisioning lo lascia vuoto: resta
         // com'è.
@@ -384,12 +338,10 @@ fn ban_add(input: BanInput) -> ManageFuture<()> {
         let ip = parse_ip(&input.ip).map_err(|text| rejected_field("ip", text))?;
         let duration = parse_ban_duration(&input.duration_s)
             .map_err(|text| rejected_field("duration_s", text))?;
-        let scope = match input.scope.as_str() {
-            "sip" => BanScope::Sip,
-            "web" => BanScope::Web,
-            "tutti" => BanScope::All,
-            _ => return Err(rejected_field("scope", INVALID_CHOICE)),
-        };
+        let scope: BanScope = input
+            .scope
+            .parse()
+            .map_err(|_| rejected_field("scope", INVALID_CHOICE))?;
         service::add_ban(&state, &ctx, &ip, duration, scope)
             .await
             .map_err(fail_security)?;

@@ -42,7 +42,9 @@ pub struct UserBody {
     pub last_login_at: Option<String>,
 }
 
-pub(super) fn rfc3339(date: DateTime) -> String {
+/// Istante in RFC 3339, come lo scrivono le risposte della v1 (e gli eventi
+/// e la Web CTI); vuoto se fuori intervallo.
+pub(crate) fn rfc3339(date: DateTime) -> String {
     date.try_to_rfc3339_string().unwrap_or_default()
 }
 
@@ -110,10 +112,7 @@ pub struct UserListQuery {
 impl UserListQuery {
     pub fn into_parts(self) -> (ListQuery, UserFilter) {
         (
-            ListQuery {
-                limit: self.limit,
-                cursor: self.cursor,
-            },
+            ListQuery::new(self.limit, self.cursor),
             UserFilter {
                 q: self.q,
                 active: self.active,

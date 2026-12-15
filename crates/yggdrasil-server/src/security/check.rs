@@ -1299,13 +1299,7 @@ async fn gather_firmware(
     let missing_files = library
         .iter()
         .filter(|entry| !firmware_files::file_present(dir, &entry.sha256))
-        .map(|entry| {
-            let vendor = match serde_json::to_value(entry.vendor) {
-                Ok(serde_json::Value::String(name)) => name,
-                _ => format!("{:?}", entry.vendor).to_lowercase(),
-            };
-            format!("{vendor} {}", entry.version)
-        })
+        .map(|entry| format!("{} {}", entry.vendor.as_str(), entry.version))
         .collect();
     Ok(FirmwareCheckInput {
         dir_mode: meta.as_ref().map(|m| m.permissions().mode() & 0o777),

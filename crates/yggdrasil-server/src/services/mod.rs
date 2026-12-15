@@ -24,6 +24,7 @@ pub mod classes;
 pub mod conferences;
 pub mod config_audit;
 pub mod contacts;
+pub(crate) mod contacts_common;
 pub mod cti;
 mod error;
 pub mod events;
@@ -55,12 +56,13 @@ pub mod settings;
 pub mod sip_tls;
 pub mod sounds;
 pub mod tftp;
+pub(crate) mod tokens_common;
 pub mod trunks;
 pub mod users;
 pub mod voicemail;
 pub mod webhooks;
 
-pub use error::ServiceError;
+pub use error::{PASSWORD_UNCHANGED, ServiceError};
 
 use crate::tenant::AppState;
 use yggdrasil_telephony::TelephonyError;
@@ -130,9 +132,7 @@ static FLIGHTS: std::sync::LazyLock<
 
 /// Il lucchetto di [`FLIGHTS`], tenuto sempre senza `await`.
 fn lock_flights() -> std::sync::MutexGuard<'static, std::collections::HashMap<FlightKey, Flight>> {
-    FLIGHTS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    crate::util::lock_unpoisoned(&FLIGHTS)
 }
 
 /// Il compito delle generazioni di `key`: finché qualcuno aspetta, prende
@@ -279,9 +279,7 @@ impl RegenerationShared {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, RegenerationInner> {
-        self.inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        crate::util::lock_unpoisoned(&self.inner)
     }
 
     fn expect_reload(&self, target: u32) {
@@ -322,11 +320,7 @@ async fn settle_regeneration(state: AppState, pending: PendingRegeneration) {
         (true, None) => true,
         (true, Some(target)) => reload_reached(&state, target).await,
     };
-    let at_unix = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |elapsed| {
-            i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
-        });
+    let at_unix = crate::ui_calls::now_unix();
     state.regeneration.finish(
         pending,
         RegenerationOutcome {

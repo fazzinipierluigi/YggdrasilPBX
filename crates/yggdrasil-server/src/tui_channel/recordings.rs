@@ -71,8 +71,10 @@ fn service_error(error: ServiceError) -> ManageError {
 }
 
 fn json<T: Serialize>(result: Result<T, ServiceError>) -> Result<Value, ManageError> {
-    let value = result.map_err(service_error)?;
-    serde_json::to_value(value).map_err(|_| ManageError::general(SERVICE_UNAVAILABLE))
+    super::json(
+        result.map_err(service_error)?,
+        "risposta delle registrazioni",
+    )
 }
 
 /// Opzione di una rotta o di una coda dalle opzioni della TUI.

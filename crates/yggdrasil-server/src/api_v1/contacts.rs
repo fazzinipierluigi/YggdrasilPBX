@@ -20,7 +20,6 @@ use axum::extract::rejection::BytesRejection;
 use axum::extract::{Path, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use mongodb::bson::DateTime;
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 use yggdrasil_acl::{Level, Module};
@@ -29,9 +28,7 @@ use yggdrasil_telephony::contacts::{
     ContactsSettings, ImportMode, NumberType, RowError, contact_label,
 };
 
-fn rfc3339(date: DateTime) -> String {
-    date.try_to_rfc3339_string().unwrap_or_default()
-}
+use super::users::rfc3339;
 
 /// Numero di un contatto nell'elenco.
 #[derive(Debug, Serialize, ToSchema)]
@@ -267,10 +264,7 @@ pub struct ContactListQuery {
 
 impl ContactListQuery {
     pub(super) fn page(&self) -> ListQuery {
-        ListQuery {
-            limit: self.limit,
-            cursor: self.cursor.clone(),
-        }
+        ListQuery::new(self.limit, self.cursor.clone())
     }
 }
 

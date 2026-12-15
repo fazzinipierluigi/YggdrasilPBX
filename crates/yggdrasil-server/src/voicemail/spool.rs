@@ -37,7 +37,7 @@ use std::io;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 use yggdrasil_telephony::voicemail::message_key;
 
@@ -137,12 +137,19 @@ impl Mailbox {
 
 type Files = BTreeMap<u32, Vec<PathBuf>>;
 
+/// Voci oltre le quali le tabelle di processo dello spool si sfoltiscono.
+const PROCESS_TABLE_MAX: usize = 4096;
+
 fn process_lock(dir: &Path) -> Arc<Mutex<()>> {
     static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
-    let mut map = LOCKS
-        .get_or_init(Default::default)
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
+    let mut map = crate::util::lock_unpoisoned(LOCKS.get_or_init(Default::default));
+    if map.len() >= PROCESS_TABLE_MAX {
+        // Solo i mutex che nessuno tiene: ogni copia si prende sotto questo
+        // lucchetto, quindi un conteggio di 1 (la sola tabella) non può
+        // crescere mentre si toglie la voce, e due operazioni sulla stessa
+        // casella continuano a usare lo stesso mutex.
+        map.retain(|_, lock| Arc::strong_count(lock) > 1);
+    }
     map.entry(dir.to_path_buf()).or_default().clone()
 }
 
@@ -287,11 +294,15 @@ fn parse_meta(text: &str) -> Option<(i64, String, u32)> {
 /// `list` gira spesso e non deve riempire il log.
 fn warn_unreadable_once(txt: &Path) {
     static SEEN: OnceLock<Mutex<std::collections::HashSet<PathBuf>>> = OnceLock::new();
-    let first = SEEN
-        .get_or_init(Default::default)
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .insert(txt.to_path_buf());
+    let first = {
+        let mut seen = crate::util::lock_unpoisoned(SEEN.get_or_init(Default::default));
+        // Al più `PROCESS_TABLE_MAX` file ricordati: oltre si ricomincia, e
+        // un file già segnalato può tornare una volta nel log.
+        if seen.len() >= PROCESS_TABLE_MAX {
+            seen.clear();
+        }
+        seen.insert(txt.to_path_buf())
+    };
     if first {
         tracing::warn!("metadati di un messaggio della casella illeggibili: ignorato");
     }
@@ -437,7 +448,7 @@ fn lock_in_process(mailbox: &Mailbox) -> Arc<Mutex<()>> {
 /// a doppio collegamento di una rinumerazione.
 pub fn list(mailbox: &Mailbox) -> Result<Vec<VmMessage>, SpoolError> {
     let process = lock_in_process(mailbox);
-    let _guard = process.lock().unwrap_or_else(PoisonError::into_inner);
+    let _guard = crate::util::lock_unpoisoned(&process);
     let mut all = Vec::new();
     for folder in Folder::ALL {
         all.extend(read_messages(mailbox, folder)?);
@@ -479,7 +490,7 @@ impl Target<'_> {
 
 fn audio_of(mailbox: &Mailbox, target: Target<'_>) -> Result<Option<PathBuf>, SpoolError> {
     let process = lock_in_process(mailbox);
-    let _guard = process.lock().unwrap_or_else(PoisonError::into_inner);
+    let _guard = crate::util::lock_unpoisoned(&process);
     let Some(folder) = target.folder(mailbox)? else {
         return Ok(None);
     };
@@ -519,7 +530,7 @@ pub fn audio_at(
 
 fn move_of(mailbox: &Mailbox, which: Target<'_>, target: Folder) -> Result<bool, SpoolError> {
     let process = lock_in_process(mailbox);
-    let _guard = process.lock().unwrap_or_else(PoisonError::into_inner);
+    let _guard = crate::util::lock_unpoisoned(&process);
     let Some(source) = which.folder(mailbox)? else {
         return Ok(false);
     };
@@ -580,7 +591,7 @@ pub fn move_at(
 
 fn delete_of(mailbox: &Mailbox, which: Target<'_>) -> Result<bool, SpoolError> {
     let process = lock_in_process(mailbox);
-    let _guard = process.lock().unwrap_or_else(PoisonError::into_inner);
+    let _guard = crate::util::lock_unpoisoned(&process);
     let Some(folder) = which.folder(mailbox)? else {
         return Ok(false);
     };
@@ -661,7 +672,7 @@ pub fn greetings(mailbox: &Mailbox) -> Result<Greetings, SpoolError> {
 /// cartella: l'operazione è atomica e non prende il blocco di Asterisk.
 pub fn archive_box(mailbox: &Mailbox) -> Result<Option<PathBuf>, SpoolError> {
     let process = lock_in_process(mailbox);
-    let _guard = process.lock().unwrap_or_else(PoisonError::into_inner);
+    let _guard = crate::util::lock_unpoisoned(&process);
     if !mailbox.dir.is_dir() {
         return Ok(None);
     }

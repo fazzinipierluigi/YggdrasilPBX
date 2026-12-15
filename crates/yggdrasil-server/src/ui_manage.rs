@@ -157,6 +157,14 @@ pub fn manage_error(error: ServiceError, entity: Entity) -> (StatusCode, ManageE
                 invalid(field, entity)
             }
         },
+        ServiceError::ExternalClassRequired { field } => {
+            tracing::info!("valore non valido nel campo {field}");
+            invalid(field, entity)
+        }
+        ServiceError::PasswordUnchanged => {
+            tracing::info!("valore non valido nel campo new_password");
+            invalid("new_password", entity)
+        }
         ServiceError::Malformed { field, .. } => {
             // Il messaggio del dominio può contenere il valore: solo il campo
             // nel log.
@@ -260,7 +268,7 @@ pub fn manage_error(error: ServiceError, entity: Entity) -> (StatusCode, ManageE
         // `LimitReached` è solo delle applicazioni: le loro pagine
         // (`crate::ui_applications`) dicono quale limite; qui il testo
         // condiviso senza contesto.
-        ServiceError::LimitReached { .. } => {
+        ServiceError::LimitReached { .. } | ServiceError::TokenLimit { .. } => {
             ManageError::general(yggdrasil_ui::applications::LIMIT_REACHED)
         }
         ServiceError::TooLarge { .. }

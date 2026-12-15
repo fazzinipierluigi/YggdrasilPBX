@@ -98,8 +98,7 @@ async fn tenant_of(state: &AppState, slug: &str) -> Result<TenantContext, Manage
             return Err(unavailable());
         }
     }
-    let db = state.mongo.tenant(&slug);
-    Ok(TenantContext { slug, db })
+    Ok(TenantContext::new(state, slug))
 }
 
 fn unavailable() -> ManageError {
@@ -123,14 +122,13 @@ pub(crate) enum Subject {
 /// Il testo del dominio non esce mai.
 pub(crate) fn manage_error(error: ServiceError, subject: Subject) -> ManageError {
     match error {
-        ServiceError::Invalid { field, message } => ManageError::at(
+        ServiceError::Invalid { field, .. } => ManageError::at(
             field,
             match field {
                 "username" => texts::INVALID_USERNAME,
                 "display_name" => texts::INVALID_DISPLAY_NAME,
                 "email" => texts::INVALID_USER_EMAIL,
                 "password" => texts::WEAK_PASSWORD,
-                "new_password" if message.contains("diversa") => texts::SAME_PASSWORD,
                 "new_password" => texts::WEAK_PASSWORD,
                 "current_password" => texts::WRONG_CURRENT_PASSWORD,
                 "roles" => texts::UNKNOWN_ROLE,
@@ -156,6 +154,7 @@ pub(crate) fn manage_error(error: ServiceError, subject: Subject) -> ManageError
             let names: Vec<&str> = by.iter().take(64).map(String::as_str).collect();
             ManageError::with_params(None, texts::ROLE_IN_USE, &names)
         }
+        ServiceError::PasswordUnchanged => ManageError::at("new_password", texts::SAME_PASSWORD),
         ServiceError::NotFound => ManageError::general(match subject {
             Subject::User => texts::USER_NOT_FOUND,
             Subject::Role => texts::ROLE_NOT_FOUND,

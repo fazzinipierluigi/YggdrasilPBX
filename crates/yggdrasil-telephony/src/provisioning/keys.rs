@@ -25,6 +25,15 @@ pub enum ServiceCode {
     Dnd,
 }
 
+crate::wire_name::wire_names!(ServiceCode {
+    HotdeskLogin => "hotdesk_login",
+    HotdeskLogout => "hotdesk_logout",
+    QueueToggle => "queue_toggle",
+    QueuePause => "queue_pause",
+    Voicemail => "voicemail",
+    Dnd => "dnd",
+});
+
 impl ServiceCode {
     /// Numero da comporre.
     pub fn code(self) -> &'static str {

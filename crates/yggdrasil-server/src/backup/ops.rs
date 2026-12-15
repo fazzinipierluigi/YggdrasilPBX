@@ -167,10 +167,7 @@ pub enum FailPoint {
 /// Errore se le prove hanno chiesto un guasto in `here` (una volta sola).
 #[cfg(feature = "test-fixtures")]
 fn injected(ctx: &BackupCtx, here: FailPoint) -> Result<(), String> {
-    let mut point = ctx
-        .fail_at
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut point = crate::util::lock_unpoisoned(&ctx.fail_at);
     if *point == Some(here) {
         *point = None;
         return Err(format!("guasto simulato: {here:?}"));

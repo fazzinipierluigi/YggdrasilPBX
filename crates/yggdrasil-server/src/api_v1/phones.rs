@@ -421,23 +421,12 @@ pub struct TemplateListQuery {
 
 /// `NotFound` del servizio con il messaggio del telefono.
 fn phone_not_found(error: ServiceError) -> ApiError {
-    match error {
-        ServiceError::NotFound => ApiError::new(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "Il telefono non esiste.",
-        ),
-        error => error.into(),
-    }
+    ApiError::or_not_found(error, "Il telefono non esiste.")
 }
 
 /// Errore 404 del modello dei tasti.
 fn template_not_found() -> ApiError {
-    ApiError::new(
-        StatusCode::NOT_FOUND,
-        "not_found",
-        "Il modello dei tasti non esiste.",
-    )
+    ApiError::not_found("Il modello dei tasti non esiste.")
 }
 
 /// Valore di un filtro che è un'enumerazione del dominio: uno sconosciuto è
@@ -508,10 +497,7 @@ pub async fn list(
         })
         .collect();
     items.sort_by(|a, b| a.mac.cmp(&b.mac));
-    let page = ListQuery {
-        limit: query.limit,
-        cursor: query.cursor,
-    };
+    let page = ListQuery::new(query.limit, query.cursor);
     Ok(Json(paginate(items, |item| item.mac.clone(), page)?))
 }
 
@@ -779,10 +765,7 @@ pub async fn list_models(
         })
         .map(|(index, row)| (format!("{index:06}"), row))
         .collect();
-    let page = ListQuery {
-        limit: query.limit,
-        cursor: query.cursor,
-    };
+    let page = ListQuery::new(query.limit, query.cursor);
     let page = paginate(items, |(key, _)| key.clone(), page)?;
     Ok(Json(ListResponse {
         items: page.items.into_iter().map(|(_, row)| row).collect(),
@@ -817,10 +800,7 @@ pub async fn list_templates(
         .collect();
     let key = |row: &TemplateRow| template_id(row.vendor, &row.model);
     items.sort_by_key(key);
-    let page = ListQuery {
-        limit: query.limit,
-        cursor: query.cursor,
-    };
+    let page = ListQuery::new(query.limit, query.cursor);
     Ok(Json(paginate(items, key, page)?))
 }
 

@@ -88,10 +88,6 @@ fn db_error(error: impl std::fmt::Display) -> CheckError {
     CheckError::Db
 }
 
-fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(|e| e.into_inner())
-}
-
 /// Controlla ora le sorgenti, come il controllo periodico. L'errore porta
 /// il messaggio per l'amministratore.
 pub async fn check_now(state: &AppState) -> Result<CheckOutcome, PairError> {
@@ -116,13 +112,13 @@ pub(crate) async fn check_locked(
         return Ok(CheckOutcome::Unchanged);
     };
     let now = DateTime::now();
-    *lock(&state.sip_tls.last_check) = Some(now);
-    let pending = lock(&state.sip_tls.apply_pending).clone();
+    state.sip_tls.state().last_check = Some(now);
+    let pending = state.sip_tls.state().apply_pending.clone();
     let current = stamp(&source);
     if !force
         && pending.is_none()
         && current.is_some()
-        && *lock(&state.sip_tls.last_seen) == current
+        && state.sip_tls.state().last_seen == current
     {
         return Ok(CheckOutcome::Unchanged);
     }
@@ -151,7 +147,7 @@ pub(crate) async fn check_locked(
         if config.last_error.take().is_some() {
             save_sip_tls(&control, &config).await.map_err(db_error)?;
         }
-        *lock(&state.sip_tls.last_seen) = current;
+        state.sip_tls.state().last_seen = current;
         return Ok(CheckOutcome::Unchanged);
     }
 
@@ -197,11 +193,11 @@ pub(crate) async fn check_locked(
     // l'impronta, `pjsip.conf` riscritto) e la ricarica.
     if config.enabled && crate::services::regenerate_and_reload(state).await.is_err() {
         tracing::error!("SIP cifrato: {APPLY_FAILED} ({})", info.short);
-        *lock(&state.sip_tls.apply_pending) = Some(subject);
+        state.sip_tls.state().apply_pending = Some(subject);
         record_failure(state, now, APPLY_FAILED).await?;
         return Err(CheckError::Apply(APPLY_FAILED.to_string()));
     }
-    *lock(&state.sip_tls.apply_pending) = None;
+    state.sip_tls.state().apply_pending = None;
     if pending.is_some() {
         let mut config = load_sip_tls(&control).await.map_err(db_error)?;
         if config.last_error.take().is_some() {
@@ -241,7 +237,7 @@ pub(crate) async fn check_locked(
     {
         tracing::warn!("SIP cifrato: audit del cambio di certificato non scritto: {error:?}");
     }
-    *lock(&state.sip_tls.last_seen) = current;
+    state.sip_tls.state().last_seen = current;
     Ok(CheckOutcome::Installed(info.short))
 }
 

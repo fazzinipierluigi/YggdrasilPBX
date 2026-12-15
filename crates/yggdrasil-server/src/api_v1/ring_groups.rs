@@ -13,7 +13,7 @@ use super::page::{ListQuery, ListResponse, paginate};
 use super::users::double_option;
 use super::{ApiError, V1Route, v1_permission};
 use crate::services::ServiceError;
-use crate::services::config_audit::{self, ConfigAction};
+use crate::services::config_audit::ConfigAction;
 use crate::services::ring_groups::{
     self as service, RingGroupInfo, RingGroupInput, RingGroupPatch,
 };
@@ -214,14 +214,7 @@ pub(super) fn member_filter(value: Option<&str>) -> Result<Option<&str>, ApiErro
 
 /// `NotFound` del servizio con il messaggio del ring group.
 fn group_not_found(error: ServiceError) -> ApiError {
-    match error {
-        ServiceError::NotFound => ApiError::new(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "Il ring group non esiste.",
-        ),
-        error => error.into(),
-    }
+    ApiError::or_not_found(error, "Il ring group non esiste.")
 }
 
 // --- Handler ---
@@ -270,10 +263,7 @@ pub async fn list(
         .map(RingGroupView::from)
         .collect();
     items.sort_by(|a, b| a.name.cmp(&b.name));
-    let page = ListQuery {
-        limit: query.limit,
-        cursor: query.cursor,
-    };
+    let page = ListQuery::new(query.limit, query.cursor);
     Ok(Json(paginate(items, |item| item.name.clone(), page)?))
 }
 
@@ -308,13 +298,9 @@ pub async fn create(
         external_class: body.external_class,
     };
     let created = service::create(&state, &session.ctx, &body.name, input).await?;
-    config_audit::record(
-        &session.ctx,
-        &session.caller.audit_name(),
-        ConfigAction::RingGroupCreate,
-        &created.name,
-    )
-    .await;
+    session
+        .audit(ConfigAction::RingGroupCreate, &created.name)
+        .await;
     Ok((StatusCode::CREATED, Json(created.into())))
 }
 
@@ -385,13 +371,7 @@ pub async fn patch_one(
     let info = service::patch(&state, &session.ctx, &name, changes)
         .await
         .map_err(group_not_found)?;
-    config_audit::record(
-        &session.ctx,
-        &session.caller.audit_name(),
-        ConfigAction::RingGroupUpdate,
-        &name,
-    )
-    .await;
+    session.audit(ConfigAction::RingGroupUpdate, &name).await;
     Ok(Json(info.into()))
 }
 
@@ -418,12 +398,6 @@ pub async fn delete_one(
     service::delete(&state, &session.ctx, &name)
         .await
         .map_err(group_not_found)?;
-    config_audit::record(
-        &session.ctx,
-        &session.caller.audit_name(),
-        ConfigAction::RingGroupDelete,
-        &name,
-    )
-    .await;
+    session.audit(ConfigAction::RingGroupDelete, &name).await;
     Ok(StatusCode::NO_CONTENT)
 }

@@ -213,11 +213,7 @@ pub async fn list(
     V1Query(query): V1Query<PresenceListQuery>,
 ) -> Result<Json<ListResponse<Presence>>, ApiError> {
     let filter = query.filter()?;
-    let page = ListQuery {
-        limit: query.limit,
-        cursor: query.cursor,
-    }
-    .to_page_request()?;
+    let page = ListQuery::page(query.limit, query.cursor)?;
     let found = service::list(
         &state,
         &session.ctx,

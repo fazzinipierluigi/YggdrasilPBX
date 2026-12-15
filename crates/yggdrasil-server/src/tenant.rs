@@ -167,6 +167,16 @@ pub struct TenantContext {
     pub db: mongodb::Database,
 }
 
+impl TenantContext {
+    /// Il tenant `slug` con il suo database.
+    pub fn new(state: &AppState, slug: TenantSlug) -> Self {
+        TenantContext {
+            db: state.mongo.tenant(&slug),
+            slug,
+        }
+    }
+}
+
 pub async fn resolve_tenant(
     State(state): State<AppState>,
     Path(params): Path<HashMap<String, String>>,
@@ -182,16 +192,14 @@ pub async fn resolve_tenant(
             if document.status != TenantStatus::Active {
                 return Err(TenantResolutionError::NotActive(document.status));
             }
-            let db = state.mongo.tenant(&slug);
-            TenantContext { slug, db }
+            TenantContext::new(&state, slug)
         }
         None => {
             let document = default_tenant(&state.mongo)
                 .await?
                 .ok_or(TenantResolutionError::NoDefaultTenant)?;
             let slug = TenantSlug::parse(&document.slug).map_err(TenantResolutionError::Db)?;
-            let db = state.mongo.tenant(&slug);
-            TenantContext { slug, db }
+            TenantContext::new(&state, slug)
         }
     };
 
@@ -221,8 +229,7 @@ pub async fn active_tenant(
     let slug = TenantSlug::parse(slug).map_err(|_| ActiveTenantError::NotFound)?;
     match get_tenant(&state.mongo, &slug).await? {
         Some(document) if document.status == TenantStatus::Active => {
-            let db = state.mongo.tenant(&slug);
-            Ok(TenantContext { slug, db })
+            Ok(TenantContext::new(state, slug))
         }
         _ => Err(ActiveTenantError::NotFound),
     }

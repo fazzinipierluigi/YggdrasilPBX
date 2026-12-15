@@ -239,10 +239,7 @@ impl PresenceShared {
     }
 
     fn tenant_lock(&self, slug: &str) -> Arc<tokio::sync::Mutex<()>> {
-        let mut locks = self
-            .locks
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut locks = crate::util::lock_unpoisoned(&self.locks);
         locks.entry(slug.to_string()).or_default().clone()
     }
 }

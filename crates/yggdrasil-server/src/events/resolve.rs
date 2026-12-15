@@ -51,9 +51,7 @@ fn type_name(kind: &SignalKind) -> &'static str {
     }
 }
 
-fn rfc3339(date: mongodb::bson::DateTime) -> String {
-    date.try_to_rfc3339_string().unwrap_or_default()
-}
+use crate::api_v1::users::rfc3339;
 
 /// Dati dell'evento da una vista censurata del record. `extension` è la
 /// parte interna in attesa (`Held`/`Resumed` sul canale di un interno).

@@ -167,6 +167,9 @@ impl IntoResponse for SipTlsServiceError {
     }
 }
 
+/// Non è `api_v1::users::rfc3339` (bson): qui il formato è quello di
+/// `jiff::Timestamp`, lasciato com'è finché non si verifica che le due forme
+/// coincidano su ogni istante (frazioni di secondo comprese).
 fn rfc3339(at: DateTime) -> String {
     jiff::Timestamp::from_millisecond(at.timestamp_millis())
         .map(|ts| ts.to_string())

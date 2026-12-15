@@ -18,7 +18,7 @@ use super::users::double_option;
 use super::{ApiError, V1Route, v1_permission};
 use crate::services::ServiceError;
 use crate::services::classes::{self as service, ClassInfo, ClassPatch, NewClass};
-use crate::services::config_audit::{self, ConfigAction};
+use crate::services::config_audit::ConfigAction;
 use crate::tenant::AppState;
 use axum::Json;
 use axum::extract::{Path, State};
@@ -137,14 +137,7 @@ pub struct ClassListQuery {
 
 /// `NotFound` del servizio con il messaggio della classe.
 fn class_not_found(error: ServiceError) -> ApiError {
-    match error {
-        ServiceError::NotFound => ApiError::new(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "La classe di servizio non esiste.",
-        ),
-        error => error.into(),
-    }
+    ApiError::or_not_found(error, "La classe di servizio non esiste.")
 }
 
 // --- Handler ---
@@ -182,10 +175,7 @@ pub async fn list(
         })
         .collect();
     items.sort_by(|a, b| a.name.cmp(&b.name));
-    let page = ListQuery {
-        limit: query.limit,
-        cursor: query.cursor,
-    };
+    let page = ListQuery::new(query.limit, query.cursor);
     Ok(Json(paginate(items, |item| item.name.clone(), page)?))
 }
 
@@ -215,13 +205,9 @@ pub async fn create(
         allowed_routes: body.allowed_routes,
     };
     let created = service::create(&state, &session.ctx, input).await?;
-    config_audit::record(
-        &session.ctx,
-        &session.caller.audit_name(),
-        ConfigAction::ClassOfServiceCreate,
-        &created.name,
-    )
-    .await;
+    session
+        .audit(ConfigAction::ClassOfServiceCreate, &created.name)
+        .await;
     Ok((StatusCode::CREATED, Json(created)))
 }
 
@@ -286,13 +272,9 @@ pub async fn patch_one(
     let info = service::patch(&state, &session.ctx, &name, changes)
         .await
         .map_err(class_not_found)?;
-    config_audit::record(
-        &session.ctx,
-        &session.caller.audit_name(),
-        ConfigAction::ClassOfServiceUpdate,
-        &name,
-    )
-    .await;
+    session
+        .audit(ConfigAction::ClassOfServiceUpdate, &name)
+        .await;
     Ok(Json(info))
 }
 
@@ -319,12 +301,8 @@ pub async fn delete_one(
     service::delete(&state, &session.ctx, &name)
         .await
         .map_err(class_not_found)?;
-    config_audit::record(
-        &session.ctx,
-        &session.caller.audit_name(),
-        ConfigAction::ClassOfServiceDelete,
-        &name,
-    )
-    .await;
+    session
+        .audit(ConfigAction::ClassOfServiceDelete, &name)
+        .await;
     Ok(StatusCode::NO_CONTENT)
 }

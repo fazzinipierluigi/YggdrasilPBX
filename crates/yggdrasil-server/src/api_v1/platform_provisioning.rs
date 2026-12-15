@@ -348,22 +348,11 @@ pub struct FirmwareListQuery {
 // --- Aiuti ---
 
 fn vendor_of(text: &str) -> Option<Vendor> {
-    serde_json::from_value(serde_json::Value::String(text.to_string())).ok()
-}
-
-fn vendor_name(vendor: Vendor) -> String {
-    match serde_json::to_value(vendor) {
-        Ok(serde_json::Value::String(name)) => name,
-        _ => format!("{vendor:?}").to_lowercase(),
-    }
+    text.parse().ok()
 }
 
 fn firmware_not_found() -> ApiError {
-    ApiError::new(
-        StatusCode::NOT_FOUND,
-        "not_found",
-        "Il firmware non esiste.",
-    )
+    ApiError::not_found("Il firmware non esiste.")
 }
 
 /// Errore del servizio dei firmware: un file oltre il limite è 413 su `file`
@@ -384,7 +373,7 @@ fn firmware_error(error: ServiceError) -> ApiError {
 fn entry_key(entry: &EntryRow) -> String {
     format!(
         "{}\0{}\0{}",
-        vendor_name(entry.vendor),
+        entry.vendor.as_str(),
         entry.version,
         entry.sha256
     )
@@ -576,10 +565,7 @@ pub async fn list_firmware(
         })
         .collect();
     entries.sort_by_key(entry_key);
-    let page = ListQuery {
-        limit: query.limit,
-        cursor: query.cursor,
-    };
+    let page = ListQuery::new(query.limit, query.cursor);
     let page = paginate(entries, entry_key, page)?;
     Ok(Json(ListResponse {
         items: page.items.into_iter().map(Into::into).collect(),

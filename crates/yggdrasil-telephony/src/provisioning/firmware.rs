@@ -84,6 +84,13 @@ pub enum FirmwareSource {
     None,
 }
 
+crate::wire_name::wire_names!(FirmwareSource {
+    Platform => "platform",
+    Tenant => "tenant",
+    Off => "off",
+    None => "none",
+});
+
 /// Avviso del firmware effettivo: la versione desiderata non è nella libreria.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -316,6 +323,12 @@ pub enum FirmwareStatus {
     DaAggiornare,
     Sconosciuto,
 }
+
+crate::wire_name::wire_names!(FirmwareStatus {
+    Aggiornato => "aggiornato",
+    DaAggiornare => "da_aggiornare",
+    Sconosciuto => "sconosciuto",
+});
 
 /// «aggiornato» con stringhe uguali, «da_aggiornare» se le due versioni sono
 /// note e diverse, «sconosciuto» altrimenti.

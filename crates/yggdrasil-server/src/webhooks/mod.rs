@@ -131,10 +131,7 @@ pub struct PingGuard {
 
 impl Drop for PingGuard {
     fn drop(&mut self) {
-        self.pings
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&self.webhook_id);
+        crate::util::lock_unpoisoned(&self.pings).remove(&self.webhook_id);
     }
 }
 
@@ -206,11 +203,7 @@ impl WebhooksShared {
 
     /// Una prova alla volta per webhook: `None` se un'altra è in corso.
     pub fn try_begin_ping(&self, webhook_id: &str) -> Option<PingGuard> {
-        let inserted = self
-            .pings
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(webhook_id.to_string());
+        let inserted = crate::util::lock_unpoisoned(&self.pings).insert(webhook_id.to_string());
         inserted.then(|| PingGuard {
             pings: self.pings.clone(),
             webhook_id: webhook_id.to_string(),

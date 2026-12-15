@@ -98,10 +98,7 @@ pub fn sign(
 }
 
 fn md5_hex(text: &str) -> String {
-    Md5::digest(text.as_bytes())
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    crate::util::hex(&Md5::digest(text.as_bytes()))
 }
 
 /// Lo schema `Digest` e i parametri, con le posizioni dei valori.
@@ -243,10 +240,7 @@ mod tests {
 
     fn hex(data: &[u8]) -> String {
         use md5::Digest;
-        md5::Md5::digest(data)
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect()
+        crate::util::hex(&md5::Md5::digest(data))
     }
 
     /// `REGISTER` con il digest `params` del browser.

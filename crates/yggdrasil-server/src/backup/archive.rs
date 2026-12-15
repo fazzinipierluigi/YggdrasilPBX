@@ -288,9 +288,7 @@ impl<R: Read> Read for HashingReader<R> {
     }
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
+use crate::util::hex;
 
 type Sink = GzEncoder<age::stream::StreamWriter<File>>;
 

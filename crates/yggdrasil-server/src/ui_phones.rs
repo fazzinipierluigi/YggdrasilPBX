@@ -23,12 +23,12 @@ use crate::ui_manage::{
 use yggdrasil_acl::{Level, Module, RequiredPermission};
 use yggdrasil_telephony::provisioning::custom::{TemplateError, TemplateMode};
 use yggdrasil_telephony::provisioning::{
-    DeviceKind, EffectiveSettings, ExtraLine, FetchScheme, Key, KeyAction, KeyContext, KeyError,
-    KeyKind, KeyWarning, MODELS, ModelInfo, PhoneInput, PhoneOverrides, PlatformProvisioning,
-    ProvLanguage, ResolvedKey, Ringtone, ServiceCode, SettingsInput, TimeFormat, Transport, Vendor,
-    find_model, key_context, validate_keys,
+    DeviceKind, EffectiveSettings, ExtraLine, Key, KeyAction, KeyContext, KeyError, KeyKind,
+    KeyWarning, MODELS, ModelInfo, PhoneInput, PhoneOverrides, PlatformProvisioning, ProvLanguage,
+    ResolvedKey, Ringtone, ServiceCode, SettingsInput, TimeFormat, Transport, Vendor, find_model,
+    key_context, validate_keys,
 };
-use yggdrasil_telephony::provisioning::{FirmwareSource, FirmwareStatus, FirmwareWarning, Mac};
+use yggdrasil_telephony::provisioning::{FirmwareWarning, Mac};
 use yggdrasil_ui::phones::{
     self as texts, INVALID_LANGUAGE, INVALID_MODEL, INVALID_TRANSPORT, INVALID_VENDOR,
     conflict_message, invalid_message, parse_mac, parse_networks, validate_label, validate_resync,
@@ -104,74 +104,30 @@ fn done_path(slug: &str, tab: &str, outcome: &str) -> String {
 
 // ------------------------------------------------------- conversioni ----
 
-fn vendor_name(vendor: Vendor) -> &'static str {
-    match vendor {
-        Vendor::Yealink => "yealink",
-        Vendor::Snom => "snom",
-        Vendor::Grandstream => "grandstream",
-        Vendor::Fanvil => "fanvil",
-        Vendor::Poly => "poly",
-        Vendor::Gigaset => "gigaset",
-    }
-}
-
-fn scheme_name(scheme: FetchScheme) -> &'static str {
-    match scheme {
-        FetchScheme::Http => "http",
-        FetchScheme::Https => "https",
-        FetchScheme::Tftp => "tftp",
-    }
-}
-
-fn transport_name(transport: Transport) -> &'static str {
-    match transport {
-        Transport::Udp => "udp",
-        Transport::Tcp => "tcp",
-        Transport::Tls => "tls",
-    }
-}
-
-fn language_name(language: ProvLanguage) -> &'static str {
-    match language {
-        ProvLanguage::It => "it",
-        ProvLanguage::En => "en",
-    }
-}
-
-fn time_format_name(format: Option<TimeFormat>) -> &'static str {
-    match format {
-        Some(TimeFormat::H24) => "h24",
-        Some(TimeFormat::H12) => "h12",
-        None => "",
-    }
-}
-
-fn ringtone_name(ringtone: Ringtone) -> &'static str {
-    match ringtone {
-        Ringtone::Default => "default",
-        Ringtone::Ring1 => "ring1",
-        Ringtone::Ring2 => "ring2",
-        Ringtone::Ring3 => "ring3",
-        Ringtone::Ring4 => "ring4",
-        Ringtone::Ring5 => "ring5",
-    }
-}
-
 fn overrides_form(overrides: &PhoneOverrides) -> OverridesForm {
     OverridesForm {
-        language: overrides.language.map_or("", language_name).to_string(),
+        language: overrides
+            .language
+            .map_or("", ProvLanguage::as_str)
+            .to_string(),
         timezone: overrides.timezone.clone().unwrap_or_default(),
-        time_format: time_format_name(overrides.time_format).to_string(),
-        ringtone: overrides.ringtone.map_or("", ringtone_name).to_string(),
+        time_format: overrides
+            .time_format
+            .map_or("", TimeFormat::as_str)
+            .to_string(),
+        ringtone: overrides.ringtone.map_or("", Ringtone::as_str).to_string(),
     }
 }
 
 fn effective_view(effective: &EffectiveSettings) -> EffectiveSettingsView {
     EffectiveSettingsView {
-        language: language_name(effective.language).to_string(),
+        language: effective.language.as_str().to_string(),
         timezone: effective.timezone.clone(),
-        time_format: time_format_name(effective.time_format).to_string(),
-        ringtone: ringtone_name(effective.ringtone).to_string(),
+        time_format: effective
+            .time_format
+            .map_or("", TimeFormat::as_str)
+            .to_string(),
+        ringtone: effective.ringtone.as_str().to_string(),
     }
 }
 
@@ -236,13 +192,13 @@ fn warning_name(warning: &PhoneWarning) -> &'static str {
 fn phone_row(row: ServicePhoneRow) -> PhoneRow {
     PhoneRow {
         mac: row.mac,
-        vendor: vendor_name(row.vendor).to_string(),
+        vendor: row.vendor.as_str().to_string(),
         model: row.model,
         extension: row.extension,
         label: row.label,
         last_fetch_unix: row.last_fetch_at.map(crate::ui_manage::unix_seconds),
         last_fetch_ip: row.last_fetch_ip,
-        last_fetch_scheme: row.last_fetch_scheme.map(|s| scheme_name(s).to_string()),
+        last_fetch_scheme: row.last_fetch_scheme.map(|s| s.as_str().to_string()),
         last_directory_unix: row.last_directory_at.map(crate::ui_manage::unix_seconds),
     }
 }
@@ -256,7 +212,7 @@ fn fetch_row(fetch: FetchView) -> FetchRow {
         ip: fetch.ip,
         file: fetch.file,
         user_agent: fetch.user_agent,
-        scheme: scheme_name(fetch.scheme).to_string(),
+        scheme: fetch.scheme.as_str().to_string(),
     }
 }
 
@@ -285,7 +241,7 @@ fn refused_row(refused: RefusedView) -> RefusedRow {
 fn unknown_row(row: UnknownRow) -> UnknownPhoneRow {
     UnknownPhoneRow {
         mac: row.mac,
-        vendor_hint: row.vendor_hint.map(|v| vendor_name(v).to_string()),
+        vendor_hint: row.vendor_hint.map(|v| v.as_str().to_string()),
         model_hint: row.model_hint,
         ip: row.ip,
         user_agent: row.user_agent,
@@ -303,11 +259,11 @@ fn settings_view(view: ProvisioningView) -> ProvisioningSettingsView {
         previous_until_unix: view.previous_until.map(crate::ui_manage::unix_seconds),
         sip_host: view.sip_host.unwrap_or_default(),
         resync_min: view.resync_min,
-        language: language_name(view.language).to_string(),
+        language: view.language.as_str().to_string(),
         networks: view.networks,
         timezone: view.timezone.unwrap_or_default(),
-        time_format: time_format_name(view.time_format).to_string(),
-        ringtone: ringtone_name(view.ringtone).to_string(),
+        time_format: view.time_format.map_or("", TimeFormat::as_str).to_string(),
+        ringtone: view.ringtone.as_str().to_string(),
         tftp_url: view.tftp_url,
         dhcp: view
             .dhcp
@@ -317,7 +273,7 @@ fn settings_view(view: ProvisioningView) -> ProvisioningSettingsView {
                 vendors: hint
                     .vendors
                     .into_iter()
-                    .map(|vendor| vendor_name(vendor).to_string())
+                    .map(|vendor| vendor.as_str().to_string())
                     .collect(),
                 value: hint.value,
                 note: hint.note,
@@ -332,7 +288,7 @@ fn detail_view(detail: PhoneDetail, preview: String, with_template: bool) -> Pho
         !with_template && detail.file_template != service::FileTemplateKind::None;
     PhoneDetailView {
         phone: phone_row(detail.phone),
-        transport: transport_name(detail.transport).to_string(),
+        transport: detail.transport.as_str().to_string(),
         last_fetch: detail.last_fetch.map(fetch_row),
         last_refused: detail.last_refused.map(refused_row),
         warnings: detail
@@ -346,7 +302,7 @@ fn detail_view(detail: PhoneDetail, preview: String, with_template: bool) -> Pho
             .map(|line| EffectiveLineRow {
                 line: line.line,
                 extension: line.extension.clone(),
-                transport: transport_name(line.transport).to_string(),
+                transport: line.transport.as_str().to_string(),
                 port: line.port,
                 srtp: match line.srtp {
                     service::SrtpView::Off => "off",
@@ -395,9 +351,9 @@ fn detail_view(detail: PhoneDetail, preview: String, with_template: bool) -> Pho
         }),
         firmware: PhoneFirmwareView {
             desired: detail.firmware.desired,
-            source: firmware_source_name(detail.firmware.source).to_string(),
+            source: detail.firmware.source.as_str().to_string(),
             current: detail.firmware.current,
-            status: firmware_status_name(detail.firmware.status).to_string(),
+            status: detail.firmware.status.as_str().to_string(),
         },
         // Mai `last_personal`: il servizio non lo dà al dettaglio.
         last_directory: detail.last_directory.map(|last| DirectoryFetchRow {
@@ -407,7 +363,7 @@ fn detail_view(detail: PhoneDetail, preview: String, with_template: bool) -> Pho
                 .unwrap_or_default(),
             ip: last.ip,
             format: last.format,
-            scheme: scheme_name(last.scheme).to_string(),
+            scheme: last.scheme.as_str().to_string(),
             entries: last.entries,
             truncated: last.truncated,
             search: last.search,
@@ -423,25 +379,6 @@ fn detail_view(detail: PhoneDetail, preview: String, with_template: bool) -> Pho
                 })
                 .collect()
         }),
-    }
-}
-
-/// Valore serde dell'origine del firmware.
-pub(crate) fn firmware_source_name(source: FirmwareSource) -> &'static str {
-    match source {
-        FirmwareSource::Platform => "platform",
-        FirmwareSource::Tenant => "tenant",
-        FirmwareSource::Off => "off",
-        FirmwareSource::None => "none",
-    }
-}
-
-/// Valore serde dello stato del firmware sul telefono.
-pub(crate) fn firmware_status_name(status: FirmwareStatus) -> &'static str {
-    match status {
-        FirmwareStatus::Aggiornato => "aggiornato",
-        FirmwareStatus::DaAggiornare => "da_aggiornare",
-        FirmwareStatus::Sconosciuto => "sconosciuto",
     }
 }
 
@@ -481,23 +418,18 @@ pub(crate) fn phones_fail(error: ServiceError) -> ManageError {
 /// per il canale della TUI).
 pub(crate) fn phone_input(form: PhoneForm) -> Result<PhoneInput, ManageError> {
     let mac = parse_mac(&form.mac).map_err(|message| rejected_field("mac", message))?;
-    let vendor = match form.vendor.as_str() {
-        "yealink" => Vendor::Yealink,
-        "snom" => Vendor::Snom,
-        "grandstream" => Vendor::Grandstream,
-        "fanvil" => Vendor::Fanvil,
-        "poly" => Vendor::Poly,
-        "gigaset" => Vendor::Gigaset,
-        _ => return Err(rejected_field("vendor", INVALID_VENDOR)),
-    };
+    let vendor: Vendor = form
+        .vendor
+        .parse()
+        .map_err(|_| rejected_field("vendor", INVALID_VENDOR))?;
     if find_model(vendor, &form.model).is_none() {
         return Err(rejected_field("model", INVALID_MODEL));
     }
     let transport = match form.transport.as_str() {
-        "" | "udp" => Transport::Udp,
-        "tcp" => Transport::Tcp,
-        "tls" => Transport::Tls,
-        _ => return Err(rejected_field("transport", INVALID_TRANSPORT)),
+        "" => Transport::Udp,
+        other => other
+            .parse()
+            .map_err(|_| rejected_field("transport", INVALID_TRANSPORT))?,
     };
     validate_label(&form.label).map_err(|message| rejected_field("label", message))?;
     let expansion_modules = match form.expansion_modules.as_deref().map(str::trim) {
@@ -537,22 +469,16 @@ pub(crate) fn phone_input(form: PhoneForm) -> Result<PhoneInput, ManageError> {
 fn parse_time_format(text: &str) -> Result<Option<TimeFormat>, ManageError> {
     match text {
         "" => Ok(None),
-        "h24" => Ok(Some(TimeFormat::H24)),
-        "h12" => Ok(Some(TimeFormat::H12)),
-        _ => Err(rejected_field("time_format", texts::INVALID_TIME_FORMAT)),
+        other => other
+            .parse()
+            .map(Some)
+            .map_err(|_| rejected_field("time_format", texts::INVALID_TIME_FORMAT)),
     }
 }
 
 fn parse_ringtone(text: &str) -> Result<Ringtone, ManageError> {
-    Ok(match text {
-        "default" => Ringtone::Default,
-        "ring1" => Ringtone::Ring1,
-        "ring2" => Ringtone::Ring2,
-        "ring3" => Ringtone::Ring3,
-        "ring4" => Ringtone::Ring4,
-        "ring5" => Ringtone::Ring5,
-        _ => return Err(rejected_field("ringtone", texts::INVALID_RINGTONE)),
-    })
+    text.parse()
+        .map_err(|_| rejected_field("ringtone", texts::INVALID_RINGTONE))
 }
 
 /// Override del modulo: ogni valore vuoto è «Come il tenant». Il fuso lo
@@ -560,9 +486,11 @@ fn parse_ringtone(text: &str) -> Result<Ringtone, ManageError> {
 fn overrides_input(form: &OverridesForm) -> Result<PhoneOverrides, ManageError> {
     let language = match form.language.as_str() {
         "" => None,
-        "it" => Some(ProvLanguage::It),
-        "en" => Some(ProvLanguage::En),
-        _ => return Err(rejected_field("overrides", texts::INVALID_OVERRIDES)),
+        other => Some(
+            other
+                .parse::<ProvLanguage>()
+                .map_err(|_| rejected_field("overrides", texts::INVALID_OVERRIDES))?,
+        ),
     };
     let timezone = form.timezone.trim();
     Ok(PhoneOverrides {
@@ -585,11 +513,10 @@ fn overrides_input(form: &OverridesForm) -> Result<PhoneOverrides, ManageError> 
 pub(crate) fn settings_input(form: ProvisioningForm) -> Result<SettingsInput, ManageError> {
     let resync_min = validate_resync(&form.resync_min)
         .map_err(|message| rejected_field("resync_min", message))?;
-    let language = match form.language.as_str() {
-        "it" => ProvLanguage::It,
-        "en" => ProvLanguage::En,
-        _ => return Err(rejected_field("language", INVALID_LANGUAGE)),
-    };
+    let language: ProvLanguage = form
+        .language
+        .parse()
+        .map_err(|_| rejected_field("language", INVALID_LANGUAGE))?;
     let networks =
         parse_networks(&form.networks).map_err(|message| rejected_field("networks", message))?;
     // Formato dell'ora del tenant non azzerabile (Ruling 19): vuoto tiene
@@ -913,7 +840,7 @@ pub(crate) fn directory_view(view: service::DirectorySettingsView) -> DirectoryS
             .formats
             .into_iter()
             .map(|format| DirectoryFormatRow {
-                vendor: format.vendor.map(|vendor| vendor_name(vendor).to_string()),
+                vendor: format.vendor.map(|vendor| vendor.as_str().to_string()),
                 url: format.url,
             })
             .collect(),
@@ -1096,7 +1023,7 @@ fn tftp_save(form: TftpForm) -> ManageFuture<()> {
 /// Modello del catalogo per la UI.
 pub(crate) fn model_view(info: &ModelInfo) -> ModelView {
     ModelView {
-        vendor: vendor_name(info.vendor).to_string(),
+        vendor: info.vendor.as_str().to_string(),
         model: info.model.to_string(),
         dect: info.kind == DeviceKind::DectBase,
         lines: info.lines,
@@ -1114,31 +1041,11 @@ pub(crate) fn model_view(info: &ModelInfo) -> ModelView {
 fn catalog_model(vendor: &str, model: &str) -> Option<&'static ModelInfo> {
     MODELS
         .iter()
-        .find(|info| vendor_name(info.vendor) == vendor && info.model == model)
-}
-
-fn service_code_name(code: ServiceCode) -> &'static str {
-    match code {
-        ServiceCode::HotdeskLogin => "hotdesk_login",
-        ServiceCode::HotdeskLogout => "hotdesk_logout",
-        ServiceCode::QueueToggle => "queue_toggle",
-        ServiceCode::QueuePause => "queue_pause",
-        ServiceCode::Voicemail => "voicemail",
-        ServiceCode::Dnd => "dnd",
-    }
+        .find(|info| info.vendor.as_str() == vendor && info.model == model)
 }
 
 fn service_code(value: &str) -> Option<ServiceCode> {
-    [
-        ServiceCode::HotdeskLogin,
-        ServiceCode::HotdeskLogout,
-        ServiceCode::QueueToggle,
-        ServiceCode::QueuePause,
-        ServiceCode::Voicemail,
-        ServiceCode::Dnd,
-    ]
-    .into_iter()
-    .find(|code| service_code_name(*code) == value)
+    value.parse().ok()
 }
 
 /// Tasto salvato come riga dell'editor (anche per il canale della TUI).
@@ -1148,7 +1055,7 @@ pub(crate) fn key_row(key: &Key) -> KeyRow {
         KeyKind::Blf { extension } => ("blf", extension.clone()),
         KeyKind::Park { slot } => ("park", slot.to_string()),
         KeyKind::SpeedDial { number } => ("speed_dial", number.clone()),
-        KeyKind::Service { code } => ("service", service_code_name(*code).to_string()),
+        KeyKind::Service { code } => ("service", code.as_str().to_string()),
         KeyKind::Directory => ("directory", String::new()),
     };
     KeyRow {
@@ -1355,7 +1262,7 @@ async fn template_keys(
     info: &ModelInfo,
 ) -> Result<Vec<Key>, ManageError> {
     Ok(
-        service::template(state, context, vendor_name(info.vendor), info.model)
+        service::template(state, context, info.vendor.as_str(), info.model)
             .await
             .map_err(phones_fail)?
             .map(|template| template.keys)
@@ -1535,7 +1442,7 @@ fn templates(tenant: String) -> ManageFuture<Vec<KeyTemplateRow>> {
                     .iter()
                     .find(|row| row.vendor == info.vendor && row.model == info.model);
                 KeyTemplateRow {
-                    vendor: vendor_name(info.vendor).to_string(),
+                    vendor: info.vendor.as_str().to_string(),
                     model: info.model.to_string(),
                     keys: row.map_or(0, |row| u32::try_from(row.keys).unwrap_or(u32::MAX)),
                     phones: row.map_or(0, |row| u32::try_from(row.phones).unwrap_or(u32::MAX)),
@@ -1660,20 +1567,11 @@ fn template_delete(tenant: String, vendor: String, model: String) -> ManageFutur
 
 // ------------------------------------- file personalizzati e firmware ----
 
-fn file_mode_name(mode: TemplateMode) -> &'static str {
-    match mode {
-        TemplateMode::Extra => "extra",
-        TemplateMode::Replace => "replace",
-    }
-}
-
 /// Modo del modulo con i testi condivisi.
 fn parse_file_mode(text: &str) -> Result<TemplateMode, ManageError> {
-    match text.trim() {
-        "extra" => Ok(TemplateMode::Extra),
-        "replace" => Ok(TemplateMode::Replace),
-        _ => Err(rejected_field("mode", texts::INVALID_FILE_MODE)),
-    }
+    text.trim()
+        .parse()
+        .map_err(|_| rejected_field("mode", texts::INVALID_FILE_MODE))
 }
 
 fn template_error_rows(errors: &[TemplateError]) -> Vec<TemplateErrorRow> {
@@ -1720,9 +1618,9 @@ fn files(tenant: String) -> ManageFuture<Vec<FileTemplateRowView>> {
                     .filter(|p| p.vendor == info.vendor && p.model == info.model)
                     .count();
                 (template.is_some() || count > 0).then(|| FileTemplateRowView {
-                    vendor: vendor_name(info.vendor).to_string(),
+                    vendor: info.vendor.as_str().to_string(),
                     model: info.model.to_string(),
-                    mode: template.map(|t| file_mode_name(t.mode).to_string()),
+                    mode: template.map(|t| t.mode.as_str().to_string()),
                     updated_at_unix: template
                         .and_then(|t| t.updated_at.map(crate::ui_manage::unix_seconds)),
                     error: template.is_some_and(|t| t.error),
@@ -1761,7 +1659,7 @@ fn file(
             Some(saved) => FileTemplateEditorView {
                 model: model_view(info),
                 saved: true,
-                mode: file_mode_name(saved.mode).to_string(),
+                mode: saved.mode.as_str().to_string(),
                 source: saved.source,
                 updated_at_unix: saved.updated_at.map(crate::ui_manage::unix_seconds),
                 last_error: saved.last_error.map(|failure| TemplateFailureRow {
@@ -1896,13 +1794,13 @@ pub(crate) fn firmware_row_view(row: service::FirmwareRow) -> FirmwareRowView {
         service::FirmwareChoiceInput::Version { version } => ("version", Some(version)),
     };
     FirmwareRowView {
-        vendor: vendor_name(row.vendor).to_string(),
+        vendor: row.vendor.as_str().to_string(),
         model: row.model,
         platform_default: row.platform_default,
         choice: choice.to_string(),
         choice_version,
         effective: row.effective,
-        source: firmware_source_name(row.source).to_string(),
+        source: row.source.as_str().to_string(),
         missing: row
             .warning
             .map(|FirmwareWarning::Missing { version }| version),
