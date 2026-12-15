@@ -226,9 +226,9 @@
 - Macro `ui_server_fn!(path: "/api/x", access: Tenant(PERM) | Platform | ..., op: "ui.manage.x", probe: ..)`. Genera la voce di `UI_SERVER_FNS` e, per `Tenant(PERM)`, il `inventory::submit!{PermissionDeclaration}`, con `route` = `"POST " + path` e `module`/`level` presi da `PERM`.
 - Test nuovo `ui_server_fns_match_declarations`: ogni voce `Tenant(_)` ha esattamente una `PermissionDeclaration` con la stessa operazione e la stessa rotta, e viceversa.
 
-- [ ] **Passo 1:** test di corrispondenza sul codice attuale (deve passare, o mostrare derive già presenti: si correggono e si annotano nel log).
-- [ ] **Passo 2:** macro e migrazione delle circa 311 voci, file per file.
-- [ ] **Passo 3:** `test.sh -p yggdrasil-server ui_server_fn_access`, `api_v1_inventory`, `ui_auth`, verdi. Fmt, clippy e commit.
+- [x] **Passo 1:** test di corrispondenza sul codice attuale (deve passare, o mostrare derive già presenti: si correggono e si annotano nel log).
+- [x] **Passo 2:** macro e migrazione delle circa 311 voci, file per file.
+- [x] **Passo 3:** `test.sh -p yggdrasil-server ui_server_fn_access`, `api_v1_inventory`, `ui_auth`, verdi. Fmt, clippy e commit.
 
 ### Task 11: Tipi condivisi fra server, UI e TUI (V-01, U-13, decisioni 7 e 8)
 
