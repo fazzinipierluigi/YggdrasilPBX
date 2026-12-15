@@ -2093,6 +2093,65 @@ v1() {
     [ $# -lt 5 ] || args+=(-H 'Content-Type: application/json' --data "$5")
     ui_request "$name" "${args[@]}" "$ui_base$path"
 }
+# Helper comuni alle sezioni f4*: il primo argomento è il prefisso della
+# sezione (f4a, f4b, …), che dà il nome dei file /root/ui-<prefisso>-<nome>.*.
+#
+# v_v1 <prefisso> <nome> <metodo> <percorso> <cookie|-> [JSON]: v1 con il nome
+# prefissato; stampa il codice HTTP, corpo in /root/ui-<prefisso>-<nome>.body.
+v_v1() {
+    v1 "$1-$2" "${@:3}"
+}
+# v_get <prefisso> <nome> <espressione Python su d>: valore dal corpo JSON di
+# /root/ui-<prefisso>-<nome>.body.
+v_get() {
+    json_get "/root/ui-$1-$2.body" "$3"
+}
+# v_login <prefisso> <nome> <tenant> <utente> <password>: login (POST
+# /api/tenant_login, come il form del pannello); stampa il cookie, o nulla se
+# il login non riesce. Il codice va su stderr (nel log del test).
+v_login() {
+    local status
+    status=$(ui_request "$1-$2" "${login_form[@]}" --data-urlencode "tenant=$3" \
+        --data-urlencode "username=$4" --data-urlencode "password=$5" "$ui_base/api/tenant_login")
+    echo "   | $1-$2: login di $4 in $3 -> $status ($(header_values "$1-$2" location))" >&2
+    if [ "$status" = "303" ]; then
+        session_cookie "$1-$2"
+    fi
+    return 0
+}
+# v_call <prefisso> <sessione|@file del token|-> <nome> <metodo> <percorso>
+# [JSON]: una richiesta alla v1 con la sessione (cookie), con il Bearer letto
+# da un file (@file, intestazione «Authorization: Bearer …») o senza
+# credenziali (-); con v1_tenant_header non vuoto manda anche
+# Yggdrasil-Tenant. Stampa il codice HTTP; corpo e intestazioni in
+# /root/ui-<prefisso>-<nome>.{body,headers}.
+v_call() {
+    local prefix=$1 auth=$2 name=$3 method=$4 path=$5
+    local -a args=(-X "$method")
+    case "$auth" in
+    "" | -) ;;
+    @*) args+=(-H "$auth") ;;
+    *) args+=(-H "Cookie: $auth") ;;
+    esac
+    [ -z "$v1_tenant_header" ] || args+=(-H "Yggdrasil-Tenant: $v1_tenant_header")
+    [ $# -lt 6 ] || args+=(-H 'Content-Type: application/json' --data "$6")
+    ui_request "$prefix-$name" "${args[@]}" "$ui_base$path"
+}
+# v_dial <prefisso> <tel|prov> <telefono> <numero> [secondi]: il telefono
+# chiama il numero con <prefisso>_ctl; stampa il codice finale (200 se ha
+# risposto, altrimenti quello dell'errore, ? se nessuno). L'output del
+# telefono va su stderr.
+v_dial() {
+    local out
+    out=$("$1_ctl" "$2" "$3" call "$4" "${5:-40}" 2>&1 || true)
+    printf '%s\n' "$out" >&2
+    if grep -q 'ok chiamata a .* risposta' <<<"$out"; then
+        echo 200
+    else
+        out=$(sed -n 's/.*errore chiamata a [^:]*: \([0-9][0-9]*\).*/\1/p' <<<"$out" | tail -n 1)
+        echo "${out:-?}"
+    fi
+}
 # v1_show <nome> <stato>: diagnostica prima di un controllo, il codice e
 # l'inizio del corpo di /root/ui-<nome>.body, con i segreti oscurati
 # (sip_password, password, pin, generated_password, token, url, tftp_url,
@@ -13951,12 +14010,6 @@ f4a_link_password2=Legato-f4a-2
 f4a_conf=/etc/yggdrasil/asterisk/extensions.conf
 f4a_routes_expected='DELETE /api/v1/roles/{slug}|DELETE /api/v1/users/{id}|GET /api/v1/me|GET /api/v1/permissions/modules|GET /api/v1/platform/tenants/{slug}/roles|GET /api/v1/platform/tenants/{slug}/users|GET /api/v1/roles|GET /api/v1/roles/{slug}|GET /api/v1/users|GET /api/v1/users/{id}|PATCH /api/v1/roles/{slug}|PATCH /api/v1/users/{id}|POST /api/v1/me/password|POST /api/v1/platform/tenants/{slug}/users|POST /api/v1/platform/tenants/{slug}/users/{id}/password-reset|POST /api/v1/roles|POST /api/v1/users|POST /api/v1/users/{id}/password-reset|PUT /api/v1/platform/tenants/{slug}/users/{id}/roles|PUT /api/v1/users/{id}/roles'
 
-# f4a_v1 <nome> <metodo> <percorso> <cookie|-> [JSON]: v1 con il nome
-# prefissato da f4a-; stampa il codice HTTP, corpo in
-# /root/ui-f4a-<nome>.body.
-f4a_v1() {
-    v1 "f4a-$1" "${@:2}"
-}
 # f4a_show <nome> <stato>: diagnostica prima di un controllo, il codice e
 # l'inizio del corpo (generated_password e password oscurate).
 f4a_show() {
@@ -13977,26 +14030,9 @@ except Exception:
 print(text[:500].replace("\n", " "))
 ' "/root/ui-f4a-$1.body" 2>/dev/null || echo
 }
-# f4a_get <nome> <espressione Python su d>: valore dal corpo JSON.
-f4a_get() {
-    json_get "/root/ui-f4a-$1.body" "$2"
-}
 # f4a_code <nome>: il codice dell'errore unico, o nulla.
 f4a_code() {
-    f4a_get "$1" 'd["error"]["code"]'
-}
-# f4a_login <nome> <utente> <password>: login nel tenant acme (POST
-# /api/tenant_login, come il form del pannello); stampa il cookie, o nulla
-# se il login non riesce. Il codice va su stderr (nel log del test).
-f4a_login() {
-    local status
-    status=$(ui_request "f4a-$1" "${login_form[@]}" --data-urlencode "tenant=$tenant_slug" \
-        --data-urlencode "username=$2" --data-urlencode "password=$3" "$ui_base/api/tenant_login")
-    echo "   | f4a-$1: login di $2 -> $status ($(header_values "f4a-$1" location))" >&2
-    if [ "$status" = "303" ]; then
-        session_cookie "f4a-$1"
-    fi
-    return 0
+    v_get f4a "$1" 'd["error"]["code"]'
 }
 # f4a_platform_login: login della piattaforma; stampa il cookie.
 f4a_platform_login() {
@@ -14044,16 +14080,16 @@ f4a_walk() {
         page=$((page + 1))
         path="/api/v1/users?limit=1"
         [ -z "$cursor" ] || path="$path&cursor=$cursor"
-        if [ "$(f4a_v1 pagina GET "$path" "$f4a_admin")" != "200" ]; then
+        if [ "$(v_v1 f4a pagina GET "$path" "$f4a_admin")" != "200" ]; then
             echo "   pagina $page: $(head -c 300 /root/ui-f4a-pagina.body)"
             return 1
         fi
-        if [ "$(f4a_get pagina 'len(d["items"])')" -gt 1 ]; then
+        if [ "$(v_get f4a pagina 'len(d["items"])')" -gt 1 ]; then
             echo "   pagina $page: più di una voce"
             return 1
         fi
-        f4a_get pagina '"\n".join(u["username"] for u in d["items"])' | sed '/^$/d' >>/root/f4a-pagine.txt
-        cursor=$(f4a_get pagina 'd["next_cursor"] or ""')
+        v_get f4a pagina '"\n".join(u["username"] for u in d["items"])' | sed '/^$/d' >>/root/f4a-pagine.txt
+        cursor=$(v_get f4a pagina 'd["next_cursor"] or ""')
         [ -n "$cursor" ] || return 0
     done
     echo "   più di 500 pagine"
@@ -14061,26 +14097,26 @@ f4a_walk() {
 }
 
 echo "-- 0. preparazione: login di mrossi e della piattaforma, id di mrossi"
-f4a_admin=$(f4a_login login-admin mrossi "$f4a_admin_password")
+f4a_admin=$(v_login f4a login-admin "$tenant_slug" mrossi "$f4a_admin_password")
 check "login di mrossi in acme: cookie ygg_session" test -n "$f4a_admin"
 check "il valore del cookie (firmato) porta <slug>.<token> ($tenant_slug.)" \
     test "${f4a_admin#ygg_session=}" != "${f4a_admin#ygg_session=*"$tenant_slug".}"
 f4a_platform=$(f4a_platform_login)
 check "login della piattaforma: cookie ygg_platform_session" test -n "$f4a_platform"
 platform_cookie="$f4a_platform"
-ui_status=$(f4a_v1 me-admin GET /api/v1/me "$f4a_admin")
+ui_status=$(v_v1 f4a me-admin GET /api/v1/me "$f4a_admin")
 f4a_show me-admin "$ui_status"
-f4a_admin_id=$(f4a_get me-admin 'd["id"]')
+f4a_admin_id=$(v_get f4a me-admin 'd["id"]')
 check "GET /api/v1/me di mrossi -> 200, Users: Scrittura, nessun cambio obbligatorio (stato $ui_status)" \
-    test "$ui_status $(f4a_get me-admin '(d["username"], d["permissions"]["Users"], d["must_change_password"])')" \
+    test "$ui_status $(v_get f4a me-admin '(d["username"], d["permissions"]["Users"], d["must_change_password"])')" \
     = "200 ('mrossi', 'Scrittura', False)"
 
 echo "-- 1. OpenAPI: GET /api/v1/openapi.json senza sessione, 3.1, versione del pacchetto, tutte le rotte di §10"
-ui_status=$(f4a_v1 openapi GET /api/v1/openapi.json -)
-printf '   | f4a-openapi: %s openapi=%s version=%s\n' "$ui_status" "$(f4a_get openapi 'd["openapi"]')" "$(f4a_get openapi 'd["info"]["version"]')"
+ui_status=$(v_v1 f4a openapi GET /api/v1/openapi.json -)
+printf '   | f4a-openapi: %s openapi=%s version=%s\n' "$ui_status" "$(v_get f4a openapi 'd["openapi"]')" "$(v_get f4a openapi 'd["info"]["version"]')"
 check "GET /api/v1/openapi.json senza cookie -> 200 (stato $ui_status)" test "$ui_status" = "200"
 check "OpenAPI 3.1 con la versione del pacchetto ($YGGDRASIL_VERSION)" \
-    test "$(f4a_get openapi 'd["openapi"].startswith("3.1") and d["info"]["version"]')" = "$YGGDRASIL_VERSION"
+    test "$(v_get f4a openapi 'd["openapi"].startswith("3.1") and d["info"]["version"]')" = "$YGGDRASIL_VERSION"
 # Le rotte del pezzo 2 (applicazioni, credenziale, rubrica, personali,
 # storico, chiamate attive) le prova la f4b, le due del pezzo 3
 # (GET /api/v1/events e /api/v1/events/types) la f4c, le tre della presenza
@@ -14094,15 +14130,15 @@ check "OpenAPI 3.1 con la versione del pacchetto ($YGGDRASIL_VERSION)" \
 # platform/firmware) le sezioni 16o-16s e 16v e quelle del pezzo 8b (sicurezza,
 # backup, SIP TLS: /api/v1/platform/security, platform/backup,
 # platform/sip-tls): qui restano fuori dal confronto.
-f4a_routes=$(f4a_get openapi '"|".join(sorted(m.upper() + " " + p for p, ops in d["paths"].items() for m in ops if m in ("get", "post", "put", "patch", "delete") and not p.startswith(("/api/v1/applications", "/api/v1/credential", "/api/v1/contacts", "/api/v1/me/contacts", "/api/v1/me/settings", "/api/v1/cdr", "/api/v1/calls", "/api/v1/platform/calls", "/api/v1/presence", "/api/v1/extensions", "/api/v1/hot-desks", "/api/v1/trunks", "/api/v1/outbound-routes", "/api/v1/inbound-routes", "/api/v1/classes-of-service", "/api/v1/schedules", "/api/v1/settings", "/api/v1/sounds", "/api/v1/ivrs", "/api/v1/ring-groups", "/api/v1/page-groups", "/api/v1/parking-lots", "/api/v1/conference-rooms", "/api/v1/voicemail-boxes", "/api/v1/recordings", "/api/v1/queues", "/api/v1/phones", "/api/v1/phone-models", "/api/v1/phone-templates", "/api/v1/phone-files", "/api/v1/provisioning", "/api/v1/firmware", "/api/v1/platform/provisioning", "/api/v1/platform/tftp", "/api/v1/platform/firmware", "/api/v1/platform/security", "/api/v1/platform/backup", "/api/v1/platform/sip-tls", "/api/v1/platform/webhook-networks", "/api/v1/me/tokens", "/api/v1/personal-tokens")) and p not in ("/api/v1/events", "/api/v1/events/types")))')
+f4a_routes=$(v_get f4a openapi '"|".join(sorted(m.upper() + " " + p for p, ops in d["paths"].items() for m in ops if m in ("get", "post", "put", "patch", "delete") and not p.startswith(("/api/v1/applications", "/api/v1/credential", "/api/v1/contacts", "/api/v1/me/contacts", "/api/v1/me/settings", "/api/v1/cdr", "/api/v1/calls", "/api/v1/platform/calls", "/api/v1/presence", "/api/v1/extensions", "/api/v1/hot-desks", "/api/v1/trunks", "/api/v1/outbound-routes", "/api/v1/inbound-routes", "/api/v1/classes-of-service", "/api/v1/schedules", "/api/v1/settings", "/api/v1/sounds", "/api/v1/ivrs", "/api/v1/ring-groups", "/api/v1/page-groups", "/api/v1/parking-lots", "/api/v1/conference-rooms", "/api/v1/voicemail-boxes", "/api/v1/recordings", "/api/v1/queues", "/api/v1/phones", "/api/v1/phone-models", "/api/v1/phone-templates", "/api/v1/phone-files", "/api/v1/provisioning", "/api/v1/firmware", "/api/v1/platform/provisioning", "/api/v1/platform/tftp", "/api/v1/platform/firmware", "/api/v1/platform/security", "/api/v1/platform/backup", "/api/v1/platform/sip-tls", "/api/v1/platform/webhook-networks", "/api/v1/me/tokens", "/api/v1/personal-tokens")) and p not in ("/api/v1/events", "/api/v1/events/types")))')
 echo "   | rotte: $f4a_routes"
 check "le rotte dell'OpenAPI, tolte quelle dei pezzi 2, 7a, 7b, 8a e 8b (telefoni, provisioning, firmware, TFTP, sicurezza, backup, SIP TLS) e le due degli eventi, sono esattamente le 20 di §10.2 e §10.3" test "$f4a_routes" = "$f4a_routes_expected"
 
 echo "-- 2. errore unico: 401 senza sessione, 403 tenant_mismatch con Yggdrasil-Tenant sbagliato, 404 e 405 in JSON"
-ui_status=$(f4a_v1 anonimo GET /api/v1/users -)
+ui_status=$(v_v1 f4a anonimo GET /api/v1/users -)
 f4a_show anonimo "$ui_status"
 check "GET /api/v1/users senza sessione -> 401 unauthenticated con messaggio (stato $ui_status)" \
-    test "$ui_status $(f4a_code anonimo) $(f4a_get anonimo 'len(d["error"]["message"]) > 0')" = "401 unauthenticated True"
+    test "$ui_status $(f4a_code anonimo) $(v_get f4a anonimo 'len(d["error"]["message"]) > 0')" = "401 unauthenticated True"
 ui_status=$(ui_request f4a-mismatch -H "Cookie: $f4a_admin" -H 'Yggdrasil-Tenant: beta' "$ui_base/api/v1/users")
 f4a_show mismatch "$ui_status"
 check "GET /api/v1/users con Yggdrasil-Tenant: beta e la sessione di acme -> 403 tenant_mismatch (stato $ui_status)" \
@@ -14110,77 +14146,77 @@ check "GET /api/v1/users con Yggdrasil-Tenant: beta e la sessione di acme -> 403
 ui_status=$(ui_request f4a-match -H "Cookie: $f4a_admin" -H "Yggdrasil-Tenant: $tenant_slug" "$ui_base/api/v1/users")
 f4a_show match "$ui_status"
 check "con Yggdrasil-Tenant: $tenant_slug -> 200 (stato $ui_status)" test "$ui_status" = "200"
-ui_status=$(f4a_v1 ignota GET /api/v1/inesistente "$f4a_admin")
+ui_status=$(v_v1 f4a ignota GET /api/v1/inesistente "$f4a_admin")
 f4a_show ignota "$ui_status"
 check "GET /api/v1/inesistente -> 404 not_found in JSON (stato $ui_status)" test "$ui_status $(f4a_code ignota)" = "404 not_found"
-ui_status=$(f4a_v1 metodo DELETE /api/v1/me "$f4a_admin")
+ui_status=$(v_v1 f4a metodo DELETE /api/v1/me "$f4a_admin")
 f4a_show metodo "$ui_status"
 check "DELETE /api/v1/me -> 405 in JSON con Allow (stato $ui_status, Allow: $(header_values f4a-metodo allow))" \
-    test "$ui_status $(f4a_get metodo '"error" in d') $(header_values f4a-metodo allow | grep -c GET)" = "405 True 1"
+    test "$ui_status $(v_get f4a metodo '"error" in d') $(header_values f4a-metodo allow | grep -c GET)" = "405 True 1"
 
 echo "-- 3. ruoli: «Centralinista» (Extensions Lettura, Contacts Scrittura) creato e modificato; PersonalData: Lettura -> 403; catalogo dei moduli"
-ui_status=$(f4a_v1 ruolo POST /api/v1/roles "$f4a_admin" \
+ui_status=$(v_v1 f4a ruolo POST /api/v1/roles "$f4a_admin" \
     '{"slug":"centralinista","name":"Centralinista","grants":[{"module":"Extensions","level":"Lettura"},{"module":"Contacts","level":"Scrittura"}]}')
 f4a_show ruolo "$ui_status"
 check "POST /api/v1/roles centralinista -> 201, priorità 10, non di sistema, due voci (stato $ui_status)" \
-    test "$ui_status $(f4a_get ruolo '(d["slug"], d["priority"], d["is_system"], sorted((g["module"], g["level"]) for g in d["grants"] if g["level"] != "Nessuno"))')" \
+    test "$ui_status $(v_get f4a ruolo '(d["slug"], d["priority"], d["is_system"], sorted((g["module"], g["level"]) for g in d["grants"] if g["level"] != "Nessuno"))')" \
     = "201 ('centralinista', 10, False, [('Contacts', 'Scrittura'), ('Extensions', 'Lettura')])"
-ui_status=$(f4a_v1 ruolo-doppio POST /api/v1/roles "$f4a_admin" '{"slug":"centralinista-due","name":"Centralinista"}')
+ui_status=$(v_v1 f4a ruolo-doppio POST /api/v1/roles "$f4a_admin" '{"slug":"centralinista-due","name":"Centralinista"}')
 f4a_show ruolo-doppio "$ui_status"
 check "un secondo ruolo con lo stesso nome -> 409 duplicate su name (stato $ui_status)" \
-    test "$ui_status $(f4a_code ruolo-doppio) $(f4a_get ruolo-doppio 'd["error"]["field"]')" = "409 duplicate name"
-ui_status=$(f4a_v1 ruolo-modifica PATCH /api/v1/roles/centralinista "$f4a_admin" '{"description":"Risponde e legge gli interni"}')
+    test "$ui_status $(f4a_code ruolo-doppio) $(v_get f4a ruolo-doppio 'd["error"]["field"]')" = "409 duplicate name"
+ui_status=$(v_v1 f4a ruolo-modifica PATCH /api/v1/roles/centralinista "$f4a_admin" '{"description":"Risponde e legge gli interni"}')
 f4a_show ruolo-modifica "$ui_status"
 check "PATCH /api/v1/roles/centralinista con la descrizione -> 200 (stato $ui_status)" \
-    test "$ui_status $(f4a_get ruolo-modifica 'd["description"]')" = "200 Risponde e legge gli interni"
-ui_status=$(f4a_v1 scalata POST /api/v1/roles "$f4a_admin" \
+    test "$ui_status $(v_get f4a ruolo-modifica 'd["description"]')" = "200 Risponde e legge gli interni"
+ui_status=$(v_v1 f4a scalata POST /api/v1/roles "$f4a_admin" \
     '{"slug":"privacy-f4a","name":"Privacy f4a","grants":[{"module":"PersonalData","level":"Lettura"}]}')
 f4a_show scalata "$ui_status"
 check "un ruolo con PersonalData: Lettura (sopra i livelli di mrossi) -> 403 forbidden (stato $ui_status)" \
     test "$ui_status $(f4a_code scalata)" = "403 forbidden"
-ui_status=$(f4a_v1 scalata-assente GET /api/v1/roles/privacy-f4a "$f4a_admin")
+ui_status=$(v_v1 f4a scalata-assente GET /api/v1/roles/privacy-f4a "$f4a_admin")
 f4a_show scalata-assente "$ui_status"
 check "il ruolo privacy-f4a non esiste (404 not_found, stato $ui_status)" test "$ui_status $(f4a_code scalata-assente)" = "404 not_found"
-ui_status=$(f4a_v1 sistema PATCH /api/v1/roles/tenant-admin "$f4a_admin" '{"description":"no"}')
+ui_status=$(v_v1 f4a sistema PATCH /api/v1/roles/tenant-admin "$f4a_admin" '{"description":"no"}')
 f4a_show sistema "$ui_status"
 check "PATCH del ruolo di sistema tenant-admin -> 403 forbidden (stato $ui_status)" test "$ui_status $(f4a_code sistema)" = "403 forbidden"
-ui_status=$(f4a_v1 moduli GET /api/v1/permissions/modules "$f4a_admin")
+ui_status=$(v_v1 f4a moduli GET /api/v1/permissions/modules "$f4a_admin")
 f4a_show moduli "$ui_status"
 check "GET /api/v1/permissions/modules -> 200, 24 moduli (con Applications del pezzo 2, CallControl del pezzo 5, Presence del pezzo 6, PersonalTokens del pezzo 10 e WebCti del pezzo 11), Users «Utenti e ruoli» con i quattro livelli (stato $ui_status)" \
-    test "$ui_status $(f4a_get moduli '(len(d["items"]), [(m["label"], m["levels"]) for m in d["items"] if m["module"] == "Users"])')" \
+    test "$ui_status $(v_get f4a moduli '(len(d["items"]), [(m["label"], m["levels"]) for m in d["items"] if m["module"] == "Users"])')" \
     = "200 (24, [('Utenti e ruoli', ['Nessuno', 'Elenco', 'Lettura', 'Scrittura'])])"
 
 echo "-- 4. operatore: password generata e ruolo centralinista; sessione limitata (403 password_change_required altrove, anche nella REST e nella TUI); cambio; poi legge gli interni e non li scrive"
-ui_status=$(f4a_v1 operatore POST /api/v1/users "$f4a_admin" \
+ui_status=$(v_v1 f4a operatore POST /api/v1/users "$f4a_admin" \
     '{"username":"operatore","display_name":"Operatore f4a","email":"operatore@acme.example","roles":["centralinista"]}')
 f4a_show operatore "$ui_status"
-f4a_op_id=$(f4a_get operatore 'd["user"]["id"]')
-f4a_op_password1=$(f4a_get operatore 'd["generated_password"]')
+f4a_op_id=$(v_get f4a operatore 'd["user"]["id"]')
+f4a_op_password1=$(v_get f4a operatore 'd["generated_password"]')
 check "POST /api/v1/users operatore -> 201, attivo, locale, cambio obbligatorio, ruolo centralinista (stato $ui_status)" \
-    test "$ui_status $(f4a_get operatore '(d["user"]["active"], d["user"]["auth_source"]["kind"], d["user"]["must_change_password"], d["user"]["roles"])')" \
+    test "$ui_status $(v_get f4a operatore '(d["user"]["active"], d["user"]["auth_source"]["kind"], d["user"]["must_change_password"], d["user"]["roles"])')" \
     = "201 (True, 'local', True, ['centralinista'])"
 check "password generata di 20 caratteri dell'alfabeto leggibile (non stampata)" \
     grep -qxE '[abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ23456789]{20}' <<<"$f4a_op_password1"
-ui_status=$(f4a_v1 operatore-doppio POST /api/v1/users "$f4a_admin" '{"username":"operatore","display_name":"Altro"}')
+ui_status=$(v_v1 f4a operatore-doppio POST /api/v1/users "$f4a_admin" '{"username":"operatore","display_name":"Altro"}')
 f4a_show operatore-doppio "$ui_status"
 check "lo stesso username di nuovo -> 409 duplicate su username (stato $ui_status)" \
-    test "$ui_status $(f4a_code operatore-doppio) $(f4a_get operatore-doppio 'd["error"]["field"]')" = "409 duplicate username"
-f4a_op=$(f4a_login login-operatore operatore "$f4a_op_password1")
+    test "$ui_status $(f4a_code operatore-doppio) $(v_get f4a operatore-doppio 'd["error"]["field"]')" = "409 duplicate username"
+f4a_op=$(v_login f4a login-operatore "$tenant_slug" operatore "$f4a_op_password1")
 check "login di operatore con la password generata: cookie (sessione limitata)" test -n "$f4a_op"
 f4a_landing=$(header_values f4a-login-operatore location)
 ui_status=$(ui_request f4a-op-arrivo -H "Cookie: $f4a_op" -H 'Accept: text/html' "$ui_base$f4a_landing")
 echo "   | f4a-op-arrivo: $f4a_landing -> $ui_status $(header_values f4a-op-arrivo location)"
 check "la pagina d'arrivo del login limitato ($f4a_landing) porta a /$tenant_slug/password (stato $ui_status)" \
     test "$ui_status $(header_values f4a-op-arrivo location)" = "303 /$tenant_slug/password"
-ui_status=$(f4a_v1 op-limitato-me GET /api/v1/me "$f4a_op")
+ui_status=$(v_v1 f4a op-limitato-me GET /api/v1/me "$f4a_op")
 f4a_show op-limitato-me "$ui_status"
 check "sessione limitata: GET /api/v1/me -> 200 con must_change_password (stato $ui_status)" \
-    test "$ui_status $(f4a_get op-limitato-me 'd["must_change_password"]')" = "200 True"
-ui_status=$(f4a_v1 op-limitato-utenti GET /api/v1/users "$f4a_op")
+    test "$ui_status $(v_get f4a op-limitato-me 'd["must_change_password"]')" = "200 True"
+ui_status=$(v_v1 f4a op-limitato-utenti GET /api/v1/users "$f4a_op")
 f4a_show op-limitato-utenti "$ui_status"
 check "sessione limitata: GET /api/v1/users -> 403 password_change_required (stato $ui_status)" \
     test "$ui_status $(f4a_code op-limitato-utenti)" = "403 password_change_required"
-ui_status=$(f4a_v1 op-limitato-rest GET "/api/v1/extensions?limit=200" "$f4a_op")
+ui_status=$(v_v1 f4a op-limitato-rest GET "/api/v1/extensions?limit=200" "$f4a_op")
 f4a_show op-limitato-rest "$ui_status"
 check "sessione limitata: GET /api/v1/extensions -> 403 (stato $ui_status)" test "$ui_status" = "403"
 ui_status=$(ui_request f4a-op-limitato-pagina -H "Cookie: $f4a_op" -H 'Accept: text/html' "$ui_base/$tenant_slug/admin/extensions")
@@ -14191,170 +14227,170 @@ f4a_out=$(f4a_tui tui-limitato operatore "$f4a_op_password1" '{"op":"users_list"
 echo "   | f4a-tui-limitato: $f4a_out"
 check "sessione limitata nella TUI: users_list rifiutata con «Devi prima cambiare la password»" \
     test "$f4a_out" = "Devi prima cambiare la password"
-ui_status=$(f4a_v1 op-uguale POST /api/v1/me/password "$f4a_op" \
+ui_status=$(v_v1 f4a op-uguale POST /api/v1/me/password "$f4a_op" \
     "$(f4a_json current_password="$(f4a_str "$f4a_op_password1")" new_password="$(f4a_str "$f4a_op_password1")")")
 f4a_show op-uguale "$ui_status"
 check "cambio con la nuova uguale alla vecchia -> 422 validation su new_password (stato $ui_status)" \
-    test "$(f4a_code op-uguale) $(f4a_get op-uguale 'd["error"]["field"]')" = "validation new_password"
-ui_status=$(f4a_v1 op-cambio POST /api/v1/me/password "$f4a_op" \
+    test "$(f4a_code op-uguale) $(v_get f4a op-uguale 'd["error"]["field"]')" = "validation new_password"
+ui_status=$(v_v1 f4a op-cambio POST /api/v1/me/password "$f4a_op" \
     "$(f4a_json current_password="$(f4a_str "$f4a_op_password1")" new_password="$(f4a_str "$f4a_op_password2")")")
 f4a_show op-cambio "$ui_status"
 check "POST /api/v1/me/password con la vecchia e la nuova -> 204 (stato $ui_status)" test "$ui_status" = "204"
-ui_status=$(f4a_v1 op-me GET /api/v1/me "$f4a_op")
+ui_status=$(v_v1 f4a op-me GET /api/v1/me "$f4a_op")
 f4a_show op-me "$ui_status"
 check "la stessa sessione resta e non è più limitata (Extensions Lettura, Contacts Scrittura, Users Nessuno; stato $ui_status)" \
-    test "$ui_status $(f4a_get op-me '(d["must_change_password"], d["permissions"].get("Extensions"), d["permissions"].get("Contacts"), d["permissions"].get("Users", "Nessuno"))')" \
+    test "$ui_status $(v_get f4a op-me '(d["must_change_password"], d["permissions"].get("Extensions"), d["permissions"].get("Contacts"), d["permissions"].get("Users", "Nessuno"))')" \
     = "200 (False, 'Lettura', 'Scrittura', 'Nessuno')"
-ui_status=$(f4a_v1 op-interni GET "/api/v1/extensions?limit=200" "$f4a_op")
+ui_status=$(v_v1 f4a op-interni GET "/api/v1/extensions?limit=200" "$f4a_op")
 f4a_show op-interni "$ui_status"
 check "operatore legge gli interni: GET /api/v1/extensions -> 200 (stato $ui_status)" test "$ui_status" = "200"
-ui_status=$(f4a_v1 op-scrive POST /api/v1/extensions "$f4a_op" "{\"number\":\"$f4a_ext\",\"display_name\":\"Intruso\"}")
+ui_status=$(v_v1 f4a op-scrive POST /api/v1/extensions "$f4a_op" "{\"number\":\"$f4a_ext\",\"display_name\":\"Intruso\"}")
 f4a_show op-scrive "$ui_status"
 check "operatore non scrive gli interni: POST /api/v1/extensions -> 403 (stato $ui_status)" test "$ui_status" = "403"
-ui_status=$(f4a_v1 op-utenti GET /api/v1/users "$f4a_op")
+ui_status=$(v_v1 f4a op-utenti GET /api/v1/users "$f4a_op")
 f4a_show op-utenti "$ui_status"
 check "operatore senza Users: GET /api/v1/users -> 403 forbidden (stato $ui_status)" test "$ui_status $(f4a_code op-utenti)" = "403 forbidden"
 
 echo "-- 5. paginazione: con limit=1 il cursore porta a tutti gli utenti senza ripetizioni; limite e cursore sbagliati -> 400"
-ui_status=$(f4a_v1 tutti GET "/api/v1/users?limit=200" "$f4a_admin")
-f4a_get tutti '"\n".join(sorted(u["username"] for u in d["items"]))' | LC_ALL=C sort >/root/f4a-tutti.txt
-echo "   | f4a-tutti: $ui_status, $(wc -l </root/f4a-tutti.txt) utenti, next_cursor $(f4a_get tutti 'd["next_cursor"]')"
+ui_status=$(v_v1 f4a tutti GET "/api/v1/users?limit=200" "$f4a_admin")
+v_get f4a tutti '"\n".join(sorted(u["username"] for u in d["items"]))' | LC_ALL=C sort >/root/f4a-tutti.txt
+echo "   | f4a-tutti: $ui_status, $(wc -l </root/f4a-tutti.txt) utenti, next_cursor $(v_get f4a tutti 'd["next_cursor"]')"
 check "GET /api/v1/users?limit=200 -> 200, una pagina sola con operatore e mrossi (stato $ui_status)" \
-    test "$ui_status $(f4a_get tutti 'd["next_cursor"] is None and {"operatore", "mrossi"} <= {u["username"] for u in d["items"]}')" = "200 True"
+    test "$ui_status $(v_get f4a tutti 'd["next_cursor"] is None and {"operatore", "mrossi"} <= {u["username"] for u in d["items"]}')" = "200 True"
 check "le pagine da una voce seguendo next_cursor finiscono" f4a_walk
 echo "   | pagine: $(wc -l </root/f4a-pagine.txt), diverse: $(sort -u /root/f4a-pagine.txt | wc -l), tutti: $(wc -l </root/f4a-tutti.txt)"
 check "le pagine hanno tutti gli utenti, ciascuno una volta sola" \
     test "$(LC_ALL=C sort /root/f4a-pagine.txt | uniq -d | wc -l) $(LC_ALL=C sort /root/f4a-pagine.txt | sha256sum)" = "0 $(sha256sum </root/f4a-tutti.txt)"
-ui_status=$(f4a_v1 limite GET "/api/v1/users?limit=201" "$f4a_admin")
+ui_status=$(v_v1 f4a limite GET "/api/v1/users?limit=201" "$f4a_admin")
 f4a_show limite "$ui_status"
 check "limit=201 -> 400 validation su limit (stato $ui_status)" \
-    test "$ui_status $(f4a_code limite) $(f4a_get limite 'd["error"]["field"]')" = "400 validation limit"
-ui_status=$(f4a_v1 cursore GET "/api/v1/users?cursor=%21%21non-valido" "$f4a_admin")
+    test "$ui_status $(f4a_code limite) $(v_get f4a limite 'd["error"]["field"]')" = "400 validation limit"
+ui_status=$(v_v1 f4a cursore GET "/api/v1/users?cursor=%21%21non-valido" "$f4a_admin")
 f4a_show cursore "$ui_status"
 check "cursore illeggibile -> 400 validation su cursor (stato $ui_status)" \
-    test "$ui_status $(f4a_code cursore) $(f4a_get cursore 'd["error"]["field"]')" = "400 validation cursor"
+    test "$ui_status $(f4a_code cursore) $(v_get f4a cursore 'd["error"]["field"]')" = "400 validation cursor"
 
 echo "-- 6. disattivazione di operatore: la sua sessione aperta riceve 401 subito, il login fallisce come con la password sbagliata; riattivazione e login di nuovo"
-ui_status=$(f4a_v1 modifica PATCH "/api/v1/users/$f4a_op_id" "$f4a_admin" '{"display_name":"Operatore centralino","email":null}')
+ui_status=$(v_v1 f4a modifica PATCH "/api/v1/users/$f4a_op_id" "$f4a_admin" '{"display_name":"Operatore centralino","email":null}')
 f4a_show modifica "$ui_status"
 check "PATCH del nome e dell'email di operatore -> 200 (stato $ui_status)" \
-    test "$ui_status $(f4a_get modifica '(d["display_name"], d["email"], d["active"])')" = "200 ('Operatore centralino', None, True)"
-ui_status=$(f4a_v1 disattiva PATCH "/api/v1/users/$f4a_op_id" "$f4a_admin" '{"active":false}')
+    test "$ui_status $(v_get f4a modifica '(d["display_name"], d["email"], d["active"])')" = "200 ('Operatore centralino', None, True)"
+ui_status=$(v_v1 f4a disattiva PATCH "/api/v1/users/$f4a_op_id" "$f4a_admin" '{"active":false}')
 f4a_show disattiva "$ui_status"
-check "PATCH active=false -> 200 con active false (stato $ui_status)" test "$ui_status $(f4a_get disattiva 'd["active"]')" = "200 False"
-ui_status=$(f4a_v1 op-chiusa GET /api/v1/me "$f4a_op")
+check "PATCH active=false -> 200 con active false (stato $ui_status)" test "$ui_status $(v_get f4a disattiva 'd["active"]')" = "200 False"
+ui_status=$(v_v1 f4a op-chiusa GET /api/v1/me "$f4a_op")
 f4a_show op-chiusa "$ui_status"
 check "la sessione aperta di operatore -> 401 unauthenticated subito (stato $ui_status)" \
     test "$ui_status $(f4a_code op-chiusa)" = "401 unauthenticated"
-ui_status=$(f4a_v1 op-chiusa-rest GET "/api/v1/extensions?limit=200" "$f4a_op")
+ui_status=$(v_v1 f4a op-chiusa-rest GET "/api/v1/extensions?limit=200" "$f4a_op")
 f4a_show op-chiusa-rest "$ui_status"
 check "anche su GET /api/v1/extensions -> 401 (stato $ui_status)" test "$ui_status" = "401"
-f4a_out=$(f4a_login login-disattivato operatore "$f4a_op_password2")
+f4a_out=$(v_login f4a login-disattivato "$tenant_slug" operatore "$f4a_op_password2")
 check "login di operatore disattivato con la password giusta: nessun cookie" test -z "$f4a_out"
-f4a_out=$(f4a_login login-sbagliato operatore Sbagliata-f4a-0)
+f4a_out=$(v_login f4a login-sbagliato "$tenant_slug" operatore Sbagliata-f4a-0)
 check "login con la password sbagliata: nessun cookie" test -z "$f4a_out"
 check "disattivato e password sbagliata: stessa risposta (codice e corpo)" \
     test "$(cat /root/ui-f4a-login-disattivato.body | sha256sum) $(sed -n 1p /root/ui-f4a-login-disattivato.headers | tr -d '\r')" \
     = "$(cat /root/ui-f4a-login-sbagliato.body | sha256sum) $(sed -n 1p /root/ui-f4a-login-sbagliato.headers | tr -d '\r')"
-ui_status=$(f4a_v1 riattiva PATCH "/api/v1/users/$f4a_op_id" "$f4a_admin" '{"active":true}')
+ui_status=$(v_v1 f4a riattiva PATCH "/api/v1/users/$f4a_op_id" "$f4a_admin" '{"active":true}')
 f4a_show riattiva "$ui_status"
-check "PATCH active=true -> 200 con active true (stato $ui_status)" test "$ui_status $(f4a_get riattiva 'd["active"]')" = "200 True"
-f4a_op=$(f4a_login login-riattivato operatore "$f4a_op_password2")
+check "PATCH active=true -> 200 con active true (stato $ui_status)" test "$ui_status $(v_get f4a riattiva 'd["active"]')" = "200 True"
+f4a_op=$(v_login f4a login-riattivato "$tenant_slug" operatore "$f4a_op_password2")
 check "login di operatore riattivato: cookie" test -n "$f4a_op"
-ui_status=$(f4a_v1 op-riattivato GET /api/v1/me "$f4a_op")
+ui_status=$(v_v1 f4a op-riattivato GET /api/v1/me "$f4a_op")
 f4a_show op-riattivato "$ui_status"
 check "GET /api/v1/me di operatore riattivato -> 200 (stato $ui_status)" test "$ui_status" = "200"
 
 echo "-- 7. mrossi non disattiva, non cancella e non cambia i ruoli di se stesso (403); nessuno lascia il tenant senza gestori (409 last_user_manager)"
-ui_status=$(f4a_v1 se-disattiva PATCH "/api/v1/users/$f4a_admin_id" "$f4a_admin" '{"active":false}')
+ui_status=$(v_v1 f4a se-disattiva PATCH "/api/v1/users/$f4a_admin_id" "$f4a_admin" '{"active":false}')
 f4a_show se-disattiva "$ui_status"
 check "mrossi disattiva se stesso -> 403 forbidden (stato $ui_status)" test "$ui_status $(f4a_code se-disattiva)" = "403 forbidden"
-ui_status=$(f4a_v1 se-cancella DELETE "/api/v1/users/$f4a_admin_id" "$f4a_admin")
+ui_status=$(v_v1 f4a se-cancella DELETE "/api/v1/users/$f4a_admin_id" "$f4a_admin")
 f4a_show se-cancella "$ui_status"
 check "mrossi cancella se stesso -> 403 forbidden (stato $ui_status)" test "$ui_status $(f4a_code se-cancella)" = "403 forbidden"
-ui_status=$(f4a_v1 se-ruoli PUT "/api/v1/users/$f4a_admin_id/roles" "$f4a_admin" '{"roles":[]}')
+ui_status=$(v_v1 f4a se-ruoli PUT "/api/v1/users/$f4a_admin_id/roles" "$f4a_admin" '{"roles":[]}')
 f4a_show se-ruoli "$ui_status"
 check "mrossi si toglie i ruoli -> 403 forbidden (stato $ui_status)" test "$ui_status $(f4a_code se-ruoli)" = "403 forbidden"
-ui_status=$(f4a_v1 se-attivo GET "/api/v1/users/$f4a_admin_id" "$f4a_admin")
+ui_status=$(v_v1 f4a se-attivo GET "/api/v1/users/$f4a_admin_id" "$f4a_admin")
 f4a_show se-attivo "$ui_status"
 check "mrossi resta attivo con tenant-admin (stato $ui_status)" \
-    test "$ui_status $(f4a_get se-attivo '(d["active"], d["roles"])')" = "200 (True, ['tenant-admin'])"
-ui_status=$(f4a_v1 beta-utenti GET /api/v1/platform/tenants/beta/users "$f4a_platform")
+    test "$ui_status $(v_get f4a se-attivo '(d["active"], d["roles"])')" = "200 (True, ['tenant-admin'])"
+ui_status=$(v_v1 f4a beta-utenti GET /api/v1/platform/tenants/beta/users "$f4a_platform")
 f4a_show beta-utenti "$ui_status"
-f4a_beta_admin_id=$(f4a_get beta-utenti '[u["id"] for u in d["items"] if u["username"] == "mrossi"][0]')
+f4a_beta_admin_id=$(v_get f4a beta-utenti '[u["id"] for u in d["items"] if u["username"] == "mrossi"][0]')
 check "utenti di beta letti dalla piattaforma: mrossi è l'unico con tenant-admin (stato $ui_status)" \
-    test "$ui_status $(f4a_get beta-utenti '[u["username"] for u in d["items"] if "tenant-admin" in u["roles"] and u["active"]]')" = "200 ['mrossi']"
-ui_status=$(f4a_v1 ultimo PUT "/api/v1/platform/tenants/beta/users/$f4a_beta_admin_id/roles" "$f4a_platform" '{"roles":[]}')
+    test "$ui_status $(v_get f4a beta-utenti '[u["username"] for u in d["items"] if "tenant-admin" in u["roles"] and u["active"]]')" = "200 ['mrossi']"
+ui_status=$(v_v1 f4a ultimo PUT "/api/v1/platform/tenants/beta/users/$f4a_beta_admin_id/roles" "$f4a_platform" '{"roles":[]}')
 f4a_show ultimo "$ui_status"
 check "la piattaforma toglie i ruoli all'unico gestore di beta -> 409 last_user_manager (stato $ui_status)" \
     test "$ui_status $(f4a_code ultimo)" = "409 last_user_manager"
-ui_status=$(f4a_v1 beta-dopo GET "/api/v1/platform/tenants/beta/users?q=mrossi" "$f4a_platform")
+ui_status=$(v_v1 f4a beta-dopo GET "/api/v1/platform/tenants/beta/users?q=mrossi" "$f4a_platform")
 f4a_show beta-dopo "$ui_status"
 check "mrossi di beta tiene tenant-admin" \
-    test "$(f4a_get beta-dopo '[u["roles"] for u in d["items"] if u["username"] == "mrossi"]')" = "[['tenant-admin']]"
+    test "$(v_get f4a beta-dopo '[u["roles"] for u in d["items"] if u["username"] == "mrossi"]')" = "[['tenant-admin']]"
 
 echo "-- 8. piattaforma: crea riserbo-f4a e gli assegna privacy-admin; mrossi non lo modifica né ne reimposta la password (403); la piattaforma reimposta la password di mrossi, la sua sessione cade"
-ui_status=$(f4a_v1 riserbo POST "/api/v1/platform/tenants/$tenant_slug/users" "$f4a_platform" '{"username":"riserbo-f4a","display_name":"Riserbo f4a"}')
+ui_status=$(v_v1 f4a riserbo POST "/api/v1/platform/tenants/$tenant_slug/users" "$f4a_platform" '{"username":"riserbo-f4a","display_name":"Riserbo f4a"}')
 f4a_show riserbo "$ui_status"
-f4a_riserbo_id=$(f4a_get riserbo 'd["user"]["id"]')
-f4a_riserbo_password=$(f4a_get riserbo 'd["generated_password"]')
+f4a_riserbo_id=$(v_get f4a riserbo 'd["user"]["id"]')
+f4a_riserbo_password=$(v_get f4a riserbo 'd["generated_password"]')
 check "POST /api/v1/platform/tenants/$tenant_slug/users riserbo-f4a -> 201 con la password generata (stato $ui_status)" \
-    test "$ui_status $(f4a_get riserbo 'len(d["generated_password"])')" = "201 20"
-ui_status=$(f4a_v1 riserbo-ruoli-piattaforma GET "/api/v1/platform/tenants/$tenant_slug/roles" "$f4a_platform")
+    test "$ui_status $(v_get f4a riserbo 'len(d["generated_password"])')" = "201 20"
+ui_status=$(v_v1 f4a riserbo-ruoli-piattaforma GET "/api/v1/platform/tenants/$tenant_slug/roles" "$f4a_platform")
 f4a_show riserbo-ruoli-piattaforma "$ui_status"
 check "la piattaforma legge i ruoli di acme (privacy-admin fra questi; stato $ui_status)" \
-    test "$ui_status $(f4a_get riserbo-ruoli-piattaforma '"privacy-admin" in [r["slug"] for r in d["items"]]')" = "200 True"
-ui_status=$(f4a_v1 riserbo-privacy PUT "/api/v1/platform/tenants/$tenant_slug/users/$f4a_riserbo_id/roles" "$f4a_platform" '{"roles":["privacy-admin"]}')
+    test "$ui_status $(v_get f4a riserbo-ruoli-piattaforma '"privacy-admin" in [r["slug"] for r in d["items"]]')" = "200 True"
+ui_status=$(v_v1 f4a riserbo-privacy PUT "/api/v1/platform/tenants/$tenant_slug/users/$f4a_riserbo_id/roles" "$f4a_platform" '{"roles":["privacy-admin"]}')
 f4a_show riserbo-privacy "$ui_status"
 check "la piattaforma assegna privacy-admin a riserbo-f4a -> 200 (stato $ui_status)" \
-    test "$ui_status $(f4a_get riserbo-privacy 'd["roles"]')" = "200 ['privacy-admin']"
-ui_status=$(f4a_v1 riserbo-modifica PATCH "/api/v1/users/$f4a_riserbo_id" "$f4a_admin" '{"display_name":"Cambiato da mrossi"}')
+    test "$ui_status $(v_get f4a riserbo-privacy 'd["roles"]')" = "200 ['privacy-admin']"
+ui_status=$(v_v1 f4a riserbo-modifica PATCH "/api/v1/users/$f4a_riserbo_id" "$f4a_admin" '{"display_name":"Cambiato da mrossi"}')
 f4a_show riserbo-modifica "$ui_status"
 check "mrossi modifica riserbo-f4a -> 403 forbidden (stato $ui_status)" test "$ui_status $(f4a_code riserbo-modifica)" = "403 forbidden"
-ui_status=$(f4a_v1 riserbo-reset POST "/api/v1/users/$f4a_riserbo_id/password-reset" "$f4a_admin")
+ui_status=$(v_v1 f4a riserbo-reset POST "/api/v1/users/$f4a_riserbo_id/password-reset" "$f4a_admin")
 f4a_show riserbo-reset "$ui_status"
 check "mrossi reimposta la password di riserbo-f4a -> 403 forbidden (stato $ui_status)" test "$ui_status $(f4a_code riserbo-reset)" = "403 forbidden"
-ui_status=$(f4a_v1 riserbo-toglie PUT "/api/v1/users/$f4a_riserbo_id/roles" "$f4a_admin" '{"roles":[]}')
+ui_status=$(v_v1 f4a riserbo-toglie PUT "/api/v1/users/$f4a_riserbo_id/roles" "$f4a_admin" '{"roles":[]}')
 f4a_show riserbo-toglie "$ui_status"
 check "mrossi toglie privacy-admin a riserbo-f4a -> 403 forbidden (stato $ui_status)" test "$ui_status $(f4a_code riserbo-toglie)" = "403 forbidden"
-ui_status=$(f4a_v1 riserbo-dopo GET "/api/v1/users/$f4a_riserbo_id" "$f4a_admin")
+ui_status=$(v_v1 f4a riserbo-dopo GET "/api/v1/users/$f4a_riserbo_id" "$f4a_admin")
 f4a_show riserbo-dopo "$ui_status"
 check "riserbo-f4a invariato (nome e privacy-admin)" \
-    test "$(f4a_get riserbo-dopo '(d["display_name"], d["roles"])')" = "('Riserbo f4a', ['privacy-admin'])"
-ui_status=$(f4a_v1 reset-admin POST "/api/v1/platform/tenants/$tenant_slug/users/$f4a_admin_id/password-reset" "$f4a_platform" \
+    test "$(v_get f4a riserbo-dopo '(d["display_name"], d["roles"])')" = "('Riserbo f4a', ['privacy-admin'])"
+ui_status=$(v_v1 f4a reset-admin POST "/api/v1/platform/tenants/$tenant_slug/users/$f4a_admin_id/password-reset" "$f4a_platform" \
     "$(f4a_json password="$(f4a_str "$f4a_reset_password")")")
 f4a_show reset-admin "$ui_status"
 check "la piattaforma reimposta la password di mrossi con una password scelta -> 200, cambio obbligatorio, nessuna password generata (stato $ui_status)" \
-    test "$ui_status $(f4a_get reset-admin '(d["user"]["must_change_password"], "generated_password" in d)')" = "200 (True, False)"
-ui_status=$(f4a_v1 admin-caduta GET /api/v1/me "$f4a_admin")
+    test "$ui_status $(v_get f4a reset-admin '(d["user"]["must_change_password"], "generated_password" in d)')" = "200 (True, False)"
+ui_status=$(v_v1 f4a admin-caduta GET /api/v1/me "$f4a_admin")
 f4a_show admin-caduta "$ui_status"
 check "la vecchia sessione di mrossi -> 401 (stato $ui_status)" test "$ui_status $(f4a_code admin-caduta)" = "401 unauthenticated"
-f4a_out=$(f4a_login login-admin-vecchia mrossi "$f4a_admin_password")
+f4a_out=$(v_login f4a login-admin-vecchia "$tenant_slug" mrossi "$f4a_admin_password")
 check "la vecchia password di mrossi non entra più" test -z "$f4a_out"
-f4a_admin=$(f4a_login login-admin-reimpostata mrossi "$f4a_reset_password")
+f4a_admin=$(v_login f4a login-admin-reimpostata "$tenant_slug" mrossi "$f4a_reset_password")
 check "mrossi entra con la password reimpostata (sessione limitata)" test -n "$f4a_admin"
-ui_status=$(f4a_v1 admin-limitato GET /api/v1/users "$f4a_admin")
+ui_status=$(v_v1 f4a admin-limitato GET /api/v1/users "$f4a_admin")
 f4a_show admin-limitato "$ui_status"
 check "mrossi limitato: GET /api/v1/users -> 403 password_change_required (stato $ui_status)" \
     test "$ui_status $(f4a_code admin-limitato)" = "403 password_change_required"
-ui_status=$(f4a_v1 admin-cambio POST /api/v1/me/password "$f4a_admin" \
+ui_status=$(v_v1 f4a admin-cambio POST /api/v1/me/password "$f4a_admin" \
     "$(f4a_json current_password="$(f4a_str "$f4a_reset_password")" new_password="$(f4a_str "$f4a_admin_password")")")
 f4a_show admin-cambio "$ui_status"
 check "mrossi rimette la sua password -> 204 (stato $ui_status)" test "$ui_status" = "204"
-ui_status=$(f4a_v1 admin-libero GET /api/v1/users "$f4a_admin")
+ui_status=$(v_v1 f4a admin-libero GET /api/v1/users "$f4a_admin")
 f4a_show admin-libero "$ui_status"
 check "la stessa sessione di mrossi legge di nuovo gli utenti (stato $ui_status)" test "$ui_status" = "200"
 
 echo "-- 9. cancellazione di legato-f4a, legato all'interno $f4a_ext con un contatto personale: legame tolto, extensions.conf come prima del legame, contatti, scelte e sessioni spariti"
-ui_status=$(f4a_v1 legato POST /api/v1/users "$f4a_admin" \
+ui_status=$(v_v1 f4a legato POST /api/v1/users "$f4a_admin" \
     "$(f4a_json username='"legato-f4a"' display_name='"Legato f4a"' password="$(f4a_str "$f4a_link_password1")")")
 f4a_show legato "$ui_status"
-f4a_link_id=$(f4a_get legato 'd["user"]["id"]')
+f4a_link_id=$(v_get f4a legato 'd["user"]["id"]')
 check "POST /api/v1/users legato-f4a con la password scelta -> 201, senza password generata (stato $ui_status)" \
-    test "$ui_status $(f4a_get legato '"generated_password" in d')" = "201 False"
-f4a_link=$(f4a_login login-legato legato-f4a "$f4a_link_password1")
+    test "$ui_status $(v_get f4a legato '"generated_password" in d')" = "201 False"
+f4a_link=$(v_login f4a login-legato "$tenant_slug" legato-f4a "$f4a_link_password1")
 check "login di legato-f4a: cookie (sessione limitata)" test -n "$f4a_link"
-ui_status=$(f4a_v1 legato-cambio POST /api/v1/me/password "$f4a_link" \
+ui_status=$(v_v1 f4a legato-cambio POST /api/v1/me/password "$f4a_link" \
     "$(f4a_json current_password="$(f4a_str "$f4a_link_password1")" new_password="$(f4a_str "$f4a_link_password2")")")
 f4a_show legato-cambio "$ui_status"
 check "legato-f4a cambia la password -> 204 (stato $ui_status)" test "$ui_status" = "204"
@@ -14367,17 +14403,17 @@ f4a_sha1=$(f4a_conf_sha)
 f4a_t=$(date +%s)
 # Il legame utente-interno resta con la sessione dell'amministratore: con un
 # token d'applicazione sarebbe 403 user_required.
-ui_status=$(f4a_v1 lega PUT "/api/v1/extensions/$f4a_ext/user" "$f4a_admin" "{\"user_id\":\"$f4a_link_id\"}")
+ui_status=$(v_v1 f4a lega PUT "/api/v1/extensions/$f4a_ext/user" "$f4a_admin" "{\"user_id\":\"$f4a_link_id\"}")
 f4a_show lega "$ui_status"
 check "PUT /api/v1/extensions/$f4a_ext/user legato-f4a -> 200 (stato $ui_status)" \
-    test "$ui_status $(f4a_get lega 'd["user"]["username"]')" = "200 legato-f4a"
+    test "$ui_status $(v_get f4a lega 'd["user"]["username"]')" = "200 legato-f4a"
 check "reload riuscito dopo il legame, entro 30 s" wait_for 30 reload_ok_since "$f4a_t"
 echo "   | SHA-256 di extensions.conf: prima del legame ${f4a_sha1:0:12}, dopo $(f4a_conf_sha | cut -c1-12)"
-ui_status=$(f4a_v1 legato-contatto POST /api/v1/me/contacts "$f4a_link" \
+ui_status=$(v_v1 f4a legato-contatto POST /api/v1/me/contacts "$f4a_link" \
     '{"first_name":"Studio","last_name":"F4a","company":"","email":"","notes":"","numbers":[{"type":"ufficio","number":"+39 02 4444147"}]}')
 f4a_show legato-contatto "$ui_status"
 check "legato-f4a crea un contatto personale -> 201 (stato $ui_status)" test "$ui_status" = "201"
-ui_status=$(f4a_v1 legato-scelta PATCH /api/v1/me/settings "$f4a_link" '{"caller_name":true}')
+ui_status=$(v_v1 f4a legato-scelta PATCH /api/v1/me/settings "$f4a_link" '{"caller_name":true}')
 f4a_show legato-scelta "$ui_status"
 check "legato-f4a salva la scelta del nome personale -> 200 (stato $ui_status)" test "$ui_status" = "200"
 f4a_out=$(f4a_state "$f4a_link_id")
@@ -14385,26 +14421,26 @@ echo "   | prima: $f4a_out"
 check "in MongoDB prima: utente, un contatto, la scelta, l'interno $f4a_ext e una sessione" \
     grep -qE "^utenti=1 ruoli=[01] sessioni=1 contatti=1 impostazioni=1 interni=$f4a_ext\$" <<<"$f4a_out"
 f4a_t=$(date +%s)
-ui_status=$(f4a_v1 legato-cancella DELETE "/api/v1/users/$f4a_link_id" "$f4a_admin")
+ui_status=$(v_v1 f4a legato-cancella DELETE "/api/v1/users/$f4a_link_id" "$f4a_admin")
 f4a_show legato-cancella "$ui_status"
 check "DELETE /api/v1/users/<legato-f4a> -> 204 (stato $ui_status)" test "$ui_status" = "204"
-ui_status=$(f4a_v1 legato-assente GET "/api/v1/users/$f4a_link_id" "$f4a_admin")
+ui_status=$(v_v1 f4a legato-assente GET "/api/v1/users/$f4a_link_id" "$f4a_admin")
 f4a_show legato-assente "$ui_status"
 check "GET dell'utente cancellato -> 404 not_found (stato $ui_status)" test "$ui_status $(f4a_code legato-assente)" = "404 not_found"
-ui_status=$(f4a_v1 legato-sessione GET /api/v1/me "$f4a_link")
+ui_status=$(v_v1 f4a legato-sessione GET /api/v1/me "$f4a_link")
 f4a_show legato-sessione "$ui_status"
 check "la sessione di legato-f4a -> 401 (stato $ui_status)" test "$ui_status" = "401"
-ui_status=$(f4a_v1 interno-dopo GET "/api/v1/extensions/$f4a_ext" "$f4a_admin")
+ui_status=$(v_v1 f4a interno-dopo GET "/api/v1/extensions/$f4a_ext" "$f4a_admin")
 f4a_show interno-dopo "$ui_status"
 check "l'interno $f4a_ext resta, senza utente legato (stato $ui_status)" \
-    test "$ui_status $(f4a_get interno-dopo 'd.get("user")')" = "200 None"
+    test "$ui_status $(v_get f4a interno-dopo 'd.get("user")')" = "200 None"
 check "extensions.conf torna allo SHA-256 di prima del legame entro 30 s" wait_for 30 f4a_conf_sha_is "$f4a_sha1"
 f4a_out=$(f4a_state "$f4a_link_id")
 echo "   | dopo: $f4a_out"
 check "in MongoDB dopo: nessun utente, ruolo, sessione, contatto personale, scelta né legame" \
     test "$f4a_out" = "utenti=0 ruoli=0 sessioni=0 contatti=0 impostazioni=0 interni=-"
 f4a_t=$(date +%s)
-ui_status=$(f4a_v1 interno-via DELETE "/api/v1/extensions/$f4a_ext" "$f4a_admin")
+ui_status=$(v_v1 f4a interno-via DELETE "/api/v1/extensions/$f4a_ext" "$f4a_admin")
 f4a_show interno-via "$ui_status"
 check "DELETE /api/v1/extensions/$f4a_ext (pulizia) -> 204 (stato $ui_status)" test "$ui_status" = "204"
 check "reload riuscito dopo la pulizia dell'interno, entro 30 s" wait_for 30 reload_ok_since "$f4a_t"
@@ -14433,20 +14469,20 @@ echo "   | f4a-tui-operatore-ruoli: $f4a_out"
 check "TUI di operatore: roles_list rifiutata" test "$f4a_out" = "True"
 
 echo "-- pulizia della f4a: centralinista in uso (409 in_use), poi operatore, il ruolo e riserbo-f4a cancellati"
-ui_status=$(f4a_v1 ruolo-in-uso DELETE /api/v1/roles/centralinista "$f4a_admin")
+ui_status=$(v_v1 f4a ruolo-in-uso DELETE /api/v1/roles/centralinista "$f4a_admin")
 f4a_show ruolo-in-uso "$ui_status"
 check "DELETE del ruolo centralinista assegnato a operatore -> 409 in_use con l'elenco degli utenti (stato $ui_status)" \
-    test "$ui_status $(f4a_code ruolo-in-uso) $(f4a_get ruolo-in-uso 'd["error"]["users"]')" = "409 in_use ['operatore']"
-ui_status=$(f4a_v1 operatore-via DELETE "/api/v1/users/$f4a_op_id" "$f4a_admin")
+    test "$ui_status $(f4a_code ruolo-in-uso) $(v_get f4a ruolo-in-uso 'd["error"]["users"]')" = "409 in_use ['operatore']"
+ui_status=$(v_v1 f4a operatore-via DELETE "/api/v1/users/$f4a_op_id" "$f4a_admin")
 f4a_show operatore-via "$ui_status"
 check "DELETE di operatore -> 204 (stato $ui_status)" test "$ui_status" = "204"
-ui_status=$(f4a_v1 ruolo-via DELETE /api/v1/roles/centralinista "$f4a_admin")
+ui_status=$(v_v1 f4a ruolo-via DELETE /api/v1/roles/centralinista "$f4a_admin")
 f4a_show ruolo-via "$ui_status"
 check "DELETE del ruolo centralinista -> 204 (stato $ui_status)" test "$ui_status" = "204"
-ui_status=$(f4a_v1 riserbo-libero PUT "/api/v1/platform/tenants/$tenant_slug/users/$f4a_riserbo_id/roles" "$f4a_platform" '{"roles":[]}')
+ui_status=$(v_v1 f4a riserbo-libero PUT "/api/v1/platform/tenants/$tenant_slug/users/$f4a_riserbo_id/roles" "$f4a_platform" '{"roles":[]}')
 f4a_show riserbo-libero "$ui_status"
 check "la piattaforma toglie privacy-admin a riserbo-f4a -> 200 (stato $ui_status)" test "$ui_status" = "200"
-ui_status=$(f4a_v1 riserbo-via DELETE "/api/v1/users/$f4a_riserbo_id" "$f4a_admin")
+ui_status=$(v_v1 f4a riserbo-via DELETE "/api/v1/users/$f4a_riserbo_id" "$f4a_admin")
 f4a_show riserbo-via "$ui_status"
 check "ora mrossi cancella riserbo-f4a -> 204 (stato $ui_status)" test "$ui_status" = "204"
 
@@ -14530,11 +14566,6 @@ f4b_iface=
 f4b_tenant_header=
 f4b_retry=1
 
-# f4b_v1 <nome> <metodo> <percorso> <cookie|-> [JSON]: v1 con il nome
-# prefissato da f4b-; corpo in /root/ui-f4b-<nome>.body.
-f4b_v1() {
-    v1 "f4b-$1" "${@:2}"
-}
 # f4b_req <nome> <file del token|-> <metodo> <percorso> [argomenti di curl…]:
 # una richiesta con il token letto dal file di intestazioni (mai sulla riga
 # di comando); stampa il codice HTTP, corpo in /root/ui-f4b-<nome>.body.
@@ -14588,29 +14619,13 @@ except Exception:
 print(text[:500].replace("\n", " "))
 ' "/root/ui-f4b-$1.body" 2>/dev/null || echo
 }
-# f4b_get <nome> <espressione Python su d>: valore dal corpo JSON.
-f4b_get() {
-    json_get "/root/ui-f4b-$1.body" "$2"
-}
 # f4b_code <nome>: il codice dell'errore unico, o nulla.
 f4b_code() {
-    f4b_get "$1" 'd["error"]["code"]'
+    v_get f4b "$1" 'd["error"]["code"]'
 }
 # f4b_bearer <nome>: WWW-Authenticate della risposta.
 f4b_bearer() {
     header_values "f4b-$1" www-authenticate | tr -d '\r' | head -n 1
-}
-# f4b_login <nome> <tenant> <utente> <password>: login (POST
-# /api/tenant_login, come il form del pannello); stampa il cookie, o nulla.
-f4b_login() {
-    local status
-    status=$(ui_request "f4b-$1" "${login_form[@]}" --data-urlencode "tenant=$2" \
-        --data-urlencode "username=$3" --data-urlencode "password=$4" "$ui_base/api/tenant_login")
-    echo "   | f4b-$1: login di $3 in $2 -> $status ($(header_values "f4b-$1" location))" >&2
-    if [ "$status" = "303" ]; then
-        session_cookie "f4b-$1"
-    fi
-    return 0
 }
 # f4b_str <testo>: il testo come stringa JSON.
 f4b_str() {
@@ -14650,7 +14665,7 @@ f4b_cred_is() {
 # col token; stampa il numero di canali, o "non-disponibile".
 f4b_calls() {
     f4b_tok "$1" "$2" GET /api/v1/calls/active >/dev/null
-    f4b_get "$1" 'len(d["items"]) if d["available"] else "non-disponibile"'
+    v_get f4b "$1" 'len(d["items"]) if d["available"] else "non-disponibile"'
 }
 f4b_calls_is() {
     [ "$(f4b_calls "$1" "$2")" = "$3" ]
@@ -14658,7 +14673,7 @@ f4b_calls_is() {
 # f4b_cdr_ready: lo storico ha il record della chiamata verso 148.
 f4b_cdr_ready() {
     [ "$(f4b_tok cdr-148 "$f4b_auth1" GET "/api/v1/cdr?number=$f4b_ext")" = "200" ] &&
-        [ "$(f4b_get cdr-148 'len(d["items"])')" -ge 1 ] 2>/dev/null
+        [ "$(v_get f4b cdr-148 'len(d["items"])')" -ge 1 ] 2>/dev/null
 }
 # f4b_rfc3339_in <secondi>: l'istante fra <secondi> secondi, RFC 3339 UTC.
 f4b_rfc3339_in() {
@@ -14692,68 +14707,68 @@ mkdir -m 0700 -p "$f4b_tmp"
 f4b_auth1="$f4b_tmp/token-principale.hdr"
 f4b_auth2="$f4b_tmp/token-rotazione.hdr"
 f4b_auth3="$f4b_tmp/token-breve.hdr"
-f4b_admin=$(f4b_login login-admin "$tenant_slug" mrossi password123)
+f4b_admin=$(v_login f4b login-admin "$tenant_slug" mrossi password123)
 check "login di mrossi in acme: cookie ygg_session" test -n "$f4b_admin"
-f4b_beta=$(f4b_login login-beta beta mrossi password123)
+f4b_beta=$(v_login f4b login-beta beta mrossi password123)
 check "login di mrossi in beta: cookie ygg_session" test -n "$f4b_beta"
 platform_login_request f4b-login-piattaforma password123 >/dev/null
 platform_cookie=$(header_values f4b-login-piattaforma set-cookie | sed -n 's/^\(ygg_platform_session=[^;]*\).*/\1/p' | head -n 1)
 check "login della piattaforma: cookie ygg_platform_session" test -n "$platform_cookie"
-ui_status=$(f4b_v1 me-admin GET /api/v1/me "$f4b_admin")
+ui_status=$(v_v1 f4b me-admin GET /api/v1/me "$f4b_admin")
 f4b_show me-admin "$ui_status"
-f4b_admin_id=$(f4b_get me-admin 'd["id"]')
+f4b_admin_id=$(v_get f4b me-admin 'd["id"]')
 check "GET /api/v1/me di mrossi -> 200 con Applications: Scrittura e PersonalData: Nessuno (stato $ui_status)" \
-    test "$ui_status $(f4b_get me-admin '(d["permissions"].get("Applications"), d["permissions"].get("PersonalData", "Nessuno"))')" \
+    test "$ui_status $(v_get f4b me-admin '(d["permissions"].get("Applications"), d["permissions"].get("PersonalData", "Nessuno"))')" \
     = "200 ('Scrittura', 'Nessuno')"
 
 echo "-- 1. applicazione f4b-gestionale (Contacts Scrittura, Cdr Lettura, ActiveCalls Elenco); PersonalData oltre i propri livelli -> 403, Users mai concedibile -> 422"
-ui_status=$(f4b_v1 app POST /api/v1/applications "$f4b_admin" \
+ui_status=$(v_v1 f4b app POST /api/v1/applications "$f4b_admin" \
     '{"name":"f4b-gestionale","description":"Gestionale di prova","grants":[{"module":"Contacts","level":"Scrittura"},{"module":"Cdr","level":"Lettura"},{"module":"ActiveCalls","level":"Elenco"}]}')
 f4b_show app "$ui_status"
-f4b_app_id=$(f4b_get app 'd["id"]')
+f4b_app_id=$(v_get f4b app 'd["id"]')
 check "POST /api/v1/applications f4b-gestionale -> 201, attiva, tre voci, nessun token (stato $ui_status)" \
-    test "$ui_status $(f4b_get app '(d["active"], sorted((g["module"], g["level"]) for g in d["grants"] if g["level"] != "Nessuno"), d["active_tokens"])')" \
+    test "$ui_status $(v_get f4b app '(d["active"], sorted((g["module"], g["level"]) for g in d["grants"] if g["level"] != "Nessuno"), d["active_tokens"])')" \
     = "201 (True, [('ActiveCalls', 'Elenco'), ('Cdr', 'Lettura'), ('Contacts', 'Scrittura')], 0)"
 check "i grants escono per tutti i moduli concedibili (20 dal pezzo 6, con Presence), senza Users né Applications" \
-    test "$(f4b_get app '(len(d["grants"]), {"Users", "Applications"} & {g["module"] for g in d["grants"]})')" = "(20, set())"
-ui_status=$(f4b_v1 app-modifica PATCH "/api/v1/applications/$f4b_app_id" "$f4b_admin" '{"description":"Gestionale di prova (f4b)"}')
+    test "$(v_get f4b app '(len(d["grants"]), {"Users", "Applications"} & {g["module"] for g in d["grants"]})')" = "(20, set())"
+ui_status=$(v_v1 f4b app-modifica PATCH "/api/v1/applications/$f4b_app_id" "$f4b_admin" '{"description":"Gestionale di prova (f4b)"}')
 f4b_show app-modifica "$ui_status"
 check "PATCH della descrizione -> 200 (stato $ui_status)" \
-    test "$ui_status $(f4b_get app-modifica 'd["description"]')" = "200 Gestionale di prova (f4b)"
-ui_status=$(f4b_v1 app-privata POST /api/v1/applications "$f4b_admin" \
+    test "$ui_status $(v_get f4b app-modifica 'd["description"]')" = "200 Gestionale di prova (f4b)"
+ui_status=$(v_v1 f4b app-privata POST /api/v1/applications "$f4b_admin" \
     '{"name":"f4b-privata","grants":[{"module":"PersonalData","level":"Lettura"}]}')
 f4b_show app-privata "$ui_status"
 check "un'applicazione con PersonalData: Lettura (sopra i livelli di mrossi) -> 403 forbidden (stato $ui_status)" \
     test "$ui_status $(f4b_code app-privata)" = "403 forbidden"
-ui_status=$(f4b_v1 app-utenti POST /api/v1/applications "$f4b_admin" \
+ui_status=$(v_v1 f4b app-utenti POST /api/v1/applications "$f4b_admin" \
     '{"name":"f4b-utenti","grants":[{"module":"Users","level":"Lettura"}]}')
 f4b_show app-utenti "$ui_status"
 check "un'applicazione con Users -> 422 validation su grants (stato $ui_status)" \
-    test "$ui_status $(f4b_code app-utenti) $(f4b_get app-utenti 'd["error"]["field"]')" = "422 validation grants"
-ui_status=$(f4b_v1 app-elenco GET "/api/v1/applications?q=f4b" "$f4b_admin")
+    test "$ui_status $(f4b_code app-utenti) $(v_get f4b app-utenti 'd["error"]["field"]')" = "422 validation grants"
+ui_status=$(v_v1 f4b app-elenco GET "/api/v1/applications?q=f4b" "$f4b_admin")
 f4b_show app-elenco "$ui_status"
 check "l'elenco con q=f4b ha solo f4b-gestionale (stato $ui_status)" \
-    test "$ui_status $(f4b_get app-elenco '[a["name"] for a in d["items"]]')" = "200 ['f4b-gestionale']"
+    test "$ui_status $(v_get f4b app-elenco '[a["name"] for a in d["items"]]')" = "200 ['f4b-gestionale']"
 
 echo "-- 2. token: il valore solo nella risposta di creazione; il dettaglio mostra prefisso e stato active, mai il valore né l'hash"
-ui_status=$(f4b_v1 token1 POST "/api/v1/applications/$f4b_app_id/tokens" "$f4b_admin" '{"label":"principale"}')
+ui_status=$(v_v1 f4b token1 POST "/api/v1/applications/$f4b_app_id/tokens" "$f4b_admin" '{"label":"principale"}')
 f4b_show token1 "$ui_status"
-f4b_tid1=$(f4b_get token1 'd["id"]')
-f4b_prefix1=$(f4b_get token1 'd["prefix"]')
+f4b_tid1=$(v_get f4b token1 'd["id"]')
+f4b_prefix1=$(v_get f4b token1 'd["prefix"]')
 check "POST /api/v1/applications/<id>/tokens -> 201, active, prefisso yggt_${tenant_slug}_<id> (stato $ui_status)" \
-    test "$ui_status $(f4b_get token1 '(d["status"], d["label"], d["prefix"] == "yggt_'"$tenant_slug"'_" + d["id"], len(d["id"]))')" \
+    test "$ui_status $(v_get f4b token1 '(d["status"], d["label"], d["prefix"] == "yggt_'"$tenant_slug"'_" + d["id"], len(d["id"]))')" \
     = "201 ('active', 'principale', True, 16)"
 check "la risposta di creazione ha value che comincia con il prefisso" \
-    test "$(f4b_get token1 'd["value"].startswith(d["prefix"] + "_")')" = "True"
+    test "$(v_get f4b token1 'd["value"].startswith(d["prefix"] + "_")')" = "True"
 f4b_take_token token1 "$f4b_auth1"
 check "token intero: yggt_<slug>_<16 esadecimali>_<43 alfanumerici> (non stampato)" \
     grep -qxE "yggt_${tenant_slug}_[0-9a-f]{16}_[A-Za-z0-9]{43}" <<<"$(f4b_value "$f4b_auth1")"
 check "il prefisso è la parte pubblica del token" test "$(f4b_value "$f4b_auth1" | cut -d_ -f1-3)" = "$f4b_prefix1"
 check "file del token: root 600" test "$(stat -c '%U %a' "$f4b_auth1")" = "root 600"
-ui_status=$(f4b_v1 dettaglio GET "/api/v1/applications/$f4b_app_id" "$f4b_admin")
+ui_status=$(v_v1 f4b dettaglio GET "/api/v1/applications/$f4b_app_id" "$f4b_admin")
 f4b_show dettaglio "$ui_status"
 check "GET /api/v1/applications/<id> -> 200 con il token: prefisso, active, nessun value né hash (stato $ui_status)" \
-    test "$ui_status $(f4b_get dettaglio '([(t["id"], t["prefix"], t["status"], "value" in t, "secret_hash" in t) for t in d["tokens"]], d["active_tokens"])')" \
+    test "$ui_status $(v_get f4b dettaglio '([(t["id"], t["prefix"], t["status"], "value" in t, "secret_hash" in t) for t in d["tokens"]], d["active_tokens"])')" \
     = "200 ([('$f4b_tid1', '$f4b_prefix1', 'active', False, False)], 1)"
 check "il segreto non compare nel dettaglio" not grep -qF -- "$(f4b_secret "$f4b_auth1")" /root/ui-f4b-dettaglio.body
 
@@ -14761,28 +14776,28 @@ echo "-- 3. col token: credenziale, rubrica (scrive, legge, cerca, elimina), CSV
 ui_status=$(f4b_tok credenziale "$f4b_auth1" GET /api/v1/credential)
 f4b_show credenziale "$ui_status"
 check "GET /api/v1/credential -> 200 application f4b-gestionale, token col prefisso, senza scadenza (stato $ui_status)" \
-    test "$ui_status $(f4b_get credenziale '(d["kind"], d["application"]["id"] == "'"$f4b_app_id"'", d["application"]["name"], d["token"]["id"], d["token"]["prefix"], d["token"]["expires_at"], d.get("user_id"))')" \
+    test "$ui_status $(v_get f4b credenziale '(d["kind"], d["application"]["id"] == "'"$f4b_app_id"'", d["application"]["name"], d["token"]["id"], d["token"]["prefix"], d["token"]["expires_at"], d.get("user_id"))')" \
     = "200 ('application', True, 'f4b-gestionale', '$f4b_tid1', '$f4b_prefix1', None, None)"
 check "permessi della credenziale: quelli dell'applicazione, Nessuno altrove" \
-    test "$(f4b_get credenziale '(d["permissions"]["Contacts"], d["permissions"]["Cdr"], d["permissions"]["ActiveCalls"], d["permissions"]["PersonalData"], d["permissions"]["Users"], d["permissions"]["Applications"], d["permissions"]["Extensions"])')" \
+    test "$(v_get f4b credenziale '(d["permissions"]["Contacts"], d["permissions"]["Cdr"], d["permissions"]["ActiveCalls"], d["permissions"]["PersonalData"], d["permissions"]["Users"], d["permissions"]["Applications"], d["permissions"]["Extensions"])')" \
     = "('Scrittura', 'Lettura', 'Elenco', 'Nessuno', 'Nessuno', 'Nessuno', 'Nessuno')"
 ui_status=$(f4b_tok contatto "$f4b_auth1" POST /api/v1/contacts \
     '{"first_name":"Fabio","last_name":"Gestionale F4b","company":"F4b Srl","email":"","notes":"","numbers":[{"type":"ufficio","number":"06 7148001"}]}')
 f4b_show contatto "$ui_status"
-f4b_contact=$(f4b_get contatto 'd["id"]')
-check "POST /api/v1/contacts col token -> 201 (stato $ui_status)" test "$ui_status $(f4b_get contatto 'd["last_name"]')" = "201 Gestionale F4b"
+f4b_contact=$(v_get f4b contatto 'd["id"]')
+check "POST /api/v1/contacts col token -> 201 (stato $ui_status)" test "$ui_status $(v_get f4b contatto 'd["last_name"]')" = "201 Gestionale F4b"
 ui_status=$(f4b_tok contatto-letto "$f4b_auth1" GET "/api/v1/contacts/$f4b_contact")
 f4b_show contatto-letto "$ui_status"
 check "GET /api/v1/contacts/<id> col token -> 200 (stato $ui_status)" \
-    test "$ui_status $(f4b_get contatto-letto '(d["first_name"], d["company"])')" = "200 ('Fabio', 'F4b Srl')"
+    test "$ui_status $(v_get f4b contatto-letto '(d["first_name"], d["company"])')" = "200 ('Fabio', 'F4b Srl')"
 ui_status=$(f4b_tok contatto-modifica "$f4b_auth1" PATCH "/api/v1/contacts/$f4b_contact" '{"company":"F4b Spa"}')
 f4b_show contatto-modifica "$ui_status"
 check "PATCH /api/v1/contacts/<id> col token -> 200 (stato $ui_status)" \
-    test "$ui_status $(f4b_get contatto-modifica 'd["company"]')" = "200 F4b Spa"
+    test "$ui_status $(v_get f4b contatto-modifica 'd["company"]')" = "200 F4b Spa"
 ui_status=$(f4b_tok contatto-cerca "$f4b_auth1" GET "/api/v1/contacts?q=gestionale%20f4b")
 f4b_show contatto-cerca "$ui_status"
 check "GET /api/v1/contacts?q=gestionale f4b col token -> 200, il contatto (stato $ui_status)" \
-    test "$ui_status $(f4b_get contatto-cerca '[c["id"] for c in d["items"]]')" = "200 ['$f4b_contact']"
+    test "$ui_status $(v_get f4b contatto-cerca '[c["id"] for c in d["items"]]')" = "200 ['$f4b_contact']"
 ui_status=$(f4b_tok contatto-via "$f4b_auth1" DELETE "/api/v1/contacts/$f4b_contact")
 f4b_show contatto-via "$ui_status"
 check "DELETE /api/v1/contacts/<id> col token -> 204 (stato $ui_status)" test "$ui_status" = "204"
@@ -14794,19 +14809,19 @@ ui_status=$(f4b_req import-prova "$f4b_auth1" POST "/api/v1/contacts/import?mode
     -H 'Content-Type: text/csv' --data-binary "@$f4b_tmp/import.csv")
 f4b_show import-prova "$ui_status"
 check "import in prova (text/csv) col token -> 200, 2 da creare, nessun errore (stato $ui_status)" \
-    test "$ui_status $(f4b_get import-prova '(d["created"], d["updated"], d["errors"])')" = "200 (2, 0, [])"
+    test "$ui_status $(v_get f4b import-prova '(d["created"], d["updated"], d["errors"])')" = "200 (2, 0, [])"
 ui_status=$(f4b_tok cerca-import "$f4b_auth1" GET "/api/v1/contacts?q=fquattrob")
-check "dopo la prova nessun contatto Fquattrob (stato $ui_status)" test "$ui_status $(f4b_get cerca-import 'len(d["items"])')" = "200 0"
+check "dopo la prova nessun contatto Fquattrob (stato $ui_status)" test "$ui_status $(v_get f4b cerca-import 'len(d["items"])')" = "200 0"
 ui_status=$(f4b_req import "$f4b_auth1" POST "/api/v1/contacts/import?mode=aggiungi&dry_run=false" \
     -H 'Content-Type: text/csv' --data-binary "@$f4b_tmp/import.csv")
 f4b_show import "$ui_status"
 check "import vero col token -> 200, 2 creati (stato $ui_status)" \
-    test "$ui_status $(f4b_get import '(d["created"], d["updated"], d["errors"])')" = "200 (2, 0, [])"
+    test "$ui_status $(v_get f4b import '(d["created"], d["updated"], d["errors"])')" = "200 (2, 0, [])"
 ui_status=$(f4b_tok cerca-import "$f4b_auth1" GET "/api/v1/contacts?q=fquattrob")
 f4b_show cerca-import "$ui_status"
 check "la ricerca trova i due contatti importati (stato $ui_status)" \
-    test "$ui_status $(f4b_get cerca-import 'sorted(c["last_name"] for c in d["items"])')" = "200 ['Fquattrob Due', 'Fquattrob Uno']"
-f4b_import_ids=$(f4b_get cerca-import 'json.dumps([c["id"] for c in d["items"]])')
+    test "$ui_status $(v_get f4b cerca-import 'sorted(c["last_name"] for c in d["items"])')" = "200 ['Fquattrob Due', 'Fquattrob Uno']"
+f4b_import_ids=$(v_get f4b cerca-import 'json.dumps([c["id"] for c in d["items"]])')
 ui_status=$(f4b_req export "$f4b_auth1" GET "/api/v1/contacts/export?q=fquattrob")
 echo "   | f4b-export: $ui_status $(header_values f4b-export content-type), $(wc -l </root/ui-f4b-export.body) righe"
 check "GET /api/v1/contacts/export col token -> 200 text/csv con i due contatti (stato $ui_status)" \
@@ -14814,7 +14829,7 @@ check "GET /api/v1/contacts/export col token -> 200 text/csv con i due contatti 
 ui_status=$(f4b_tok bulk "$f4b_auth1" POST /api/v1/contacts/bulk-delete "{\"ids\":$f4b_import_ids}")
 f4b_show bulk "$ui_status"
 check "POST /api/v1/contacts/bulk-delete col token -> 200, 2 cancellati (stato $ui_status)" \
-    test "$ui_status $(f4b_get bulk 'd["deleted"]')" = "200 2"
+    test "$ui_status $(v_get f4b bulk 'd["deleted"]')" = "200 2"
 
 # Chiamata: interno 148 (registrato sulla 5098 dei telefoni), DID dal
 # provider con il chiamante esterno $f4b_caller.
@@ -14838,28 +14853,28 @@ check "il provider chiama $f4b_did da $f4b_caller (20 s)" \
 check "GET /api/v1/calls/active col token: 2 canali entro 10 s" wait_for 10 f4b_calls_is calls "$f4b_auth1" 2
 f4b_show calls "2"
 check "chiamate attive col token: available, canali di acme con channel_id, endpoint e stato" \
-    test "$(f4b_get calls '(d["available"], all(c["channel_id"] and c["endpoint"].startswith("'"$tenant_slug"'-") and c["state"] for c in d["items"]), d["next_cursor"])')" \
+    test "$(v_get f4b calls '(d["available"], all(c["channel_id"] and c["endpoint"].startswith("'"$tenant_slug"'-") and c["state"] for c in d["items"]), d["next_cursor"])')" \
     = "(True, True, None)"
 check "chiamate attive col token: il numero esterno $f4b_caller mascherato (nessun 9887766, «•» presente)" \
-    test "$(f4b_get calls '(any("9887766" in c["caller"] + c["connected"] for c in d["items"]), any("•" in c["caller"] + c["connected"] for c in d["items"]))')" \
+    test "$(v_get f4b calls '(any("9887766" in c["caller"] + c["connected"] for c in d["items"]), any("•" in c["caller"] + c["connected"] for c in d["items"]))')" \
     = "(False, True)"
-f4b_v1 calls-piattaforma GET /api/v1/platform/calls/active "$platform_cookie" >/dev/null
+v_v1 f4b calls-piattaforma GET /api/v1/platform/calls/active "$platform_cookie" >/dev/null
 check "la piattaforma vede il numero completo ($f4b_caller) nelle stesse chiamate" \
-    test "$(f4b_get calls-piattaforma 'any("9887766" in c["caller"] + c["connected"] for c in d["items"])')" = "True"
+    test "$(v_get f4b calls-piattaforma 'any("9887766" in c["caller"] + c["connected"] for c in d["items"])')" = "True"
 check "la chiamata finisce (SIPp del provider: codice 0)" sipp_relay prov wait f4b-chiamata 60
 check "$f4b_ext ha risposto e ha ricevuto il BYE (SIPp di $f4b_ext: codice 0)" sipp_relay tel wait f4b-uas 15
 check "dopo il BYE: 0 canali col token entro 10 s" wait_for 10 f4b_calls_is calls "$f4b_auth1" 0
 check "lo storico ha il record della chiamata verso $f4b_ext entro 30 s" wait_for 30 f4b_cdr_ready
 f4b_show cdr-148 "200"
-f4b_cdr_id=$(f4b_get cdr-148 'd["items"][0]["id"]')
+f4b_cdr_id=$(v_get f4b cdr-148 'd["items"][0]["id"]')
 check "il record: entrata, risposta, chiamante esterno mascherato e senza e164" \
-    test "$(f4b_get cdr-148 '(d["items"][0]["direction"], d["items"][0]["outcome"], d["items"][0]["caller"]["kind"], "9887766" in d["items"][0]["caller"]["number"], d["items"][0]["caller"]["e164"])')" \
+    test "$(v_get f4b cdr-148 '(d["items"][0]["direction"], d["items"][0]["outcome"], d["items"][0]["caller"]["kind"], "9887766" in d["items"][0]["caller"]["number"], d["items"][0]["caller"]["e164"])')" \
     = "('inbound', 'answered', 'external', False, None)"
 ui_status=$(f4b_tok cdr-p1 "$f4b_auth1" GET "/api/v1/cdr?limit=1")
 f4b_show cdr-p1 "$ui_status"
 check "GET /api/v1/cdr?limit=1 col token -> 200, una voce e next_cursor (stato $ui_status)" \
-    test "$ui_status $(f4b_get cdr-p1 '(len(d["items"]), d["next_cursor"] is not None)')" = "200 (1, True)"
-ui_status=$(f4b_tok cdr-p2 "$f4b_auth1" GET "/api/v1/cdr?limit=1&cursor=$(f4b_get cdr-p1 'd["next_cursor"]')")
+    test "$ui_status $(v_get f4b cdr-p1 '(len(d["items"]), d["next_cursor"] is not None)')" = "200 (1, True)"
+ui_status=$(f4b_tok cdr-p2 "$f4b_auth1" GET "/api/v1/cdr?limit=1&cursor=$(v_get f4b cdr-p1 'd["next_cursor"]')")
 f4b_show cdr-p2 "$ui_status"
 check "la pagina seguente col cursore -> 200, una voce diversa e più vecchia (stato $ui_status)" \
     test "$ui_status $(python3 -c 'import json, sys; a, b = (json.load(open(f))["items"][0] for f in sys.argv[1:]); print((a["id"] != b["id"], b["started_at"] <= a["started_at"]))' /root/ui-f4b-cdr-p1.body /root/ui-f4b-cdr-p2.body)" \
@@ -14867,7 +14882,7 @@ check "la pagina seguente col cursore -> 200, una voce diversa e più vecchia (s
 ui_status=$(f4b_tok cdr-dettaglio "$f4b_auth1" GET "/api/v1/cdr/$f4b_cdr_id")
 f4b_show cdr-dettaglio "$ui_status"
 check "GET /api/v1/cdr/<id> col token -> 200, lo stesso record, numero esterno mascherato (stato $ui_status)" \
-    test "$ui_status $(f4b_get cdr-dettaglio '(d["id"] == "'"$f4b_cdr_id"'", "9887766" in json.dumps(d))')" = "200 (True, False)"
+    test "$ui_status $(v_get f4b cdr-dettaglio '(d["id"] == "'"$f4b_cdr_id"'", "9887766" in json.dumps(d))')" = "200 (True, False)"
 ui_status=$(f4b_req cdr-export "$f4b_auth1" GET "/api/v1/cdr/export?number=$f4b_ext")
 echo "   | f4b-cdr-export: $ui_status $(header_values f4b-cdr-export content-type), $(wc -l </root/ui-f4b-cdr-export.body) righe"
 check "GET /api/v1/cdr/export col token -> 200 text/csv con almeno un record (stato $ui_status)" \
@@ -14910,10 +14925,10 @@ for f4b_route in "GET /$tenant_slug/contacts/export" "POST /$tenant_slug/contact
 done
 
 echo "-- 5. Yggdrasil-Tenant: beta col token di acme -> 403 tenant_mismatch; i dati di beta non compaiono"
-ui_status=$(f4b_v1 beta-contatto POST /api/v1/contacts "$f4b_beta" \
+ui_status=$(v_v1 f4b beta-contatto POST /api/v1/contacts "$f4b_beta" \
     '{"first_name":"Beta","last_name":"Riservato F4b","company":"","email":"","notes":"","numbers":[{"type":"ufficio","number":"06 7148900"}]}')
 f4b_show beta-contatto "$ui_status"
-f4b_beta_contact=$(f4b_get beta-contatto 'd["id"]')
+f4b_beta_contact=$(v_get f4b beta-contatto 'd["id"]')
 check "mrossi di beta crea il contatto «Riservato F4b» -> 201 (stato $ui_status)" test "$ui_status" = "201"
 f4b_tenant_header=beta
 for f4b_route in /api/v1/contacts /api/v1/credential; do
@@ -14929,22 +14944,22 @@ f4b_tenant_header=
 ui_status=$(f4b_tok beta-cerca "$f4b_auth1" GET "/api/v1/contacts?q=riservato%20f4b")
 f4b_show beta-cerca "$ui_status"
 check "col token di acme la ricerca di «Riservato F4b» non trova nulla (stato $ui_status)" \
-    test "$ui_status $(f4b_get beta-cerca 'len(d["items"])')" = "200 0"
+    test "$ui_status $(v_get f4b beta-cerca 'len(d["items"])')" = "200 0"
 ui_status=$(f4b_tok beta-id "$f4b_auth1" GET "/api/v1/contacts/$f4b_beta_contact")
 f4b_show beta-id "$ui_status"
 check "col token di acme l'id del contatto di beta -> 404 not_found (stato $ui_status)" \
     test "$ui_status $(f4b_code beta-id)" = "404 not_found"
-ui_status=$(f4b_v1 beta-via DELETE "/api/v1/contacts/$f4b_beta_contact" "$f4b_beta")
+ui_status=$(v_v1 f4b beta-via DELETE "/api/v1/contacts/$f4b_beta_contact" "$f4b_beta")
 check "il contatto di beta cancellato (pulizia) -> 204 (stato $ui_status)" test "$ui_status" = "204"
 
 echo "-- 6. rotazione (secondo token, il primo revocato -> 401 token_revoked), scadenza (401 token_expired), sospensione (401 application_disabled) e riattivazione"
-ui_status=$(f4b_v1 token2 POST "/api/v1/applications/$f4b_app_id/tokens" "$f4b_admin" '{"label":"rotazione"}')
+ui_status=$(v_v1 f4b token2 POST "/api/v1/applications/$f4b_app_id/tokens" "$f4b_admin" '{"label":"rotazione"}')
 f4b_show token2 "$ui_status"
-f4b_tid2=$(f4b_get token2 'd["id"]')
-check "secondo token -> 201 (stato $ui_status)" test "$ui_status $(f4b_get token2 'd["status"]')" = "201 active"
+f4b_tid2=$(v_get f4b token2 'd["id"]')
+check "secondo token -> 201 (stato $ui_status)" test "$ui_status $(v_get f4b token2 'd["status"]')" = "201 active"
 f4b_take_token token2 "$f4b_auth2"
 check "il secondo token funziona: GET /api/v1/credential -> 200" f4b_cred_is cred2 "$f4b_auth2" "200 "
-ui_status=$(f4b_v1 revoca DELETE "/api/v1/applications/$f4b_app_id/tokens/$f4b_tid1" "$f4b_admin")
+ui_status=$(v_v1 f4b revoca DELETE "/api/v1/applications/$f4b_app_id/tokens/$f4b_tid1" "$f4b_admin")
 f4b_show revoca "$ui_status"
 check "DELETE /api/v1/applications/<id>/tokens/<primo> -> 204 (stato $ui_status)" test "$ui_status" = "204"
 ui_status=$(f4b_tok revocato "$f4b_auth1" GET /api/v1/credential)
@@ -14952,35 +14967,35 @@ f4b_show revocato "$ui_status"
 check "il primo token subito -> 401 token_revoked con WWW-Authenticate: Bearer (stato $ui_status, $(f4b_bearer revocato))" \
     test "$ui_status $(f4b_code revocato) $(f4b_bearer revocato | cut -d' ' -f1)" = "401 token_revoked Bearer"
 check "il secondo continua: 200" f4b_cred_is cred2 "$f4b_auth2" "200 "
-ui_status=$(f4b_v1 revoca-ancora DELETE "/api/v1/applications/$f4b_app_id/tokens/$f4b_tid1" "$f4b_admin")
+ui_status=$(v_v1 f4b revoca-ancora DELETE "/api/v1/applications/$f4b_app_id/tokens/$f4b_tid1" "$f4b_admin")
 check "revocare di nuovo il primo -> 204 (stato $ui_status)" test "$ui_status" = "204"
-ui_status=$(f4b_v1 token3 POST "/api/v1/applications/$f4b_app_id/tokens" "$f4b_admin" \
+ui_status=$(v_v1 f4b token3 POST "/api/v1/applications/$f4b_app_id/tokens" "$f4b_admin" \
     "{\"label\":\"breve\",\"expires_at\":\"$(f4b_rfc3339_in 8)\"}")
 f4b_show token3 "$ui_status"
-f4b_tid3=$(f4b_get token3 'd["id"]')
+f4b_tid3=$(v_get f4b token3 'd["id"]')
 check "token con scadenza fra 8 s -> 201 con expires_at (stato $ui_status)" \
-    test "$ui_status $(f4b_get token3 '(d["status"], d["expires_at"] is not None)')" = "201 ('active', True)"
+    test "$ui_status $(v_get f4b token3 '(d["status"], d["expires_at"] is not None)')" = "201 ('active', True)"
 f4b_take_token token3 "$f4b_auth3"
 check "prima della scadenza il token breve funziona: 200" f4b_cred_is cred3 "$f4b_auth3" "200 "
-ui_status=$(f4b_v1 scadenza-passata POST "/api/v1/applications/$f4b_app_id/tokens" "$f4b_admin" \
+ui_status=$(v_v1 f4b scadenza-passata POST "/api/v1/applications/$f4b_app_id/tokens" "$f4b_admin" \
     "{\"label\":\"passato\",\"expires_at\":\"$(f4b_rfc3339_in -60)\"}")
 f4b_show scadenza-passata "$ui_status"
 check "una scadenza nel passato -> 422 validation su expires_at (stato $ui_status)" \
-    test "$ui_status $(f4b_code scadenza-passata) $(f4b_get scadenza-passata 'd["error"]["field"]')" = "422 validation expires_at"
+    test "$ui_status $(f4b_code scadenza-passata) $(v_get f4b scadenza-passata 'd["error"]["field"]')" = "422 validation expires_at"
 check "dopo la scadenza: 401 token_expired entro 20 s" wait_for 20 f4b_cred_is cred3 "$f4b_auth3" "401 token_expired"
 check "il 401 token_expired porta WWW-Authenticate: Bearer ($(f4b_bearer cred3))" test "$(f4b_bearer cred3 | cut -d' ' -f1)" = "Bearer"
-ui_status=$(f4b_v1 stati GET "/api/v1/applications/$f4b_app_id" "$f4b_admin")
+ui_status=$(v_v1 f4b stati GET "/api/v1/applications/$f4b_app_id" "$f4b_admin")
 f4b_show stati "$ui_status"
 check "il dettaglio: principale revocato, rotazione attivo e usato, breve scaduto; un token attivo (stato $ui_status)" \
-    test "$ui_status $(f4b_get stati '(sorted((t["label"], t["status"], t["revoked_at"] is not None) for t in d["tokens"]), [t["last_used_at"] is not None for t in d["tokens"] if t["label"] == "rotazione"], d["active_tokens"])')" \
+    test "$ui_status $(v_get f4b stati '(sorted((t["label"], t["status"], t["revoked_at"] is not None) for t in d["tokens"]), [t["last_used_at"] is not None for t in d["tokens"] if t["label"] == "rotazione"], d["active_tokens"])')" \
     = "200 ([('breve', 'expired', False), ('principale', 'revoked', True), ('rotazione', 'active', False)], [True], 1)"
-ui_status=$(f4b_v1 sospendi PATCH "/api/v1/applications/$f4b_app_id" "$f4b_admin" '{"active":false}')
+ui_status=$(v_v1 f4b sospendi PATCH "/api/v1/applications/$f4b_app_id" "$f4b_admin" '{"active":false}')
 f4b_show sospendi "$ui_status"
-check "PATCH active=false -> 200 (stato $ui_status)" test "$ui_status $(f4b_get sospendi 'd["active"]')" = "200 False"
+check "PATCH active=false -> 200 (stato $ui_status)" test "$ui_status $(v_get f4b sospendi 'd["active"]')" = "200 False"
 check "applicazione sospesa: il secondo token -> 401 application_disabled" f4b_cred_is sospeso "$f4b_auth2" "401 application_disabled"
-ui_status=$(f4b_v1 riattiva PATCH "/api/v1/applications/$f4b_app_id" "$f4b_admin" '{"active":true}')
+ui_status=$(v_v1 f4b riattiva PATCH "/api/v1/applications/$f4b_app_id" "$f4b_admin" '{"active":true}')
 f4b_show riattiva "$ui_status"
-check "PATCH active=true -> 200 (stato $ui_status)" test "$ui_status $(f4b_get riattiva 'd["active"]')" = "200 True"
+check "PATCH active=true -> 200 (stato $ui_status)" test "$ui_status $(v_get f4b riattiva 'd["active"]')" = "200 True"
 check "riattivata: il secondo token -> 200" f4b_cred_is riattivato "$f4b_auth2" "200 "
 
 echo "-- 7. frequenza: una raffica oltre il secchiello (60) -> 429 rate_limited con Retry-After"
@@ -15019,15 +15034,15 @@ sleep 7
 python3 "$f4b_tmp/raffica.py" "$f4b_auth2" "$ui_base/api/v1/credential" >/root/ui-f4b-raffica.body
 f4b_show raffica "raffica"
 check "raffica di 150 richieste col token: solo 200 e 429, almeno 60 di 200 e almeno un 429" \
-    test "$(f4b_get raffica '(set(d["counts"]) <= {"200", "429"}, d["counts"].get("200", 0) >= 60, d["counts"].get("429", 0) > 0)')" = "(True, True, True)"
+    test "$(v_get f4b raffica '(set(d["counts"]) <= {"200", "429"}, d["counts"].get("200", 0) >= 60, d["counts"].get("429", 0) > 0)')" = "(True, True, True)"
 check "il 429 ha Retry-After in secondi interi (>= 1) e il codice rate_limited" \
-    test "$(f4b_get raffica '(int(d["retry_after"]) >= 1, d["code"])')" = "(True, 'rate_limited')"
+    test "$(v_get f4b raffica '(int(d["retry_after"]) >= 1, d["code"])')" = "(True, 'rate_limited')"
 sleep 7
 check "dopo la pausa il token risponde di nuovo 200" f4b_cred_is dopo-raffica "$f4b_auth2" "200 "
 
 echo "-- 9. pannello e TUI: la pagina «Applicazioni», la sua server function e la TUI hanno lo stesso elenco della v1 e gli stessi esiti di permessi"
-ui_status=$(f4b_v1 elenco-v1 GET "/api/v1/applications?q=f4b" "$f4b_admin")
-f4b_v1_list=$(f4b_get elenco-v1 '[(a["name"], a["active"], a["active_tokens"]) for a in d["items"]]')
+ui_status=$(v_v1 f4b elenco-v1 GET "/api/v1/applications?q=f4b" "$f4b_admin")
+f4b_v1_list=$(v_get f4b elenco-v1 '[(a["name"], a["active"], a["active_tokens"]) for a in d["items"]]')
 echo "   | v1: $ui_status $f4b_v1_list"
 check "v1 (mrossi): f4b-gestionale attiva con un token attivo (stato $ui_status)" \
     test "$ui_status $f4b_v1_list" = "200 [('f4b-gestionale', True, 1)]"
@@ -15040,7 +15055,7 @@ ui_status=$(ui_request f4b-sf -X POST -H "Cookie: $f4b_admin" -H 'Content-Type: 
     --data "tenant=$tenant_slug&q=f4b&after=" "$ui_base/api/ui_applications_list")
 f4b_show sf "$ui_status"
 check "server function ui_applications_list (mrossi) -> 200, stesso elenco della v1, azioni permesse, crea (stato $ui_status)" \
-    test "$ui_status $(f4b_get sf '[(a["name"], a["active"], a["active_tokens"]) for a in d["applications"]]') $(f4b_get sf '([a["can_act"] for a in d["applications"]], d["can_write"])')" \
+    test "$ui_status $(v_get f4b sf '[(a["name"], a["active"], a["active_tokens"]) for a in d["applications"]]') $(v_get f4b sf '([a["can_act"] for a in d["applications"]], d["can_write"])')" \
     = "200 $f4b_v1_list ([True], True)"
 f4b_out=$(f4b_tui tui-elenco mrossi password123 '{"op":"applications_list","q":"f4b","after":""}' \
     '([(a["name"], a["active"], a["active_tokens"]) for a in r["Ok"]["applications"]], [a["can_act"] for a in r["Ok"]["applications"]]) if "Ok" in r else r')
@@ -15054,21 +15069,21 @@ check "TUI di mrossi: application_get con i tre token, prefissi e stati, mai i v
     test "$f4b_out" = "[('breve', 'expired', 'yggt_${tenant_slug}_$f4b_tid3'), ('principale', 'revoked', '$f4b_prefix1'), ('rotazione', 'active', 'yggt_${tenant_slug}_$f4b_tid2')]"
 check "la risposta della TUI non ha il segreto di nessun token" \
     not grep -qF -e "$(f4b_secret "$f4b_auth1")" -e "$(f4b_secret "$f4b_auth2")" -e "$(f4b_secret "$f4b_auth3")" /root/tui-f4b-tui-scheda.out
-ui_status=$(f4b_v1 ruolo POST /api/v1/roles "$f4b_admin" \
+ui_status=$(v_v1 f4b ruolo POST /api/v1/roles "$f4b_admin" \
     '{"slug":"f4b-ruolo","name":"Ruolo f4b","grants":[{"module":"Contacts","level":"Elenco"}]}')
 f4b_show ruolo "$ui_status"
 check "ruolo f4b-ruolo (solo Contacts: Elenco) -> 201 (stato $ui_status)" test "$ui_status" = "201"
-ui_status=$(f4b_v1 utente-nuovo POST /api/v1/users "$f4b_admin" \
+ui_status=$(v_v1 f4b utente-nuovo POST /api/v1/users "$f4b_admin" \
     "{\"username\":\"f4b-utente\",\"display_name\":\"Utente f4b\",\"password\":$(f4b_str "$f4b_user_password1"),\"roles\":[\"f4b-ruolo\"]}")
 f4b_show utente-nuovo "$ui_status"
-f4b_user_id=$(f4b_get utente-nuovo 'd["user"]["id"]')
+f4b_user_id=$(v_get f4b utente-nuovo 'd["user"]["id"]')
 check "utente f4b-utente con f4b-ruolo -> 201 (stato $ui_status)" test "$ui_status" = "201"
-f4b_user=$(f4b_login login-utente "$tenant_slug" f4b-utente "$f4b_user_password1")
+f4b_user=$(v_login f4b login-utente "$tenant_slug" f4b-utente "$f4b_user_password1")
 check "login di f4b-utente: cookie (sessione limitata)" test -n "$f4b_user"
-ui_status=$(f4b_v1 utente-cambio POST /api/v1/me/password "$f4b_user" \
+ui_status=$(v_v1 f4b utente-cambio POST /api/v1/me/password "$f4b_user" \
     "{\"current_password\":$(f4b_str "$f4b_user_password1"),\"new_password\":$(f4b_str "$f4b_user_password2")}")
 check "f4b-utente cambia la password -> 204 (stato $ui_status)" test "$ui_status" = "204"
-ui_status=$(f4b_v1 utente-v1 GET /api/v1/applications "$f4b_user")
+ui_status=$(v_v1 f4b utente-v1 GET /api/v1/applications "$f4b_user")
 f4b_show utente-v1 "$ui_status"
 check "f4b-utente (senza Applications): GET /api/v1/applications -> 403 forbidden (stato $ui_status)" \
     test "$ui_status $(f4b_code utente-v1)" = "403 forbidden"
@@ -15077,9 +15092,9 @@ check "f4b-utente: la pagina delle applicazioni -> 403 (stato $ui_status)" test 
 f4b_out=$(f4b_tui tui-utente f4b-utente "$f4b_user_password2" '{"op":"applications_list","q":"","after":""}' '"Err" in r')
 echo "   | f4b-tui-utente: $f4b_out $(tui_reply f4b-tui-utente 1 'r.get("Err")')"
 check "TUI di f4b-utente: applications_list rifiutata, come il 403 della v1" test "$f4b_out" = "True"
-ui_status=$(f4b_v1 utente-via DELETE "/api/v1/users/$f4b_user_id" "$f4b_admin")
+ui_status=$(v_v1 f4b utente-via DELETE "/api/v1/users/$f4b_user_id" "$f4b_admin")
 check "f4b-utente cancellato (pulizia) -> 204 (stato $ui_status)" test "$ui_status" = "204"
-ui_status=$(f4b_v1 ruolo-via DELETE /api/v1/roles/f4b-ruolo "$f4b_admin")
+ui_status=$(v_v1 f4b ruolo-via DELETE /api/v1/roles/f4b-ruolo "$f4b_admin")
 check "f4b-ruolo cancellato (pulizia) -> 204 (stato $ui_status)" test "$ui_status" = "204"
 
 echo "-- 8. token sbagliati da un IP non fidato ($PBX_IP): un token scaduto ripetuto non blocca; oltre la soglia web_login l'IP è bloccato, l'evento api compare nella pagina «Sicurezza», poi lo sblocco"
@@ -15144,7 +15159,7 @@ check "eventi di $PBX_IP: 10 con fonte api, 9 contati e 1 blocco (regola web_log
     test "$(sec_events "$PBX_IP" contato web_login) $(sec_events "$PBX_IP" blocco web_login) $(json_get /root/ui-sec-events.body "len([e for e in d['items'] if e['ip'] == '$PBX_IP' and e['source'] == 'api'])")" = "9 1 10"
 ui_status=$(f4b_events_sf)
 check "pagina «Sicurezza» (server function platform_security_events) -> 200 con gli eventi api di $PBX_IP (stato $ui_status)" \
-    test "$ui_status $(f4b_get eventi "len([e for e in d if e['ip'] == '$PBX_IP' and e['source'] == 'api' and e['rule'] == 'web_login'])")" = "200 10"
+    test "$ui_status $(v_get f4b eventi "len([e for e in d if e['ip'] == '$PBX_IP' and e['source'] == 'api' and e['rule'] == 'web_login'])")" = "200 10"
 ui_status=$(ui_request f4b-sicurezza -H "Cookie: $platform_cookie" -H 'Accept: text/html' "$ui_base/platform/admin/security")
 check "GET /platform/admin/security (piattaforma) -> 200 (stato $ui_status)" test "$ui_status" = "200"
 check "sblocco di $PBX_IP via v1 (204)" sec_unban "$PBX_IP" web_login
@@ -15211,11 +15226,11 @@ done
 rm -f "$f4b_tmp/backup.tar.gz" "$f4b_tmp/applications.bson" "$f4b_tmp/app_tokens.bson"
 
 echo "-- pulizia della f4b: f4b-gestionale cancellata con i suoi token; il token di rotazione -> 401 unauthenticated"
-ui_status=$(f4b_v1 app-via DELETE "/api/v1/applications/$f4b_app_id" "$f4b_admin")
+ui_status=$(v_v1 f4b app-via DELETE "/api/v1/applications/$f4b_app_id" "$f4b_admin")
 f4b_show app-via "$ui_status"
 check "DELETE /api/v1/applications/<id> -> 204 (stato $ui_status)" test "$ui_status" = "204"
 check "il token di un'applicazione cancellata -> 401 unauthenticated" f4b_cred_is cancellata "$f4b_auth2" "401 unauthenticated"
-ui_status=$(f4b_v1 app-assente GET "/api/v1/applications/$f4b_app_id" "$f4b_admin")
+ui_status=$(v_v1 f4b app-assente GET "/api/v1/applications/$f4b_app_id" "$f4b_admin")
 check "l'applicazione cancellata -> 404 not_found (stato $ui_status)" test "$ui_status $(f4b_code app-assente)" = "404 not_found"
 
 echo "-- 10. audit e riservatezza: voci application.*, scritture col token con attore applicazione:<id>; valori e segreti assenti da log, audit e MongoDB"
@@ -15307,31 +15322,10 @@ f4c_tmp=/var/tmp/f4c
 f4c_ws_url="ws://127.0.0.1:8080/api/v1/events"
 f4c_privacy_password=Privacy-f4c-1
 
-# f4c_v1 <nome> <metodo> <percorso> <cookie|-> [JSON]: v1 con il nome
-# prefissato da f4c-; corpo in /root/ui-f4c-<nome>.body.
-f4c_v1() {
-    v1 "f4c-$1" "${@:2}"
-}
 # f4c_tok <nome> <file del token> <metodo> <percorso>: v1 col token letto dal
 # file di intestazioni; stampa il codice HTTP.
 f4c_tok() {
     ui_request "f4c-$1" -X "$3" -H "@$2" "$ui_base$4"
-}
-# f4c_get <nome> <espressione Python su d>: valore dal corpo JSON.
-f4c_get() {
-    json_get "/root/ui-f4c-$1.body" "$2"
-}
-# f4c_login <nome> <tenant> <utente> <password>: login; stampa il cookie, o
-# nulla.
-f4c_login() {
-    local status
-    status=$(ui_request "f4c-$1" "${login_form[@]}" --data-urlencode "tenant=$2" \
-        --data-urlencode "username=$3" --data-urlencode "password=$4" "$ui_base/api/tenant_login")
-    echo "   | f4c-$1: login di $3 in $2 -> $status ($(header_values "f4c-$1" location))" >&2
-    if [ "$status" = "303" ]; then
-        session_cookie "f4c-$1"
-    fi
-    return 0
 }
 # f4c_take_token <nome> <file>: dalla risposta di creazione scrive il file
 # di intestazioni (Authorization: Bearer, modo 600) e cancella la risposta.
@@ -15374,10 +15368,10 @@ f4c_str() {
 # dell'applicazione.
 f4c_app() {
     local status id
-    status=$(f4c_v1 "$1" POST /api/v1/applications "$f4c_admin" "{\"name\":\"$2\",\"grants\":$3}")
+    status=$(v_v1 f4c "$1" POST /api/v1/applications "$f4c_admin" "{\"name\":\"$2\",\"grants\":$3}")
     f4c_show_body "$1" "$status" >&2
-    id=$(f4c_get "$1" 'd["id"]')
-    status=$(f4c_v1 "$1-token" POST "/api/v1/applications/$id/tokens" "$f4c_admin" '{"label":"f4c"}')
+    id=$(v_get f4c "$1" 'd["id"]')
+    status=$(v_v1 f4c "$1-token" POST "/api/v1/applications/$id/tokens" "$f4c_admin" '{"label":"f4c"}')
     echo "   | f4c-$1-token: $status" >&2
     [ "$status" = 201 ] && f4c_take_token "$1-token" "$4"
     echo "$id"
@@ -15714,7 +15708,7 @@ if os.path.exists(cpath):
 # le coppie (tipo, allowed) ordinate.
 f4c_types() {
     f4c_tok tipi "$1" GET /api/v1/events/types >/dev/null
-    f4c_get tipi 'sorted((i["type"], i["allowed"]) for i in d["items"])'
+    v_get f4c tipi 'sorted((i["type"], i["allowed"]) for i in d["items"])'
 }
 # f4c_snapshot_has <file del token> <interno>: un client breve vede
 # l'interno nell'istantanea di extension.state.
@@ -15725,7 +15719,7 @@ f4c_snapshot_has() {
 }
 # f4c_cdr_ready <id>: lo storico ha il record <id> (mrossi).
 f4c_cdr_ready() {
-    [ "$(f4c_v1 cdr GET "/api/v1/cdr/$1" "$f4c_admin")" = "200" ]
+    [ "$(v_v1 f4c cdr GET "/api/v1/cdr/$1" "$f4c_admin")" = "200" ]
 }
 # f4c_api_event_after <numero>: gli eventi api da 127.0.0.1 (regola
 # web_login, ignorati perché fidati) sono più di <numero>.
@@ -15751,9 +15745,9 @@ f4c_auth1="$f4c_tmp/token-eventi.hdr"
 f4c_auth2="$f4c_tmp/token-eventi-2.hdr"
 f4c_auth_calls="$f4c_tmp/token-chiamate.hdr"
 f4c_auth_ext="$f4c_tmp/token-interni.hdr"
-f4c_admin=$(f4c_login login-admin "$tenant_slug" mrossi password123)
+f4c_admin=$(v_login f4c login-admin "$tenant_slug" mrossi password123)
 check "login di mrossi in acme: cookie ygg_session" test -n "$f4c_admin"
-f4c_beta=$(f4c_login login-beta beta mrossi password123)
+f4c_beta=$(v_login f4c login-beta beta mrossi password123)
 check "login di mrossi in beta: cookie ygg_session" test -n "$f4c_beta"
 platform_login_request f4c-login-piattaforma password123 >/dev/null
 platform_cookie=$(header_values f4c-login-piattaforma set-cookie | sed -n 's/^\(ygg_platform_session=[^;]*\).*/\1/p' | head -n 1)
@@ -15767,25 +15761,25 @@ f4c_app_calls=$(f4c_app app-chiamate f4c-chiamate '[{"module":"ActiveCalls","lev
 check "applicazione f4c-chiamate (solo ActiveCalls: Elenco) con un token" test -n "$f4c_app_calls" -a -s "$f4c_auth_calls"
 f4c_app_ext=$(f4c_app app-interni f4c-interni '[{"module":"Extensions","level":"Elenco"}]' "$f4c_auth_ext")
 check "applicazione f4c-interni (solo Extensions: Elenco) con un token" test -n "$f4c_app_ext" -a -s "$f4c_auth_ext"
-ui_status=$(f4c_v1 privacy POST "/api/v1/platform/tenants/$tenant_slug/users" "$platform_cookie" '{"username":"f4c-privacy","display_name":"Privacy f4c"}')
+ui_status=$(v_v1 f4c privacy POST "/api/v1/platform/tenants/$tenant_slug/users" "$platform_cookie" '{"username":"f4c-privacy","display_name":"Privacy f4c"}')
 f4c_show_body privacy "$ui_status"
-f4c_privacy_id=$(f4c_get privacy 'd["user"]["id"]')
-f4c_privacy_generated=$(f4c_get privacy 'd["generated_password"]')
+f4c_privacy_id=$(v_get f4c privacy 'd["user"]["id"]')
+f4c_privacy_generated=$(v_get f4c privacy 'd["generated_password"]')
 check "la piattaforma crea f4c-privacy in $tenant_slug -> 201 (stato $ui_status)" test "$ui_status" = "201"
-ui_status=$(f4c_v1 privacy-ruoli PUT "/api/v1/platform/tenants/$tenant_slug/users/$f4c_privacy_id/roles" "$platform_cookie" \
+ui_status=$(v_v1 f4c privacy-ruoli PUT "/api/v1/platform/tenants/$tenant_slug/users/$f4c_privacy_id/roles" "$platform_cookie" \
     '{"roles":["tenant-admin","privacy-admin"]}')
 f4c_show_body privacy-ruoli "$ui_status"
 check "la piattaforma assegna tenant-admin e privacy-admin a f4c-privacy -> 200 (stato $ui_status)" \
-    test "$ui_status $(f4c_get privacy-ruoli 'sorted(d["roles"])')" = "200 ['privacy-admin', 'tenant-admin']"
-f4c_privacy_cookie=$(f4c_login login-privacy "$tenant_slug" f4c-privacy "$f4c_privacy_generated")
+    test "$ui_status $(v_get f4c privacy-ruoli 'sorted(d["roles"])')" = "200 ['privacy-admin', 'tenant-admin']"
+f4c_privacy_cookie=$(v_login f4c login-privacy "$tenant_slug" f4c-privacy "$f4c_privacy_generated")
 check "login di f4c-privacy (sessione limitata)" test -n "$f4c_privacy_cookie"
-ui_status=$(f4c_v1 privacy-cambio POST /api/v1/me/password "$f4c_privacy_cookie" \
+ui_status=$(v_v1 f4c privacy-cambio POST /api/v1/me/password "$f4c_privacy_cookie" \
     "{\"current_password\":$(f4c_str "$f4c_privacy_generated"),\"new_password\":$(f4c_str "$f4c_privacy_password")}")
 check "f4c-privacy cambia la password -> 204 (stato $ui_status)" test "$ui_status" = "204"
-ui_status=$(f4c_v1 privacy-me GET /api/v1/me "$f4c_privacy_cookie")
+ui_status=$(v_v1 f4c privacy-me GET /api/v1/me "$f4c_privacy_cookie")
 f4c_show_body privacy-me "$ui_status"
 check "f4c-privacy: PersonalData almeno Lettura, ActiveCalls e Extensions almeno Elenco (stato $ui_status)" \
-    test "$ui_status $(f4c_get privacy-me '(d["permissions"].get("PersonalData") in ("Lettura", "Scrittura"), d["permissions"].get("ActiveCalls") in ("Elenco", "Lettura", "Scrittura"), d["permissions"].get("Extensions") in ("Elenco", "Lettura", "Scrittura"))')" \
+    test "$ui_status $(v_get f4c privacy-me '(d["permissions"].get("PersonalData") in ("Lettura", "Scrittura"), d["permissions"].get("ActiveCalls") in ("Elenco", "Lettura", "Scrittura"), d["permissions"].get("Extensions") in ("Elenco", "Lettura", "Scrittura"))')" \
     = "200 (True, True, True)"
 (umask 077 && printf '%s\n' "$f4c_privacy_cookie" >"$f4c_tmp/cookie-privacy.txt" && printf '%s\n' "$f4c_beta" >"$f4c_tmp/cookie-beta.txt")
 f4c_t=$(date +%s)
@@ -15805,8 +15799,8 @@ check "gli endpoint $f4c_sip_user e $f4c_sip_user2 sono caricati in Asterisk ent
     wait_for 30 eval 'ari_endpoint_exists "$f4c_sip_user" && ari_endpoint_exists "$f4c_sip_user2"'
 
 echo "-- 2. catalogo: GET /api/v1/events/types, nove tipi; col token di f4c-eventi tutti permessi tranne presence.changed (senza Presence), col token senza Extensions extension.state no; le due rotte nell'OpenAPI"
-ui_status=$(f4c_v1 openapi GET /api/v1/openapi.json -)
-f4c_out=$(f4c_get openapi '[m.upper() + " " + p for p in ("/api/v1/events", "/api/v1/events/types") for m in d["paths"].get(p, {}) if m in ("get", "post", "put", "patch", "delete")]')
+ui_status=$(v_v1 f4c openapi GET /api/v1/openapi.json -)
+f4c_out=$(v_get f4c openapi '[m.upper() + " " + p for p in ("/api/v1/events", "/api/v1/events/types") for m in d["paths"].get(p, {}) if m in ("get", "post", "put", "patch", "delete")]')
 echo "   | f4c-openapi: $ui_status $f4c_out"
 check "GET /api/v1/openapi.json -> 200 con GET /api/v1/events e GET /api/v1/events/types (stato $ui_status)" \
     test "$ui_status $f4c_out" = "200 ['GET /api/v1/events', 'GET /api/v1/events/types']"
@@ -15901,10 +15895,10 @@ check "prima di call.ended i campi di fine sono null" \
     = "{(None, None, None, None, None)}"
 check "lo storico ha il record $f4c_call entro 30 s" wait_for 30 f4c_cdr_ready "$f4c_call"
 f4c_show_body cdr 200
-f4c_masked=$(f4c_get cdr 'd["caller"]["number"]')
+f4c_masked=$(v_get f4c cdr 'd["caller"]["number"]')
 echo "   | numero del chiamante nello storico (mrossi, mascherato): $f4c_masked"
 check "lo storico (mrossi, senza PersonalData) ha il chiamante esterno mascherato" \
-    test "$(f4c_get cdr '(d["caller"]["kind"], "9887766" in d["caller"]["number"], "•" in d["caller"]["number"], d["caller"]["e164"])')" = "('external', False, True, None)"
+    test "$(v_get f4c cdr '(d["caller"]["kind"], "9887766" in d["caller"]["number"], "•" in d["caller"]["number"], d["caller"]["e164"])')" = "('external', False, True, None)"
 check "il chiamante esterno è mascherato in ogni evento, uguale allo storico, nessun 9887766" \
     test "$(f4c_eval main "({e['data']['call']['caller']['number'] for e in ev[$f4c_mark:] if e['data'].get('call', {}).get('id') == '$f4c_call'}, any('9887766' in json.dumps(e) for e in ev))")" \
     = "({'$f4c_masked'}, False)"
@@ -16023,27 +16017,27 @@ f4c_show main
 f4c_ws_start revoca --header-file "$f4c_auth1" --subscribe '*' --timeout 60
 check "il client della revoca ha l'istantanea entro 10 s" f4c_ws_wait revoca 'first("snapshot")' 10
 f4c_t0=$(python3 -c 'import time; print(time.time())')
-ui_status=$(f4c_v1 revoca DELETE "/api/v1/applications/$f4c_app_id/tokens/$f4c_tid1" "$f4c_admin")
+ui_status=$(v_v1 f4c revoca DELETE "/api/v1/applications/$f4c_app_id/tokens/$f4c_tid1" "$f4c_admin")
 check "DELETE del token di f4c-eventi -> 204 (stato $ui_status)" test "$ui_status" = "204"
 check "il client della revoca si chiude entro 5 s" f4c_ws_wait revoca 'close' 5
 f4c_show revoca
 check "chiusura 4401 token_revoked entro 2 s dalla revoca" \
     test "$(f4c_eval revoca "(close['code'], close['reason'], close['at'] - $f4c_t0 <= 2)")" = "(4401, 'token_revoked', True)"
 f4c_ws_stop revoca
-ui_status=$(f4c_v1 token2 POST "/api/v1/applications/$f4c_app_id/tokens" "$f4c_admin" '{"label":"f4c-2"}')
+ui_status=$(v_v1 f4c token2 POST "/api/v1/applications/$f4c_app_id/tokens" "$f4c_admin" '{"label":"f4c-2"}')
 check "secondo token di f4c-eventi -> 201 (stato $ui_status)" test "$ui_status" = "201"
 f4c_take_token token2 "$f4c_auth2"
 f4c_ws_start sospesa --header-file "$f4c_auth2" --subscribe '*' --timeout 60
 check "il client della sospensione ha l'istantanea entro 10 s" f4c_ws_wait sospesa 'first("snapshot")' 10
 f4c_t0=$(python3 -c 'import time; print(time.time())')
-ui_status=$(f4c_v1 sospendi PATCH "/api/v1/applications/$f4c_app_id" "$f4c_admin" '{"active":false}')
+ui_status=$(v_v1 f4c sospendi PATCH "/api/v1/applications/$f4c_app_id" "$f4c_admin" '{"active":false}')
 check "PATCH active=false di f4c-eventi -> 200 (stato $ui_status)" test "$ui_status" = "200"
 check "il client della sospensione si chiude entro 5 s" f4c_ws_wait sospesa 'close' 5
 f4c_show sospesa
 check "chiusura 4401 application_disabled entro 2 s dalla sospensione" \
     test "$(f4c_eval sospesa "(close['code'], close['reason'], close['at'] - $f4c_t0 <= 2)")" = "(4401, 'application_disabled', True)"
 f4c_ws_stop sospesa
-ui_status=$(f4c_v1 riattiva PATCH "/api/v1/applications/$f4c_app_id" "$f4c_admin" '{"active":true}')
+ui_status=$(v_v1 f4c riattiva PATCH "/api/v1/applications/$f4c_app_id" "$f4c_admin" '{"active":true}')
 check "PATCH active=true di f4c-eventi -> 200 (stato $ui_status)" test "$ui_status" = "200"
 
 echo "-- 12. ingresso: token nella query -> 4401 al primo subscribe; nessun messaggio per 10 s -> 4408 auth_timeout; token sbagliato -> 4401 ed evento api; ping -> pong; un ping del server entro 35 s"
@@ -16089,12 +16083,12 @@ check "nessun numero esterno ($f4c_caller) nelle righe del modulo degli eventi d
 
 echo "-- pulizia della f4c: applicazioni, f4c-privacy, rotta e interni"
 for f4c_id in "$f4c_app_id" "$f4c_app_calls" "$f4c_app_ext"; do
-    ui_status=$(f4c_v1 app-via DELETE "/api/v1/applications/$f4c_id" "$f4c_admin")
+    ui_status=$(v_v1 f4c app-via DELETE "/api/v1/applications/$f4c_id" "$f4c_admin")
     check "DELETE dell'applicazione $f4c_id -> 204 (stato $ui_status)" test "$ui_status" = "204"
 done
-ui_status=$(f4c_v1 privacy-senza-ruoli PUT "/api/v1/platform/tenants/$tenant_slug/users/$f4c_privacy_id/roles" "$platform_cookie" '{"roles":[]}')
+ui_status=$(v_v1 f4c privacy-senza-ruoli PUT "/api/v1/platform/tenants/$tenant_slug/users/$f4c_privacy_id/roles" "$platform_cookie" '{"roles":[]}')
 check "la piattaforma toglie i ruoli a f4c-privacy -> 200 (stato $ui_status)" test "$ui_status" = "200"
-ui_status=$(f4c_v1 privacy-via DELETE "/api/v1/users/$f4c_privacy_id" "$f4c_admin")
+ui_status=$(v_v1 f4c privacy-via DELETE "/api/v1/users/$f4c_privacy_id" "$f4c_admin")
 check "f4c-privacy cancellato (mrossi) -> 204 (stato $ui_status)" test "$ui_status" = "204"
 f4c_t=$(date +%s)
 ui_status=$(v1d f4c-rotta-via DELETE /api/v1/inbound-routes/f4c "$f4c_admin")
@@ -16166,26 +16160,6 @@ f4d_ws_url="ws://127.0.0.1:8080/api/v1/events"
 f4d_seq_file=/root/f4d-seq
 f4d_stopped=""
 
-# f4d_v1 <nome> <metodo> <percorso> <cookie|-> [JSON]: v1 con il nome
-# prefissato da f4d-; corpo in /root/ui-f4d-<nome>.body.
-f4d_v1() {
-    v1 "f4d-$1" "${@:2}"
-}
-f4d_get() {
-    json_get "/root/ui-f4d-$1.body" "$2"
-}
-# f4d_login <nome> <tenant> <utente> <password>: login; stampa il cookie, o
-# nulla.
-f4d_login() {
-    local status
-    status=$(ui_request "f4d-$1" "${login_form[@]}" --data-urlencode "tenant=$2" \
-        --data-urlencode "username=$3" --data-urlencode "password=$4" "$ui_base/api/tenant_login")
-    echo "   | f4d-$1: login di $3 in $2 -> $status" >&2
-    if [ "$status" = "303" ]; then
-        session_cookie "f4d-$1"
-    fi
-    return 0
-}
 # f4d_pid: PID del servizio yggdrasil (systemd o OpenRC).
 f4d_pid() {
     svc_pid
@@ -16247,7 +16221,7 @@ f4d_alog_count() {
 }
 # f4d_ctl <tel|prov> <telefono> <comando…>: un comando a un vmphone.py.
 # L'id del comando viene da un file ($f4d_seq_file), non da una variabile:
-# f4d_call gira in una sostituzione di comando, e un id ripetuto
+# v_dial f4d gira in una sostituzione di comando, e un id ripetuto
 # restituirebbe la risposta di un comando vecchio.
 f4d_ctl() {
     local box=$1 name=$2 seq
@@ -16255,20 +16229,6 @@ f4d_ctl() {
     seq=$(($(cat "$f4d_seq_file" 2>/dev/null || echo 0) + 1))
     echo "$seq" >"$f4d_seq_file"
     sipp_relay "$box" ctl "$name" "$seq" "$@"
-}
-# f4d_call <tel|prov> <telefono> <numero> [secondi]: il telefono chiama il
-# numero; stampa il codice finale (200 se ha risposto, altrimenti quello
-# dell'errore, ? se nessuno). L'output del telefono va su stderr.
-f4d_call() {
-    local out
-    out=$(f4d_ctl "$1" "$2" call "$3" "${4:-40}" 2>&1 || true)
-    printf '%s\n' "$out" >&2
-    if grep -q 'ok chiamata a .* risposta' <<<"$out"; then
-        echo 200
-    else
-        out=$(sed -n 's/.*errore chiamata a [^:]*: \([0-9][0-9]*\).*/\1/p' <<<"$out" | tail -n 1)
-        echo "${out:-?}"
-    fi
 }
 # f4d_from <tel|prov> <sipp>: la riga From del primo INVITE ricevuto da quel
 # sipp.
@@ -16375,16 +16335,16 @@ f4d_types() {
 }
 # f4d_cdr_ready <id>: lo storico ha il record <id> (mrossi).
 f4d_cdr_ready() {
-    [ "$(f4d_v1 cdr GET "/api/v1/cdr/$1" "$f4d_admin")" = "200" ]
+    [ "$(v_v1 f4d cdr GET "/api/v1/cdr/$1" "$f4d_admin")" = "200" ]
 }
 # f4d_cdr_show: il record letto, in breve.
 f4d_cdr_show() {
-    echo "   | storico: $(f4d_get cdr '(d["id"], d["caller"]["number"], d["callee"]["number"], d["outcome"], d["talk_ms"], d.get("incomplete"), [(s.get("kind"), s.get("from"), s.get("subject")) for s in d.get("steps", [])])')"
+    echo "   | storico: $(v_get f4d cdr '(d["id"], d["caller"]["number"], d["callee"]["number"], d["outcome"], d["talk_ms"], d.get("incomplete"), [(s.get("kind"), s.get("from"), s.get("subject")) for s in d.get("steps", [])])')"
 }
 # f4d_cdr_ids <interno>: gli id dello storico con quell'interno (100 voci).
 f4d_cdr_ids() {
-    f4d_v1 cdr-elenco GET "/api/v1/cdr?number=$1&limit=100" "$f4d_admin" >/dev/null
-    f4d_get cdr-elenco '" ".join(sorted(r["id"] for r in d["items"]))'
+    v_v1 f4d cdr-elenco GET "/api/v1/cdr?number=$1&limit=100" "$f4d_admin" >/dev/null
+    v_get f4d cdr-elenco '" ".join(sorted(r["id"] for r in d["items"]))'
 }
 # f4d_log_mark / f4d_log_has <testo>: righe nuove del log del servizio.
 f4d_log_mark() {
@@ -16422,18 +16382,18 @@ check "canale di log verboso $f4d_alog attivo" wait_for 5 test -f "$f4d_alog"
 check "client degli eventi /root/f4d-ws.py preso dalla f4c" python3 -m py_compile /root/f4d-ws.py
 check "taglio delle connessioni /root/f4d-cut-ari.py preso dalla 16j" python3 -m py_compile /root/f4d-cut-ari.py
 f4d_auth="$f4d_tmp/token-eventi.hdr"
-f4d_admin=$(f4d_login login-admin "$tenant_slug" mrossi password123)
+f4d_admin=$(v_login f4d login-admin "$tenant_slug" mrossi password123)
 check "login di mrossi in acme: cookie ygg_session" test -n "$f4d_admin"
 platform_login_request f4d-login-piattaforma password123 >/dev/null
 platform_cookie=$(header_values f4d-login-piattaforma set-cookie | sed -n 's/^\(ygg_platform_session=[^;]*\).*/\1/p' | head -n 1)
 check "login della piattaforma: cookie ygg_platform_session" test -n "$platform_cookie"
-ui_status=$(f4d_v1 app POST /api/v1/applications "$f4d_admin" \
+ui_status=$(v_v1 f4d app POST /api/v1/applications "$f4d_admin" \
     '{"name":"f4d-eventi","grants":[{"module":"ActiveCalls","level":"Elenco"},{"module":"Extensions","level":"Elenco"}]}')
-echo "   | f4d-app: $ui_status $(f4d_get app '(d.get("id"), d.get("name"))')"
-f4d_app_id=$(f4d_get app 'd["id"]')
+echo "   | f4d-app: $ui_status $(v_get f4d app '(d.get("id"), d.get("name"))')"
+f4d_app_id=$(v_get f4d app 'd["id"]')
 check "applicazione f4d-eventi (ActiveCalls: Elenco, Extensions: Elenco) -> 201 (stato $ui_status)" \
     test "$ui_status" = "201" -a -n "$f4d_app_id"
-ui_status=$(f4d_v1 app-token POST "/api/v1/applications/$f4d_app_id/tokens" "$f4d_admin" '{"label":"f4d"}')
+ui_status=$(v_v1 f4d app-token POST "/api/v1/applications/$f4d_app_id/tokens" "$f4d_admin" '{"label":"f4d"}')
 echo "   | f4d-app-token: $ui_status"
 [ "$ui_status" = 201 ] && (umask 077 && json_get /root/ui-f4d-app-token.body '"Authorization: Bearer " + d["value"]' >"$f4d_auth")
 rm -f /root/ui-f4d-app-token.body
@@ -16506,7 +16466,7 @@ f4d_ws_start main --header-file "$f4d_auth" --subscribe '*' --timeout 1500
 check "il client degli eventi riceve l'istantanea entro 10 s" f4d_ws_wait main 'first("snapshot")' 10
 f4d_mark=$(f4d_eval main 'len(ev)')
 check "UAS di $f4d_ext2 in ascolto" sipp_relay tel start f4d-uas153 -sf /sipp/uas.xml -p "$f4d_port2" -m 1
-f4d_code=$(f4d_call tel f4d-152 "$f4d_ext2")
+f4d_code=$(v_dial f4d tel f4d-152 "$f4d_ext2")
 check "$f4d_ext chiama $f4d_ext2, che risponde (codice ${f4d_code:-?})" test "$f4d_code" = "200"
 sleep 1
 f4d_bridges | sed 's/^/   | /'
@@ -16537,12 +16497,12 @@ check "nessun evento con un canale Local né un'altra chiamata" \
 check "lo storico ha il record $f4d_call1 entro 30 s" wait_for 30 f4d_cdr_ready "$f4d_call1"
 f4d_cdr_show
 check "storico: caller $f4d_ext, callee $f4d_ext2, outcome answered, talk_ms > 0" \
-    test "$(f4d_get cdr '(d["caller"]["number"], d["callee"]["number"], d["outcome"], d["talk_ms"] > 0)')" \
+    test "$(v_get f4d cdr '(d["caller"]["number"], d["callee"]["number"], d["outcome"], d["talk_ms"] > 0)')" \
     = "('$f4d_ext', '$f4d_ext2', 'answered', True)"
 
 echo "-- 4. in entrata e in uscita: il provider ($f4d_caller) chiama il DID di $f4d_ext; $f4d_ext chiama $f4d_out con 183 e audio prima della risposta; cellulare di $f4d_ext3"
 f4d_mark=$(f4d_eval main 'len(ev)')
-f4d_code=$(f4d_call prov f4d-pv "$f4d_did")
+f4d_code=$(v_dial f4d prov f4d-pv "$f4d_did")
 check "il provider chiama $f4d_did e $f4d_ext risponde (codice ${f4d_code:-?})" test "$f4d_code" = "200"
 sleep 1
 f4d_bridges | sed 's/^/   | /'
@@ -16563,7 +16523,7 @@ check "il chiamante esterno è mascherato in ogni evento (•), nessun 9887755, 
 f4d_c183=$(sipp_count tel f4d-152 'SIP/2.0 183')
 check "provider in ascolto: 183 con SDP e 2 s di audio, poi 200" \
     sipp_relay prov start f4d-early -sf /sipp/uas-early.xml -p 5060 -m 1
-f4d_code=$(f4d_call tel f4d-152 "$f4d_out")
+f4d_code=$(v_dial f4d tel f4d-152 "$f4d_out")
 check "$f4d_ext chiama $f4d_out sul trunk prov e riceve il 200 (codice ${f4d_code:-?})" test "$f4d_code" = "200"
 f4d_bridges | sed 's/^/   | /'
 check "bridge del server con $f4d_ext e la gamba" f4d_bridge_has 2 "PJSIP/$f4d_user-" "@tenant-$tenant_slug-sys_dleg"
@@ -16583,7 +16543,7 @@ check "PATCH /api/v1/extensions/$f4d_ext3 cellulare $f4d_mobile -> 200 (stato $u
 check "reload riuscito dopo il cellulare, entro 30 s" wait_for 30 reload_ok_since "$f4d_t"
 check "provider in ascolto (il cellulare di $f4d_ext3 risponde)" \
     sipp_relay prov start f4d-mob -sf /sipp/uas.xml -p 5060 -m 1
-f4d_code=$(f4d_call tel f4d-152 "$f4d_ext3")
+f4d_code=$(v_dial f4d tel f4d-152 "$f4d_ext3")
 check "$f4d_ext chiama $f4d_ext3 (non registrato, con il cellulare): risponde il cellulare (codice ${f4d_code:-?})" \
     test "$f4d_code" = "200"
 f4d_bridges | sed 's/^/   | /'
@@ -16613,9 +16573,9 @@ check "il trunk risponde occupato (486)" f4d_ctl prov f4d-po mode busy
 f4d_alog_mark
 f4d_stop
 check "yggdrasil fermato con SIGSTOP (PID ${f4d_stopped:-nessuno})" test -n "$f4d_stopped"
-f4d_classic_busy=$(f4d_call tel f4d-152 "$f4d_ext2")
-f4d_classic_unreg=$(f4d_call tel f4d-152 "$f4d_ext3")
-f4d_classic_trunk=$(f4d_call tel f4d-152 "$f4d_out")
+f4d_classic_busy=$(v_dial f4d tel f4d-152 "$f4d_ext2")
+f4d_classic_unreg=$(v_dial f4d tel f4d-152 "$f4d_ext3")
+f4d_classic_trunk=$(v_dial f4d tel f4d-152 "$f4d_out")
 f4d_bridges | sed 's/^/   | /'
 f4d_n=$(f4d_bridge_count)
 f4d_cont
@@ -16630,9 +16590,9 @@ check "ari show apps elenca yggdrasil-calls" wait_for 15 eval 'ast_cli "ari show
 sleep 2
 f4d_log_mark
 f4d_alog_mark
-f4d_stasis_busy=$(f4d_call tel f4d-152 "$f4d_ext2")
-f4d_stasis_unreg=$(f4d_call tel f4d-152 "$f4d_ext3")
-f4d_stasis_trunk=$(f4d_call tel f4d-152 "$f4d_out")
+f4d_stasis_busy=$(v_dial f4d tel f4d-152 "$f4d_ext2")
+f4d_stasis_unreg=$(v_dial f4d tel f4d-152 "$f4d_ext3")
+f4d_stasis_trunk=$(v_dial f4d tel f4d-152 "$f4d_out")
 echo "   | strada di Stasis: occupato $f4d_stasis_busy, non registrato $f4d_stasis_unreg, trunk occupato $f4d_stasis_trunk"
 f4d_log_show
 f4d_n=$(f4d_alog_count "Executing \\[[^]]*@tenant-$tenant_slug-sys_dleg:[0-9]+\\] Dial\\(")
@@ -16651,7 +16611,7 @@ check "casella vocale di $f4d_ext2 (solo nessuna risposta, 5 s) -> 200 (stato $u
 check "reload riuscito dopo la casella, entro 30 s" wait_for 30 reload_ok_since "$((f4d_t - 5))"
 f4d_mark=$(f4d_eval main 'len(ev)')
 check "$f4d_ext2 squilla senza rispondere" sipp_relay tel start f4d-uas153 -sf /sipp/uas-ring.xml -p "$f4d_port2" -m 1
-f4d_code=$(f4d_call tel f4d-152 "$f4d_ext2")
+f4d_code=$(v_dial f4d tel f4d-152 "$f4d_ext2")
 check "$f4d_ext chiama $f4d_ext2, nessuna risposta: risponde la voicemail (codice ${f4d_code:-?})" test "$f4d_code" = "200"
 check "lo squillo di $f4d_ext2 è stato annullato (SIPp di $f4d_ext2: codice 0)" sipp_relay tel wait f4d-uas153 15
 sleep 2
@@ -16663,14 +16623,14 @@ f4d_call3=$(f4d_call_id "$f4d_mark")
 check "lo storico ha il record $f4d_call3 entro 30 s" wait_for 30 f4d_cdr_ready "$f4d_call3"
 f4d_cdr_show
 check "storico: callee $f4d_ext2, outcome no_answer con il passo voicemail, come con il Dial classico" \
-    test "$(f4d_get cdr '(d["callee"]["number"], d["outcome"], [s["kind"] for s in d["steps"]])')" \
+    test "$(v_get f4d cdr '(d["callee"]["number"], d["outcome"], [s["kind"] for s in d["steps"]])')" \
     = "('$f4d_ext2', 'no_answer', ['ring', 'voicemail', 'hangup'])"
 
 echo "-- 6. attesa: $f4d_ext2 risponde, mette in attesa e riprende -> call.held e call.resumed con party $f4d_ext2"
 f4d_mark=$(f4d_eval main 'len(ev)')
 check "UAS di $f4d_ext2 in ascolto (risponde, attesa, ripresa)" \
     sipp_relay tel start f4d-uas153 -sf /sipp/uas-hold.xml -p "$f4d_port2" -m 1
-f4d_code=$(f4d_call tel f4d-152 "$f4d_ext2")
+f4d_code=$(v_dial f4d tel f4d-152 "$f4d_ext2")
 check "$f4d_ext chiama $f4d_ext2, che risponde (codice ${f4d_code:-?})" test "$f4d_code" = "200"
 check "$f4d_ext resta in linea 8 s" f4d_ctl tel f4d-152 sleep 8
 check "$f4d_ext riaggancia" f4d_ctl tel f4d-152 bye
@@ -16690,7 +16650,7 @@ f4d_mark=$(f4d_eval main 'len(ev)')
 check "UAS di $f4d_ext3 in ascolto" sipp_relay tel start f4d-uas154 -sf /sipp/uas.xml -p "$f4d_port3" -m 1
 check "UAS di $f4d_ext2 in ascolto (risponde, poi REFER verso $f4d_ext3)" \
     sipp_relay tel start f4d-uas153 -sf /sipp/uas-refer.xml -s "$f4d_ext3" -p "$f4d_port2" -m 1
-f4d_code=$(f4d_call tel f4d-152 "$f4d_ext2")
+f4d_code=$(v_dial f4d tel f4d-152 "$f4d_ext2")
 check "$f4d_ext chiama $f4d_ext2, che risponde (codice ${f4d_code:-?})" test "$f4d_code" = "200"
 check "$f4d_ext2 ha trasferito (SIPp di $f4d_ext2: codice 0)" sipp_relay tel wait f4d-uas153 30
 sleep 2
@@ -16716,7 +16676,7 @@ f4d_mark=$(f4d_eval main 'len(ev)')
 f4d_log_mark
 check "UAS di $f4d_ext2 in ascolto" sipp_relay tel start f4d-uas153 -sf /sipp/uas.xml -p "$f4d_port2" -m 1
 check "UAS di $f4d_ext3 in ascolto" sipp_relay tel start f4d-uas154 -sf /sipp/uas.xml -p "$f4d_port3" -m 1
-f4d_code=$(f4d_call tel f4d-152 "$f4d_ext2")
+f4d_code=$(v_dial f4d tel f4d-152 "$f4d_ext2")
 check "$f4d_ext chiama $f4d_ext2, che risponde (codice ${f4d_code:-?})" test "$f4d_code" = "200"
 check "$f4d_ext trasferisce alla cieca a $f4d_ext3 (REFER -> 202)" f4d_ctl tel f4d-152 refer "$f4d_ext3"
 check "$f4d_ext3 riceve la chiamata entro 10 s" wait_for 10 eval 'test "$(sipp_count tel f4d-uas154 "INVITE sip:")" -gt 0'
@@ -16763,7 +16723,7 @@ f4d_alog_mark
 f4d_stop
 check "yggdrasil fermato con SIGSTOP (PID ${f4d_stopped:-nessuno})" test -n "$f4d_stopped"
 f4d_s=$SECONDS
-f4d_code=$(f4d_call tel f4d-152 "$f4d_ext2")
+f4d_code=$(v_dial f4d tel f4d-152 "$f4d_ext2")
 f4d_elapsed=$((SECONDS - f4d_s))
 f4d_bridges | sed 's/^/   | /'
 f4d_n=$(f4d_bridge_count)
@@ -16774,7 +16734,7 @@ check "il Dial classico dopo la guardia (T di sys_dial eseguita)" \
     test "$(f4d_alog_count "Executing \\[T@tenant-$tenant_slug-sys_dial:1\\]")" -ge 1
 check "$f4d_ext riaggancia" f4d_ctl tel f4d-152 bye
 check "$f4d_ext2 ha risposto e ha ricevuto il BYE (SIPp di $f4d_ext2: codice 0)" sipp_relay tel wait f4d-uas153 15
-f4d_code=$(f4d_call tel f4d-152 "$f4d_out")
+f4d_code=$(v_dial f4d tel f4d-152 "$f4d_out")
 check "$f4d_ext chiama $f4d_out con il server fermo: 200 (codice ${f4d_code:-?})" test "$f4d_code" = "200"
 check "$f4d_ext riaggancia" f4d_ctl tel f4d-152 bye
 f4d_cont
@@ -16786,7 +16746,7 @@ check "il provider vede lo stesso CallerID in uscita sulle due strade" \
 check "il 183 arriva anche con il Dial classico" test "$(sipp_count tel f4d-152 'SIP/2.0 183')" -gt "$f4d_c183"
 check "kill -CONT: il servizio risponde di nuovo (/healthz) entro 30 s" wait_for 30 health_is_200
 check "UAS di $f4d_ext2 in ascolto" sipp_relay tel start f4d-uas153 -sf /sipp/uas.xml -p "$f4d_port2" -m 1
-f4d_code=$(f4d_call tel f4d-152 "$f4d_ext2")
+f4d_code=$(v_dial f4d tel f4d-152 "$f4d_ext2")
 check "dopo la ripresa $f4d_ext chiama $f4d_ext2, che risponde (codice ${f4d_code:-?})" test "$f4d_code" = "200"
 f4d_bridges | sed 's/^/   | /'
 check "la chiamata passa di nuovo dal bridge del server" f4d_bridge_has 2 "PJSIP/$f4d_user-" "@tenant-$tenant_slug-sys_dleg"
@@ -16808,10 +16768,10 @@ f4d_classic_ready() {
     return 1
 }
 check "lo storico ha i record delle chiamate del caso entro 30 s" wait_for 30 f4d_classic_ready
-f4d_v1 cdr-elenco GET "/api/v1/cdr?number=$f4d_ext2&limit=100" "$f4d_admin" >/dev/null
-echo "   | storico di $f4d_ext2: $(f4d_get cdr-elenco '[(r["id"], r["caller"]["number"], r["callee"]["number"], r["outcome"], r.get("incomplete")) for r in d["items"]][:12]')"
+v_v1 f4d cdr-elenco GET "/api/v1/cdr?number=$f4d_ext2&limit=100" "$f4d_admin" >/dev/null
+echo "   | storico di $f4d_ext2: $(v_get f4d cdr-elenco '[(r["id"], r["caller"]["number"], r["callee"]["number"], r["outcome"], r.get("incomplete")) for r in d["items"]][:12]')"
 check "lo storico ha il record della chiamata servita dal ripiego: caller $f4d_ext, callee $f4d_ext2" \
-    test "$(f4d_get cdr-elenco "[(r['caller']['number'], r['callee']['number']) for r in d['items'] if r['id'] not in '$f4d_ids_before $f4d_call1 $f4d_call3 $f4d_call4 $f4d_call5 $f4d_call6'.split()][-1:]")" \
+    test "$(v_get f4d cdr-elenco "[(r['caller']['number'], r['callee']['number']) for r in d['items'] if r['id'] not in '$f4d_ids_before $f4d_call1 $f4d_call3 $f4d_call4 $f4d_call5 $f4d_call6'.split()][-1:]")" \
     = "[('$f4d_ext', '$f4d_ext2')]"
 # Riconnessione di ARI mentre squilla: le connessioni del server verso ARI
 # si chiudono (come una rete che cade) con la chiamata in squillo; alla
@@ -16854,7 +16814,7 @@ echo "-- pulizia della f4d: telefoni, client, applicazione, casella, rotta e int
 f4d_ws_stop main
 check "telefono di $f4d_ext chiuso" f4d_ctl tel f4d-152 quit
 check "telefono del provider chiuso" f4d_ctl prov f4d-pv quit
-ui_status=$(f4d_v1 app-via DELETE "/api/v1/applications/$f4d_app_id" "$f4d_admin")
+ui_status=$(v_v1 f4d app-via DELETE "/api/v1/applications/$f4d_app_id" "$f4d_admin")
 check "DELETE dell'applicazione f4d-eventi -> 204 (stato $ui_status)" test "$ui_status" = "204"
 f4d_t=$(date +%s)
 ui_status=$(v1d f4d-rotta-via DELETE /api/v1/inbound-routes/f4d "$f4d_admin")
@@ -16927,11 +16887,6 @@ f4e_ws_url="ws://127.0.0.1:8080/api/v1/events"
 f4e_seq_file=/root/f4e-seq
 f4e_stopped=""
 
-# f4e_v1 <nome> <metodo> <percorso> <cookie|-> [JSON]: v1 con il nome
-# prefissato da f4e-; corpo in /root/ui-f4e-<nome>.body.
-f4e_v1() {
-    v1 "f4e-$1" "${@:2}"
-}
 # f4e_api <nome> <metodo> <percorso> [JSON]: v1 col token di f4e-crm, letto
 # dal file d'intestazioni $f4e_auth; stampa il codice HTTP.
 f4e_api() {
@@ -16939,12 +16894,9 @@ f4e_api() {
     [ $# -lt 4 ] || args+=(-H 'Content-Type: application/json' --data "$4")
     ui_request "f4e-$1" "${args[@]}" "$ui_base$3"
 }
-f4e_get() {
-    json_get "/root/ui-f4e-$1.body" "$2"
-}
 # f4e_err <nome>: codice e campo dell'errore della v1.
 f4e_err() {
-    f4e_get "$1" '(d["error"]["code"], d["error"].get("field"))'
+    v_get f4e "$1" '(d["error"]["code"], d["error"].get("field"))'
 }
 # f4e_body <nome> <stato>: codice e inizio del corpo, token oscurati.
 f4e_body() {
@@ -16954,29 +16906,17 @@ f4e_body() {
 # f4e_view <nome>: la ControlledCall in breve (id, origin, state, held_by,
 # consultation).
 f4e_view() {
-    f4e_get "$1" '(d["id"], d["origin"], d["state"], d["held_by"], d["consultation"])'
-}
-# f4e_login <nome> <tenant> <utente> <password>: login; stampa il cookie, o
-# nulla.
-f4e_login() {
-    local status
-    status=$(ui_request "f4e-$1" "${login_form[@]}" --data-urlencode "tenant=$2" \
-        --data-urlencode "username=$3" --data-urlencode "password=$4" "$ui_base/api/tenant_login")
-    echo "   | f4e-$1: login di $3 in $2 -> $status" >&2
-    if [ "$status" = "303" ]; then
-        session_cookie "f4e-$1"
-    fi
-    return 0
+    v_get f4e "$1" '(d["id"], d["origin"], d["state"], d["held_by"], d["consultation"])'
 }
 # f4e_app <nome> <nome dell'applicazione> <JSON dei grants> <file>: crea
 # l'applicazione (mrossi) e un token, scritto nel file d'intestazioni (root
 # 600, mai stampato); stampa l'id dell'applicazione.
 f4e_app() {
     local status id
-    status=$(f4e_v1 "$1" POST /api/v1/applications "$f4e_admin" "{\"name\":\"$2\",\"grants\":$3}")
+    status=$(v_v1 f4e "$1" POST /api/v1/applications "$f4e_admin" "{\"name\":\"$2\",\"grants\":$3}")
     f4e_body "$1" "$status" >&2
-    id=$(f4e_get "$1" 'd["id"]')
-    status=$(f4e_v1 "$1-token" POST "/api/v1/applications/$id/tokens" "$f4e_admin" '{"label":"f4e"}')
+    id=$(v_get f4e "$1" 'd["id"]')
+    status=$(v_v1 f4e "$1-token" POST "/api/v1/applications/$id/tokens" "$f4e_admin" '{"label":"f4e"}')
     echo "   | f4e-$1-token: $status" >&2
     if [ "$status" = 201 ]; then
         (umask 077 && json_get "/root/ui-f4e-$1-token.body" '"Authorization: Bearer " + d["value"]' >"$4")
@@ -17050,20 +16990,6 @@ f4e_ctl() {
     seq=$(($(cat "$f4e_seq_file" 2>/dev/null || echo 0) + 1))
     echo "$seq" >"$f4e_seq_file"
     sipp_relay "$box" ctl "$name" "$seq" "$@"
-}
-# f4e_call <tel|prov> <telefono> <numero> [secondi]: il telefono chiama;
-# stampa il codice finale (200 se ha risposto); output del telefono su
-# stderr.
-f4e_call() {
-    local out
-    out=$(f4e_ctl "$1" "$2" call "$3" "${4:-40}" 2>&1 || true)
-    printf '%s\n' "$out" >&2
-    if grep -q 'ok chiamata a .* risposta' <<<"$out"; then
-        echo 200
-    else
-        out=$(sed -n 's/.*errore chiamata a [^:]*: \([0-9][0-9]*\).*/\1/p' <<<"$out" | tail -n 1)
-        echo "${out:-?}"
-    fi
 }
 # f4e_from <tel|prov> <telefono>: la riga From del primo INVITE nei messaggi
 # di quel telefono.
@@ -17175,7 +17101,7 @@ f4e_cdr_ready() {
     [ "$(f4e_api cdr GET "/api/v1/cdr/$1")" = "200" ]
 }
 f4e_cdr_show() {
-    echo "   | storico: $(f4e_get cdr '(d["id"], d["caller"]["number"], d["callee"]["number"], d["outcome"], d["talk_ms"], d.get("incomplete"), [(s.get("kind"), s.get("from"), s.get("subject"), s.get("detail"), s.get("outcome")) for s in d.get("steps", [])])')"
+    echo "   | storico: $(v_get f4e cdr '(d["id"], d["caller"]["number"], d["callee"]["number"], d["outcome"], d["talk_ms"], d.get("incomplete"), [(s.get("kind"), s.get("from"), s.get("subject"), s.get("detail"), s.get("outcome")) for s in d.get("steps", [])])')"
 }
 # f4e_gone <id>: la chiamata non è più fra quelle controllabili (404).
 f4e_gone() {
@@ -17215,7 +17141,7 @@ restore_on_exit=f4e_restore
 check "client degli eventi /root/f4e-ws.py preso dalla f4c" python3 -m py_compile /root/f4e-ws.py
 f4e_auth="$f4e_tmp/token-crm.hdr"
 f4e_auth_reader="$f4e_tmp/token-lettore.hdr"
-f4e_admin=$(f4e_login login-admin "$tenant_slug" mrossi password123)
+f4e_admin=$(v_login f4e login-admin "$tenant_slug" mrossi password123)
 check "login di mrossi in acme: cookie ygg_session" test -n "$f4e_admin"
 # La piattaforma serve a reload_ok_since (stato di Asterisk della dashboard).
 platform_login_request f4e-login-piattaforma password123 >/dev/null
@@ -17262,13 +17188,13 @@ f4e_ws_start main --header-file "$f4e_auth" --subscribe '*' --timeout 1800
 check "il client degli eventi (f4e-crm) riceve l'istantanea entro 10 s" f4e_ws_wait main 'first("snapshot")' 10
 
 echo "-- 2. permessi e contratto: CallControl fra i moduli, nove rotte nell'OpenAPI, 401 senza token, 403 con f4e-lettore, 422 su to e su extension, 404 per un id inventato"
-ui_status=$(f4e_v1 moduli GET /api/v1/permissions/modules "$f4e_admin")
-f4e_out=$(f4e_get moduli '([(m["module"], m["label"]) for m in d["items"] if m["module"] == "CallControl"], len(d["items"]))')
+ui_status=$(v_v1 f4e moduli GET /api/v1/permissions/modules "$f4e_admin")
+f4e_out=$(v_get f4e moduli '([(m["module"], m["label"]) for m in d["items"] if m["module"] == "CallControl"], len(d["items"]))')
 echo "   | f4e-moduli: $ui_status $f4e_out"
 check "GET /api/v1/permissions/modules -> 200 con CallControl «Controllo delle chiamate», 24 moduli (stato $ui_status)" \
     test "$ui_status $f4e_out" = "200 ([('CallControl', 'Controllo delle chiamate')], 24)"
-ui_status=$(f4e_v1 openapi GET /api/v1/openapi.json -)
-f4e_out=$(f4e_get openapi '" ".join(sorted(m.upper() + ":" + p for p, ops in d["paths"].items() for m in ops if m in ("get", "post", "put", "patch", "delete") and (p == "/api/v1/calls" or p.startswith("/api/v1/calls/{id}"))))')
+ui_status=$(v_v1 f4e openapi GET /api/v1/openapi.json -)
+f4e_out=$(v_get f4e openapi '" ".join(sorted(m.upper() + ":" + p for p, ops in d["paths"].items() for m in ops if m in ("get", "post", "put", "patch", "delete") and (p == "/api/v1/calls" or p.startswith("/api/v1/calls/{id}"))))')
 echo "   | f4e-openapi: $ui_status $f4e_out"
 check "GET /api/v1/openapi.json -> 200 con le nove rotte dei comandi (stato $ui_status)" \
     test "$ui_status $f4e_out" = "200 DELETE:/api/v1/calls/{id} GET:/api/v1/calls GET:/api/v1/calls/{id} POST:/api/v1/calls POST:/api/v1/calls/{id}/hold POST:/api/v1/calls/{id}/resume POST:/api/v1/calls/{id}/transfer POST:/api/v1/calls/{id}/transfer/cancel POST:/api/v1/calls/{id}/transfer/complete"
@@ -17305,11 +17231,11 @@ f4e_mark=$(f4e_eval main 'len(ev)')
 f4e_log_mark
 ui_status=$(f4e_api c2c POST /api/v1/calls "{\"extension\":\"$f4e_ext\",\"to\":\"$f4e_dest\"}")
 f4e_body c2c "$ui_status"
-f4e_id=$(f4e_get c2c 'd["id"]')
+f4e_id=$(v_get f4e c2c 'd["id"]')
 f4e_out=$(header_values f4e-c2c location)
 echo "   | Location: $f4e_out"
 check "POST /api/v1/calls {$f4e_ext -> $f4e_dest} -> 202, id ygg-c2c- e 16 cifre esadecimali, origin click_to_call, Location /api/v1/calls/{id} (stato $ui_status)" \
-    test "$ui_status $(f4e_get c2c '(__import__("re").fullmatch("ygg-c2c-[0-9a-f]{16}", d["id"]) is not None, d["origin"])') $f4e_out" \
+    test "$ui_status $(v_get f4e c2c '(__import__("re").fullmatch("ygg-c2c-[0-9a-f]{16}", d["id"]) is not None, d["origin"])') $f4e_out" \
     = "202 (True, 'click_to_call') /api/v1/calls/$f4e_id"
 check "il telefono di $f4e_ext squilla entro 10 s" f4e_ctl tel f4e-156 incoming 10
 f4e_from_line=$(f4e_from tel f4e-156)
@@ -17381,7 +17307,7 @@ f4e_mark=$(f4e_eval main 'len(ev)')
 ui_status=$(f4e_api cieco POST "/api/v1/calls/$f4e_id/transfer" "{\"extension\":\"$f4e_ext\",\"to\":\"$f4e_ext2\",\"mode\":\"blind\"}")
 f4e_body cieco "$ui_status"
 check "POST …/transfer {$f4e_ext -> $f4e_ext2, blind} -> 202 (stato $ui_status)" \
-    test "$ui_status $(f4e_get cieco 'd["id"]')" = "202 $f4e_id"
+    test "$ui_status $(v_get f4e cieco 'd["id"]')" = "202 $f4e_id"
 check "$f4e_ext riceve il BYE entro 10 s" f4e_ctl tel f4e-156 waitbye 10
 check "$f4e_ext2 squilla entro 10 s" f4e_ctl tel f4e-157 incoming 10
 check "mentre $f4e_ext2 squilla il provider riceve il tono suonato dal server (almeno 50 pacchetti RTP in 2 s)" \
@@ -17389,7 +17315,7 @@ check "mentre $f4e_ext2 squilla il provider riceve il tono suonato dal server (a
 ui_status=$(f4e_api cieco-stato GET "/api/v1/calls/$f4e_id")
 f4e_body cieco-stato "$ui_status"
 check "GET /api/v1/calls/{id} mentre $f4e_ext2 squilla -> 200 transferring (stato $ui_status)" \
-    test "$ui_status $(f4e_get cieco-stato 'd["state"]')" = "200 transferring"
+    test "$ui_status $(v_get f4e cieco-stato 'd["state"]')" = "200 transferring"
 check "$f4e_ext2 risponde" f4e_ctl tel f4e-157 answer
 wait_for 10 f4e_bridge_has "ygg-call-$f4e_id" mixing 2 "@tenant-$tenant_slug-sys_cmdas_$f4e_ext" "Local/$f4e_ext2@tenant-$tenant_slug-sys_cmdtr_$f4e_ext" || true
 f4e_bridges
@@ -17405,7 +17331,7 @@ check "call.transferred: transfer blind, step.from $f4e_ext, step.subject $f4e_e
 ui_status=$(f4e_api cieco-fine GET "/api/v1/calls/$f4e_id")
 f4e_body cieco-fine "$ui_status"
 check "GET /api/v1/calls/{id} dopo la risposta -> 200 talking (stato $ui_status)" \
-    test "$ui_status $(f4e_get cieco-fine 'd["state"]')" = "200 talking"
+    test "$ui_status $(v_get f4e cieco-fine 'd["state"]')" = "200 talking"
 
 echo "-- 6. riaggancio: DELETE /api/v1/calls/{id} -> 204; $f4e_ext2 e il provider ricevono il BYE; call.ended; storico con caller $f4e_ext, click_to_call e transfer; nessun ygg- rimasto"
 f4e_mark=$(f4e_eval main 'len(ev)')
@@ -17419,7 +17345,7 @@ f4e_show main "$f4e_mark"
 check "lo storico ha il record $f4e_id entro 30 s" wait_for 30 f4e_cdr_ready "$f4e_id"
 f4e_cdr_show
 check "storico: caller $f4e_ext, outcome answered, passi click_to_call ($f4e_ext) e transfer (cieco, da $f4e_ext a $f4e_ext2)" \
-    test "$(f4e_get cdr '(d["caller"]["number"], d["outcome"], [(s["kind"], s.get("subject")) for s in d["steps"] if s["kind"] == "click_to_call"], [(s.get("from"), s.get("subject"), s.get("detail")) for s in d["steps"] if s["kind"] == "transfer"])')" \
+    test "$(v_get f4e cdr '(d["caller"]["number"], d["outcome"], [(s["kind"], s.get("subject")) for s in d["steps"] if s["kind"] == "click_to_call"], [(s.get("from"), s.get("subject"), s.get("detail")) for s in d["steps"] if s["kind"] == "transfer"])')" \
     = "('$f4e_ext', 'answered', [('click_to_call', '$f4e_ext')], [('$f4e_ext', '$f4e_ext2', 'cieco')])"
 check "nessun ygg- rimasto in bridge show all né in core show channels entro 10 s" \
     wait_for 10 eval 'test "$(f4e_ygg_left)" = 0'
@@ -17430,7 +17356,7 @@ check "$f4e_ext3 risponde alle chiamate (modo answer)" f4e_ctl tel f4e-158 mode 
 check "$f4e_ext squilla senza rispondere (modo ring)" f4e_ctl tel f4e-156 mode ring
 check "da qui contano solo le chiamate nuove di $f4e_ext" f4e_ctl tel f4e-156 mark
 f4e_mark=$(f4e_eval main 'len(ev)')
-f4e_code=$(f4e_call tel f4e-157 "$f4e_ext3")
+f4e_code=$(v_dial f4e tel f4e-157 "$f4e_ext3")
 check "$f4e_ext2 chiama $f4e_ext3, che risponde (codice ${f4e_code:-?})" test "$f4e_code" = "200"
 check "call.answered della chiamata di $f4e_ext2 entro 10 s" \
     f4e_ws_wait main "[e for e in ev[$f4e_mark:] if e['type'] == 'call.answered' and e['data']['call']['caller']['number'] == '$f4e_ext2']" 10
@@ -17481,7 +17407,7 @@ check "call.ended della chiamata $f4e_id2 entro 10 s" f4e_wait_event "$f4e_mark"
 echo "-- 8. annullamento: $f4e_ext2 chiama $f4e_ext3; transfer per $f4e_ext3 verso $f4e_ext attended; $f4e_ext occupato (486) -> annullamento automatico, call.resumed, $f4e_ext2 e $f4e_ext3 di nuovo in linea"
 check "$f4e_ext risponde occupato (486)" f4e_ctl tel f4e-156 mode busy
 f4e_mark=$(f4e_eval main 'len(ev)')
-f4e_code=$(f4e_call tel f4e-157 "$f4e_ext3")
+f4e_code=$(v_dial f4e tel f4e-157 "$f4e_ext3")
 check "$f4e_ext2 chiama $f4e_ext3, che risponde (codice ${f4e_code:-?})" test "$f4e_code" = "200"
 check "call.answered della chiamata di $f4e_ext2 entro 10 s" \
     f4e_ws_wait main "[e for e in ev[$f4e_mark:] if e['type'] == 'call.answered' and e['data']['call']['caller']['number'] == '$f4e_ext2']" 10
@@ -17518,7 +17444,7 @@ check "da qui contano solo le chiamate nuove di $f4e_ext" f4e_ctl tel f4e-156 ma
 f4e_mark=$(f4e_eval main 'len(ev)')
 ui_status=$(f4e_api senza-strada POST /api/v1/calls "{\"extension\":\"$f4e_ext\",\"to\":\"$f4e_noroute\"}")
 f4e_body senza-strada "$ui_status"
-f4e_id4=$(f4e_get senza-strada 'd["id"]')
+f4e_id4=$(v_get f4e senza-strada 'd["id"]')
 check "POST /api/v1/calls {$f4e_ext -> $f4e_noroute} -> 202 (stato $ui_status)" test "$ui_status" = "202" -a -n "$f4e_id4"
 check "$f4e_ext non squilla (nessuna chiamata in arrivo in 5 s)" not f4e_ctl tel f4e-156 incoming 5
 check "call.ended della chiamata $f4e_id4 entro 15 s" f4e_wait_event "$f4e_mark" "$f4e_id4" call.ended True 15
@@ -17528,7 +17454,7 @@ check "call.ended con outcome failed" \
 check "lo storico ha il record $f4e_id4 entro 30 s" wait_for 30 f4e_cdr_ready "$f4e_id4"
 f4e_cdr_show
 check "storico: caller $f4e_ext, outcome failed, passo click_to_call ($f4e_ext, non riuscito)" \
-    test "$(f4e_get cdr '(d["caller"]["number"], d["outcome"], [(s["kind"], s.get("subject"), s.get("outcome")) for s in d["steps"] if s["kind"] == "click_to_call"])')" \
+    test "$(v_get f4e cdr '(d["caller"]["number"], d["outcome"], [(s["kind"], s.get("subject"), s.get("outcome")) for s in d["steps"] if s["kind"] == "click_to_call"])')" \
     = "('$f4e_ext', 'failed', [('click_to_call', '$f4e_ext', 'non riuscito')])"
 check "la chiamata $f4e_id4 lascia il registro entro 10 s (404)" wait_for 10 f4e_gone "$f4e_id4"
 check "$f4e_ext2 risponderebbe (modo answer)" f4e_ctl tel f4e-157 mode answer
@@ -17536,13 +17462,13 @@ check "da qui contano solo le chiamate nuove di $f4e_ext2" f4e_ctl tel f4e-157 m
 f4e_mark=$(f4e_eval main 'len(ev)')
 ui_status=$(f4e_api senza-risposta POST /api/v1/calls "{\"extension\":\"$f4e_ext\",\"to\":\"$f4e_ext2\"}")
 f4e_body senza-risposta "$ui_status"
-f4e_id5=$(f4e_get senza-risposta 'd["id"]')
+f4e_id5=$(v_get f4e senza-risposta 'd["id"]')
 check "POST /api/v1/calls {$f4e_ext -> $f4e_ext2} -> 202 (stato $ui_status)" test "$ui_status" = "202" -a -n "$f4e_id5"
 check "$f4e_ext squilla entro 10 s" f4e_ctl tel f4e-156 incoming 10
 ui_status=$(f4e_api senza-risposta-stato GET "/api/v1/calls/$f4e_id5")
 f4e_body senza-risposta-stato "$ui_status"
 check "GET /api/v1/calls/{id} mentre $f4e_ext squilla -> 200 ringing (stato $ui_status)" \
-    test "$ui_status $(f4e_get senza-risposta-stato 'd["state"]')" = "200 ringing"
+    test "$ui_status $(v_get f4e senza-risposta-stato 'd["state"]')" = "200 ringing"
 ui_status=$(f4e_api c2c-doppio POST /api/v1/calls "{\"extension\":\"$f4e_ext\",\"to\":\"$f4e_ext3\"}")
 f4e_body c2c-doppio "$ui_status"
 check "un secondo click-to-call di $f4e_ext mentre squilla -> 409 click_to_call_pending (stato $ui_status)" \
@@ -17559,7 +17485,7 @@ echo "-- 10. non controllabile: con il server fermo (SIGSTOP) $f4e_ext2 chiama $
 check "$f4e_ext3 risponde alle chiamate (modo answer)" f4e_ctl tel f4e-158 mode answer
 f4e_stop
 check "yggdrasil fermato con SIGSTOP (PID ${f4e_stopped:-nessuno})" test -n "$f4e_stopped"
-f4e_code=$(f4e_call tel f4e-157 "$f4e_ext3")
+f4e_code=$(v_dial f4e tel f4e-157 "$f4e_ext3")
 f4e_n=$(f4e_ari_bridges | grep -c . || true)
 f4e_cont
 echo "   | chiamata col server fermo: codice $f4e_code, bridge del server: $f4e_n"
@@ -17613,7 +17539,7 @@ for f4e_name in f4e-156 f4e-157 f4e-158; do
 done
 check "provider chiuso" f4e_ctl prov f4e-pv quit
 for f4e_n in "$f4e_crm_id" "$f4e_reader_id"; do
-    ui_status=$(f4e_v1 app-via DELETE "/api/v1/applications/$f4e_n" "$f4e_admin")
+    ui_status=$(v_v1 f4e app-via DELETE "/api/v1/applications/$f4e_n" "$f4e_admin")
     check "DELETE dell'applicazione $f4e_n -> 204 (stato $ui_status)" test "$ui_status" = "204"
 done
 f4e_t=$(date +%s)
@@ -17696,11 +17622,6 @@ f4f_ws_url="ws://127.0.0.1:8080/api/v1/events"
 f4f_seq_file=/root/f4f-seq
 f4f_alog=/var/log/yggdrasil/asterisk-f4f.log
 
-# f4f_v1 <nome> <metodo> <percorso> <cookie|-> [JSON]: v1 con il nome
-# prefissato da f4f-; corpo in /root/ui-f4f-<nome>.body.
-f4f_v1() {
-    v1 "f4f-$1" "${@:2}"
-}
 # f4f_api <nome> <metodo> <percorso> [JSON]: v1 col token di f4f-crm, letto
 # dal file d'intestazioni $f4f_auth; stampa il codice HTTP.
 f4f_api() {
@@ -17708,39 +17629,24 @@ f4f_api() {
     [ $# -lt 4 ] || args+=(-H 'Content-Type: application/json' --data "$4")
     ui_request "f4f-$1" "${args[@]}" "$ui_base$3"
 }
-f4f_get() {
-    json_get "/root/ui-f4f-$1.body" "$2"
-}
 # f4f_err <nome>: codice e campo dell'errore della v1.
 f4f_err() {
-    f4f_get "$1" '(d["error"]["code"], d["error"].get("field"))'
+    v_get f4f "$1" '(d["error"]["code"], d["error"].get("field"))'
 }
 # f4f_body <nome> <stato>: codice e inizio del corpo, token oscurati.
 f4f_body() {
     printf '   | f4f-%s: %s %s\n' "$1" "$2" \
         "$(head -c 600 "/root/ui-f4f-$1.body" 2>/dev/null | tr '\n' ' ' | sed -E 's/yggt_[a-z0-9-]+_[0-9a-f]{16}_[A-Za-z0-9]{43}/***/g')"
 }
-# f4f_login <nome> <tenant> <utente> <password>: login; stampa il cookie, o
-# nulla.
-f4f_login() {
-    local status
-    status=$(ui_request "f4f-$1" "${login_form[@]}" --data-urlencode "tenant=$2" \
-        --data-urlencode "username=$3" --data-urlencode "password=$4" "$ui_base/api/tenant_login")
-    echo "   | f4f-$1: login di $3 in $2 -> $status" >&2
-    if [ "$status" = "303" ]; then
-        session_cookie "f4f-$1"
-    fi
-    return 0
-}
 # f4f_app <nome> <nome dell'applicazione> <JSON dei grants> <file>: crea
 # l'applicazione (mrossi) e un token, scritto nel file d'intestazioni (root
 # 600, mai stampato); stampa l'id dell'applicazione.
 f4f_app() {
     local status id
-    status=$(f4f_v1 "$1" POST /api/v1/applications "$f4f_admin" "{\"name\":\"$2\",\"grants\":$3}")
+    status=$(v_v1 f4f "$1" POST /api/v1/applications "$f4f_admin" "{\"name\":\"$2\",\"grants\":$3}")
     f4f_body "$1" "$status" >&2
-    id=$(f4f_get "$1" 'd["id"]')
-    status=$(f4f_v1 "$1-token" POST "/api/v1/applications/$id/tokens" "$f4f_admin" '{"label":"f4f"}')
+    id=$(v_get f4f "$1" 'd["id"]')
+    status=$(v_v1 f4f "$1-token" POST "/api/v1/applications/$id/tokens" "$f4f_admin" '{"label":"f4f"}')
     echo "   | f4f-$1-token: $status" >&2
     if [ "$status" = 201 ]; then
         (umask 077 && json_get "/root/ui-f4f-$1-token.body" '"Authorization: Bearer " + d["value"]' >"$4")
@@ -17753,7 +17659,7 @@ f4f_app() {
 f4f_presence() {
     local status
     status=$(f4f_api "$1" GET "/api/v1/presence/$2")
-    echo "$status $(f4f_get "$1" '(d["dnd"], d["status"])')"
+    echo "$status $(v_get f4f "$1" '(d["dnd"], d["status"])')"
 }
 f4f_presence_is() {
     [ "$(f4f_presence "presenza-$1" "$1")" = "$2" ]
@@ -17767,38 +17673,25 @@ f4f_ctl() {
     echo "$seq" >"$f4f_seq_file"
     sipp_relay "$box" ctl "$name" "$seq" "$@"
 }
-# f4f_call <tel> <telefono> <numero> [secondi]: il telefono chiama; stampa il
-# codice finale (200 se ha risposto); output del telefono su stderr.
-f4f_call() {
-    local out
-    out=$(f4f_ctl "$1" "$2" call "$3" "${4:-40}" 2>&1 || true)
-    printf '%s\n' "$out" >&2
-    if grep -q 'ok chiamata a .* risposta' <<<"$out"; then
-        echo 200
-    else
-        out=$(sed -n 's/.*errore chiamata a [^:]*: \([0-9][0-9]*\).*/\1/p' <<<"$out" | tail -n 1)
-        echo "${out:-?}"
-    fi
-}
 # f4f_code <tel> <telefono> <codice>: il telefono compone un codice di
 # servizio; con la risposta aspetta il BYE del centralino (o riaggancia
 # dopo 15 s); stampa il codice finale.
 f4f_code() {
     local code
-    code=$(f4f_call "$1" "$2" "$3" 20)
+    code=$(v_dial f4f "$1" "$2" "$3" 20)
     if [ "$code" = 200 ]; then
         f4f_ctl "$1" "$2" waitbye 15 >&2 || f4f_ctl "$1" "$2" bye >&2 || true
     fi
     echo "$code"
 }
-# f4f_timed_call <tel> <telefono> <numero>: come f4f_call, ma stampa anche i
+# f4f_timed_call <tel> <telefono> <numero>: come v_dial f4f, ma stampa anche i
 # millisecondi fino alla fine della chiamata (con la risposta, fino al BYE
 # del centralino, al massimo 30 s).
 f4f_timed_call() {
     # EPOCHREALTIME in microsecondi: il date di busybox non ha %N.
     local start code end
     start=${EPOCHREALTIME/[.,]/}
-    code=$(f4f_call "$1" "$2" "$3" 40)
+    code=$(v_dial f4f "$1" "$2" "$3" 40)
     if [ "$code" = 200 ]; then
         f4f_ctl "$1" "$2" waitbye 30 >&2 || f4f_ctl "$1" "$2" bye >&2 || true
     fi
@@ -18082,9 +17975,9 @@ check "canale di log verboso $f4f_alog attivo" wait_for 5 test -f "$f4f_alog"
 check "client degli eventi /root/f4f-ws.py preso dalla f4c" python3 -m py_compile /root/f4f-ws.py
 f4f_auth="$f4f_tmp/token-crm.hdr"
 f4f_auth_reader="$f4f_tmp/token-lettore.hdr"
-f4f_admin=$(f4f_login login-admin "$tenant_slug" mrossi password123)
+f4f_admin=$(v_login f4f login-admin "$tenant_slug" mrossi password123)
 check "login di mrossi in acme: cookie ygg_session" test -n "$f4f_admin"
-f4f_beta=$(f4f_login login-beta beta mrossi password123)
+f4f_beta=$(v_login f4f login-beta beta mrossi password123)
 check "login di mrossi in beta: cookie ygg_session" test -n "$f4f_beta"
 (umask 077 && printf '%s\n' "$f4f_admin" >"$f4f_tmp/cookie-admin.txt" && printf '%s\n' "$f4f_beta" >"$f4f_tmp/cookie-beta.txt")
 # La piattaforma serve a reload_ok_since (stato di Asterisk della dashboard)
@@ -18172,13 +18065,13 @@ check "f4f-crm: subscribed a extension.state e presence.changed, nessun rifiuto;
     test "$f4f_out" = "(['extension.state', 'presence.changed'], [], [('166', False, 'available'), ('167', False, 'available'), ('168', False, 'available')])"
 
 echo "-- 2. permessi e contratto: Presence fra i moduli, tre rotte nell'OpenAPI, 401 senza token, 403 con f4f-lettore, 422 su status e corpo vuoto, 404 per un interno inesistente e per la postazione"
-ui_status=$(f4f_v1 moduli GET /api/v1/permissions/modules "$f4f_admin")
-f4f_out=$(f4f_get moduli '([(m["module"], m["label"]) for m in d["items"] if m["module"] == "Presence"], len(d["items"]))')
+ui_status=$(v_v1 f4f moduli GET /api/v1/permissions/modules "$f4f_admin")
+f4f_out=$(v_get f4f moduli '([(m["module"], m["label"]) for m in d["items"] if m["module"] == "Presence"], len(d["items"]))')
 echo "   | f4f-moduli: $ui_status $f4f_out"
 check "GET /api/v1/permissions/modules -> 200 con Presence «Presenza», 24 moduli (stato $ui_status)" \
     test "$ui_status $f4f_out" = "200 ([('Presence', 'Presenza')], 24)"
-ui_status=$(f4f_v1 openapi GET /api/v1/openapi.json -)
-f4f_out=$(f4f_get openapi '" ".join(sorted(m.upper() + ":" + p for p, ops in d["paths"].items() for m in ops if m in ("get", "post", "put", "patch", "delete") and p.startswith("/api/v1/presence")))')
+ui_status=$(v_v1 f4f openapi GET /api/v1/openapi.json -)
+f4f_out=$(v_get f4f openapi '" ".join(sorted(m.upper() + ":" + p for p, ops in d["paths"].items() for m in ops if m in ("get", "post", "put", "patch", "delete") and p.startswith("/api/v1/presence")))')
 echo "   | f4f-openapi: $ui_status $f4f_out"
 check "GET /api/v1/openapi.json -> 200 con le tre rotte della presenza (stato $ui_status)" \
     test "$ui_status $f4f_out" = "200 GET:/api/v1/presence GET:/api/v1/presence/{extension} PATCH:/api/v1/presence/{extension}"
@@ -18190,7 +18083,7 @@ f4f_body lettore "$ui_status"
 check "GET /api/v1/presence col token di f4f-lettore -> 403 forbidden (stato $ui_status)" \
     test "$ui_status $(f4f_err lettore)" = "403 ('forbidden', None)"
 ui_status=$(f4f_api elenco GET '/api/v1/presence?limit=100')
-f4f_out=$(f4f_get elenco '[(p["extension"], p["dnd"], p["status"]) for p in d["items"] if p["extension"] in ("166", "167", "168", "169")]')
+f4f_out=$(v_get f4f elenco '[(p["extension"], p["dnd"], p["status"]) for p in d["items"] if p["extension"] in ("166", "167", "168", "169")]')
 echo "   | f4f-elenco: $ui_status $f4f_out"
 check "GET /api/v1/presence (f4f-crm) -> 200 con $f4f_ext, $f4f_ext2 e $f4f_ext3 spenti e disponibili, senza la postazione $f4f_desk (stato $ui_status)" \
     test "$ui_status $f4f_out" = "200 [('166', False, 'available'), ('167', False, 'available'), ('168', False, 'available')]"
@@ -18259,7 +18152,7 @@ check "presence.changed di $f4f_ext con dnd true entro 10 s" \
 f4f_ring_mark f4f-166
 f4f_cm=$(f4f_mark calls)
 f4f_alog_mark
-f4f_code_out=$(f4f_call tel f4f-167 "$f4f_ext" 20)
+f4f_code_out=$(v_dial f4f tel f4f-167 "$f4f_ext" 20)
 check "la casella di $f4f_ext riproduce il saluto entro 15 s" wait_for 15 f4f_played vm-isunavail
 f4f_ctl tel f4f-167 bye || true
 echo "   | prompt: $(f4f_prompts)"
@@ -18280,23 +18173,23 @@ check "call.ended della chiamata $f4f_id entro 15 s" \
     f4f_ws_wait calls "any(e['type'] == 'call.ended' and e['data']['call']['id'] == '$f4f_id' for e in ev[$f4f_cm:])" 15
 f4f_show calls "$f4f_cm"
 check "lo storico ha il record $f4f_id (stesso id di call.*) entro 20 s" wait_for 20 f4f_cdr_ready "$f4f_id"
-echo "   | storico: $(f4f_get cdr '(d["id"], d["caller"]["number"], d["callee"]["number"], d["outcome"], [(s.get("kind"), s.get("subject"), s.get("detail")) for s in d.get("steps", [])])')"
+echo "   | storico: $(v_get f4f cdr '(d["id"], d["caller"]["number"], d["callee"]["number"], d["outcome"], [(s.get("kind"), s.get("subject"), s.get("detail")) for s in d.get("steps", [])])')"
 check "storico di $f4f_id: primo passo dnd con subject $f4f_ext, poi la casella" \
-    test "$(f4f_get cdr '[(s["kind"], s.get("subject")) for s in d["steps"]][:2]')" = "[('dnd', '$f4f_ext'), ('voicemail', '$f4f_ext')]"
+    test "$(v_get f4f cdr '[(s["kind"], s.get("subject")) for s in d["steps"]][:2]')" = "[('dnd', '$f4f_ext'), ('voicemail', '$f4f_ext')]"
 
 echo "-- 6. occupato: $f4f_ext3 (senza casella) in non disturbare dall'API -> 200, presence.changed (api), GET coerente; $f4f_ext2 chiama $f4f_ext3 -> 486"
 f4f_m=$(f4f_mark main)
 ui_status=$(f4f_api dnd-168-on PATCH "/api/v1/presence/$f4f_ext3" '{"dnd":true}')
 f4f_body dnd-168-on "$ui_status"
 check "PATCH /api/v1/presence/$f4f_ext3 {\"dnd\":true} -> 200 con dnd true (stato $ui_status)" \
-    test "$ui_status $(f4f_get dnd-168-on '(d["extension"], d["dnd"], d["dnd_changed_at"] is not None)')" = "200 ('$f4f_ext3', True, True)"
+    test "$ui_status $(v_get f4f dnd-168-on '(d["extension"], d["dnd"], d["dnd_changed_at"] is not None)')" = "200 ('$f4f_ext3', True, True)"
 check "presence.changed di $f4f_ext3 con dnd true, source api, changed [dnd] entro 10 s" \
     f4f_pc_wait main "$f4f_m" "$f4f_ext3" "d['dnd'] is True and d['source'] == 'api' and d['changed'] == ['dnd']" 10
 f4f_show main "$f4f_m"
 check "GET /api/v1/presence/$f4f_ext3 dopo l'evento -> 200 dnd true" f4f_presence_is "$f4f_ext3" "200 (True, 'available')"
 check "chiave $f4f_ext3 : 1 in AstDB" f4f_db_is "$f4f_ext3" 1
 f4f_alog_mark
-f4f_code_out=$(f4f_call tel f4f-167 "$f4f_ext3" 20)
+f4f_code_out=$(v_dial f4f tel f4f-167 "$f4f_ext3" 20)
 f4f_trace
 check "$f4f_ext2 chiama $f4f_ext3 -> 486 (codice $f4f_code_out)" test "$f4f_code_out" = "486"
 check "marcatore YggStep kind: dnd, extension: $f4f_ext3; nessun Dial verso $f4f_user3" \
@@ -18305,7 +18198,7 @@ check "marcatore YggStep kind: dnd, extension: $f4f_ext3; nessun Dial verso $f4f
 echo "-- 7. ring group: $f4f_ext in non disturbare, $f4f_ext3 chiama $f4f_rg -> squilla solo $f4f_ext2, che risponde"
 f4f_ring_mark f4f-166 f4f-167
 f4f_alog_mark
-f4f_code_out=$(f4f_call tel f4f-168 "$f4f_rg" 30)
+f4f_code_out=$(v_dial f4f tel f4f-168 "$f4f_rg" 30)
 f4f_hangup f4f-168 f4f-167
 f4f_trace
 check "$f4f_ext3 chiama $f4f_rg: risponde $f4f_ext2 (codice $f4f_code_out)" test "$f4f_code_out" = "200"
@@ -18360,7 +18253,7 @@ f4f_m=$(f4f_mark main)
 ui_status=$(f4f_api dnd-168-off PATCH "/api/v1/presence/$f4f_ext3" '{"dnd":false}')
 f4f_body dnd-168-off "$ui_status"
 check "PATCH /api/v1/presence/$f4f_ext3 {\"dnd\":false} -> 200 dnd false (stato $ui_status)" \
-    test "$ui_status $(f4f_get dnd-168-off 'd["dnd"]')" = "200 False"
+    test "$ui_status $(v_get f4f dnd-168-off 'd["dnd"]')" = "200 False"
 check "presence.changed di $f4f_ext3 con dnd false, source api entro 10 s" \
     f4f_pc_wait main "$f4f_m" "$f4f_ext3" "d['dnd'] is False and d['source'] == 'api'" 10
 check "$f4f_ext3 non registrato, non disturbare spento: Custom:ygg-dndq-$tenant_slug-$f4f_ext3 UNAVAILABLE" \
@@ -18377,7 +18270,7 @@ check "presence.changed di $f4f_ext2 con dnd false, source phone entro 10 s" \
     f4f_pc_wait main "$f4f_m" "$f4f_ext2" "d['dnd'] is False and d['source'] == 'phone'" 10
 f4f_ring_mark f4f-167
 f4f_alog_mark
-f4f_code_out=$(f4f_call tel f4f-166 "$f4f_q2" 30)
+f4f_code_out=$(v_dial f4f tel f4f-166 "$f4f_q2" 30)
 f4f_hangup f4f-166 f4f-167
 check "coda $f4f_q2 con $f4f_ext2 spento: la coda lo prova e $f4f_ext2 risponde (codice $f4f_code_out)" \
     eval 'test "$f4f_code_out" = 200 && f4f_rang f4f-167 && test "$(f4f_dials "$f4f_ext2")" -ge 1'
@@ -18387,7 +18280,7 @@ f4f_m=$(f4f_mark main)
 ui_status=$(f4f_api dnd-166-off PATCH "/api/v1/presence/$f4f_ext" '{"dnd":false}')
 f4f_body dnd-166-off "$ui_status"
 check "PATCH /api/v1/presence/$f4f_ext {\"dnd\":false} -> 200 dnd false (stato $ui_status)" \
-    test "$ui_status $(f4f_get dnd-166-off 'd["dnd"]')" = "200 False"
+    test "$ui_status $(v_get f4f dnd-166-off 'd["dnd"]')" = "200 False"
 check "presence.changed di $f4f_ext con dnd false, source api entro 10 s" \
     f4f_pc_wait main "$f4f_m" "$f4f_ext" "d['dnd'] is False and d['source'] == 'api'" 10
 check "extension.state di $f4f_ext con dnd false entro 10 s" \
@@ -18396,7 +18289,7 @@ check "SUBSCRIBE di $f4f_ext su *76$f4f_ext: NOTIFY con lo stato terminated" \
     f4f_sub_is spia-166-api "$f4f_user" "$f4f_password" "*76$f4f_ext" terminated
 f4f_ring_mark f4f-166
 f4f_alog_mark
-f4f_code_out=$(f4f_call tel f4f-167 "$f4f_ext" 20)
+f4f_code_out=$(v_dial f4f tel f4f-167 "$f4f_ext" 20)
 f4f_hangup f4f-167 f4f-166
 f4f_trace
 f4f_n=$(f4f_stasis)
@@ -18443,7 +18336,7 @@ check "SUBSCRIBE di $f4f_ext2 su *76$f4f_ext2: confirmed" \
     f4f_sub_is spia-167-on "$f4f_user2" "$f4f_password2" "*76$f4f_ext2" confirmed
 f4f_ring_mark f4f-167 f4f-169
 f4f_alog_mark
-f4f_code_out=$(f4f_call tel f4f-168 "$f4f_ext2" 20)
+f4f_code_out=$(v_dial f4f tel f4f-168 "$f4f_ext2" 20)
 f4f_trace
 check "$f4f_ext3 chiama $f4f_ext2 (senza casella) -> 486 (codice $f4f_code_out)" test "$f4f_code_out" = "486"
 check "non squillano né il telefono di $f4f_ext2 né la postazione; nessun Dial verso i due" \
@@ -18461,7 +18354,7 @@ f4f_m=$(f4f_mark main)
 ui_status=$(f4f_api riunione PATCH "/api/v1/presence/$f4f_ext2" '{"status":"meeting"}')
 f4f_body riunione "$ui_status"
 check "PATCH /api/v1/presence/$f4f_ext2 {\"status\":\"meeting\"} -> 200 (stato $ui_status)" \
-    test "$ui_status $(f4f_get riunione '(d["dnd"], d["status"], d["status_changed_at"] is not None)')" = "200 (True, 'meeting', True)"
+    test "$ui_status $(v_get f4f riunione '(d["dnd"], d["status"], d["status_changed_at"] is not None)')" = "200 (True, 'meeting', True)"
 check "presence.changed di $f4f_ext2 con changed [status], status meeting, source api entro 10 s" \
     f4f_pc_wait main "$f4f_m" "$f4f_ext2" "d['changed'] == ['status'] and d['status'] == 'meeting' and d['source'] == 'api' and d['dnd'] is True" 10
 check "la chiave di $f4f_ext2 resta 1: lo stato manuale non cambia il non disturbare" f4f_db_is "$f4f_ext2" 1
@@ -18469,7 +18362,7 @@ check "$f4f_ext2 compone *79 -> 200" test "$(f4f_code tel f4f-167 '*79')" = "200
 check "presence.changed di $f4f_ext2 con dnd false e status meeting entro 10 s" \
     f4f_pc_wait main "$f4f_m" "$f4f_ext2" "d['dnd'] is False and d['status'] == 'meeting' and d['source'] == 'phone'" 10
 f4f_ring_mark f4f-167
-f4f_code_out=$(f4f_call tel f4f-168 "$f4f_ext2" 20)
+f4f_code_out=$(v_dial f4f tel f4f-168 "$f4f_ext2" 20)
 f4f_hangup f4f-168 f4f-167
 check "$f4f_ext3 chiama $f4f_ext2 in riunione: squilla e risponde (codice $f4f_code_out)" \
     eval 'test "$f4f_code_out" = 200 && f4f_rang f4f-167'
@@ -18477,12 +18370,12 @@ check "GET /api/v1/presence/$f4f_ext2 -> 200 dnd false, status meeting" f4f_pres
 
 echo "-- 11b. telefono e API insieme: $f4f_ext2 compone *78 e subito PATCH {\"dnd\":false}; alla fine copia, chiave e spia dicono spento e la copia non torna indietro"
 f4f_m=$(f4f_mark main)
-f4f_code_out=$(f4f_call tel f4f-167 '*78' 20)
+f4f_code_out=$(v_dial f4f tel f4f-167 '*78' 20)
 ui_status=$(f4f_api corsa PATCH "/api/v1/presence/$f4f_ext2" '{"dnd":false}')
 f4f_ctl tel f4f-167 waitbye 15 || f4f_ctl tel f4f-167 bye || true
 f4f_body corsa "$ui_status"
 check "*78 -> 200 e il PATCH subito dopo -> 200 dnd false (codice $f4f_code_out, stato $ui_status)" \
-    test "$f4f_code_out $ui_status $(f4f_get corsa 'd["dnd"]')" = "200 200 False"
+    test "$f4f_code_out $ui_status $(v_get f4f corsa 'd["dnd"]')" = "200 200 False"
 sleep 3
 f4f_show main "$f4f_m"
 check "eventi di $f4f_ext2 in ordine: dnd true (phone), poi dnd false (api)" \
@@ -18545,7 +18438,7 @@ check "beta: presence.changed sottoscritto senza rifiuti, nessun interno di acme
     test "$f4f_out" = "(['presence.changed'], [], [])"
 ui_status=$(f4f_api assente PATCH "/api/v1/presence/$f4f_ext" '{"status":"away"}')
 check "PATCH /api/v1/presence/$f4f_ext {\"status\":\"away\"} in acme -> 200 (stato $ui_status)" test "$ui_status" = "200"
-ui_status=$(f4f_v1 beta-assente PATCH /api/v1/presence/100 "$f4f_beta" '{"status":"away"}')
+ui_status=$(v_v1 f4f beta-assente PATCH /api/v1/presence/100 "$f4f_beta" '{"status":"away"}')
 f4f_body beta-assente "$ui_status"
 check "PATCH /api/v1/presence/100 {\"status\":\"away\"} in beta (mrossi) -> 200 (stato $ui_status)" test "$ui_status" = "200"
 check "acme riceve il presence.changed di $f4f_ext, beta quello di 100, entro 10 s" wait_for 10 f4f_away_seen
@@ -18556,7 +18449,7 @@ check "il client di beta ha solo eventi di beta, quello di acme solo eventi di a
     test "$(f4f_tenants beta) $(f4f_tenants main)" = "['beta'] ['acme']"
 ui_status=$(f4f_api disponibile PATCH "/api/v1/presence/$f4f_ext" '{"status":"available"}')
 check "$f4f_ext torna disponibile -> 200 (stato $ui_status)" test "$ui_status" = "200"
-ui_status=$(f4f_v1 beta-disponibile PATCH /api/v1/presence/100 "$f4f_beta" '{"status":"available"}')
+ui_status=$(v_v1 f4f beta-disponibile PATCH /api/v1/presence/100 "$f4f_beta" '{"status":"available"}')
 check "100 di beta torna disponibile -> 200 (stato $ui_status)" test "$ui_status" = "200"
 check "audit presence.* di acme letto da MongoDB" mongo_rec f4f-audit
 cp "$rec_relay_file" /root/f4f-audit.txt
@@ -18585,7 +18478,7 @@ for f4f_name in f4f-166 f4f-167 f4f-168 f4f-169; do
     check "telefono $f4f_name chiuso" f4f_ctl tel "$f4f_name" quit
 done
 for f4f_n in "$f4f_crm_id" "$f4f_reader_id"; do
-    ui_status=$(f4f_v1 app-via DELETE "/api/v1/applications/$f4f_n" "$f4f_admin")
+    ui_status=$(v_v1 f4f app-via DELETE "/api/v1/applications/$f4f_n" "$f4f_admin")
     check "DELETE dell'applicazione $f4f_n -> 204 (stato $ui_status)" test "$ui_status" = "204"
 done
 f4f_t=$(date +%s)
@@ -18658,11 +18551,6 @@ f4g_smtp_host=smtp-f4g.example.test
 # Le 66 rotte v1 della configurazione del tenant (spec §15), in ordine.
 f4g_routes_expected='DELETE /api/v1/classes-of-service/{name}|DELETE /api/v1/extensions/{number}|DELETE /api/v1/extensions/{number}/follow-me|DELETE /api/v1/extensions/{number}/pin|DELETE /api/v1/extensions/{number}/secretary-filter|DELETE /api/v1/hot-desks/{desk}/occupant|DELETE /api/v1/inbound-routes/{name}|DELETE /api/v1/outbound-routes/{name}|DELETE /api/v1/schedules/{name}|DELETE /api/v1/settings/smtp|DELETE /api/v1/trunks/{name}|GET /api/v1/classes-of-service|GET /api/v1/classes-of-service/{name}|GET /api/v1/extensions|GET /api/v1/extensions/linkable-users|GET /api/v1/extensions/{number}|GET /api/v1/extensions/{number}/follow-me|GET /api/v1/extensions/{number}/secretary-filter|GET /api/v1/hot-desks|GET /api/v1/hot-desks/{desk}|GET /api/v1/inbound-routes|GET /api/v1/inbound-routes/{name}|GET /api/v1/outbound-routes|GET /api/v1/outbound-routes/refused-identity|GET /api/v1/outbound-routes/{name}|GET /api/v1/schedules|GET /api/v1/schedules/{name}|GET /api/v1/schedules/{name}/preview|GET /api/v1/settings|GET /api/v1/settings/email-template|GET /api/v1/settings/smtp|GET /api/v1/trunks|GET /api/v1/trunks/{name}|PATCH /api/v1/classes-of-service/{name}|PATCH /api/v1/extensions/{number}|PATCH /api/v1/extensions/{number}/follow-me|PATCH /api/v1/extensions/{number}/secretary-filter|PATCH /api/v1/inbound-routes/{name}|PATCH /api/v1/outbound-routes/{name}|PATCH /api/v1/schedules/{name}|PATCH /api/v1/settings|PATCH /api/v1/trunks/{name}|POST /api/v1/classes-of-service|POST /api/v1/extensions|POST /api/v1/extensions/{number}/sip-password|POST /api/v1/inbound-routes|POST /api/v1/outbound-routes|POST /api/v1/schedules|POST /api/v1/schedules/italian-holidays|POST /api/v1/settings/smtp/test|POST /api/v1/trunks|PUT /api/v1/extensions/{number}/follow-me|PUT /api/v1/extensions/{number}/pin|PUT /api/v1/extensions/{number}/secretary-filter|PUT /api/v1/extensions/{number}/user|PUT /api/v1/hot-desks/{desk}/occupant|PUT /api/v1/inbound-routes/{name}/record|PUT /api/v1/inbound-routes/{name}/rules|PUT /api/v1/inbound-routes/{name}/rules/order|PUT /api/v1/outbound-routes/{name}/fallback|PUT /api/v1/outbound-routes/{name}/record|PUT /api/v1/outbound-routes/{name}/rules|PUT /api/v1/outbound-routes/{name}/rules/order|PUT /api/v1/settings/email-template|PUT /api/v1/settings/smtp|PUT /api/v1/trunks/{name}/tariff'
 
-# f4g_v1 <nome> <metodo> <percorso> <cookie|-> [JSON]: v1 con il nome
-# prefissato da f4g-; corpo in /root/ui-f4g-<nome>.body.
-f4g_v1() {
-    v1 "f4g-$1" "${@:2}"
-}
 # f4g_api <nome> <metodo> <percorso> [JSON o @file]: v1 col token di
 # f4g-config, letto dal file d'intestazioni $f4g_auth; stampa il codice HTTP.
 f4g_api() {
@@ -18670,12 +18558,9 @@ f4g_api() {
     [ $# -lt 4 ] || args+=(-H 'Content-Type: application/json' --data "$4")
     ui_request "f4g-$1" "${args[@]}" "$ui_base$3"
 }
-f4g_get() {
-    json_get "/root/ui-f4g-$1.body" "$2"
-}
 # f4g_err <nome>: codice e campo dell'errore della v1.
 f4g_err() {
-    f4g_get "$1" '(d["error"]["code"], d["error"].get("field"))'
+    v_get f4g "$1" '(d["error"]["code"], d["error"].get("field"))'
 }
 # f4g_show <nome> <stato>: diagnostica prima di un controllo (v1_show:
 # sip_password, password, pin e token oscurati; token interi oscurati).
@@ -18686,27 +18571,15 @@ f4g_show() {
 f4g_not_json() {
     ! python3 -c 'import json, sys; json.load(open(sys.argv[1]))' "/root/ui-f4g-$1.body" 2>/dev/null
 }
-# f4g_login <nome> <tenant> <utente> <password>: login; stampa il cookie, o
-# nulla.
-f4g_login() {
-    local status
-    status=$(ui_request "f4g-$1" "${login_form[@]}" --data-urlencode "tenant=$2" \
-        --data-urlencode "username=$3" --data-urlencode "password=$4" "$ui_base/api/tenant_login")
-    echo "   | f4g-$1: login di $3 in $2 -> $status" >&2
-    if [ "$status" = "303" ]; then
-        session_cookie "f4g-$1"
-    fi
-    return 0
-}
 # f4g_app <nome> <nome dell'applicazione> <JSON dei grants> <file>: crea
 # l'applicazione (mrossi) e un token, scritto nel file d'intestazioni (root
 # 600, mai stampato); stampa l'id dell'applicazione.
 f4g_app() {
     local status id
-    status=$(f4g_v1 "$1" POST /api/v1/applications "$f4g_admin" "{\"name\":\"$2\",\"grants\":$3}")
+    status=$(v_v1 f4g "$1" POST /api/v1/applications "$f4g_admin" "{\"name\":\"$2\",\"grants\":$3}")
     f4g_show "$1" "$status" >&2
-    id=$(f4g_get "$1" 'd["id"]')
-    status=$(f4g_v1 "$1-token" POST "/api/v1/applications/$id/tokens" "$f4g_admin" '{"label":"f4g"}')
+    id=$(v_get f4g "$1" 'd["id"]')
+    status=$(v_v1 f4g "$1-token" POST "/api/v1/applications/$id/tokens" "$f4g_admin" '{"label":"f4g"}')
     echo "   | f4g-$1-token: $status" >&2
     if [ "$status" = 201 ]; then
         (umask 077 && json_get "/root/ui-f4g-$1-token.body" '"Authorization: Bearer " + d["value"]' >"$4")
@@ -18742,13 +18615,13 @@ f4g_detail() {
     local status
     status=$(f4g_api "$1" GET "/api/v1/extensions/$2")
     f4g_show "$1" "$status" >&2
-    echo "$status $(f4g_get "$1" '(d["display_name"], d.get("class_of_service"), "sip_password" in d)')"
+    echo "$status $(v_get f4g "$1" '(d["display_name"], d.get("class_of_service"), "sip_password" in d)')"
 }
 # f4g_desk_occupant: occupante della postazione 175 (col token), «libera»
 # se nessuno.
 f4g_desk_occupant() {
     f4g_api postazione GET "/api/v1/hot-desks/$f4g_desk" >/dev/null
-    f4g_get postazione 'd["occupant"] or "libera"'
+    v_get f4g postazione 'd["occupant"] or "libera"'
 }
 # f4g_fm_key: la chiave AstDB ygg/acme/followme/173, o nulla.
 f4g_fm_key() {
@@ -18772,9 +18645,9 @@ chmod 0700 "$f4g_tmp"
 restore_on_exit=f4g_restore
 f4g_auth="$f4g_tmp/token-config.hdr"
 f4g_auth_reader="$f4g_tmp/token-lettore.hdr"
-f4g_admin=$(f4g_login login-admin "$tenant_slug" mrossi password123)
+f4g_admin=$(v_login f4g login-admin "$tenant_slug" mrossi password123)
 check "login di mrossi in acme: cookie ygg_session" test -n "$f4g_admin"
-f4g_beta=$(f4g_login login-beta beta mrossi password123)
+f4g_beta=$(v_login f4g login-beta beta mrossi password123)
 check "login di mrossi in beta: cookie ygg_session" test -n "$f4g_beta"
 platform_login_request f4g-login-piattaforma password123 >/dev/null
 platform_cookie=$(header_values f4g-login-piattaforma set-cookie | sed -n 's/^\(ygg_platform_session=[^;]*\).*/\1/p' | head -n 1)
@@ -18785,8 +18658,8 @@ check "applicazione f4g-config (Extensions, Trunks, Routes: Scrittura; Cdr: Lett
     test -n "$f4g_config_id" -a "$(stat -c '%U %a' "$f4g_auth" 2>/dev/null)" = "root 600" -a -s "$f4g_auth"
 f4g_reader_id=$(f4g_app app-lettore f4g-lettore '[{"module":"Extensions","level":"Elenco"}]' "$f4g_auth_reader")
 check "applicazione f4g-lettore (solo Extensions: Elenco) con un token" test -n "$f4g_reader_id" -a -s "$f4g_auth_reader"
-ui_status=$(f4g_v1 openapi GET /api/v1/openapi.json -)
-f4g_out=$(f4g_get openapi '"|".join(sorted(m.upper() + " " + p for p, ops in d["paths"].items() for m in ops if m in ("get", "post", "put", "patch", "delete") and p.startswith(("/api/v1/extensions", "/api/v1/hot-desks", "/api/v1/trunks", "/api/v1/outbound-routes", "/api/v1/inbound-routes", "/api/v1/classes-of-service", "/api/v1/schedules", "/api/v1/settings")) and not (p.startswith("/api/v1/extensions/") and p.endswith("/voicemail") or p.startswith("/api/v1/settings/recordings"))))')
+ui_status=$(v_v1 f4g openapi GET /api/v1/openapi.json -)
+f4g_out=$(v_get f4g openapi '"|".join(sorted(m.upper() + " " + p for p, ops in d["paths"].items() for m in ops if m in ("get", "post", "put", "patch", "delete") and p.startswith(("/api/v1/extensions", "/api/v1/hot-desks", "/api/v1/trunks", "/api/v1/outbound-routes", "/api/v1/inbound-routes", "/api/v1/classes-of-service", "/api/v1/schedules", "/api/v1/settings")) and not (p.startswith("/api/v1/extensions/") and p.endswith("/voicemail") or p.startswith("/api/v1/settings/recordings"))))')
 echo "   | f4g-openapi: $ui_status, $(tr '|' '\n' <<<"$f4g_out" | grep -c .) rotte con i prefissi di 7a"
 diff <(tr '|' '\n' <<<"$f4g_routes_expected") <(tr '|' '\n' <<<"$f4g_out") | sed 's/^/   | /' || true
 check "GET /api/v1/openapi.json -> 200; le rotte con i prefissi di 7a sono esattamente le 66 del §15 (stato $ui_status)" \
@@ -18815,7 +18688,7 @@ for f4g_n in "$f4g_ext" "$f4g_ext2" "$f4g_desk"; do
     ui_status=$(f4g_api "interno-$f4g_n" POST /api/v1/extensions "{\"number\":\"$f4g_n\",\"display_name\":\"Configurazione F4g $f4g_n\"}")
     f4g_show "interno-$f4g_n" "$ui_status"
     check "POST /api/v1/extensions $f4g_n (f4g-config) -> 201 con sip_password (stato $ui_status)" \
-        test "$ui_status $(f4g_get "interno-$f4g_n" 'bool(d.get("sip_password"))')" = "201 True"
+        test "$ui_status $(v_get f4g "interno-$f4g_n" 'bool(d.get("sip_password"))')" = "201 True"
     check "password SIP di $f4g_n tenuta in un file root 600 (mai stampata)" \
         f4g_keep_secret "interno-$f4g_n" "$f4g_tmp/sip-$f4g_n"
 done
@@ -18831,7 +18704,7 @@ f4g_t=$(date +%s)
 ui_status=$(f4g_api nuova-password POST "/api/v1/extensions/$f4g_ext/sip-password")
 f4g_show nuova-password "$ui_status"
 check "POST /api/v1/extensions/$f4g_ext/sip-password (f4g-config) -> 200 con sip_password (stato $ui_status)" \
-    test "$ui_status $(f4g_get nuova-password 'sorted(d) == ["sip_password"] and bool(d["sip_password"])')" = "200 True"
+    test "$ui_status $(v_get f4g nuova-password 'sorted(d) == ["sip_password"] and bool(d["sip_password"])')" = "200 True"
 check "password SIP nuova di $f4g_ext in un file root 600" f4g_keep_secret nuova-password "$f4g_tmp/sip-$f4g_ext-nuova"
 check "la password nuova è diversa dalla vecchia (cmp, senza stamparle)" \
     not cmp -s "$f4g_tmp/sip-$f4g_ext" "$f4g_tmp/sip-$f4g_ext-nuova"
@@ -18849,7 +18722,7 @@ f4g_t=$(date +%s)
 ui_status=$(f4g_api composto PATCH "/api/v1/extensions/$f4g_ext2" '{"display_name":"Composto F4g","class_of_service":"f4gclasse"}')
 f4g_show composto "$ui_status"
 check "PATCH /api/v1/extensions/$f4g_ext2 display_name e class_of_service -> 200 con i due campi (stato $ui_status)" \
-    test "$ui_status $(f4g_get composto '(d["display_name"], d["class_of_service"])')" = "200 ('Composto F4g', 'f4gclasse')"
+    test "$ui_status $(v_get f4g composto '(d["display_name"], d["class_of_service"])')" = "200 ('Composto F4g', 'f4gclasse')"
 check "reload riuscito dopo il PATCH composto, entro 30 s" wait_for 30 reload_ok_since "$f4g_t"
 check "pjsip.conf: l'endpoint $tenant_slug-$f4g_ext2 usa il context della classe f4gclasse" \
     grep -qxF "context = tenant-$tenant_slug-cos_f4gclasse" /etc/yggdrasil/asterisk/pjsip.conf
@@ -18880,7 +18753,7 @@ f4g_t=$(date +%s)
 ui_status=$(f4g_api classe-rotte PATCH /api/v1/classes-of-service/f4gclasse '{"allowed_routes":["f4gout"]}')
 f4g_show classe-rotte "$ui_status"
 check "PATCH /api/v1/classes-of-service/f4gclasse allowed_routes [f4gout] -> 200 (stato $ui_status)" \
-    test "$ui_status $(f4g_get classe-rotte 'd["allowed_routes"]')" = "200 ['f4gout']"
+    test "$ui_status $(v_get f4g classe-rotte 'd["allowed_routes"]')" = "200 ['f4gout']"
 check "reload riuscito dopo il PATCH della classe, entro 30 s" wait_for 30 reload_ok_since "$f4g_t"
 check "operatore in ascolto sulla 5060 (risponde a qualunque numero)" \
     sipp_relay prov start f4g-prov -sf /sipp/uas.xml -p 5060 -m 1
@@ -18930,7 +18803,7 @@ f4g_t=$(date +%s)
 ui_status=$(f4g_api trunk POST /api/v1/trunks "@$f4g_tmp/trunk-body.json")
 f4g_show trunk "$ui_status"
 check "POST /api/v1/trunks f4gtrunk (registrazione, f4g-config) -> 201 senza password nella risposta (stato $ui_status)" \
-    test "$ui_status $(f4g_get trunk '"password" in d')" = "201 False"
+    test "$ui_status $(v_get f4g trunk '"password" in d')" = "201 False"
 check "reload riuscito dopo il trunk, entro 30 s" wait_for 30 reload_ok_since "$f4g_t"
 f4g_lines=$(f4g_password_lines "$f4g_tmp/trunk-password")
 check "pjsip.conf ha la riga della password di f4gtrunk (righe: ${f4g_lines:-?})" test "$f4g_lines" = "1"
@@ -18938,14 +18811,14 @@ f4g_t=$(date +%s)
 ui_status=$(f4g_api trunk-patch PATCH /api/v1/trunks/f4gtrunk '{"max_channels":3,"accepts_foreign_cli":true}')
 f4g_show trunk-patch "$ui_status"
 check "PATCH /api/v1/trunks/f4gtrunk max_channels 3 e accepts_foreign_cli senza password -> 200 senza password (stato $ui_status)" \
-    test "$ui_status $(f4g_get trunk-patch '(d["max_channels"], d["accepts_foreign_cli"], "password" in d)')" = "200 (3, True, False)"
+    test "$ui_status $(v_get f4g trunk-patch '(d["max_channels"], d["accepts_foreign_cli"], "password" in d)')" = "200 (3, True, False)"
 check "reload riuscito dopo il PATCH del trunk, entro 30 s" wait_for 30 reload_ok_since "$f4g_t"
 f4g_lines=$(f4g_password_lines "$f4g_tmp/trunk-password")
 check "la password salvata resta: pjsip.conf ha ancora la stessa riga (righe: ${f4g_lines:-?})" test "$f4g_lines" = "1"
 ui_status=$(f4g_api listino PUT /api/v1/trunks/f4gtrunk/tariff '{"tariff":[{"prefix":"0173","per_minute":10,"setup":0}]}')
 f4g_show listino "$ui_status"
 check "PUT /api/v1/trunks/f4gtrunk/tariff -> 200 con il listino (stato $ui_status)" \
-    test "$ui_status $(f4g_get listino '[(t["prefix"], t["per_minute"]) for t in d["tariff"]]')" = "200 [('0173', 10)]"
+    test "$ui_status $(v_get f4g listino '[(t["prefix"], t["per_minute"]) for t in d["tariff"]]')" = "200 [('0173', 10)]"
 f4g_t=$(date +%s)
 ui_status=$(f4g_api trunk-via DELETE /api/v1/trunks/f4gtrunk)
 f4g_show trunk-via "$ui_status"
@@ -18958,7 +18831,7 @@ echo "-- 7. postazione e follow-me: $f4g_desk postazione, occupata da $f4g_ext e
 ui_status=$(f4g_api postazione-patch PATCH "/api/v1/extensions/$f4g_desk" '{"hot_desk":true}')
 f4g_show postazione-patch "$ui_status"
 check "PATCH /api/v1/extensions/$f4g_desk hot_desk=true -> 200 (stato $ui_status)" \
-    test "$ui_status $(f4g_get postazione-patch 'd["hot_desk"]')" = "200 True"
+    test "$ui_status $(v_get f4g postazione-patch 'd["hot_desk"]')" = "200 True"
 ui_status=$(f4g_api occupa PUT "/api/v1/hot-desks/$f4g_desk/occupant" "{\"extension\":\"$f4g_ext\"}")
 f4g_show occupa "$ui_status"
 check "PUT /api/v1/hot-desks/$f4g_desk/occupant $f4g_ext -> 200 (stato $ui_status)" test "$ui_status" = "200"
@@ -18978,7 +18851,7 @@ check "PUT /api/v1/extensions/$f4g_ext/follow-me (passo $f4g_ext2) -> 200 (stato
 ui_status=$(f4g_api fm-attivo PATCH "/api/v1/extensions/$f4g_ext/follow-me" '{"active":true}')
 f4g_show fm-attivo "$ui_status"
 check "PATCH /api/v1/extensions/$f4g_ext/follow-me {\"active\":true} -> 200 attivo (stato $ui_status)" \
-    test "$ui_status $(f4g_get fm-attivo 'd["active"]')" = "200 True"
+    test "$ui_status $(v_get f4g fm-attivo 'd["active"]')" = "200 True"
 echo "   | chiave ygg/$tenant_slug/followme/$f4g_ext: $(f4g_fm_key)"
 check "la chiave AstDB ygg/$tenant_slug/followme/$f4g_ext vale 1 (entro 10 s)" \
     wait_for 10 eval 'test "$(f4g_fm_key)" = 1'
@@ -18988,43 +18861,43 @@ ui_status=$(f4g_api impostazioni-token PATCH /api/v1/settings '{"timezone":"Euro
 f4g_show impostazioni-token "$ui_status"
 check "PATCH /api/v1/settings col token di f4g-config (Cdr: Lettura) -> 403 forbidden (stato $ui_status)" \
     test "$ui_status $(f4g_err impostazioni-token)" = "403 ('forbidden', None)"
-ui_status=$(f4g_v1 impostazioni GET /api/v1/settings "$f4g_admin")
+ui_status=$(v_v1 f4g impostazioni GET /api/v1/settings "$f4g_admin")
 f4g_show impostazioni "$ui_status"
-f4g_tz=$(f4g_get impostazioni 'd["timezone"]')
+f4g_tz=$(v_get f4g impostazioni 'd["timezone"]')
 check "GET /api/v1/settings -> 200 con il fuso (${f4g_tz:-?})" test "$ui_status" = "200" -a -n "$f4g_tz"
 f4g_tz_new=Europe/Berlin
 [ "$f4g_tz" != "$f4g_tz_new" ] || f4g_tz_new=Europe/Rome
 f4g_t=$(date +%s)
-ui_status=$(f4g_v1 fuso PATCH /api/v1/settings "$f4g_admin" "{\"timezone\":\"$f4g_tz_new\"}")
+ui_status=$(v_v1 f4g fuso PATCH /api/v1/settings "$f4g_admin" "{\"timezone\":\"$f4g_tz_new\"}")
 f4g_show fuso "$ui_status"
 check "PATCH /api/v1/settings timezone $f4g_tz_new -> 200 (stato $ui_status)" \
-    test "$ui_status $(f4g_get fuso 'd["timezone"]')" = "200 $f4g_tz_new"
+    test "$ui_status $(v_get f4g fuso 'd["timezone"]')" = "200 $f4g_tz_new"
 check "reload riuscito dopo il fuso, entro 30 s" wait_for 30 reload_ok_since "$f4g_t"
 f4g_t=$(date +%s)
-ui_status=$(f4g_v1 fuso-ritorno PATCH /api/v1/settings "$f4g_admin" "{\"timezone\":\"$f4g_tz\"}")
+ui_status=$(v_v1 f4g fuso-ritorno PATCH /api/v1/settings "$f4g_admin" "{\"timezone\":\"$f4g_tz\"}")
 f4g_show fuso-ritorno "$ui_status"
 check "PATCH /api/v1/settings timezone $f4g_tz (ritorno) -> 200 (stato $ui_status)" \
-    test "$ui_status $(f4g_get fuso-ritorno 'd["timezone"]')" = "200 $f4g_tz"
+    test "$ui_status $(v_get f4g fuso-ritorno 'd["timezone"]')" = "200 $f4g_tz"
 check "reload riuscito dopo il ritorno del fuso, entro 30 s" wait_for 30 reload_ok_since "$f4g_t"
-f4g_smtp_before=$(f4g_v1 smtp-prima GET /api/v1/settings/smtp "$f4g_admin")
+f4g_smtp_before=$(v_v1 f4g smtp-prima GET /api/v1/settings/smtp "$f4g_admin")
 f4g_show smtp-prima "$f4g_smtp_before"
 cp /root/ui-f4g-smtp-prima.body "$f4g_tmp/smtp-prima.json" 2>/dev/null || true
 (umask 077 && python3 -c 'import secrets; print("f4g" + secrets.token_hex(12))' >"$f4g_tmp/smtp-password")
 f4g_secret_body "{\"host\":\"$f4g_smtp_host\",\"port\":2525,\"security\":\"none\",\"user\":\"f4gposta\",\"password\":\"@SEGRETO@\",\"from\":\"pbx-f4g@example.test\"}" \
     "$f4g_tmp/smtp-password" "$f4g_tmp/smtp-body.json"
-ui_status=$(f4g_v1 smtp PUT /api/v1/settings/smtp "$f4g_admin" "@$f4g_tmp/smtp-body.json")
+ui_status=$(v_v1 f4g smtp PUT /api/v1/settings/smtp "$f4g_admin" "@$f4g_tmp/smtp-body.json")
 f4g_show smtp "$ui_status"
 check "PUT /api/v1/settings/smtp con password -> 200 senza password (stato $ui_status)" \
-    test "$ui_status $(f4g_get smtp '("password" in d, d["password_set"])')" = "200 (False, True)"
-ui_status=$(f4g_v1 smtp-letto GET /api/v1/settings/smtp "$f4g_admin")
+    test "$ui_status $(v_get f4g smtp '("password" in d, d["password_set"])')" = "200 (False, True)"
+ui_status=$(v_v1 f4g smtp-letto GET /api/v1/settings/smtp "$f4g_admin")
 f4g_show smtp-letto "$ui_status"
 check "GET /api/v1/settings/smtp -> 200 con password_set true e senza password (stato $ui_status)" \
-    test "$ui_status $(f4g_get smtp-letto '(d["host"], d["password_set"], "password" in d)')" = "200 ('$f4g_smtp_host', True, False)"
+    test "$ui_status $(v_get f4g smtp-letto '(d["host"], d["password_set"], "password" in d)')" = "200 ('$f4g_smtp_host', True, False)"
 
 echo "-- 9. legame utente: con f4g-config PUT /api/v1/extensions/$f4g_ext/user -> 403 user_required; con la sessione di mrossi 200"
-ui_status=$(f4g_v1 legabili GET "/api/v1/extensions/linkable-users?limit=200" "$f4g_admin")
-f4g_mrossi_id=$(f4g_get legabili 'next(u["id"] for u in d["items"] if u["username"] == "mrossi")')
-f4g_link=$(f4g_get legabili '" ".join(next((u["id"], u["username"]) for u in sorted(d["items"], key=lambda u: u["username"] != "mrossi") if u["extension"] is None))')
+ui_status=$(v_v1 f4g legabili GET "/api/v1/extensions/linkable-users?limit=200" "$f4g_admin")
+f4g_mrossi_id=$(v_get f4g legabili 'next(u["id"] for u in d["items"] if u["username"] == "mrossi")')
+f4g_link=$(v_get f4g legabili '" ".join(next((u["id"], u["username"]) for u in sorted(d["items"], key=lambda u: u["username"] != "mrossi") if u["extension"] is None))')
 f4g_link_id=${f4g_link%% *}
 echo "   | f4g-legabili: $ui_status, utente da legare: ${f4g_link#* }"
 check "GET /api/v1/extensions/linkable-users (mrossi) -> 200 con l'id di mrossi e un utente senza interno (stato $ui_status)" \
@@ -19033,21 +18906,21 @@ ui_status=$(f4g_api lega-token PUT "/api/v1/extensions/$f4g_ext/user" "{\"user_i
 f4g_show lega-token "$ui_status"
 check "PUT /api/v1/extensions/$f4g_ext/user col token di f4g-config -> 403 user_required (stato $ui_status)" \
     test "$ui_status $(f4g_err lega-token)" = "403 ('user_required', None)"
-ui_status=$(f4g_v1 lega PUT "/api/v1/extensions/$f4g_ext/user" "$f4g_admin" "{\"user_id\":\"$f4g_link_id\"}")
+ui_status=$(v_v1 f4g lega PUT "/api/v1/extensions/$f4g_ext/user" "$f4g_admin" "{\"user_id\":\"$f4g_link_id\"}")
 f4g_show lega "$ui_status"
 check "PUT /api/v1/extensions/$f4g_ext/user con la sessione di mrossi -> 200 legato a ${f4g_link#* } (stato $ui_status)" \
-    test "$ui_status $(f4g_get lega 'd["user"]["username"]')" = "200 ${f4g_link#* }"
-ui_status=$(f4g_v1 slega PUT "/api/v1/extensions/$f4g_ext/user" "$f4g_admin" '{"user_id":null}')
+    test "$ui_status $(v_get f4g lega 'd["user"]["username"]')" = "200 ${f4g_link#* }"
+ui_status=$(v_v1 f4g slega PUT "/api/v1/extensions/$f4g_ext/user" "$f4g_admin" '{"user_id":null}')
 f4g_show slega "$ui_status"
 check "PUT /api/v1/extensions/$f4g_ext/user null (sessione di mrossi) -> 200 senza utente (stato $ui_status)" \
-    test "$ui_status $(f4g_get slega 'd.get("user")')" = "200 None"
+    test "$ui_status $(v_get f4g slega 'd.get("user")')" = "200 None"
 
 echo "-- 10. tenant: Yggdrasil-Tenant: beta col token di acme -> 403 tenant_mismatch; con la sessione di beta $f4g_ext non esiste"
 ui_status=$(ui_request f4g-altro-tenant -X GET -H "@$f4g_auth" -H 'Yggdrasil-Tenant: beta' "$ui_base/api/v1/extensions/$f4g_ext")
 f4g_show altro-tenant "$ui_status"
 check "GET /api/v1/extensions/$f4g_ext col token di acme e Yggdrasil-Tenant: beta -> 403 tenant_mismatch (stato $ui_status)" \
     test "$ui_status $(f4g_err altro-tenant)" = "403 ('tenant_mismatch', None)"
-ui_status=$(f4g_v1 beta-dettaglio GET "/api/v1/extensions/$f4g_ext" "$f4g_beta")
+ui_status=$(v_v1 f4g beta-dettaglio GET "/api/v1/extensions/$f4g_ext" "$f4g_beta")
 f4g_show beta-dettaglio "$ui_status"
 check "GET /api/v1/extensions/$f4g_ext con la sessione di beta -> 404 not_found (stato $ui_status)" \
     test "$ui_status $(f4g_err beta-dettaglio)" = "404 ('not_found', None)"
@@ -19077,12 +18950,12 @@ case "$f4g_smtp_before" in
 200)
     # Il server di prima senza password: password vuota (nessuna password).
     f4g_out=$(python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); print(json.dumps({"host": d["host"], "port": d["port"], "security": d["security"], "user": d["user"], "from": d["from"], "password": ""}))' "$f4g_tmp/smtp-prima.json")
-    ui_status=$(f4g_v1 smtp-ritorno PUT /api/v1/settings/smtp "$f4g_admin" "$f4g_out")
+    ui_status=$(v_v1 f4g smtp-ritorno PUT /api/v1/settings/smtp "$f4g_admin" "$f4g_out")
     f4g_show smtp-ritorno "$ui_status"
     check "PUT /api/v1/settings/smtp: il server di prima -> 200 (stato $ui_status)" test "$ui_status" = "200"
     ;;
 *)
-    ui_status=$(f4g_v1 smtp-via DELETE /api/v1/settings/smtp "$f4g_admin")
+    ui_status=$(v_v1 f4g smtp-via DELETE /api/v1/settings/smtp "$f4g_admin")
     f4g_show smtp-via "$ui_status"
     check "DELETE /api/v1/settings/smtp (prima non c'era) -> 204 (stato $ui_status)" test "$ui_status" = "204"
     ;;
@@ -19104,7 +18977,7 @@ for f4g_path in classes-of-service/f4gclasse outbound-routes/f4gout schedules/f4
     check "DELETE /api/v1/$f4g_path -> 204 (stato $ui_status)" test "$ui_status" = "204"
 done
 for f4g_n in "$f4g_config_id" "$f4g_reader_id"; do
-    ui_status=$(f4g_v1 app-via DELETE "/api/v1/applications/$f4g_n" "$f4g_admin")
+    ui_status=$(v_v1 f4g app-via DELETE "/api/v1/applications/$f4g_n" "$f4g_admin")
     check "DELETE dell'applicazione $f4g_n -> 204 (stato $ui_status)" test "$ui_status" = "204"
 done
 check "reload riuscito dopo la pulizia, entro 30 s" wait_for 30 reload_ok_since "$f4g_t"
@@ -19159,11 +19032,6 @@ f4h_tmp=/var/tmp/f4h
 
 f4h_routes_expected='DELETE /api/v1/conference-rooms/{number}|DELETE /api/v1/ivrs/{name}|DELETE /api/v1/page-groups/{name}|DELETE /api/v1/parking-lots/{name}|DELETE /api/v1/queues/{number}|DELETE /api/v1/recordings/{id}|DELETE /api/v1/ring-groups/{name}|DELETE /api/v1/sounds/{name}|DELETE /api/v1/voicemail-boxes/{number}/messages/{id}|GET /api/v1/conference-rooms|GET /api/v1/conference-rooms/{number}|GET /api/v1/conference-rooms/{number}/live|GET /api/v1/extensions/{number}/voicemail|GET /api/v1/ivrs|GET /api/v1/ivrs/{name}|GET /api/v1/page-groups|GET /api/v1/page-groups/{name}|GET /api/v1/parking-lots|GET /api/v1/parking-lots/{name}|GET /api/v1/parking-lots/{name}/live|GET /api/v1/queues|GET /api/v1/queues/{number}|GET /api/v1/queues/{number}/live|GET /api/v1/recordings|GET /api/v1/recordings/{id}|GET /api/v1/recordings/{id}/audio|GET /api/v1/ring-groups|GET /api/v1/ring-groups/{name}|GET /api/v1/settings/recordings|GET /api/v1/settings/recordings/retention-preview|GET /api/v1/sounds|GET /api/v1/sounds/{name}|GET /api/v1/sounds/{name}/file|GET /api/v1/voicemail-boxes|GET /api/v1/voicemail-boxes/{number}/messages|GET /api/v1/voicemail-boxes/{number}/messages/{id}/audio|PATCH /api/v1/conference-rooms/{number}|PATCH /api/v1/extensions/{number}/voicemail|PATCH /api/v1/ivrs/{name}|PATCH /api/v1/page-groups/{name}|PATCH /api/v1/parking-lots/{name}|PATCH /api/v1/queues/{number}|PATCH /api/v1/ring-groups/{name}|PATCH /api/v1/settings/recordings|PATCH /api/v1/sounds/{name}|PATCH /api/v1/voicemail-boxes/{number}/messages/{id}|POST /api/v1/conference-rooms|POST /api/v1/conference-rooms/{number}/end|POST /api/v1/conference-rooms/{number}/lock|POST /api/v1/conference-rooms/{number}/participants/{channel}/kick|POST /api/v1/conference-rooms/{number}/participants/{channel}/mute|POST /api/v1/conference-rooms/{number}/participants/{channel}/unmute|POST /api/v1/conference-rooms/{number}/unlock|POST /api/v1/ivrs|POST /api/v1/page-groups|POST /api/v1/parking-lots|POST /api/v1/queues|POST /api/v1/queues/{number}/agents/{extension}/login|POST /api/v1/queues/{number}/agents/{extension}/logout|POST /api/v1/queues/{number}/agents/{extension}/pause|POST /api/v1/queues/{number}/agents/{extension}/resume|POST /api/v1/ring-groups|POST /api/v1/sounds|PUT /api/v1/sounds/{name}/file'
 
-# f4h_v1 <nome> <metodo> <percorso> <cookie|-> [JSON]: v1 con il nome
-# prefissato da f4h-; corpo in /root/ui-f4h-<nome>.body.
-f4h_v1() {
-    v1 "f4h-$1" "${@:2}"
-}
 # f4h_api <nome> <metodo> <percorso> [JSON o @file]: v1 col token di f4h-app,
 # letto dal file d'intestazioni $f4h_auth; stampa il codice HTTP.
 f4h_api() {
@@ -19171,31 +19039,14 @@ f4h_api() {
     [ $# -lt 4 ] || args+=(-H 'Content-Type: application/json' --data "$4")
     ui_request "f4h-$1" "${args[@]}" "$ui_base$3"
 }
-# f4h_get <nome> <espressione Python su d>: valore dal corpo di
-# /root/ui-f4h-<nome>.body.
-f4h_get() {
-    json_get "/root/ui-f4h-$1.body" "$2"
-}
 # f4h_err <nome>: codice e campo dell'errore della v1.
 f4h_err() {
-    f4h_get "$1" '(d["error"]["code"], d["error"].get("field"))'
+    v_get f4h "$1" '(d["error"]["code"], d["error"].get("field"))'
 }
 # f4h_show <nome> <stato>: diagnostica prima di un controllo (v1_show: segreti
 # oscurati), con token e numeri di nove cifre e più oscurati.
 f4h_show() {
     v1_show "f4h-$1" "$2" | sed -E 's/yggt_[a-z0-9-]+_[0-9a-f]{16}_[A-Za-z0-9]{43}/***/g; s/[0-9+]{9,}/***/g'
-}
-# f4h_login <nome> <tenant> <utente> <password>: login; stampa il cookie, o
-# nulla.
-f4h_login() {
-    local status
-    status=$(ui_request "f4h-$1" "${login_form[@]}" --data-urlencode "tenant=$2" \
-        --data-urlencode "username=$3" --data-urlencode "password=$4" "$ui_base/api/tenant_login")
-    echo "   | f4h-$1: login di $3 in $2 -> $status" >&2
-    if [ "$status" = "303" ]; then
-        session_cookie "f4h-$1"
-    fi
-    return 0
 }
 # f4h_not_json <nome>: il corpo di /root/ui-f4h-<nome>.body non è JSON.
 f4h_not_json() {
@@ -19206,10 +19057,10 @@ f4h_not_json() {
 # d'intestazioni (root 600, mai stampato); stampa l'id dell'applicazione.
 f4h_app() {
     local status id
-    status=$(f4h_v1 "$1" POST /api/v1/applications "$f4h_priv" "{\"name\":\"$2\",\"grants\":$3}")
+    status=$(v_v1 f4h "$1" POST /api/v1/applications "$f4h_priv" "{\"name\":\"$2\",\"grants\":$3}")
     f4h_show "$1" "$status" >&2
-    id=$(f4h_get "$1" 'd["id"]')
-    status=$(f4h_v1 "$1-token" POST "/api/v1/applications/$id/tokens" "$f4h_priv" '{"label":"f4h"}')
+    id=$(v_get f4h "$1" 'd["id"]')
+    status=$(v_v1 f4h "$1-token" POST "/api/v1/applications/$id/tokens" "$f4h_priv" '{"label":"f4h"}')
     echo "   | f4h-$1-token: $status" >&2
     if [ "$status" = 201 ]; then
         (umask 077 && json_get "/root/ui-f4h-$1-token.body" '"Authorization: Bearer " + d["value"]' >"$4")
@@ -19260,17 +19111,17 @@ f4h_queue_has() {
 # (GET …/live col token) soddisfa l'espressione.
 f4h_agent() {
     [ "$(f4h_api coda-live GET /api/v1/queues/831/live)" = "200" ] &&
-        [ "$(f4h_get coda-live "next((bool($2) for a in d[\"agents\"] if a[\"extension\"] == \"$1\"), False)")" = "True" ]
+        [ "$(v_get f4h coda-live "next((bool($2) for a in d[\"agents\"] if a[\"extension\"] == \"$1\"), False)")" = "True" ]
 }
 # f4h_msgs_are <numero>: i messaggi della casella 182 (token di f4h-app).
 f4h_msgs_are() {
     [ "$(f4h_api messaggi GET "/api/v1/voicemail-boxes/$f4h_ext/messages?limit=200")" = "200" ] &&
-        [ "$(f4h_get messaggi 'len(d["items"])')" = "$1" ]
+        [ "$(v_get f4h messaggi 'len(d["items"])')" = "$1" ]
 }
 # f4h_rec_found: la prima registrazione dell'interno 182 (token di f4h-app).
 f4h_rec_found() {
     [ "$(f4h_api rec-elenco GET "/api/v1/recordings?extension=$f4h_ext&limit=1")" = "200" ] &&
-        [ "$(f4h_get rec-elenco 'len(d["items"])')" = "1" ]
+        [ "$(v_get f4h rec-elenco 'len(d["items"])')" = "1" ]
 }
 # f4h_call <tasti> <secondi>: il telefono del provider chiama il DID della
 # rotta f4hin, preme i tasti e resta in linea per <secondi>, poi chiude. Il
@@ -19298,9 +19149,9 @@ f4h_auth_reader="$f4h_tmp/token-lettore.hdr"
 check "ruolo f4h-privacy e utente f4h-admin creati in MongoDB" mongo_rec f4h-ruolo
 cp "$rec_relay_file" "$f4h_tmp/ruolo.txt"
 f4h_uid=$(sed -n 's/^f4h-ruolo-creato //p' "$f4h_tmp/ruolo.txt")
-f4h_priv=$(f4h_login login-admin "$tenant_slug" f4h-admin password123)
+f4h_priv=$(v_login f4h login-admin "$tenant_slug" f4h-admin password123)
 check "login di f4h-admin in acme: cookie ygg_session" test -n "$f4h_priv" -a -n "$f4h_uid"
-f4h_beta=$(f4h_login login-beta beta mrossi password123)
+f4h_beta=$(v_login f4h login-beta beta mrossi password123)
 check "login di mrossi in beta: cookie ygg_session" test -n "$f4h_beta"
 platform_login_request f4h-login-piattaforma password123 >/dev/null
 platform_cookie=$(header_values f4h-login-piattaforma set-cookie | sed -n 's/^\(ygg_platform_session=[^;]*\).*/\1/p' | head -n 1)
@@ -19311,8 +19162,8 @@ check "applicazione f4h-app (dodici moduli, CallRecordings e PersonalData: Lettu
     test -n "$f4h_app_id" -a "$(stat -c '%U %a' "$f4h_auth" 2>/dev/null)" = "root 600" -a -s "$f4h_auth"
 f4h_reader_id=$(f4h_app app-lettore f4h-lettore '[{"module":"Queues","level":"Elenco"},{"module":"Voicemail","level":"Elenco"}]' "$f4h_auth_reader")
 check "applicazione f4h-lettore (Queues e Voicemail: Elenco) con un token" test -n "$f4h_reader_id" -a -s "$f4h_auth_reader"
-ui_status=$(f4h_v1 openapi GET /api/v1/openapi.json -)
-f4h_out=$(f4h_get openapi '"|".join(sorted(m.upper() + " " + p for p, ops in d["paths"].items() for m in ops if m in ("get", "post", "put", "patch", "delete") and (p.startswith(("/api/v1/sounds", "/api/v1/ivrs", "/api/v1/ring-groups", "/api/v1/page-groups", "/api/v1/parking-lots", "/api/v1/conference-rooms", "/api/v1/voicemail-boxes", "/api/v1/recordings", "/api/v1/queues", "/api/v1/settings/recordings")) or p == "/api/v1/extensions/{number}/voicemail")))')
+ui_status=$(v_v1 f4h openapi GET /api/v1/openapi.json -)
+f4h_out=$(v_get f4h openapi '"|".join(sorted(m.upper() + " " + p for p, ops in d["paths"].items() for m in ops if m in ("get", "post", "put", "patch", "delete") and (p.startswith(("/api/v1/sounds", "/api/v1/ivrs", "/api/v1/ring-groups", "/api/v1/page-groups", "/api/v1/parking-lots", "/api/v1/conference-rooms", "/api/v1/voicemail-boxes", "/api/v1/recordings", "/api/v1/queues", "/api/v1/settings/recordings")) or p == "/api/v1/extensions/{number}/voicemail")))')
 echo "   | f4h-openapi: $ui_status, $(tr '|' '\n' <<<"$f4h_out" | grep -c .) rotte di 7b"
 diff <(tr '|' '\n' <<<"$f4h_routes_expected") <(tr '|' '\n' <<<"$f4h_out") | sed 's/^/   | /' || true
 check "GET /api/v1/openapi.json -> 200 con le 64 rotte di 7b, né una di più né una di meno" \
@@ -19350,12 +19201,12 @@ head -c $((21 * 1024 * 1024)) /dev/zero >"$f4h_tmp/grande.wav"
 ui_status=$(f4h_api suono POST /api/v1/sounds '{"name":"f4hbenvenuto","description":"Benvenuto F4h"}')
 f4h_show suono "$ui_status"
 check "POST /api/v1/sounds f4hbenvenuto (f4h-app) -> 201 in attesa, durata 0 (stato $ui_status)" \
-    test "$ui_status $(f4h_get suono '(d["origin"], d["duration_ms"])')" = "201 ('pending', 0)"
+    test "$ui_status $(v_get f4h suono '(d["origin"], d["duration_ms"])')" = "201 ('pending', 0)"
 ui_status=$(f4h_file suono-file /api/v1/sounds/f4hbenvenuto/file audio/wav "$f4h_tmp/benvenuto.wav")
 f4h_show suono-file "$ui_status"
 check "PUT /api/v1/sounds/f4hbenvenuto/file (WAV) -> 200 con duration_ms > 0 (stato $ui_status)" \
-    test "$ui_status $(f4h_get suono-file 'd["duration_ms"] > 0')" = "200 True"
-f4h_dur=$(f4h_get suono-file 'd["duration_ms"]')
+    test "$ui_status $(v_get f4h suono-file 'd["duration_ms"] > 0')" = "200 True"
+f4h_dur=$(v_get f4h suono-file 'd["duration_ms"]')
 ui_status=$(f4h_api suono-letto GET /api/v1/sounds/f4hbenvenuto/file)
 echo "   | f4h-suono-letto: $ui_status $(head -c 4 /root/ui-f4h-suono-letto.body | tr -c 'A-Za-z' '.') $(header_values f4h-suono-letto content-type)"
 check "GET /api/v1/sounds/f4hbenvenuto/file -> 200 audio/wav che comincia con RIFF (stato $ui_status)" \
@@ -19369,7 +19220,7 @@ check "il 422 non riporta testo della libreria di decodifica (grep -c: $(grep -c
 ui_status=$(f4h_api suono-dopo GET /api/v1/sounds/f4hbenvenuto)
 f4h_show suono-dopo "$ui_status"
 check "il file di prima resta: la durata è ancora $f4h_dur ms (stato $ui_status)" \
-    test "$ui_status $(f4h_get suono-dopo 'd["duration_ms"]')" = "200 $f4h_dur"
+    test "$ui_status $(v_get f4h suono-dopo 'd["duration_ms"]')" = "200 $f4h_dur"
 ui_status=$(f4h_file suono-grande /api/v1/sounds/f4hbenvenuto/file audio/wav "$f4h_tmp/grande.wav")
 f4h_show suono-grande "$ui_status"
 check "PUT di 21 MiB -> 413 (stato $ui_status)" test "$ui_status" = "413"
@@ -19381,7 +19232,7 @@ for f4h_n in "$f4h_ext" "$f4h_ext2"; do
     ui_status=$(f4h_api "interno-$f4h_n" POST /api/v1/extensions "{\"number\":\"$f4h_n\",\"display_name\":\"Prova F4h $f4h_n\"}")
     f4h_show "interno-$f4h_n" "$ui_status"
     check "POST /api/v1/extensions $f4h_n (f4h-app) -> 201 con sip_password (stato $ui_status)" \
-        test "$ui_status $(f4h_get "interno-$f4h_n" 'bool(d.get("sip_password"))')" = "201 True"
+        test "$ui_status $(v_get f4h "interno-$f4h_n" 'bool(d.get("sip_password"))')" = "201 True"
     check "password SIP di $f4h_n tenuta in un file root 600 (mai stampata)" \
         f4h_keep_secret "interno-$f4h_n" "$f4h_tmp/sip-$f4h_n"
 done
@@ -19392,13 +19243,13 @@ f4h_t=$(date +%s)
 ui_status=$(f4h_api coda POST /api/v1/queues "{\"number\":\"831\",\"display_name\":\"Coda F4h\",\"strategy\":\"ring_all\",\"members\":[\"$f4h_ext\",\"$f4h_ext2\"]}")
 f4h_show coda "$ui_status"
 check "POST /api/v1/queues 831 con $f4h_ext e $f4h_ext2 (f4h-app) -> 201 (stato $ui_status)" \
-    test "$ui_status $(f4h_get coda '(d["number"], d["members"])')" = "201 ('831', ['$f4h_ext', '$f4h_ext2'])"
+    test "$ui_status $(v_get f4h coda '(d["number"], d["members"])')" = "201 ('831', ['$f4h_ext', '$f4h_ext2'])"
 check "reload riuscito dopo la coda, entro 30 s" wait_for 30 reload_ok_since "$f4h_t"
 f4h_t=$(date +%s)
 ui_status=$(f4h_api coda-imp PATCH /api/v1/queues/831 '{"join_sound":"f4hbenvenuto","agent_ring_s":10,"max_wait_s":120}')
 f4h_show coda-imp "$ui_status"
 check "PATCH /api/v1/queues/831 join_sound, agent_ring_s e max_wait_s in una richiesta -> 200 con i tre valori (stato $ui_status)" \
-    test "$ui_status $(f4h_get coda-imp '(d["join_sound"], d["agent_ring_s"], d["max_wait_s"])')" = "200 ('f4hbenvenuto', 10, 120)"
+    test "$ui_status $(v_get f4h coda-imp '(d["join_sound"], d["agent_ring_s"], d["max_wait_s"])')" = "200 ('f4hbenvenuto', 10, 120)"
 check "reload riuscito dopo il PATCH della coda, entro 30 s" wait_for 30 reload_ok_since "$f4h_t"
 ui_status=$(f4h_api coda-mai PATCH /api/v1/queues/831 '{"display_name":"Mai scritta","on_timeout":{"kind":"extension","number":"899"}}')
 f4h_show coda-mai "$ui_status"
@@ -19407,7 +19258,7 @@ check "PATCH /api/v1/queues/831 con display_name nuovo e on_timeout verso 899 in
 ui_status=$(f4h_api coda-resta GET /api/v1/queues/831)
 f4h_show coda-resta "$ui_status"
 check "la coda 831 resta com'era: nome, join_sound, max_wait_s e on_timeout (stato $ui_status)" \
-    test "$ui_status $(f4h_get coda-resta '(d["display_name"], d["join_sound"], d["max_wait_s"], d["on_timeout"])')" = "200 ('Coda F4h', 'f4hbenvenuto', 120, None)"
+    test "$ui_status $(v_get f4h coda-resta '(d["display_name"], d["join_sound"], d["max_wait_s"], d["on_timeout"])')" = "200 ('Coda F4h', 'f4hbenvenuto', 120, None)"
 check "Asterisk ha caricato la coda 831 con $f4h_ext2 entro 30 s" wait_for 30 f4h_queue_has "$f4h_ext2"
 ui_status=$(f4h_api coda-pausa POST "/api/v1/queues/831/agents/$f4h_ext2/pause")
 f4h_show coda-pausa "$ui_status"
@@ -19427,7 +19278,7 @@ check "POST /api/v1/ring-groups f4hrg (731, membro $f4h_ext) -> 201 (stato $ui_s
 ui_status=$(f4h_api ivr POST /api/v1/ivrs "{\"name\":\"f4hivr\",\"number\":\"732\",\"greeting\":\"f4hbenvenuto\",\"options\":{\"1\":{\"kind\":\"queue\",\"number\":\"831\"},\"2\":{\"kind\":\"ring_group\",\"number\":\"f4hrg\"},\"3\":{\"kind\":\"extension\",\"number\":\"$f4h_ext\"}},\"timeout_s\":5,\"timeout_repeats\":1,\"no_input\":{\"kind\":\"hangup\",\"number\":\"\"},\"invalid_attempts\":1,\"invalid\":{\"kind\":\"hangup\",\"number\":\"\"},\"direct_dial\":false}")
 f4h_show ivr "$ui_status"
 check "POST /api/v1/ivrs f4hivr (benvenuto f4hbenvenuto; 1 coda 831, 2 f4hrg, 3 interno $f4h_ext) -> 201 (stato $ui_status)" \
-    test "$ui_status $(f4h_get ivr '(d["greeting"], sorted(d["options"]))')" = "201 ('f4hbenvenuto', ['1', '2', '3'])"
+    test "$ui_status $(v_get f4h ivr '(d["greeting"], sorted(d["options"]))')" = "201 ('f4hbenvenuto', ['1', '2', '3'])"
 ui_status=$(f4h_api entrata POST /api/v1/inbound-routes "{\"name\":\"f4hin\",\"trunk\":\"prov\",\"did\":\"$f4h_did\",\"destination\":{\"kind\":\"ivr\",\"number\":\"f4hivr\"}}")
 f4h_show entrata "$ui_status"
 check "POST /api/v1/inbound-routes f4hin ($f4h_did -> IVR f4hivr, f4h-app) -> 201 (stato $ui_status)" test "$ui_status" = "201"
@@ -19451,19 +19302,19 @@ check "POST /api/v1/parking-lots f4hlotto (735, slot 736) -> 201 (stato $ui_stat
 ui_status=$(f4h_api lotto-slot PATCH /api/v1/parking-lots/f4hlotto '{"slot_count":2}')
 f4h_show lotto-slot "$ui_status"
 check "PATCH /api/v1/parking-lots/f4hlotto slot_count 2 -> 200 (slot 736-737, stato $ui_status)" \
-    test "$ui_status $(f4h_get lotto-slot '(d["first_slot"], d["slot_count"])')" = "200 (736, 2)"
+    test "$ui_status $(v_get f4h lotto-slot '(d["first_slot"], d["slot_count"])')" = "200 (736, 2)"
 ui_status=$(f4h_api lotto-live GET /api/v1/parking-lots/f4hlotto/live)
 f4h_show lotto-live "$ui_status"
 check "GET /api/v1/parking-lots/f4hlotto/live -> 200 senza slot occupati (stato $ui_status)" \
-    test "$ui_status $(f4h_get lotto-live '(d["name"], d["slots"])')" = "200 ('f4hlotto', [])"
+    test "$ui_status $(v_get f4h lotto-live '(d["name"], d["slots"])')" = "200 ('f4hlotto', [])"
 ui_status=$(f4h_api paging POST /api/v1/page-groups "{\"name\":\"f4hpage\",\"number\":\"733\",\"members\":[\"$f4h_ext\",\"$f4h_ext2\"],\"max_seconds\":20}")
 f4h_show paging "$ui_status"
 check "POST /api/v1/page-groups f4hpage (733: $f4h_ext, $f4h_ext2) -> 201 (stato $ui_status)" \
-    test "$ui_status $(f4h_get paging 'd["members"]')" = "201 ['$f4h_ext', '$f4h_ext2']"
+    test "$ui_status $(v_get f4h paging 'd["members"]')" = "201 ['$f4h_ext', '$f4h_ext2']"
 ui_status=$(f4h_api paging-membri PATCH /api/v1/page-groups/f4hpage "{\"members\":[\"$f4h_ext\"]}")
 f4h_show paging-membri "$ui_status"
 check "PATCH /api/v1/page-groups/f4hpage members [$f4h_ext] -> 200 con un solo membro (stato $ui_status)" \
-    test "$ui_status $(f4h_get paging-membri 'd["members"]')" = "200 ['$f4h_ext']"
+    test "$ui_status $(v_get f4h paging-membri 'd["members"]')" = "200 ['$f4h_ext']"
 check "reload riuscito dopo parcheggio e paging, entro 30 s" wait_for 30 reload_ok_since "$f4h_t"
 check "extensions.conf: il numero 733 porta al contesto del gruppo f4hpage (un solo exten)" \
     test "$(grep -cF "exten => 733,1,Goto(tenant-$tenant_slug-page_f4hpage,s,1)" /etc/yggdrasil/asterisk/extensions.conf)" = "1"
@@ -19472,7 +19323,7 @@ check "extensions.conf: l'hint dello slot 737 del lotto (un solo hint)" \
 ui_status=$(f4h_api paging-letto GET /api/v1/page-groups/f4hpage)
 f4h_show paging-letto "$ui_status"
 check "GET /api/v1/page-groups/f4hpage: un solo membro, $f4h_ext (stato $ui_status)" \
-    test "$ui_status $(f4h_get paging-letto 'd["members"]')" = "200 ['$f4h_ext']"
+    test "$ui_status $(v_get f4h paging-letto 'd["members"]')" = "200 ['$f4h_ext']"
 
 echo "-- 6. conferenza: sala 862 con user_pin (user_pin_set true, mai il PIN); PATCH user_pin null -> user_pin_set false; lock senza nessuno in sala -> 404"
 f4h_secret "$f4h_tmp/pin-sala" 8
@@ -19483,28 +19334,28 @@ f4h_t=$(date +%s)
 ui_status=$(f4h_api sala POST /api/v1/conference-rooms "{\"number\":\"862\",\"name\":\"Sala F4h\",\"user_pin\":\"$f4h_pin_conf\"}")
 f4h_show sala "$ui_status"
 check "POST /api/v1/conference-rooms 862 con user_pin -> 201 con user_pin_set true (stato $ui_status)" \
-    test "$ui_status $(f4h_get sala '(d["user_pin_set"], "user_pin" in d)')" = "201 (True, False)"
+    test "$ui_status $(v_get f4h sala '(d["user_pin_set"], "user_pin" in d)')" = "201 (True, False)"
 check "il corpo della risposta non contiene il PIN (grep -c)" \
     test "$(grep -cF -- "$f4h_pin_conf" /root/ui-f4h-sala.body || true)" = "0"
 ui_status=$(f4h_api sala-letta GET /api/v1/conference-rooms/862)
 f4h_show sala-letta "$ui_status"
 check "GET /api/v1/conference-rooms/862: user_pin_set true, il PIN assente (stato $ui_status)" \
-    test "$ui_status $(f4h_get sala-letta 'd["user_pin_set"]') $(grep -cF -- "$f4h_pin_conf" /root/ui-f4h-sala-letta.body || true)" = "200 True 0"
+    test "$ui_status $(v_get f4h sala-letta 'd["user_pin_set"]') $(grep -cF -- "$f4h_pin_conf" /root/ui-f4h-sala-letta.body || true)" = "200 True 0"
 ui_status=$(f4h_api sala-senza PATCH /api/v1/conference-rooms/862 '{"user_pin":null}')
 f4h_show sala-senza "$ui_status"
 check "PATCH /api/v1/conference-rooms/862 {\"user_pin\":null} -> 200 con user_pin_set false (stato $ui_status)" \
-    test "$ui_status $(f4h_get sala-senza 'd["user_pin_set"]')" = "200 False"
+    test "$ui_status $(v_get f4h sala-senza 'd["user_pin_set"]')" = "200 False"
 ui_status=$(f4h_api sala-mod PATCH /api/v1/conference-rooms/862 "{\"name\":\"Sala F4h bis\",\"user_pin\":\"$f4h_pin_conf\",\"admin_pin\":\"$f4h_pin_conf_admin\"}")
 f4h_show sala-mod "$ui_status"
 check "PATCH /api/v1/conference-rooms/862 con nome e due PIN -> 200 con user_pin_set e admin_pin_set veri (stato $ui_status)" \
-    test "$ui_status $(f4h_get sala-mod '(d["name"], d["user_pin_set"], d["admin_pin_set"])')" = "200 ('Sala F4h bis', True, True)"
+    test "$ui_status $(v_get f4h sala-mod '(d["name"], d["user_pin_set"], d["admin_pin_set"])')" = "200 ('Sala F4h bis', True, True)"
 check "il corpo del PATCH non contiene i PIN (grep -c)" \
     test "$(grep -cF -e "$f4h_pin_conf" -e "$f4h_pin_conf_admin" /root/ui-f4h-sala-mod.body || true)" = "0"
 check "reload riuscito dopo la sala, entro 30 s" wait_for 30 reload_ok_since "$f4h_t"
 ui_status=$(f4h_api sala-live GET /api/v1/conference-rooms/862/live)
 f4h_show sala-live "$ui_status"
 check "GET /api/v1/conference-rooms/862/live -> 200 senza partecipanti (stato $ui_status)" \
-    test "$ui_status $(f4h_get sala-live 'd["participants"]')" = "200 []"
+    test "$ui_status $(v_get f4h sala-live 'd["participants"]')" = "200 []"
 ui_status=$(f4h_api sala-lock POST /api/v1/conference-rooms/862/lock)
 f4h_show sala-lock "$ui_status"
 check "POST /api/v1/conference-rooms/862/lock senza nessuno in sala (ARI collegato) -> 404 not_found (stato $ui_status)" \
@@ -19516,13 +19367,13 @@ f4h_pin_box=$(cat "$f4h_tmp/pin-casella")
 ui_status=$(f4h_api casella-prima GET "/api/v1/extensions/$f4h_ext/voicemail")
 f4h_show casella-prima "$ui_status"
 check "GET /api/v1/extensions/$f4h_ext/voicemail -> 200, casella spenta e senza PIN (stato $ui_status)" \
-    test "$ui_status $(f4h_get casella-prima '(d["enabled"], d["pin_set"])')" = "200 (False, False)"
+    test "$ui_status $(v_get f4h casella-prima '(d["enabled"], d["pin_set"])')" = "200 (False, False)"
 cp /root/ui-f4h-casella-prima.body "$f4h_tmp/casella-prima.json"
 f4h_t=$(date +%s)
 ui_status=$(f4h_api casella PATCH "/api/v1/extensions/$f4h_ext/voicemail" "{\"enabled\":true,\"pin\":\"$f4h_pin_box\",\"email\":\"f4h@example.test\"}")
 f4h_show casella "$ui_status"
 check "PATCH /api/v1/extensions/$f4h_ext/voicemail enabled, pin ed email -> 200 con pin_set true e l'indirizzo (stato $ui_status)" \
-    test "$ui_status $(f4h_get casella '(d["enabled"], d["pin_set"], d["email"], "pin" in d)')" = "200 (True, True, 'f4h@example.test', False)"
+    test "$ui_status $(v_get f4h casella '(d["enabled"], d["pin_set"], d["email"], "pin" in d)')" = "200 (True, True, 'f4h@example.test', False)"
 check "gli altri campi della casella sono invariati" \
     test "$(python3 -c '
 import json, sys
@@ -19539,13 +19390,13 @@ check "il provider chiama $f4h_did, preme 3 ($f4h_ext, occupato) e lascia il mes
 check "un messaggio nella casella $f4h_ext entro 30 s" wait_for 30 f4h_msgs_are 1
 ui_status=$(f4h_api messaggi GET "/api/v1/voicemail-boxes/$f4h_ext/messages?limit=200")
 f4h_show messaggi "$ui_status"
-f4h_msg=$(f4h_get messaggi 'd["items"][0]["id"]')
+f4h_msg=$(v_get f4h messaggi 'd["items"][0]["id"]')
 check "GET …/messages con f4h-app: il numero del chiamante è completo (grep -c: $(grep -cF -- "$f4h_caller" /root/ui-f4h-messaggi.body || true)), cartella inbox (stato $ui_status)" \
-    test "$ui_status $(f4h_get messaggi '(d["items"][0]["folder"], "'"$f4h_caller"'" in d["items"][0]["caller"])')" = "200 ('inbox', True)"
+    test "$ui_status $(v_get f4h messaggi '(d["items"][0]["folder"], "'"$f4h_caller"'" in d["items"][0]["caller"])')" = "200 ('inbox', True)"
 ui_status=$(ui_request f4h-messaggi-lettore -X GET -H "@$f4h_auth_reader" "$ui_base/api/v1/voicemail-boxes/$f4h_ext/messages?limit=200")
 f4h_show messaggi-lettore "$ui_status"
 check "GET …/messages con f4h-lettore -> 200, un messaggio, numero censurato (grep -c: $(grep -cF -- "$f4h_caller" /root/ui-f4h-messaggi-lettore.body || true), stato $ui_status)" \
-    test "$ui_status $(f4h_get messaggi-lettore 'len(d["items"])') $(grep -cF -- "$f4h_caller" /root/ui-f4h-messaggi-lettore.body || true)" = "200 1 0"
+    test "$ui_status $(v_get f4h messaggi-lettore 'len(d["items"])') $(grep -cF -- "$f4h_caller" /root/ui-f4h-messaggi-lettore.body || true)" = "200 1 0"
 ui_status=$(ui_request f4h-audio-lettore -X GET -H "@$f4h_auth_reader" "$ui_base/api/v1/voicemail-boxes/$f4h_ext/messages/$f4h_msg/audio")
 f4h_show audio-lettore "$ui_status"
 check "GET …/messages/{id}/audio con f4h-lettore -> 403 forbidden (stato $ui_status)" \
@@ -19557,24 +19408,24 @@ check "GET …/messages/{id}/audio con f4h-app -> 200 con un audio non vuoto (st
 ui_status=$(f4h_api messaggio-old PATCH "/api/v1/voicemail-boxes/$f4h_ext/messages/$f4h_msg" '{"folder":"old"}')
 f4h_show messaggio-old "$ui_status"
 check "PATCH …/messages/{id} {\"folder\":\"old\"} -> 200 in old (stato $ui_status)" \
-    test "$ui_status $(f4h_get messaggio-old 'd["folder"]')" = "200 old"
-f4h_msg=$(f4h_get messaggio-old 'd["id"]')
+    test "$ui_status $(v_get f4h messaggio-old 'd["folder"]')" = "200 old"
+f4h_msg=$(v_get f4h messaggio-old 'd["id"]')
 
 echo "-- 8. registrazioni: la coda 831 con record acceso; una chiamata risposta; l'elenco di $f4h_ext ha la registrazione con started_at RFC 3339; …/audio con Range bytes=0-43 206; anteprima della conservazione; f4h-app non cancella (403), f4h-admin sì (204)"
 f4h_t=$(date +%s)
 ui_status=$(f4h_api coda-rec PATCH /api/v1/queues/831 '{"record":{"enabled":true,"announce":false,"announce_sound":null}}')
 f4h_show coda-rec "$ui_status"
 check "PATCH /api/v1/queues/831 record acceso -> 200 (stato $ui_status)" \
-    test "$ui_status $(f4h_get coda-rec 'd["record"]["enabled"]')" = "200 True"
+    test "$ui_status $(v_get f4h coda-rec 'd["record"]["enabled"]')" = "200 True"
 check "reload riuscito dopo il record, entro 30 s" wait_for 30 reload_ok_since "$f4h_t"
 check "$f4h_ext risponde alle chiamate (mode answer)" f4h_ctl tel f4h-182 mode answer
 check "il provider chiama $f4h_did, preme 1: risponde $f4h_ext, 10 s di conversazione" f4h_call 1 10
 check "la registrazione di $f4h_ext compare nell'elenco entro 40 s" wait_for 40 f4h_rec_found
 ui_status=$(f4h_api rec-elenco GET "/api/v1/recordings?extension=$f4h_ext&limit=1")
 f4h_show rec-elenco "$ui_status"
-f4h_rec=$(f4h_get rec-elenco 'd["items"][0]["id"]')
+f4h_rec=$(v_get f4h rec-elenco 'd["items"][0]["id"]')
 check "GET /api/v1/recordings?extension=$f4h_ext&limit=1 -> 200 con started_at RFC 3339 e interno $f4h_ext (stato $ui_status)" \
-    test "$ui_status $(f4h_get rec-elenco '(bool(__import__("re").fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z", d["items"][0]["started_at"])), "'"$f4h_ext"'" in d["items"][0]["extensions"])')" = "200 (True, True)"
+    test "$ui_status $(v_get f4h rec-elenco '(bool(__import__("re").fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z", d["items"][0]["started_at"])), "'"$f4h_ext"'" in d["items"][0]["extensions"])')" = "200 (True, True)"
 ui_status=$(ui_request f4h-rec-audio -X GET -H "@$f4h_auth" -H 'Range: bytes=0-43' "$ui_base/api/v1/recordings/$f4h_rec/audio")
 echo "   | f4h-rec-audio: $ui_status $(header_values f4h-rec-audio content-range | tr -d '\r') $(wc -c </root/ui-f4h-rec-audio.body) byte"
 check "GET …/recordings/{id}/audio con Range: bytes=0-43 -> 206 di 44 byte (stato $ui_status)" \
@@ -19606,7 +19457,7 @@ ui_status=$(f4h_api messaggio-via DELETE "/api/v1/voicemail-boxes/$f4h_ext/messa
 f4h_show messaggio-via "$ui_status"
 check "DELETE /api/v1/voicemail-boxes/$f4h_ext/messages/{id} (f4h-app) -> 204 (stato $ui_status)" test "$ui_status" = "204"
 check "la casella $f4h_ext è vuota" f4h_msgs_are 0
-ui_status=$(f4h_v1 rec-cancella DELETE "/api/v1/recordings/$f4h_rec" "$f4h_priv")
+ui_status=$(v_v1 f4h rec-cancella DELETE "/api/v1/recordings/$f4h_rec" "$f4h_priv")
 f4h_show rec-cancella "$ui_status"
 check "DELETE /api/v1/recordings/{id} con la sessione di f4h-admin (CallRecordings: Scrittura) -> 204 (stato $ui_status)" test "$ui_status" = "204"
 ui_status=$(f4h_api rec-assente GET "/api/v1/recordings/$f4h_rec")
@@ -19618,7 +19469,7 @@ ui_status=$(ui_request f4h-altro-tenant -X GET -H "@$f4h_auth" -H 'Yggdrasil-Ten
 f4h_show altro-tenant "$ui_status"
 check "GET /api/v1/queues/831 col token di acme e Yggdrasil-Tenant: beta -> 403 tenant_mismatch (stato $ui_status)" \
     test "$ui_status $(f4h_err altro-tenant)" = "403 ('tenant_mismatch', None)"
-ui_status=$(f4h_v1 beta-coda GET /api/v1/queues/831 "$f4h_beta")
+ui_status=$(v_v1 f4h beta-coda GET /api/v1/queues/831 "$f4h_beta")
 f4h_show beta-coda "$ui_status"
 check "GET /api/v1/queues/831 con la sessione di beta -> 404 not_found (stato $ui_status)" \
     test "$ui_status $(f4h_err beta-coda)" = "404 ('not_found', None)"
@@ -19663,14 +19514,14 @@ done
 ui_status=$(f4h_api casella-via PATCH "/api/v1/extensions/$f4h_ext/voicemail" '{"enabled":false,"pin":null,"email":null}')
 f4h_show casella-via "$ui_status"
 check "PATCH /api/v1/extensions/$f4h_ext/voicemail: spenta, senza PIN né indirizzo -> 200 (stato $ui_status)" \
-    test "$ui_status $(f4h_get casella-via '(d["enabled"], d["pin_set"], d["email"])')" = "200 (False, False, None)"
+    test "$ui_status $(v_get f4h casella-via '(d["enabled"], d["pin_set"], d["email"])')" = "200 (False, False, None)"
 for f4h_n in "$f4h_ext" "$f4h_ext2"; do
     ui_status=$(f4h_api interno-via DELETE "/api/v1/extensions/$f4h_n")
     f4h_show interno-via "$ui_status"
     check "DELETE /api/v1/extensions/$f4h_n -> 204 (stato $ui_status)" test "$ui_status" = "204"
 done
 for f4h_n in "$f4h_app_id" "$f4h_reader_id"; do
-    ui_status=$(f4h_v1 app-via DELETE "/api/v1/applications/$f4h_n" "$f4h_priv")
+    ui_status=$(v_v1 f4h app-via DELETE "/api/v1/applications/$f4h_n" "$f4h_priv")
     check "DELETE dell'applicazione $f4h_n -> 204 (stato $ui_status)" test "$ui_status" = "204"
 done
 check "reload riuscito dopo la pulizia, entro 30 s" wait_for 30 reload_ok_since "$f4h_t"
@@ -19727,11 +19578,6 @@ f4i_tftp_port=6971
 f4i_tmp=/var/tmp/f4i
 f4i_routes_expected='DELETE /api/v1/phone-files/{vendor}/{model}|DELETE /api/v1/phone-templates/{vendor}/{model}|DELETE /api/v1/phones/{mac}|DELETE /api/v1/platform/firmware/{id}|DELETE /api/v1/provisioning/unknown/{mac}|GET /api/v1/firmware|GET /api/v1/phone-files|GET /api/v1/phone-files/{vendor}/{model}|GET /api/v1/phone-models|GET /api/v1/phone-templates|GET /api/v1/phone-templates/{vendor}/{model}|GET /api/v1/phones|GET /api/v1/phones/{mac}|GET /api/v1/phones/{mac}/keys|GET /api/v1/phones/{mac}/preview|GET /api/v1/platform/firmware|GET /api/v1/platform/firmware-defaults|GET /api/v1/platform/firmware-storage|GET /api/v1/platform/firmware/{id}|GET /api/v1/platform/provisioning|GET /api/v1/platform/tftp|GET /api/v1/provisioning|GET /api/v1/provisioning/directory|GET /api/v1/provisioning/unknown|PATCH /api/v1/phones/{mac}|PATCH /api/v1/platform/firmware/{id}|PATCH /api/v1/platform/provisioning|PATCH /api/v1/platform/tftp|PATCH /api/v1/provisioning|PATCH /api/v1/provisioning/directory|POST /api/v1/phone-files/{vendor}/{model}/preview|POST /api/v1/phones|POST /api/v1/platform/firmware|POST /api/v1/platform/firmware/check|POST /api/v1/provisioning/token|PUT /api/v1/firmware/{vendor}/{model}|PUT /api/v1/phone-files/{vendor}/{model}|PUT /api/v1/phone-templates/{vendor}/{model}|PUT /api/v1/phones/{mac}/keys|PUT /api/v1/platform/firmware-defaults/{vendor}/{model}'
 
-# f4i_v1 <nome> <metodo> <percorso> <cookie|-> [JSON]: v1 con il nome
-# prefissato da f4i-; corpo in /root/ui-f4i-<nome>.body.
-f4i_v1() {
-    v1 "f4i-$1" "${@:2}"
-}
 # f4i_api <nome> <metodo> <percorso> [JSON]: v1 col token di f4i-app, letto
 # dal file d'intestazioni $f4i_auth; stampa il codice HTTP.
 f4i_api() {
@@ -19749,14 +19595,9 @@ f4i_read() {
 f4i_plat() {
     v1 "f4i-$1" "$2" "$3" "$platform_cookie" "${@:4}"
 }
-# f4i_get <nome> <espressione Python su d>: valore dal corpo di
-# /root/ui-f4i-<nome>.body.
-f4i_get() {
-    json_get "/root/ui-f4i-$1.body" "$2"
-}
 # f4i_err <nome>: codice, campo e righe dell'errore della v1.
 f4i_err() {
-    f4i_get "$1" '(d["error"]["code"], d["error"].get("field"), d["error"].get("rows"))'
+    v_get f4i "$1" '(d["error"]["code"], d["error"].get("field"), d["error"].get("rows"))'
 }
 # f4i_show <nome> <stato>: diagnostica prima di un controllo (v1_show maschera
 # token, password e URL; qui anche la sorgente dei file e ogni parola di 32
@@ -19768,26 +19609,15 @@ f4i_show() {
 f4i_not_json() {
     ! python3 -c 'import json, sys; json.load(open(sys.argv[1]))' "/root/ui-f4i-$1.body" 2>/dev/null
 }
-# f4i_login <nome> <tenant> <utente> <password>: login; stampa il cookie, o nulla.
-f4i_login() {
-    local status
-    status=$(ui_request "f4i-$1" "${login_form[@]}" --data-urlencode "tenant=$2" \
-        --data-urlencode "username=$3" --data-urlencode "password=$4" "$ui_base/api/tenant_login")
-    echo "   | f4i-$1: login di $3 in $2 -> $status" >&2
-    if [ "$status" = "303" ]; then
-        session_cookie "f4i-$1"
-    fi
-    return 0
-}
 # f4i_app <nome> <nome dell'applicazione> <JSON dei grants> <file>: crea
 # l'applicazione (sessione di acme) e un token, scritto nel file
 # d'intestazioni (root 600, mai stampato); stampa l'id dell'applicazione.
 f4i_app() {
     local status id
-    status=$(f4i_v1 "$1" POST /api/v1/applications "$f4i_admin" "{\"name\":\"$2\",\"grants\":$3}")
+    status=$(v_v1 f4i "$1" POST /api/v1/applications "$f4i_admin" "{\"name\":\"$2\",\"grants\":$3}")
     f4i_show "$1" "$status" >&2
-    id=$(f4i_get "$1" 'd["id"]')
-    status=$(f4i_v1 "$1-token" POST "/api/v1/applications/$id/tokens" "$f4i_admin" '{"label":"f4i"}')
+    id=$(v_get f4i "$1" 'd["id"]')
+    status=$(v_v1 f4i "$1-token" POST "/api/v1/applications/$id/tokens" "$f4i_admin" '{"label":"f4i"}')
     echo "   | f4i-$1-token: $status" >&2
     if [ "$status" = 201 ]; then
         (umask 077 && json_get "/root/ui-f4i-$1-token.body" '"Authorization: Bearer " + d["value"]' >"$4")
@@ -19797,8 +19627,8 @@ f4i_app() {
 }
 # f4i_old_apps: gli id delle applicazioni f4i-* rimaste da una prova interrotta.
 f4i_old_apps() {
-    [ "$(f4i_v1 vecchie-app GET "/api/v1/applications?limit=200" "$f4i_admin")" = "200" ] || return 0
-    f4i_get vecchie-app '" ".join(a["id"] for a in d["items"] if a["name"].startswith("f4i-"))'
+    [ "$(v_v1 f4i vecchie-app GET "/api/v1/applications?limit=200" "$f4i_admin")" = "200" ] || return 0
+    v_get f4i vecchie-app '" ".join(a["id"] for a in d["items"] if a["name"].startswith("f4i-"))'
 }
 # f4i_keep_secret <nome> <file>: sip_password del corpo nel file (root 600),
 # poi il corpo sparisce; vero se il file non è vuoto.
@@ -19811,7 +19641,7 @@ f4i_keep_secret() {
 # token di f4i-app, che ha Scrittura); mai stampato.
 f4i_token() {
     [ "$(f4i_api token-letto GET /api/v1/provisioning)" = "200" ] || return 0
-    pv_token_of "$(f4i_get token-letto 'd["url"] or ""')"
+    pv_token_of "$(v_get f4i token-letto 'd["url"] or ""')"
 }
 # f4i_fetch <nome> <file> [User-Agent] [token]: GET di /_prov/<token>/<file>
 # in HTTP in chiaro da 127.0.0.1 (fidato); stampa il codice, corpo in
@@ -19864,46 +19694,46 @@ mkdir -p "$f4i_tmp"
 chmod 0700 "$f4i_tmp"
 f4i_auth="$f4i_tmp/token-app.hdr"
 f4i_auth_reader="$f4i_tmp/token-lettore.hdr"
-f4i_admin=$(f4i_login login-admin "$tenant_slug" mrossi password123)
+f4i_admin=$(v_login f4i login-admin "$tenant_slug" mrossi password123)
 check "login di mrossi in acme: cookie ygg_session" test -n "$f4i_admin"
-f4i_beta=$(f4i_login login-beta beta mrossi password123)
+f4i_beta=$(v_login f4i login-beta beta mrossi password123)
 check "login di mrossi in beta: cookie ygg_session" test -n "$f4i_beta"
 platform_login_request f4i-login-piattaforma password123 >/dev/null
 platform_cookie=$(header_values f4i-login-piattaforma set-cookie | sed -n 's/^\(ygg_platform_session=[^;]*\).*/\1/p' | head -n 1)
 check "login della piattaforma: cookie ygg_platform_session" test -n "$platform_cookie"
 # Resti di una prova interrotta: applicazioni, telefoni, interni, modelli, reti.
 for f4i_old in $(f4i_old_apps); do
-    f4i_v1 vecchia-app-via DELETE "/api/v1/applications/$f4i_old" "$f4i_admin" >/dev/null || true
+    v_v1 f4i vecchia-app-via DELETE "/api/v1/applications/$f4i_old" "$f4i_admin" >/dev/null || true
 done
 for f4i_old in "$f4i_mac1" "$f4i_mac2" "$f4i_mac_unknown" "$f4i_mac_beta"; do
-    f4i_v1 vecchio-tel-via DELETE "/api/v1/phones/$f4i_old" "$f4i_admin" >/dev/null || true
-    f4i_v1 vecchio-tel-beta-via DELETE "/api/v1/phones/$f4i_old" "$f4i_beta" >/dev/null || true
+    v_v1 f4i vecchio-tel-via DELETE "/api/v1/phones/$f4i_old" "$f4i_admin" >/dev/null || true
+    v_v1 f4i vecchio-tel-beta-via DELETE "/api/v1/phones/$f4i_old" "$f4i_beta" >/dev/null || true
 done
 for f4i_old in "$f4i_ext" "$f4i_ext2"; do
-    f4i_v1 vecchio-int-via DELETE "/api/v1/extensions/$f4i_old" "$f4i_admin" >/dev/null || true
+    v_v1 f4i vecchio-int-via DELETE "/api/v1/extensions/$f4i_old" "$f4i_admin" >/dev/null || true
 done
-f4i_v1 vecchio-modello-via DELETE /api/v1/phone-templates/yealink/T54W "$f4i_admin" >/dev/null || true
-f4i_v1 vecchio-file-via DELETE /api/v1/phone-files/yealink/T54W "$f4i_admin" >/dev/null || true
+v_v1 f4i vecchio-modello-via DELETE /api/v1/phone-templates/yealink/T54W "$f4i_admin" >/dev/null || true
+v_v1 f4i vecchio-file-via DELETE /api/v1/phone-files/yealink/T54W "$f4i_admin" >/dev/null || true
 sec_remove_network 127.0.0.1/32 >/dev/null 2>&1 || true
 sec_remove_network "$SIPP_PHONE_IP/32" >/dev/null 2>&1 || true
 ui_status=$(f4i_plat plat-iniziale GET /api/v1/platform/provisioning)
 f4i_show plat-iniziale "$ui_status"
-f4i_plat_init=$(f4i_get plat-iniziale 'json.dumps({k: d[k] for k in ("public_url", "sip_host", "allow_plain_http")})')
+f4i_plat_init=$(v_get f4i plat-iniziale 'json.dumps({k: d[k] for k in ("public_url", "sip_host", "allow_plain_http")})')
 check "stato iniziale del provisioning di piattaforma letto (stato $ui_status)" test "$ui_status" = "200" -a -n "$f4i_plat_init"
 ui_status=$(f4i_plat tftp-iniziale GET /api/v1/platform/tftp)
 f4i_show tftp-iniziale "$ui_status"
-f4i_tftp_init=$(f4i_get tftp-iniziale 'json.dumps({"enabled": d["enabled"], "port": d["port"]})')
+f4i_tftp_init=$(v_get f4i tftp-iniziale 'json.dumps({"enabled": d["enabled"], "port": d["port"]})')
 check "stato iniziale del TFTP letto (stato $ui_status)" test "$ui_status" = "200" -a -n "$f4i_tftp_init"
-ui_status=$(f4i_v1 imp-iniziali GET /api/v1/provisioning "$f4i_admin")
+ui_status=$(v_v1 f4i imp-iniziali GET /api/v1/provisioning "$f4i_admin")
 f4i_show imp-iniziali "$ui_status"
-f4i_set_init=$(f4i_get imp-iniziali 'json.dumps({k: d[k] for k in ("sip_host", "resync_min", "language", "networks", "timezone", "time_format", "ringtone")})')
+f4i_set_init=$(v_get f4i imp-iniziali 'json.dumps({k: d[k] for k in ("sip_host", "resync_min", "language", "networks", "timezone", "time_format", "ringtone")})')
 check "impostazioni iniziali del provisioning di acme lette (stato $ui_status)" test "$ui_status" = "200" -a -n "$f4i_set_init"
-ui_status=$(f4i_v1 dir-iniziale GET /api/v1/provisioning/directory "$f4i_admin")
+ui_status=$(v_v1 f4i dir-iniziale GET /api/v1/provisioning/directory "$f4i_admin")
 f4i_show dir-iniziale "$ui_status"
-f4i_dir_init=$(f4i_get dir-iniziale 'json.dumps({k: d[k] for k in ("enabled", "extensions", "shared", "personal", "max_entries", "refresh_min", "outside_prefix")})')
+f4i_dir_init=$(v_get f4i dir-iniziale 'json.dumps({k: d[k] for k in ("enabled", "extensions", "shared", "personal", "max_entries", "refresh_min", "outside_prefix")})')
 check "impostazioni iniziali della directory lette (stato $ui_status)" test "$ui_status" = "200" -a -n "$f4i_dir_init"
 ui_status=$(f4i_plat def-iniziale GET "/api/v1/platform/firmware-defaults?limit=200")
-f4i_def_init=$(f4i_get def-iniziale 'json.dumps({"version": next((i["version"] for i in d["items"] if i["vendor"] == "yealink" and i["model"] == "T54W"), None)})')
+f4i_def_init=$(v_get f4i def-iniziale 'json.dumps({"version": next((i["version"] for i in d["items"] if i["vendor"] == "yealink" and i["model"] == "T54W"), None)})')
 check "predefinito iniziale del firmware yealink T54W letto (stato $ui_status: $f4i_def_init)" test "$ui_status" = "200" -a -n "$f4i_def_init"
 restore_on_exit=f4i_restore
 ui_status=$(f4i_plat plat-acceso PATCH /api/v1/platform/provisioning "{\"public_url\":\"https://$PBX_IP:8443\",\"sip_host\":\"$PBX_IP\",\"allow_plain_http\":true}")
@@ -19911,7 +19741,7 @@ f4i_show plat-acceso "$ui_status"
 check "PATCH /api/v1/platform/provisioning public_url, host SIP $PBX_IP, HTTP in chiaro acceso -> 200 (stato $ui_status)" test "$ui_status" = "200"
 check "POST /api/v1/platform/security/networks 127.0.0.1/32 fidata -> 201" sec_add_network 127.0.0.1/32 fidata
 check "POST /api/v1/platform/security/networks $SIPP_PHONE_IP/32 fidata -> 201" sec_add_network "$SIPP_PHONE_IP/32" fidata
-ui_status=$(f4i_v1 reti PATCH /api/v1/provisioning "$f4i_admin" '{"networks":[]}')
+ui_status=$(v_v1 f4i reti PATCH /api/v1/provisioning "$f4i_admin" '{"networks":[]}')
 check "reti del provisioning di acme senza restrizioni -> 200 (stato $ui_status)" test "$ui_status" = "200"
 f4i_app_id=$(f4i_app app f4i-app '[{"module":"Phones","level":"Scrittura"},{"module":"Extensions","level":"Scrittura"}]' "$f4i_auth")
 check "applicazione f4i-app (Phones e Extensions: Scrittura) con un token (root 600)" \
@@ -19924,8 +19754,8 @@ check "token di provisioning di acme letto (32 caratteri, mai stampato)" test "$
 f4i_tok_1=$f4i_tok
 
 echo "-- 1. contratto: l'OpenAPI ha le 40 rotte di 8a; f4i-lettore 200 in lettura e 403 in scrittura; 401 senza credenziale; una rotta vecchia per famiglia non dà più un 2xx né JSON"
-ui_status=$(f4i_v1 openapi GET /api/v1/openapi.json -)
-f4i_out=$(f4i_get openapi '"|".join(sorted(m.upper() + " " + p for p, ops in d["paths"].items() for m in ops if m in ("get", "post", "put", "patch", "delete") and p.startswith(("/api/v1/phones", "/api/v1/phone-models", "/api/v1/phone-templates", "/api/v1/phone-files", "/api/v1/provisioning", "/api/v1/firmware", "/api/v1/platform/provisioning", "/api/v1/platform/tftp", "/api/v1/platform/firmware"))))')
+ui_status=$(v_v1 f4i openapi GET /api/v1/openapi.json -)
+f4i_out=$(v_get f4i openapi '"|".join(sorted(m.upper() + " " + p for p, ops in d["paths"].items() for m in ops if m in ("get", "post", "put", "patch", "delete") and p.startswith(("/api/v1/phones", "/api/v1/phone-models", "/api/v1/phone-templates", "/api/v1/phone-files", "/api/v1/provisioning", "/api/v1/firmware", "/api/v1/platform/provisioning", "/api/v1/platform/tftp", "/api/v1/platform/firmware"))))')
 echo "   | f4i-openapi: $ui_status, $(tr '|' '\n' <<<"$f4i_out" | grep -c .) rotte di 8a"
 diff <(tr '|' '\n' <<<"$f4i_routes_expected") <(tr '|' '\n' <<<"$f4i_out") | sed 's/^/   | /' || true
 check "GET /api/v1/openapi.json -> 200 con le 40 rotte di 8a, né una di più né una di meno" \
@@ -19936,7 +19766,7 @@ check "GET /api/v1/phones col token di f4i-lettore -> 200 (stato $ui_status)" te
 ui_status=$(f4i_read lettore-crea POST /api/v1/phones "{\"mac\":\"$f4i_mac1\",\"vendor\":\"yealink\",\"model\":\"T54W\"}")
 f4i_show lettore-crea "$ui_status"
 check "POST /api/v1/phones col token di f4i-lettore -> 403 forbidden (stato $ui_status)" \
-    test "$ui_status $(f4i_get lettore-crea '(d["error"]["code"], d["error"].get("field"))')" = "403 ('forbidden', None)"
+    test "$ui_status $(v_get f4i lettore-crea '(d["error"]["code"], d["error"].get("field"))')" = "403 ('forbidden', None)"
 ui_status=$(ui_request f4i-senza -X GET "$ui_base/api/v1/phones")
 f4i_show senza "$ui_status"
 check "GET /api/v1/phones senza credenziale -> 401 (stato $ui_status)" test "$ui_status" = "401"
@@ -19957,7 +19787,7 @@ echo "-- 2. la piattaforma solo con la sua sessione: GET /api/v1/platform/provis
 ui_status=$(f4i_api plat-token GET /api/v1/platform/provisioning)
 f4i_show plat-token "$ui_status"
 check "GET /api/v1/platform/provisioning col token di f4i-app -> 401 (stato $ui_status)" test "$ui_status" = "401"
-ui_status=$(f4i_v1 plat-tenant GET /api/v1/platform/provisioning "$f4i_admin")
+ui_status=$(v_v1 f4i plat-tenant GET /api/v1/platform/provisioning "$f4i_admin")
 f4i_show plat-tenant "$ui_status"
 check "GET /api/v1/platform/provisioning con la sessione di acme -> 401 (stato $ui_status)" test "$ui_status" = "401"
 ui_status=$(f4i_plat plat-ok GET /api/v1/platform/provisioning)
@@ -19970,7 +19800,7 @@ for f4i_n in "$f4i_ext" "$f4i_ext2"; do
     ui_status=$(f4i_api "interno-$f4i_n" POST /api/v1/extensions "{\"number\":\"$f4i_n\",\"display_name\":\"Prova F4i $f4i_n\"}")
     f4i_show "interno-$f4i_n" "$ui_status"
     check "POST /api/v1/extensions $f4i_n (f4i-app) -> 201 con sip_password (stato $ui_status)" \
-        test "$ui_status $(f4i_get "interno-$f4i_n" 'bool(d.get("sip_password"))')" = "201 True"
+        test "$ui_status $(v_get f4i "interno-$f4i_n" 'bool(d.get("sip_password"))')" = "201 True"
     check "password SIP di $f4i_n tenuta in un file root 600 (mai stampata)" \
         f4i_keep_secret "interno-$f4i_n" "$f4i_tmp/sip-$f4i_n"
 done
@@ -19978,47 +19808,47 @@ check "reload riuscito dopo gli interni, entro 30 s" wait_for 30 reload_ok_since
 ui_status=$(f4i_api tel-crea POST /api/v1/phones "{\"mac\":\"$f4i_mac1\",\"vendor\":\"yealink\",\"model\":\"T54W\",\"extension\":\"$f4i_ext\"}")
 f4i_show tel-crea "$ui_status"
 check "POST /api/v1/phones $f4i_mac1 Yealink T54W sull'interno $f4i_ext -> 201 con una linea (stato $ui_status)" \
-    test "$ui_status $(f4i_get tel-crea '(d["mac"], len(d["lines"]), d["lines"][0]["extension"])')" = "201 ('80:5e:c0:aa:f4:01', 1, '$f4i_ext')"
-f4i_base=$(f4i_get tel-crea '(d["vendor"], d["model"], d["extension"], d["transport"], d["extra_lines"], d["expansion_modules"])')
+    test "$ui_status $(v_get f4i tel-crea '(d["mac"], len(d["lines"]), d["lines"][0]["extension"])')" = "201 ('80:5e:c0:aa:f4:01', 1, '$f4i_ext')"
+f4i_base=$(v_get f4i tel-crea '(d["vendor"], d["model"], d["extension"], d["transport"], d["extra_lines"], d["expansion_modules"])')
 ui_status=$(f4i_api tel-patch PATCH "/api/v1/phones/$f4i_mac1" '{"label":"Reception","overrides":{"ringtone":"ring4"}}')
 f4i_show tel-patch "$ui_status"
 check "PATCH con label e overrides.ringtone -> 200, gli altri campi invariati (stato $ui_status)" \
-    test "$ui_status $(f4i_get tel-patch '(d["label"], d["overrides"]["ringtone"])') $(f4i_get tel-patch '(d["vendor"], d["model"], d["extension"], d["transport"], d["extra_lines"], d["expansion_modules"])')" \
+    test "$ui_status $(v_get f4i tel-patch '(d["label"], d["overrides"]["ringtone"])') $(v_get f4i tel-patch '(d["vendor"], d["model"], d["extension"], d["transport"], d["extra_lines"], d["expansion_modules"])')" \
     = "200 ('Reception', 'ring4') $f4i_base"
 ui_status=$(f4i_api tel-senza PATCH "/api/v1/phones/$f4i_mac1" '{"extension":null}')
 f4i_show tel-senza "$ui_status"
 check "PATCH {\"extension\": null} -> 200, nessuna linea (stato $ui_status)" \
-    test "$ui_status $(f4i_get tel-senza '(d["extension"], d["lines"], d["label"])')" = "200 (None, [], 'Reception')"
+    test "$ui_status $(v_get f4i tel-senza '(d["extension"], d["lines"], d["label"])')" = "200 (None, [], 'Reception')"
 ui_status=$(f4i_api tel-di-nuovo PATCH "/api/v1/phones/$f4i_mac1" "{\"extension\":\"$f4i_ext\"}")
 f4i_show tel-di-nuovo "$ui_status"
 check "PATCH con l'interno $f4i_ext di nuovo -> 200, una linea (stato $ui_status)" \
-    test "$ui_status $(f4i_get tel-di-nuovo '(d["extension"], len(d["lines"]))')" = "200 ('$f4i_ext', 1)"
+    test "$ui_status $(v_get f4i tel-di-nuovo '(d["extension"], len(d["lines"]))')" = "200 ('$f4i_ext', 1)"
 ui_status=$(f4i_api tel-mac PATCH "/api/v1/phones/$f4i_mac1" "{\"mac\":\"$f4i_mac_unknown\"}")
 f4i_show tel-mac "$ui_status"
 check "PATCH con mac nel corpo -> 422 validation (stato $ui_status)" \
-    test "$ui_status $(f4i_get tel-mac '(d["error"]["code"])')" = "422 validation"
+    test "$ui_status $(v_get f4i tel-mac '(d["error"]["code"])')" = "422 validation"
 ui_status=$(f4i_api tel-vuoto PATCH "/api/v1/phones/$f4i_mac1" '{}')
 f4i_show tel-vuoto "$ui_status"
-check "PATCH {} -> 422 validation (stato $ui_status)" test "$ui_status $(f4i_get tel-vuoto 'd["error"]["code"]')" = "422 validation"
+check "PATCH {} -> 422 validation (stato $ui_status)" test "$ui_status $(v_get f4i tel-vuoto 'd["error"]["code"]')" = "422 validation"
 ui_status=$(f4i_api tel-doppio POST /api/v1/phones "{\"mac\":\"$f4i_mac1\",\"vendor\":\"yealink\",\"model\":\"T54W\"}")
 f4i_show tel-doppio "$ui_status"
 check "un secondo POST dello stesso MAC -> 409 conflict (stato $ui_status)" \
-    test "$ui_status $(f4i_get tel-doppio '(d["error"]["code"], d["error"].get("field"))')" = "409 ('conflict', None)"
+    test "$ui_status $(v_get f4i tel-doppio '(d["error"]["code"], d["error"].get("field"))')" = "409 ('conflict', None)"
 check "il testo del 409 è «Il telefono 80:5e:c0:aa:f4:01 è già nell'inventario» e non nomina alcun tenant" \
-    test "$(f4i_get tel-doppio 'd["error"]["message"]')|$(grep -ciE "$tenant_slug|beta" /root/ui-f4i-tel-doppio.body || true)" = "Il telefono 80:5e:c0:aa:f4:01 è già nell'inventario|0"
-ui_status=$(f4i_v1 tel-beta POST /api/v1/phones "$f4i_beta" "{\"mac\":\"$f4i_mac1\",\"vendor\":\"yealink\",\"model\":\"T54W\"}")
+    test "$(v_get f4i tel-doppio 'd["error"]["message"]')|$(grep -ciE "$tenant_slug|beta" /root/ui-f4i-tel-doppio.body || true)" = "Il telefono 80:5e:c0:aa:f4:01 è già nell'inventario|0"
+ui_status=$(v_v1 f4i tel-beta POST /api/v1/phones "$f4i_beta" "{\"mac\":\"$f4i_mac1\",\"vendor\":\"yealink\",\"model\":\"T54W\"}")
 f4i_show tel-beta "$ui_status"
 check "lo stesso MAC con la sessione di beta -> 201: è un telefono di beta, l'inventario è per tenant (stato $ui_status)" \
-    test "$ui_status $(f4i_get tel-beta '(d["mac"], d["label"], d["extension"])')" = "201 ('80:5e:c0:aa:f4:01', None, None)"
-ui_status=$(f4i_v1 tel-beta-dettaglio GET "/api/v1/phones/$f4i_mac1" "$f4i_beta")
+    test "$ui_status $(v_get f4i tel-beta '(d["mac"], d["label"], d["extension"])')" = "201 ('80:5e:c0:aa:f4:01', None, None)"
+ui_status=$(v_v1 f4i tel-beta-dettaglio GET "/api/v1/phones/$f4i_mac1" "$f4i_beta")
 f4i_show tel-beta-dettaglio "$ui_status"
 check "GET del MAC con la sessione di beta mostra il suo, senza etichetta né interno (stato $ui_status)" \
-    test "$ui_status $(f4i_get tel-beta-dettaglio '(d["label"], d["extension"])')" = "200 (None, None)"
+    test "$ui_status $(v_get f4i tel-beta-dettaglio '(d["label"], d["extension"])')" = "200 (None, None)"
 ui_status=$(f4i_api tel-acme-dettaglio GET "/api/v1/phones/$f4i_mac1")
 f4i_show tel-acme-dettaglio "$ui_status"
 check "GET dello stesso MAC col token di acme mostra quello di acme: Reception, interno $f4i_ext (stato $ui_status)" \
-    test "$ui_status $(f4i_get tel-acme-dettaglio '(d["label"], d["extension"])')" = "200 ('Reception', '$f4i_ext')"
-ui_status=$(f4i_v1 tel-beta-via DELETE "/api/v1/phones/$f4i_mac1" "$f4i_beta")
+    test "$ui_status $(v_get f4i tel-acme-dettaglio '(d["label"], d["extension"])')" = "200 ('Reception', '$f4i_ext')"
+ui_status=$(v_v1 f4i tel-beta-via DELETE "/api/v1/phones/$f4i_mac1" "$f4i_beta")
 check "DELETE del telefono di beta -> 204 (stato $ui_status)" test "$ui_status" = "204"
 ui_status=$(f4i_api tel2-crea POST /api/v1/phones "{\"mac\":\"$f4i_mac2\",\"vendor\":\"grandstream\",\"model\":\"GRP2614\",\"extension\":\"$f4i_ext2\"}")
 f4i_show tel2-crea "$ui_status"
@@ -20028,34 +19858,34 @@ echo "-- 4. tasti: catalogo con i sei produttori; modello dei tasti del T54W con
 ui_status=$(f4i_api modelli GET "/api/v1/phone-models?limit=200")
 f4i_show modelli "$ui_status"
 check "GET /api/v1/phone-models ha i sei produttori (stato $ui_status)" \
-    test "$ui_status $(f4i_get modelli 'sorted(set(i["vendor"] for i in d["items"]))')" = "200 ['fanvil', 'gigaset', 'grandstream', 'poly', 'snom', 'yealink']"
+    test "$ui_status $(v_get f4i modelli 'sorted(set(i["vendor"] for i in d["items"]))')" = "200 ['fanvil', 'gigaset', 'grandstream', 'poly', 'snom', 'yealink']"
 ui_status=$(f4i_api modello PUT /api/v1/phone-templates/yealink/T54W "{\"keys\":[{\"module\":0,\"index\":1,\"kind\":{\"type\":\"blf\",\"extension\":\"$f4i_ext2\"}}]}")
 f4i_show modello "$ui_status"
 check "PUT /api/v1/phone-templates/yealink/T54W con un BLF su $f4i_ext2 -> 200 con un tasto (stato $ui_status)" \
-    test "$ui_status $(f4i_get modello 'len(d["keys"])')" = "200 1"
+    test "$ui_status $(v_get f4i modello 'len(d["keys"])')" = "200 1"
 ui_status=$(f4i_api tasti GET "/api/v1/phones/$f4i_mac1/keys")
 f4i_show tasti "$ui_status"
 check "il telefono in inherit mostra il BLF su $f4i_ext2 in effective (stato $ui_status)" \
-    test "$ui_status $(f4i_get tasti '(d["mode"], any(k["module"] == 0 and k["index"] == 1 and k["action"] == {"type": "blf", "number": "'"$f4i_ext2"'"} for k in d["effective"]))')" = "200 ('inherit', True)"
+    test "$ui_status $(v_get f4i tasti '(d["mode"], any(k["module"] == 0 and k["index"] == 1 and k["action"] == {"type": "blf", "number": "'"$f4i_ext2"'"} for k in d["effective"]))')" = "200 ('inherit', True)"
 ui_status=$(f4i_api tasti-invalidi PUT "/api/v1/phones/$f4i_mac1/keys" '{"mode":"custom","keys":[{"module":0,"index":99,"kind":{"type":"line","line":1}}]}')
 f4i_show tasti-invalidi "$ui_status"
 check "PUT keys custom con un tasto fuori posizione -> 422 validation con rows che nomina modulo 0 e indice 99 (stato $ui_status)" \
-    test "$ui_status $(f4i_get tasti-invalidi '(d["error"]["code"], d["error"]["rows"][0]["module"], d["error"]["rows"][0]["index"], bool(d["error"]["rows"][0]["message"]))')" = "422 ('validation', 0, 99, True)"
+    test "$ui_status $(v_get f4i tasti-invalidi '(d["error"]["code"], d["error"]["rows"][0]["module"], d["error"]["rows"][0]["index"], bool(d["error"]["rows"][0]["message"]))')" = "422 ('validation', 0, 99, True)"
 ui_status=$(f4i_api tasti-eredita PUT "/api/v1/phones/$f4i_mac1/keys" '{"mode":"inherit"}')
 f4i_show tasti-eredita "$ui_status"
-check "PUT keys inherit -> 200 (stato $ui_status)" test "$ui_status $(f4i_get tasti-eredita 'd["mode"]')" = "200 inherit"
+check "PUT keys inherit -> 200 (stato $ui_status)" test "$ui_status $(v_get f4i tasti-eredita 'd["mode"]')" = "200 inherit"
 
 echo "-- 5. impostazioni e token: il lettore vede l'URL mascherato; PATCH di formato dell'ora e suoneria lascia resync_min e networks; il file del telefono ha ora e suoneria; rotazione con periodo di grazia; il token non è nei log"
 ui_status=$(f4i_read imp-lettore GET /api/v1/provisioning)
 f4i_show imp-lettore "$ui_status"
 check "GET /api/v1/provisioning con f4i-lettore: url_masked true e il token assente dal corpo (stato $ui_status)" \
-    test "$ui_status $(f4i_get imp-lettore 'd["url_masked"]') $(grep -cF -- "$f4i_tok" /root/ui-f4i-imp-lettore.body || true)" = "200 True 0"
+    test "$ui_status $(v_get f4i imp-lettore 'd["url_masked"]') $(grep -cF -- "$f4i_tok" /root/ui-f4i-imp-lettore.body || true)" = "200 True 0"
 ui_status=$(f4i_api imp-prima GET /api/v1/provisioning)
-f4i_resync=$(f4i_get imp-prima '(d["resync_min"], d["networks"])')
+f4i_resync=$(v_get f4i imp-prima '(d["resync_min"], d["networks"])')
 ui_status=$(f4i_api imp PATCH /api/v1/provisioning '{"time_format":"h12","ringtone":"ring2"}')
 f4i_show imp "$ui_status"
 check "PATCH /api/v1/provisioning time_format h12 e ringtone ring2 -> 200, resync_min e networks invariati (stato $ui_status)" \
-    test "$ui_status $(f4i_get imp '(d["time_format"], d["ringtone"])') $(f4i_get imp '(d["resync_min"], d["networks"])')" = "200 ('h12', 'ring2') $f4i_resync"
+    test "$ui_status $(v_get f4i imp '(d["time_format"], d["ringtone"])') $(v_get f4i imp '(d["resync_min"], d["networks"])')" = "200 ('h12', 'ring2') $f4i_resync"
 ui_status=$(f4i_api tel-eredita PATCH "/api/v1/phones/$f4i_mac1" '{"overrides":{}}')
 check "PATCH overrides vuoti: il telefono segue il tenant -> 200 (stato $ui_status)" test "$ui_status" = "200"
 ui_status=$(f4i_fetch file-1 "$f4i_mac1.cfg")
@@ -20064,10 +19894,10 @@ check "il file del telefono scaricato da /_prov/<token>/ -> 200 con ora a 12 ore
     test "$ui_status $(sed -n 's/^local_time\.time_format = //p' /root/ui-f4i-file-1.body) $(sed -n 's/^phone_setting\.ring_type = //p' /root/ui-f4i-file-1.body)" = "200 0 Ring2.wav"
 ui_status=$(f4i_api rota POST /api/v1/provisioning/token)
 f4i_show rota "$ui_status"
-f4i_tok_2=$(pv_token_of "$(f4i_get rota 'd["url"] or ""')")
+f4i_tok_2=$(pv_token_of "$(v_get f4i rota 'd["url"] or ""')")
 (umask 077 && printf '%s' "$f4i_tok_2" >"$f4i_tmp/tok-2")
 check "POST /api/v1/provisioning/token senza corpo -> 200 con previous_until e un token nuovo (stato $ui_status)" \
-    test "$ui_status $(f4i_get rota 'd["previous_until"] is not None') ${#f4i_tok_2} $([ "$f4i_tok_2" != "$f4i_tok_1" ] && echo diverso)" = "200 True 32 diverso"
+    test "$ui_status $(v_get f4i rota 'd["previous_until"] is not None') ${#f4i_tok_2} $([ "$f4i_tok_2" != "$f4i_tok_1" ] && echo diverso)" = "200 True 32 diverso"
 check "il vecchio URL vale ancora nel periodo di grazia: file del telefono -> 200" \
     test "$(f4i_fetch file-grazia "$f4i_mac1.cfg" "" "$f4i_tok_1")" = "200"
 check "il nuovo URL vale: file del telefono -> 200" test "$(f4i_fetch file-nuovo "$f4i_mac1.cfg" "" "$f4i_tok_2")" = "200"
@@ -20077,15 +19907,15 @@ check "il token nuovo è assente dal log del servizio e da quelli dell'init" abs
 
 echo "-- 6. directory: PATCH di enabled e personal lascia max_entries, refresh_min e outside_prefix; max_entries 0 è 422; il telefono scarica la directory con l'interno $f4i_ext2"
 ui_status=$(f4i_api dir-prima GET /api/v1/provisioning/directory)
-f4i_dir_valori=$(f4i_get dir-prima '(d["max_entries"], d["refresh_min"], d["outside_prefix"])')
+f4i_dir_valori=$(v_get f4i dir-prima '(d["max_entries"], d["refresh_min"], d["outside_prefix"])')
 ui_status=$(f4i_api dir PATCH /api/v1/provisioning/directory '{"enabled":true,"personal":false,"extensions":true}')
 f4i_show dir "$ui_status"
 check "PATCH /api/v1/provisioning/directory enabled true, personal false -> 200, max_entries, refresh_min e outside_prefix invariati (stato $ui_status)" \
-    test "$ui_status $(f4i_get dir '(d["enabled"], d["personal"])') $(f4i_get dir '(d["max_entries"], d["refresh_min"], d["outside_prefix"])')" = "200 (True, False) $f4i_dir_valori"
+    test "$ui_status $(v_get f4i dir '(d["enabled"], d["personal"])') $(v_get f4i dir '(d["max_entries"], d["refresh_min"], d["outside_prefix"])')" = "200 (True, False) $f4i_dir_valori"
 ui_status=$(f4i_api dir-zero PATCH /api/v1/provisioning/directory '{"max_entries":0}')
 f4i_show dir-zero "$ui_status"
 check "PATCH max_entries 0 -> 422 su max_entries (stato $ui_status)" \
-    test "$ui_status $(f4i_get dir-zero '(d["error"]["code"], d["error"].get("field"))')" = "422 ('validation', 'max_entries')"
+    test "$ui_status $(v_get f4i dir-zero '(d["error"]["code"], d["error"].get("field"))')" = "422 ('validation', 'max_entries')"
 ui_status=$(f4i_fetch dir-interni "dir/$f4i_mac1/yealink-interni.xml")
 echo "   | f4i-dir-interni: $ui_status, $(wc -c </root/ui-f4i-dir-interni.body) byte"
 check "la directory del telefono (yealink-interni.xml) -> 200 con l'interno $f4i_ext2 (Prova F4i $f4i_ext2)" \
@@ -20097,7 +19927,7 @@ check "il file di un MAC non registrato -> 404 (stato $ui_status)" test "$ui_sta
 ui_status=$(f4i_api sconosciuti GET "/api/v1/provisioning/unknown?limit=200")
 f4i_show sconosciuti "$ui_status"
 check "GET /api/v1/provisioning/unknown: 80:5e:c0:aa:f4:99 con il suggerimento yealink T54W (stato $ui_status)" \
-    test "$ui_status $(f4i_get sconosciuti '[(u["vendor_hint"], u["model_hint"]) for u in d["items"] if u["mac"] == "80:5e:c0:aa:f4:99"]')" = "200 [('yealink', 'T54W')]"
+    test "$ui_status $(v_get f4i sconosciuti '[(u["vendor_hint"], u["model_hint"]) for u in d["items"] if u["mac"] == "80:5e:c0:aa:f4:99"]')" = "200 [('yealink', 'T54W')]"
 ui_status=$(f4i_api sconosciuto-via DELETE "/api/v1/provisioning/unknown/$f4i_mac_unknown")
 check "DELETE /api/v1/provisioning/unknown/$f4i_mac_unknown -> 204 (stato $ui_status)" test "$ui_status" = "204"
 ui_status=$(f4i_api sconosciuto-di-nuovo DELETE "/api/v1/provisioning/unknown/$f4i_mac_unknown")
@@ -20109,15 +19939,15 @@ f4i_src_ok=$'# sorgente-f4i-riga\nphone.f4i_nota = {{ lines[0].number }}\n'
 ui_status=$(f4i_api file-errore PUT /api/v1/phone-files/yealink/T54W "$(fq_template_json extra $'# sorgente-f4i-errore\n{% if %}\n')")
 f4i_show file-errore "$ui_status"
 check "PUT /api/v1/phone-files/yealink/T54W con un errore di sintassi -> 422 validation con rows che nomina la riga 2 (stato $ui_status)" \
-    test "$ui_status $(f4i_get file-errore '(d["error"]["code"], d["error"]["rows"][0]["line"], bool(d["error"]["rows"][0]["message"]))')" = "422 ('validation', 2, True)"
+    test "$ui_status $(v_get f4i file-errore '(d["error"]["code"], d["error"]["rows"][0]["line"], bool(d["error"]["rows"][0]["message"]))')" = "422 ('validation', 2, True)"
 ui_status=$(f4i_api file PUT /api/v1/phone-files/yealink/T54W "$(fq_template_json extra "$f4i_src_ok")")
 f4i_show file "$ui_status"
 check "PUT del file corretto -> 200, modo extra, nessun avviso (stato $ui_status)" \
-    test "$ui_status $(f4i_get file '(d["template"]["mode"], d["warnings"])')" = "200 ('extra', [])"
+    test "$ui_status $(v_get f4i file '(d["template"]["mode"], d["warnings"])')" = "200 ('extra', [])"
 ui_status=$(f4i_api file-anteprima POST /api/v1/phone-files/yealink/T54W/preview \
     "$(python3 -c 'import json, sys; print(json.dumps({"mode": "extra", "source": sys.argv[1], "mac": sys.argv[2]}))' "$f4i_src_ok" "$f4i_mac1")")
 check "POST …/preview con il MAC -> 200 con phone.f4i_nota = $f4i_ext nel testo, senza errori (stato $ui_status)" \
-    test "$ui_status $(f4i_get file-anteprima '("phone.f4i_nota = '"$f4i_ext"'" in d["text"].splitlines(), d["errors"])')" = "200 (True, [])"
+    test "$ui_status $(v_get f4i file-anteprima '("phone.f4i_nota = '"$f4i_ext"'" in d["text"].splitlines(), d["errors"])')" = "200 (True, [])"
 ui_status=$(f4i_read file-lettore GET /api/v1/phone-files/yealink/T54W)
 f4i_show file-lettore "$ui_status"
 check "GET /api/v1/phone-files/yealink/T54W con f4i-lettore -> 403 (stato $ui_status)" test "$ui_status" = "403"
@@ -20136,7 +19966,7 @@ check "firmware finto da 1 MiB per il Yealink T54W (byte casuali)" \
 f4i_fw_sha=$(sha256sum "$f4i_tmp/t54w.bin" | cut -d' ' -f1)
 f4i_fw_q="vendor=yealink&models=T54W&version=$f4i_fw_version&file_name=f4i-t54w.rom&note=f4i"
 ui_status=$(f4i_plat spazio-prima GET /api/v1/platform/firmware-storage)
-f4i_spazio_prima=$(f4i_get spazio-prima 'd["total_size"]')
+f4i_spazio_prima=$(v_get f4i spazio-prima 'd["total_size"]')
 ui_status=$(ui_request f4i-fw-check -X POST -H "Cookie: $platform_cookie" "$ui_base/api/v1/platform/firmware/check?$f4i_fw_q&size=1048576")
 v1_show f4i-fw-check "$ui_status" >&2
 check "POST /api/v1/platform/firmware/check con size -> 204 (stato $ui_status)" test "$ui_status" = "204"
@@ -20144,41 +19974,41 @@ ui_status=$(ui_request f4i-fw-grande -X POST -H "Cookie: $platform_cookie" \
     "$ui_base/api/v1/platform/firmware/check?vendor=yealink&models=T54W&version=$f4i_fw_version&file_name=grande.rom&size=629145600")
 v1_show f4i-fw-grande "$ui_status" >&2
 check "controllo preventivo di 600 MiB -> 413 validation su file (stato $ui_status)" \
-    test "$ui_status $(f4i_get fw-grande '(d["error"]["code"], d["error"].get("field"))')" = "413 ('validation', 'file')"
+    test "$ui_status $(v_get f4i fw-grande '(d["error"]["code"], d["error"].get("field"))')" = "413 ('validation', 'file')"
 ui_status=$(ui_request f4i-fw-carica -X POST -H "Cookie: $platform_cookie" -H 'Content-Type: application/octet-stream' \
     --data-binary "@$f4i_tmp/t54w.bin" "$ui_base/api/v1/platform/firmware?$f4i_fw_q&sha256=$f4i_fw_sha")
 f4i_show fw-carica "$ui_status"
-f4i_fw_id=$(f4i_get fw-carica 'd["id"]')
+f4i_fw_id=$(v_get f4i fw-carica 'd["id"]')
 check "POST /api/v1/platform/firmware (1 MiB) -> 201 con id e lo SHA-256 giusto (stato $ui_status)" \
-    test "$ui_status $(f4i_get fw-carica '(d["sha256"], d["size"], d["version"])') ${#f4i_fw_id}" = "201 ('$f4i_fw_sha', 1048576, '$f4i_fw_version') 16"
+    test "$ui_status $(v_get f4i fw-carica '(d["sha256"], d["size"], d["version"])') ${#f4i_fw_id}" = "201 ('$f4i_fw_sha', 1048576, '$f4i_fw_version') 16"
 ui_status=$(f4i_plat spazio-dopo GET /api/v1/platform/firmware-storage)
 f4i_show spazio-dopo "$ui_status"
-check "GET /api/v1/platform/firmware-storage: total_size cresciuto di 1 MiB ($f4i_spazio_prima -> $(f4i_get spazio-dopo 'd["total_size"]'))" \
-    test "$(f4i_get spazio-dopo 'd["total_size"]')" = "$((f4i_spazio_prima + 1048576))"
+check "GET /api/v1/platform/firmware-storage: total_size cresciuto di 1 MiB ($f4i_spazio_prima -> $(v_get f4i spazio-dopo 'd["total_size"]'))" \
+    test "$(v_get f4i spazio-dopo 'd["total_size"]')" = "$((f4i_spazio_prima + 1048576))"
 ui_status=$(f4i_plat fw-nota PATCH "/api/v1/platform/firmware/$f4i_fw_id" '{"note":"nota f4i"}')
 f4i_show fw-nota "$ui_status"
-check "PATCH della nota -> 200 (stato $ui_status)" test "$ui_status $(f4i_get fw-nota 'd["note"]')" = "200 nota f4i"
+check "PATCH della nota -> 200 (stato $ui_status)" test "$ui_status $(v_get f4i fw-nota 'd["note"]')" = "200 nota f4i"
 ui_status=$(f4i_plat fw-default PUT /api/v1/platform/firmware-defaults/yealink/T54W "{\"version\":\"$f4i_fw_version\"}")
 f4i_show fw-default "$ui_status"
 check "PUT /api/v1/platform/firmware-defaults/yealink/T54W con la versione -> 200 (stato $ui_status)" \
-    test "$ui_status $(f4i_get fw-default '(d["vendor"], d["model"], d["version"])')" = "200 ('yealink', 'T54W', '$f4i_fw_version')"
+    test "$ui_status $(v_get f4i fw-default '(d["vendor"], d["model"], d["version"])')" = "200 ('yealink', 'T54W', '$f4i_fw_version')"
 ui_status=$(f4i_api fw-tenant GET "/api/v1/firmware?vendor=yealink&limit=200")
 f4i_show fw-tenant "$ui_status"
 check "GET /api/v1/firmware?vendor=yealink con f4i-app: la versione effettiva per T54W è $f4i_fw_version (stato $ui_status)" \
-    test "$ui_status $(f4i_get fw-tenant 'next((r["effective"] for r in d["items"] if r["model"] == "T54W"), None)')" = "200 $f4i_fw_version"
+    test "$ui_status $(v_get f4i fw-tenant 'next((r["effective"] for r in d["items"] if r["model"] == "T54W"), None)')" = "200 $f4i_fw_version"
 ui_status=$(f4i_api fw-scelta PUT /api/v1/firmware/yealink/T54W "{\"type\":\"version\",\"version\":\"$f4i_fw_version\"}")
 f4i_show fw-scelta "$ui_status"
 check "PUT /api/v1/firmware/yealink/T54W con la versione (scelta di acme) -> 200 (stato $ui_status)" test "$ui_status" = "200"
 ui_status=$(f4i_plat fw-in-uso DELETE "/api/v1/platform/firmware/$f4i_fw_id")
 f4i_show fw-in-uso "$ui_status"
 check "DELETE della voce usata -> 409 in_use con users (stato $ui_status)" \
-    test "$ui_status $(f4i_get fw-in-uso '(d["error"]["code"], len(d["error"]["users"]) > 0)')" = "409 ('in_use', True)"
+    test "$ui_status $(v_get f4i fw-in-uso '(d["error"]["code"], len(d["error"]["users"]) > 0)')" = "409 ('in_use', True)"
 ui_status=$(f4i_api fw-scelta-via PUT /api/v1/firmware/yealink/T54W '{"type":"platform"}')
 check "la scelta di acme torna al predefinito della piattaforma -> 200 (stato $ui_status)" test "$ui_status" = "200"
 ui_status=$(f4i_plat fw-default-via PUT /api/v1/platform/firmware-defaults/yealink/T54W '{"version":null}')
 f4i_show fw-default-via "$ui_status"
 check "PUT …/firmware-defaults/yealink/T54W {\"version\": null} -> 200, nessun predefinito (stato $ui_status)" \
-    test "$ui_status $(f4i_get fw-default-via 'd["version"]')" = "200 None"
+    test "$ui_status $(v_get f4i fw-default-via 'd["version"]')" = "200 None"
 ui_status=$(f4i_plat fw-via DELETE "/api/v1/platform/firmware/$f4i_fw_id")
 f4i_show fw-via "$ui_status"
 check "DELETE della voce -> 204 (stato $ui_status)" test "$ui_status" = "204"
@@ -20187,7 +20017,7 @@ head -c 4096 /dev/urandom >"$f4i_tmp/piccolo.bin"
 ui_status=$(ui_request f4i-fw-pannello -X POST -H "Cookie: $platform_cookie" -H 'Content-Type: application/octet-stream' \
     --data-binary "@$f4i_tmp/pannello.bin" "$ui_base/platform/firmware?vendor=yealink&models=T54W&version=$f4i_fw_version2&file_name=f4i-pannello.rom")
 v1_show f4i-fw-pannello "$ui_status" >&2
-f4i_fw_id2=$(f4i_get fw-pannello 'd.get("id") or d.get("short_id")')
+f4i_fw_id2=$(v_get f4i fw-pannello 'd.get("id") or d.get("short_id")')
 check "POST /platform/firmware (rotta del pannello) con la sessione della piattaforma -> 201 con l'identificativo (stato $ui_status)" \
     test "$ui_status ${#f4i_fw_id2}" = "201 16"
 ui_status=$(ui_request f4i-fw-pannello-token -X POST -H "@$f4i_auth" -H 'Content-Type: application/octet-stream' \
@@ -20203,13 +20033,13 @@ echo "-- 10. provisioning di piattaforma e TFTP: la porta 5060 è 422; accension
 ui_status=$(f4i_plat tftp-5060 PATCH /api/v1/platform/tftp '{"port":5060}')
 f4i_show tftp-5060 "$ui_status"
 check "PATCH /api/v1/platform/tftp {\"port\": 5060} -> 422 su port (stato $ui_status)" \
-    test "$ui_status $(f4i_get tftp-5060 '(d["error"]["code"], d["error"].get("field"))')" = "422 ('validation', 'port')"
+    test "$ui_status $(v_get f4i tftp-5060 '(d["error"]["code"], d["error"].get("field"))')" = "422 ('validation', 'port')"
 check "niente è cambiato: stato e porta come all'inizio" \
-    test "$(f4i_plat tftp-resta GET /api/v1/platform/tftp) $(f4i_get tftp-resta 'json.dumps({"enabled": d["enabled"], "port": d["port"]})')" = "200 $f4i_tftp_init"
+    test "$(f4i_plat tftp-resta GET /api/v1/platform/tftp) $(v_get f4i tftp-resta 'json.dumps({"enabled": d["enabled"], "port": d["port"]})')" = "200 $f4i_tftp_init"
 ui_status=$(f4i_plat tftp-on PATCH /api/v1/platform/tftp "{\"enabled\":true,\"port\":$f4i_tftp_port}")
 f4i_show tftp-on "$ui_status"
 check "PATCH {\"enabled\": true, \"port\": $f4i_tftp_port} -> 200 con status.listening true (stato $ui_status)" \
-    test "$ui_status $(f4i_get tftp-on '(d["enabled"], d["port"], d["status"]["listening"])')" = "200 (True, $f4i_tftp_port, True)"
+    test "$ui_status $(v_get f4i tftp-on '(d["enabled"], d["port"], d["status"]["listening"])')" = "200 (True, $f4i_tftp_port, True)"
 check "la $f4i_tftp_port UDP è in ascolto nel processo yggdrasil entro 20 s" wait_for 20 ts_on_port "$f4i_tftp_port"
 ui_status=$(f4i_fetch file-tftp "$f4i_mac1.cfg")
 f4i_sha=$(sha256sum /root/ui-f4i-file-tftp.body | cut -d' ' -f1)
@@ -20221,30 +20051,30 @@ ts_dport=
 ui_status=$(f4i_plat plat-plain PATCH /api/v1/platform/provisioning '{"allow_plain_http":false}')
 f4i_show plat-plain "$ui_status"
 check "PATCH /api/v1/platform/provisioning con il solo allow_plain_http false -> 200, public_url e sip_host com'erano (stato $ui_status)" \
-    test "$ui_status $(f4i_get plat-plain '(d["public_url"], d["sip_host"], d["allow_plain_http"])')" = "200 ('https://$PBX_IP:8443', '$PBX_IP', False)"
+    test "$ui_status $(v_get f4i plat-plain '(d["public_url"], d["sip_host"], d["allow_plain_http"])')" = "200 ('https://$PBX_IP:8443', '$PBX_IP', False)"
 ui_status=$(f4i_plat tftp-off PATCH /api/v1/platform/tftp "$f4i_tftp_init")
 f4i_show tftp-off "$ui_status"
 check "TFTP riportato com'era -> 200 (stato $ui_status: $f4i_tftp_init)" \
-    test "$ui_status $(f4i_get tftp-off 'json.dumps({"enabled": d["enabled"], "port": d["port"]})')" = "200 $f4i_tftp_init"
+    test "$ui_status $(v_get f4i tftp-off 'json.dumps({"enabled": d["enabled"], "port": d["port"]})')" = "200 $f4i_tftp_init"
 check "la $f4i_tftp_port UDP non è più in ascolto entro 20 s" wait_for 20 not ts_port_open "$f4i_tftp_port"
 
 echo "-- 11. tenant: Yggdrasil-Tenant: beta col token di acme 403 tenant_mismatch; con la sessione di beta il telefono di acme non esiste (404) e quello di beta sì"
 ui_status=$(ui_request f4i-altro-tenant -X GET -H "@$f4i_auth" -H 'Yggdrasil-Tenant: beta' "$ui_base/api/v1/phones")
 f4i_show altro-tenant "$ui_status"
 check "GET /api/v1/phones col token di acme e Yggdrasil-Tenant: beta -> 403 tenant_mismatch (stato $ui_status)" \
-    test "$ui_status $(f4i_get altro-tenant '(d["error"]["code"], d["error"].get("field"))')" = "403 ('tenant_mismatch', None)"
-ui_status=$(f4i_v1 beta-acme GET "/api/v1/phones/$f4i_mac1" "$f4i_beta")
+    test "$ui_status $(v_get f4i altro-tenant '(d["error"]["code"], d["error"].get("field"))')" = "403 ('tenant_mismatch', None)"
+ui_status=$(v_v1 f4i beta-acme GET "/api/v1/phones/$f4i_mac1" "$f4i_beta")
 f4i_show beta-acme "$ui_status"
 check "GET /api/v1/phones/$f4i_mac1 con la sessione di beta -> 404 not_found (stato $ui_status)" \
-    test "$ui_status $(f4i_get beta-acme '(d["error"]["code"])')" = "404 not_found"
-ui_status=$(f4i_v1 beta-crea POST /api/v1/phones "$f4i_beta" "{\"mac\":\"$f4i_mac_beta\",\"vendor\":\"yealink\",\"model\":\"T31P\"}")
+    test "$ui_status $(v_get f4i beta-acme '(d["error"]["code"])')" = "404 not_found"
+ui_status=$(v_v1 f4i beta-crea POST /api/v1/phones "$f4i_beta" "{\"mac\":\"$f4i_mac_beta\",\"vendor\":\"yealink\",\"model\":\"T31P\"}")
 f4i_show beta-crea "$ui_status"
 check "POST del telefono di beta $f4i_mac_beta -> 201 (stato $ui_status)" test "$ui_status" = "201"
 ui_status=$(f4i_api acme-beta GET "/api/v1/phones/$f4i_mac_beta")
 f4i_show acme-beta "$ui_status"
 check "GET del telefono di beta col token di acme -> 404 not_found (stato $ui_status)" \
-    test "$ui_status $(f4i_get acme-beta '(d["error"]["code"])')" = "404 not_found"
-ui_status=$(f4i_v1 beta-suo GET "/api/v1/phones/$f4i_mac_beta" "$f4i_beta")
+    test "$ui_status $(v_get f4i acme-beta '(d["error"]["code"])')" = "404 not_found"
+ui_status=$(v_v1 f4i beta-suo GET "/api/v1/phones/$f4i_mac_beta" "$f4i_beta")
 check "GET del suo telefono con la sessione di beta -> 200 (stato $ui_status)" test "$ui_status" = "200"
 
 echo "-- 12. audit e riservatezza: le voci con l'attore giusto; token, password SIP, sorgente del file e testo delle librerie assenti dal log del servizio e dall'audit"
@@ -20275,7 +20105,7 @@ echo "-- 13. pulizia in ordine inverso alle dipendenze: voci della libreria, fil
 f4i_t=$(date +%s)
 ui_status=$(f4i_plat fw-resto GET "/api/v1/platform/firmware?limit=200")
 check "nessuna voce della libreria con le versioni $f4i_fw_version e $f4i_fw_version2 (stato $ui_status)" \
-    test "$ui_status $(f4i_get fw-resto 'len([i for i in d["items"] if i["version"] in ("'"$f4i_fw_version"'", "'"$f4i_fw_version2"'")])')" = "200 0"
+    test "$ui_status $(v_get f4i fw-resto 'len([i for i in d["items"] if i["version"] in ("'"$f4i_fw_version"'", "'"$f4i_fw_version2"'")])')" = "200 0"
 ui_status=$(f4i_plat def-resto PUT /api/v1/platform/firmware-defaults/yealink/T54W "$f4i_def_init")
 f4i_show def-resto "$ui_status"
 check "predefinito del firmware yealink T54W com'era ($f4i_def_init) -> 200 (stato $ui_status)" test "$ui_status" = "200"
@@ -20287,32 +20117,32 @@ for f4i_mac in "$f4i_mac1" "$f4i_mac2"; do
     ui_status=$(f4i_api tel-via DELETE "/api/v1/phones/$f4i_mac")
     check "DELETE /api/v1/phones/$f4i_mac -> 204 (stato $ui_status)" test "$ui_status" = "204"
 done
-ui_status=$(f4i_v1 tel-beta-via2 DELETE "/api/v1/phones/$f4i_mac_beta" "$f4i_beta")
+ui_status=$(v_v1 f4i tel-beta-via2 DELETE "/api/v1/phones/$f4i_mac_beta" "$f4i_beta")
 check "DELETE del telefono di beta $f4i_mac_beta -> 204 (stato $ui_status)" test "$ui_status" = "204"
 for f4i_n in "$f4i_ext" "$f4i_ext2"; do
     ui_status=$(f4i_api interno-via DELETE "/api/v1/extensions/$f4i_n")
     check "DELETE /api/v1/extensions/$f4i_n -> 204 (stato $ui_status)" test "$ui_status" = "204"
 done
 check "reload riuscito dopo gli interni tolti, entro 30 s" wait_for 30 reload_ok_since "$f4i_t"
-ui_status=$(f4i_v1 imp-via PATCH /api/v1/provisioning "$f4i_admin" "$f4i_set_init")
+ui_status=$(v_v1 f4i imp-via PATCH /api/v1/provisioning "$f4i_admin" "$f4i_set_init")
 f4i_show imp-via "$ui_status"
 check "impostazioni del provisioning di acme riportate com'erano -> 200 (stato $ui_status)" \
-    test "$ui_status $(f4i_get imp-via 'json.dumps({k: d[k] for k in ("sip_host", "resync_min", "language", "networks", "timezone", "time_format", "ringtone")})')" = "200 $f4i_set_init"
-ui_status=$(f4i_v1 dir-via PATCH /api/v1/provisioning/directory "$f4i_admin" "$f4i_dir_init")
+    test "$ui_status $(v_get f4i imp-via 'json.dumps({k: d[k] for k in ("sip_host", "resync_min", "language", "networks", "timezone", "time_format", "ringtone")})')" = "200 $f4i_set_init"
+ui_status=$(v_v1 f4i dir-via PATCH /api/v1/provisioning/directory "$f4i_admin" "$f4i_dir_init")
 f4i_show dir-via "$ui_status"
 check "impostazioni della directory riportate com'erano -> 200 (stato $ui_status)" \
-    test "$ui_status $(f4i_get dir-via 'json.dumps({k: d[k] for k in ("enabled", "extensions", "shared", "personal", "max_entries", "refresh_min", "outside_prefix")})')" = "200 $f4i_dir_init"
+    test "$ui_status $(v_get f4i dir-via 'json.dumps({k: d[k] for k in ("enabled", "extensions", "shared", "personal", "max_entries", "refresh_min", "outside_prefix")})')" = "200 $f4i_dir_init"
 ui_status=$(f4i_plat plat-via PATCH /api/v1/platform/provisioning "$f4i_plat_init")
 f4i_show plat-via "$ui_status"
 check "provisioning di piattaforma riportato com'era -> 200 (stato $ui_status)" \
-    test "$ui_status $(f4i_get plat-via 'json.dumps({k: d[k] for k in ("public_url", "sip_host", "allow_plain_http")})')" = "200 $f4i_plat_init"
+    test "$ui_status $(v_get f4i plat-via 'json.dumps({k: d[k] for k in ("public_url", "sip_host", "allow_plain_http")})')" = "200 $f4i_plat_init"
 ui_status=$(f4i_plat tftp-via GET /api/v1/platform/tftp)
 check "TFTP com'era all'inizio (stato $ui_status)" \
-    test "$ui_status $(f4i_get tftp-via 'json.dumps({"enabled": d["enabled"], "port": d["port"]})')" = "200 $f4i_tftp_init"
+    test "$ui_status $(v_get f4i tftp-via 'json.dumps({"enabled": d["enabled"], "port": d["port"]})')" = "200 $f4i_tftp_init"
 check "DELETE della rete fidata 127.0.0.1/32 -> 204" sec_remove_network 127.0.0.1/32
 check "DELETE della rete fidata $SIPP_PHONE_IP/32 -> 204" sec_remove_network "$SIPP_PHONE_IP/32"
 for f4i_n in "$f4i_app_id" "$f4i_reader_id"; do
-    ui_status=$(f4i_v1 app-via DELETE "/api/v1/applications/$f4i_n" "$f4i_admin")
+    ui_status=$(v_v1 f4i app-via DELETE "/api/v1/applications/$f4i_n" "$f4i_admin")
     check "DELETE dell'applicazione $f4i_n -> 204 (stato $ui_status)" test "$ui_status" = "204"
 done
 restore_on_exit=""
@@ -20426,17 +20256,6 @@ f4j_gone() {
     *) return 0 ;;
     esac
 }
-# f4j_login <nome> <tenant> <utente> <password>: login; stampa il cookie, o nulla.
-f4j_login() {
-    local status
-    status=$(ui_request "f4j-$1" "${login_form[@]}" --data-urlencode "tenant=$2" \
-        --data-urlencode "username=$3" --data-urlencode "password=$4" "$ui_base/api/tenant_login")
-    echo "   | f4j-$1: login di $3 in $2 -> $status" >&2
-    if [ "$status" = "303" ]; then
-        session_cookie "f4j-$1"
-    fi
-    return 0
-}
 # f4j_login_platform <nome>: login dell'amministratore della piattaforma;
 # stampa il cookie, o nulla.
 f4j_login_platform() {
@@ -20505,7 +20324,7 @@ f4j_restore_beta() {
 }
 # f4j_beta_ok: beta risponde: login e GET /api/v1/extensions.
 f4j_beta_ok() {
-    f4j_beta=$(f4j_login login-beta-dopo beta mrossi password123)
+    f4j_beta=$(v_login f4j login-beta-dopo beta mrossi password123)
     [ -n "$f4j_beta" ] && [ "$(v1 f4j-beta-interni GET /api/v1/extensions "$f4j_beta")" = "200" ]
 }
 # f4j_fresh_events: almeno tre eventi di 127.0.0.1 da $f4j_t.
@@ -20582,9 +20401,9 @@ chmod 0700 "$f4j_tmp"
 : >"$f4j_tmp/risposte.txt"
 f4j_start=$(date +%s)
 f4j_auth="$f4j_tmp/token-app.hdr"
-f4j_admin=$(f4j_login login-admin "$tenant_slug" mrossi password123)
+f4j_admin=$(v_login f4j login-admin "$tenant_slug" mrossi password123)
 check "login di mrossi in acme: cookie ygg_session" test -n "$f4j_admin"
-f4j_beta=$(f4j_login login-beta beta mrossi password123)
+f4j_beta=$(v_login f4j login-beta beta mrossi password123)
 check "login di mrossi in beta: cookie ygg_session" test -n "$f4j_beta"
 platform_cookie=$(f4j_login_platform login-piattaforma)
 check "login della piattaforma: cookie ygg_platform_session" test -n "$platform_cookie"
@@ -21116,14 +20935,9 @@ f4k_privacy_password=Privacy-f4k-1
 f4k_elenco_password=Elenco-f4k-1
 f4k_routes_expected='DELETE /api/v1/applications/{id}/webhooks/{webhook_id}|GET /api/v1/applications/{id}/webhooks|GET /api/v1/applications/{id}/webhooks/{webhook_id}|GET /api/v1/applications/{id}/webhooks/{webhook_id}/deliveries|GET /api/v1/applications/{id}/webhooks/{webhook_id}/deliveries/{delivery_id}|GET /api/v1/platform/webhook-networks|PATCH /api/v1/applications/{id}/webhooks/{webhook_id}|POST /api/v1/applications/{id}/webhooks|POST /api/v1/applications/{id}/webhooks/{webhook_id}/deliveries/{delivery_id}/retry|POST /api/v1/applications/{id}/webhooks/{webhook_id}/ping|POST /api/v1/applications/{id}/webhooks/{webhook_id}/secret|PUT /api/v1/platform/webhook-networks'
 
-# f4k_get <nome> <espressione Python su d>: valore dal corpo di
-# /root/ui-f4k-<nome>.body.
-f4k_get() {
-    json_get "/root/ui-f4k-$1.body" "$2"
-}
 # f4k_err <nome>: codice e campo dell'errore della v1.
 f4k_err() {
-    f4k_get "$1" '(d["error"]["code"], d["error"].get("field"))'
+    v_get f4k "$1" '(d["error"]["code"], d["error"].get("field"))'
 }
 # f4k_show <nome> <stato>: diagnostica prima di un controllo: codice e inizio
 # del corpo, senza segreti (secret, url, value, password: oscurati; whsec_… e
@@ -21227,18 +21041,6 @@ f4k_tok() {
     f4k_show "$1" "$status" >&2
     echo "$status"
 }
-# f4k_login <nome> <tenant> <utente> <password>: login; stampa il cookie, o
-# nulla.
-f4k_login() {
-    local status
-    status=$(ui_request "f4k-$1" "${login_form[@]}" --data-urlencode "tenant=$2" \
-        --data-urlencode "username=$3" --data-urlencode "password=$4" "$ui_base/api/tenant_login")
-    echo "   | f4k-$1: login di $3 in $2 -> $status" >&2
-    if [ "$status" = "303" ]; then
-        session_cookie "f4k-$1"
-    fi
-    return 0
-}
 # f4k_login_platform <nome>: login dell'amministratore della piattaforma;
 # stampa il cookie, o nulla.
 f4k_login_platform() {
@@ -21251,12 +21053,12 @@ f4k_login_platform() {
 f4k_app() {
     local status id
     status=$(f4k_req "$1" "$2" POST /api/v1/applications "{\"name\":\"$3\",\"grants\":$4}")
-    id=$(f4k_get "$2" 'd["id"]')
+    id=$(v_get f4k "$2" 'd["id"]')
     if [ -n "${5:-}" ] && [ "$status" = 201 ]; then
         status=$(v1 "f4k-$2-token" POST "/api/v1/applications/$id/tokens" "$1" '{"label":"f4k"}')
         echo "   | f4k-$2-token: $status" >&2
         if [ "$status" = 201 ]; then
-            (umask 077 && f4k_get "$2-token" '"Authorization: Bearer " + d["value"]' >"$5")
+            (umask 077 && v_get f4k "$2-token" '"Authorization: Bearer " + d["value"]' >"$5")
         fi
         rm -f "/root/ui-f4k-$2-token.body"
     fi
@@ -21265,7 +21067,7 @@ f4k_app() {
 # f4k_old_apps: gli id delle applicazioni f4k-* rimaste da una prova interrotta.
 f4k_old_apps() {
     [ "$(f4k_q "$f4k_admin" vecchie-app GET "/api/v1/applications?limit=200")" = "200" ] || return 0
-    f4k_get vecchie-app '" ".join(a["id"] for a in d["items"] if a["name"].startswith("f4k-"))'
+    v_get f4k vecchie-app '" ".join(a["id"] for a in d["items"] if a["name"].startswith("f4k-"))'
 }
 # f4k_push <nome del file> <file locale>: manda il file al destinatario
 # (put-file, contenuto in base64 su una riga). Il contenuto non si stampa.
@@ -21282,7 +21084,7 @@ f4k_cmd() {
 # /root/ui-f4k-<nome>.body al file dei segreti e lo manda al destinatario (la
 # riga N del file è il segreto N della sezione); stampa nulla.
 f4k_take_secret() {
-    (umask 077 && f4k_get "$1" 'd["secret"]' >>"$f4k_secrets")
+    (umask 077 && v_get f4k "$1" 'd["secret"]' >>"$f4k_secrets")
     f4k_push f4k-secrets.txt "$f4k_secrets" >/dev/null
 }
 # f4k_secrets_ok <n>: il file ha n righe di segreti ben formati (whsec_ e 32
@@ -21346,9 +21148,9 @@ f4k_registry() {
 # f4k_settled: nessuna consegna in attesa nei due webhook.
 f4k_settled() {
     [ "$(f4k_q "$f4k_admin" pending GET "/api/v1/applications/$f4k_app_id/webhooks/$f4k_wh_app")" = "200" ] &&
-        [ "$(f4k_get pending 'd["pending"]')" = "0" ] &&
+        [ "$(v_get f4k pending 'd["pending"]')" = "0" ] &&
         [ "$(f4k_q "$f4k_admin" pending-full GET "/api/v1/applications/$f4k_full_id/webhooks/$f4k_wh_full")" = "200" ] &&
-        [ "$(f4k_get pending-full 'd["pending"]')" = "0" ]
+        [ "$(v_get f4k pending-full 'd["pending"]')" = "0" ]
 }
 # f4k_count: il numero di consegne nei due registri, "<app> <full>".
 f4k_count() {
@@ -21509,9 +21311,9 @@ f4k_secrets="$f4k_tmp/segreti.txt"
 f4k_auth="$f4k_tmp/token-app.hdr"
 f4k_start=$(date +%s)
 f4k_mark=0
-f4k_admin=$(f4k_login login-admin "$tenant_slug" mrossi password123)
+f4k_admin=$(v_login f4k login-admin "$tenant_slug" mrossi password123)
 check "login di mrossi in acme: cookie ygg_session" test -n "$f4k_admin"
-f4k_beta=$(f4k_login login-beta beta mrossi password123)
+f4k_beta=$(v_login f4k login-beta beta mrossi password123)
 check "login di mrossi in beta: cookie ygg_session" test -n "$f4k_beta"
 platform_cookie=$(f4k_login_platform login-piattaforma)
 check "login della piattaforma: cookie ygg_platform_session" test -n "$platform_cookie"
@@ -21523,7 +21325,7 @@ v1 f4k-vecchio-interno-via DELETE "/api/v1/extensions/$f4k_ext" "$f4k_admin" >/d
 f4k_hosts_del f4k-ricevitore.test
 f4k_hosts_del f4k-interno.test
 ui_status=$(f4k_plat reti-iniziali GET /api/v1/platform/webhook-networks)
-f4k_nets_init=$(f4k_get reti-iniziali 'json.dumps([n for n in d["networks"] if n["network"] != "'"$SIPP_ALT_IP"'/32"])')
+f4k_nets_init=$(v_get f4k reti-iniziali 'json.dumps([n for n in d["networks"] if n["network"] != "'"$SIPP_ALT_IP"'/32"])')
 check "reti iniziali dei webhook lette (stato $ui_status: $f4k_nets_init)" test "$ui_status" = "200" -a -n "$f4k_nets_init"
 restore_on_exit=f4k_restore
 cat >"$f4k_tmp/ca/ca.cnf" <<'CNF'
@@ -21587,30 +21389,30 @@ f4k_app_id=$(f4k_app "$f4k_admin" app f4k-app '[{"module":"ActiveCalls","level":
 check "applicazione f4k-app (ActiveCalls, Extensions, Presence: Elenco) con un token (root 600)" \
     test -n "$f4k_app_id" -a -s "$f4k_auth" -a "$(stat -c '%U %a' "$f4k_auth" 2>/dev/null)" = "root 600"
 ui_status=$(f4k_plat privacy POST "/api/v1/platform/tenants/$tenant_slug/users" '{"username":"f4k-privacy","display_name":"Privacy f4k"}')
-f4k_privacy_id=$(f4k_get privacy 'd["user"]["id"]')
-f4k_privacy_generated=$(f4k_get privacy 'd["generated_password"]')
+f4k_privacy_id=$(v_get f4k privacy 'd["user"]["id"]')
+f4k_privacy_generated=$(v_get f4k privacy 'd["generated_password"]')
 check "la piattaforma crea f4k-privacy in $tenant_slug -> 201 (stato $ui_status)" test "$ui_status" = "201"
 ui_status=$(f4k_plat privacy-ruoli PUT "/api/v1/platform/tenants/$tenant_slug/users/$f4k_privacy_id/roles" '{"roles":["tenant-admin","privacy-admin"]}')
 check "la piattaforma dà tenant-admin e privacy-admin a f4k-privacy -> 200 (stato $ui_status)" \
-    test "$ui_status $(f4k_get privacy-ruoli 'sorted(d["roles"])')" = "200 ['privacy-admin', 'tenant-admin']"
-f4k_privacy_cookie=$(f4k_login login-privacy "$tenant_slug" f4k-privacy "$f4k_privacy_generated")
+    test "$ui_status $(v_get f4k privacy-ruoli 'sorted(d["roles"])')" = "200 ['privacy-admin', 'tenant-admin']"
+f4k_privacy_cookie=$(v_login f4k login-privacy "$tenant_slug" f4k-privacy "$f4k_privacy_generated")
 check "login di f4k-privacy (sessione limitata)" test -n "$f4k_privacy_cookie"
 ui_status=$(f4k_priv privacy-cambio POST /api/v1/me/password \
     "{\"current_password\":$(python3 -c 'import json, sys; print(json.dumps(sys.argv[1]))' "$f4k_privacy_generated"),\"new_password\":\"$f4k_privacy_password\"}")
 check "f4k-privacy cambia la password -> 204 (stato $ui_status)" test "$ui_status" = "204"
 ui_status=$(f4k_priv privacy-me GET /api/v1/me)
 check "f4k-privacy: PersonalData almeno Lettura, ActiveCalls e Applications almeno Lettura (stato $ui_status)" \
-    test "$ui_status $(f4k_get privacy-me '(d["permissions"].get("PersonalData") in ("Lettura", "Scrittura"), d["permissions"].get("ActiveCalls") in ("Elenco", "Lettura", "Scrittura"), d["permissions"].get("Applications") in ("Lettura", "Scrittura"))')" \
+    test "$ui_status $(v_get f4k privacy-me '(d["permissions"].get("PersonalData") in ("Lettura", "Scrittura"), d["permissions"].get("ActiveCalls") in ("Elenco", "Lettura", "Scrittura"), d["permissions"].get("Applications") in ("Lettura", "Scrittura"))')" \
     = "200 (True, True, True)"
 f4k_full_id=$(f4k_app "$f4k_privacy_cookie" full f4k-full '[{"module":"ActiveCalls","level":"Elenco"},{"module":"PersonalData","level":"Lettura"}]')
 check "f4k-privacy crea l'applicazione f4k-full (ActiveCalls: Elenco, PersonalData: Lettura)" test -n "$f4k_full_id"
 ui_status=$(f4k_api ruolo POST /api/v1/roles '{"slug":"f4k-elenco","name":"F4k elenco","grants":[{"module":"Applications","level":"Elenco"}]}')
 check "ruolo f4k-elenco (Applications: Elenco) -> 201 (stato $ui_status)" test "$ui_status" = "201"
 ui_status=$(f4k_api elenco POST /api/v1/users '{"username":"f4k-elenco","display_name":"Elenco f4k","roles":["f4k-elenco"]}')
-f4k_elenco_id=$(f4k_get elenco 'd["user"]["id"]')
-f4k_elenco_generated=$(f4k_get elenco 'd["generated_password"]')
+f4k_elenco_id=$(v_get f4k elenco 'd["user"]["id"]')
+f4k_elenco_generated=$(v_get f4k elenco 'd["generated_password"]')
 check "utente f4k-elenco -> 201 (stato $ui_status)" test "$ui_status" = "201"
-f4k_elenco_cookie=$(f4k_login login-elenco "$tenant_slug" f4k-elenco "$f4k_elenco_generated")
+f4k_elenco_cookie=$(v_login f4k login-elenco "$tenant_slug" f4k-elenco "$f4k_elenco_generated")
 check "login di f4k-elenco (sessione limitata)" test -n "$f4k_elenco_cookie"
 ui_status=$(f4k_req "$f4k_elenco_cookie" elenco-cambio POST /api/v1/me/password \
     "{\"current_password\":$(python3 -c 'import json, sys; print(json.dumps(sys.argv[1]))' "$f4k_elenco_generated"),\"new_password\":\"$f4k_elenco_password\"}")
@@ -21618,7 +21420,7 @@ check "f4k-elenco cambia la password -> 204 (stato $ui_status)" test "$ui_status
 
 echo "-- 2. contratto: l'OpenAPI ha esattamente le 12 rotte dei webhook (10 del tenant e 2 delle reti della piattaforma)"
 ui_status=$(v1 f4k-openapi GET /api/v1/openapi.json -)
-f4k_out=$(f4k_get openapi '"|".join(sorted(m.upper() + " " + p for p, ops in d["paths"].items() for m in ops if m in ("get", "post", "put", "patch", "delete") and ((p.startswith("/api/v1/applications/") and "/webhooks" in p) or p.startswith("/api/v1/platform/webhook-networks"))))')
+f4k_out=$(v_get f4k openapi '"|".join(sorted(m.upper() + " " + p for p, ops in d["paths"].items() for m in ops if m in ("get", "post", "put", "patch", "delete") and ((p.startswith("/api/v1/applications/") and "/webhooks" in p) or p.startswith("/api/v1/platform/webhook-networks"))))')
 f4k_exp=$(python3 -c 'import sys; print("|".join(sorted(sys.argv[1].split("|"))))' "$f4k_routes_expected")
 echo "   | f4k-openapi: $ui_status, $(tr '|' '\n' <<<"$f4k_out" | grep -c .) rotte dei webhook"
 diff <(tr '|' '\n' <<<"$f4k_exp") <(tr '|' '\n' <<<"$f4k_out") | sed 's/^/   | /' || true
@@ -21628,33 +21430,33 @@ check "GET /api/v1/openapi.json -> 200 con le 12 rotte dei webhook, né una di p
 echo "-- 3. reti della piattaforma: elenco vuoto; sessione di acme 401; 127.0.0.0/8, 8.8.8.0/24 e un tenant inesistente 422; $SIPP_ALT_IP/32 per acme 200"
 ui_status=$(f4k_plat reti-vuote GET /api/v1/platform/webhook-networks)
 check "GET .../webhook-networks con la piattaforma -> 200 con l'elenco vuoto (stato $ui_status)" \
-    test "$ui_status $(f4k_get reti-vuote 'd["networks"]')" = "200 []"
+    test "$ui_status $(v_get f4k reti-vuote 'd["networks"]')" = "200 []"
 ui_status=$(f4k_api reti-tenant GET /api/v1/platform/webhook-networks)
 check "la stessa rotta con la sessione di acme -> 401 unauthenticated (stato $ui_status)" \
-    test "$ui_status $(f4k_get reti-tenant 'd["error"]["code"]')" = "401 unauthenticated"
+    test "$ui_status $(v_get f4k reti-tenant 'd["error"]["code"]')" = "401 unauthenticated"
 ui_status=$(f4k_plat reti-loopback PUT /api/v1/platform/webhook-networks '{"networks":[{"network":"127.0.0.0/8","tenants":null}]}')
-check "PUT con 127.0.0.0/8 -> 422 validation (stato $ui_status)" test "$ui_status $(f4k_get reti-loopback 'd["error"]["code"]')" = "422 validation"
+check "PUT con 127.0.0.0/8 -> 422 validation (stato $ui_status)" test "$ui_status $(v_get f4k reti-loopback 'd["error"]["code"]')" = "422 validation"
 ui_status=$(f4k_plat reti-pubblica PUT /api/v1/platform/webhook-networks '{"networks":[{"network":"8.8.8.0/24","tenants":null}]}')
-check "PUT con 8.8.8.0/24 (pubblica) -> 422 validation (stato $ui_status)" test "$ui_status $(f4k_get reti-pubblica 'd["error"]["code"]')" = "422 validation"
+check "PUT con 8.8.8.0/24 (pubblica) -> 422 validation (stato $ui_status)" test "$ui_status $(v_get f4k reti-pubblica 'd["error"]["code"]')" = "422 validation"
 ui_status=$(f4k_plat reti-tenant-no PUT /api/v1/platform/webhook-networks "{\"networks\":[{\"network\":\"$SIPP_ALT_IP/32\",\"tenants\":[\"nessuno\"]}]}")
-check "PUT con il tenant nessuno -> 422 validation (stato $ui_status)" test "$ui_status $(f4k_get reti-tenant-no 'd["error"]["code"]')" = "422 validation"
+check "PUT con il tenant nessuno -> 422 validation (stato $ui_status)" test "$ui_status $(v_get f4k reti-tenant-no 'd["error"]["code"]')" = "422 validation"
 ui_status=$(f4k_plat reti-ancora GET /api/v1/platform/webhook-networks)
 check "i PUT rifiutati non hanno cambiato nulla: elenco ancora vuoto (stato $ui_status)" \
-    test "$ui_status $(f4k_get reti-ancora 'd["networks"]')" = "200 []"
+    test "$ui_status $(v_get f4k reti-ancora 'd["networks"]')" = "200 []"
 ui_status=$(f4k_plat reti-aperta PUT /api/v1/platform/webhook-networks "{\"networks\":[{\"network\":\"$SIPP_ALT_IP/32\",\"tenants\":[\"$tenant_slug\"]}]}")
 check "PUT di $SIPP_ALT_IP/32 per [$tenant_slug] -> 200 con la rete (stato $ui_status)" \
-    test "$ui_status $(f4k_get reti-aperta '[(n["network"], n["tenants"]) for n in d["networks"]]')" = "200 [('$SIPP_ALT_IP/32', ['$tenant_slug'])]"
+    test "$ui_status $(v_get f4k reti-aperta '[(n["network"], n["tenants"]) for n in d["networks"]]')" = "200 [('$SIPP_ALT_IP/32', ['$tenant_slug'])]"
 ui_status=$(f4k_plat reti-lette GET /api/v1/platform/webhook-networks)
 check "GET: la rete aperta è nell'elenco (stato $ui_status)" \
-    test "$ui_status $(f4k_get reti-lette '[(n["network"], n["tenants"]) for n in d["networks"]]')" = "200 [('$SIPP_ALT_IP/32', ['$tenant_slug'])]"
+    test "$ui_status $(v_get f4k reti-lette '[(n["network"], n["tenants"]) for n in d["networks"]]')" = "200 [('$SIPP_ALT_IP/32', ['$tenant_slug'])]"
 
 echo "-- 4. creazione: webhook su f4k-app con http://$SIPP_ALT_IP:$f4k_http_port/hook?k=… 201 con segreto e Location; lettura senza segreto; eventi e URL non validi 422; webhook /full su f4k-full 201"
 f4k_url_app="http://$SIPP_ALT_IP:$f4k_http_port/hook?k=f4kquery"
 ui_status=$(f4k_api crea-app POST "/api/v1/applications/$f4k_app_id/webhooks" \
     "{\"url\":\"$f4k_url_app\",\"description\":\"f4k app\",\"events\":[\"call.*\",\"extension.state\"]}")
-f4k_wh_app=$(f4k_get crea-app 'd["id"]')
+f4k_wh_app=$(v_get f4k crea-app 'd["id"]')
 check "POST …/webhooks su f4k-app -> 201, status active, eventi effettivi con call.started e extension.state, segreto whsec_ (stato $ui_status)" \
-    test "$ui_status $(f4k_get crea-app '(d["status"], d["enabled"], "call.started" in d["effective_events"], "extension.state" in d["effective_events"], d["secret"].startswith("whsec_"), d["pending"], d["consecutive_failures"])')" \
+    test "$ui_status $(v_get f4k crea-app '(d["status"], d["enabled"], "call.started" in d["effective_events"], "extension.state" in d["effective_events"], d["secret"].startswith("whsec_"), d["pending"], d["consecutive_failures"])')" \
     = "201 ('active', True, True, True, True, 0, 0)"
 check "Location: /api/v1/applications/<id>/webhooks/<id del webhook>" \
     test "$(header_values f4k-crea-app location)" = "/api/v1/applications/$f4k_app_id/webhooks/$f4k_wh_app"
@@ -21662,10 +21464,10 @@ check "segreto di crea-app aggiunto al file della sezione e mandato al destinata
 check "il segreto (whsec_ e 32 byte in base64) è nel file della sezione, riga 1, e al destinatario" f4k_secrets_ok 1
 ui_status=$(f4k_api leggi-app GET "/api/v1/applications/$f4k_app_id/webhooks/$f4k_wh_app")
 check "GET del webhook -> 200 senza segreto (stato $ui_status)" \
-    test "$ui_status $(f4k_get leggi-app '("secret" in d, d["id"] == "'"$f4k_wh_app"'", d["url"] == "'"$f4k_url_app"'", d["description"])')" = "200 (False, True, True, 'f4k app')"
+    test "$ui_status $(v_get f4k leggi-app '("secret" in d, d["id"] == "'"$f4k_wh_app"'", d["url"] == "'"$f4k_url_app"'", d["description"])')" = "200 (False, True, True, 'f4k app')"
 ui_status=$(f4k_api elenco-app GET "/api/v1/applications/$f4k_app_id/webhooks")
 check "GET dell'elenco -> 200 con un webhook, senza segreto (stato $ui_status)" \
-    test "$ui_status $(f4k_get elenco-app '(len(d["items"]), any("secret" in i for i in d["items"]))')" = "200 (1, False)"
+    test "$ui_status $(v_get f4k elenco-app '(len(d["items"]), any("secret" in i for i in d["items"]))')" = "200 (1, False)"
 ui_status=$(f4k_api evento-no POST "/api/v1/applications/$f4k_app_id/webhooks" '{"url":"http://'"$SIPP_ALT_IP"':'"$f4k_http_port"'/x","events":["call.nope"]}')
 check "events [call.nope] -> 422 validation su events (stato $ui_status)" test "$ui_status $(f4k_err evento-no)" = "422 ('validation', 'events')"
 ui_status=$(f4k_priv extension-no POST "/api/v1/applications/$f4k_full_id/webhooks" '{"url":"http://'"$SIPP_ALT_IP"':'"$f4k_http_port"'/full","events":["extension.*"]}')
@@ -21677,9 +21479,9 @@ for f4k_bad in "http://127.0.0.1:$f4k_http_port/" "https://169.254.169.254/" "ht
 done
 ui_status=$(f4k_priv crea-full POST "/api/v1/applications/$f4k_full_id/webhooks" \
     "{\"url\":\"http://$SIPP_ALT_IP:$f4k_http_port/full\",\"events\":[\"call.*\"]}")
-f4k_wh_full=$(f4k_get crea-full 'd["id"]')
+f4k_wh_full=$(v_get f4k crea-full 'd["id"]')
 check "POST …/webhooks su f4k-full (f4k-privacy) /full con [call.*] -> 201, active (stato $ui_status)" \
-    test "$ui_status $(f4k_get crea-full '(d["status"], d["secret"].startswith("whsec_"))')" = "201 ('active', True)"
+    test "$ui_status $(v_get f4k crea-full '(d["status"], d["secret"].startswith("whsec_"))')" = "201 ('active', True)"
 check "segreto di crea-full aggiunto al file della sezione e mandato al destinatario" f4k_take_secret crea-full
 check "il secondo segreto è nel file della sezione, riga 2, e al destinatario" f4k_secrets_ok 2
 f4k_wh_path_app="/api/v1/applications/$f4k_app_id/webhooks/$f4k_wh_app"
@@ -21688,9 +21490,9 @@ f4k_wh_path_full="/api/v1/applications/$f4k_full_id/webhooks/$f4k_wh_full"
 echo "-- 5. prova: POST …/ping -> 200, consegna delivered con un tentativo 200; il destinatario ha webhook-id uguale all'id, timestamp recente, firma valida col segreto 1, user-agent e corpo webhook.ping"
 check "destinatario riletto, segno di partenza" f4k_mark_now
 ui_status=$(f4k_ping prova-1 "$f4k_wh_path_app")
-f4k_ping_id=$(f4k_get prova-1 'd["id"]')
+f4k_ping_id=$(v_get f4k prova-1 'd["id"]')
 check "POST …/ping -> 200, delivered, kind ping, un tentativo con status_code 200 e senza errore (stato $ui_status)" \
-    test "$ui_status $(f4k_get prova-1 '(d["status"], d["kind"], d["type"], d["attempts_count"], [(a["status_code"], a["error"]) for a in d["attempts"]], d["event_id"])')" \
+    test "$ui_status $(v_get f4k prova-1 '(d["status"], d["kind"], d["type"], d["attempts_count"], [(a["status_code"], a["error"]) for a in d["attempts"]], d["event_id"])')" \
     = "200 ('delivered', 'ping', 'webhook.ping', 1, [(200, None)], None)"
 check "il destinatario ha ricevuto la prova su /hook con la query e webhook-id = $f4k_ping_id" \
     f4k_received '[(x["path"], x["has_query"], x["headers"]["webhook-id"]) for x in pings] == [("/hook", True, "'"$f4k_ping_id"'")]'
@@ -21726,7 +21528,7 @@ f4k_cdr_ready() {
 check "lo storico ha il record della chiamata entro 30 s" wait_for 30 f4k_cdr_ready
 ui_status=$(f4k_api cdr GET "/api/v1/cdr/$f4k_call_id")
 check "data.call.id di call.ended è l'id di GET /api/v1/cdr/{id} (stato $ui_status)" \
-    test "$ui_status $(f4k_get cdr 'd["id"]')" = "200 $f4k_call_id"
+    test "$ui_status $(v_get f4k cdr 'd["id"]')" = "200 $f4k_call_id"
 check "il registro ha le consegne delivered di ogni richiesta ricevuta, con event_id, webhook-id e view (masked per f4k-app, full per /full), entro 20 s" \
     wait_for 20 f4k_registry 'all(any(i["event_id"] == x["json"]["id"] and i["id"] == x["headers"]["webhook-id"] and i["status"] == "delivered" and i["view"] == "masked" and i["type"] == x["json"]["type"] for i in f[0]["items"]) for x in r if x["path"] == "/hook") and all(any(i["event_id"] == x["json"]["id"] and i["id"] == x["headers"]["webhook-id"] and i["status"] == "delivered" and i["view"] == "full" for i in f[1]["items"]) for x in r if x["path"] == "/full")'
 
@@ -21743,7 +21545,7 @@ echo "   | consegna ritentata: ${f4k_retried%% *}"
 if [ "${f4k_retried%% *}" = "app" ]; then f4k_retry_path="$f4k_wh_path_app"; else f4k_retry_path="$f4k_wh_path_full"; fi
 ui_status=$(f4k_api ritentata GET "$f4k_retry_path/deliveries/${f4k_retried#* }")
 check "il dettaglio ha due tentativi: 503 (http_status) e poi 200, distanti 9-30 s; stato delivered (stato $ui_status)" \
-    test "$ui_status $(f4k_get ritentata '(d["status"], [(a["status_code"], a["error"]) for a in d["attempts"]], 9 <= __import__("datetime").datetime.fromisoformat(d["attempts"][1]["at"].replace("Z", "+00:00")).timestamp() - __import__("datetime").datetime.fromisoformat(d["attempts"][0]["at"].replace("Z", "+00:00")).timestamp() <= 30)')" \
+    test "$ui_status $(v_get f4k ritentata '(d["status"], [(a["status_code"], a["error"]) for a in d["attempts"]], 9 <= __import__("datetime").datetime.fromisoformat(d["attempts"][1]["at"].replace("Z", "+00:00")).timestamp() - __import__("datetime").datetime.fromisoformat(d["attempts"][0]["at"].replace("Z", "+00:00")).timestamp() <= 30)')" \
     = "200 ('delivered', [(503, 'http_status'), (200, None)], True)"
 check "il destinatario ha risposto 503 una volta sola" f4k_received 'sum(1 for x in r if x["status"] == 503) == 1'
 check "comando ok al destinatario" f4k_cmd ok
@@ -21752,20 +21554,20 @@ check "nessuna consegna in attesa entro 30 s" wait_for 30 f4k_settled
 echo "-- 8. nuovo tentativo a mano: fail-all 500 e prova -> failed con status_code 500 e un solo tentativo; ok e …/retry -> 202 pending poi delivered; un secondo retry 409"
 check "comando fail-all 500 al destinatario" f4k_cmd "fail-all 500"
 ui_status=$(f4k_ping prova-500 "$f4k_wh_path_app")
-f4k_fail_id=$(f4k_get prova-500 'd["id"]')
+f4k_fail_id=$(v_get f4k prova-500 'd["id"]')
 check "la prova -> 200, failed, un solo tentativo con status_code 500 e http_status (stato $ui_status)" \
-    test "$ui_status $(f4k_get prova-500 '(d["status"], d["attempts_count"], [(a["status_code"], a["error"]) for a in d["attempts"]])')" \
+    test "$ui_status $(v_get f4k prova-500 '(d["status"], d["attempts_count"], [(a["status_code"], a["error"]) for a in d["attempts"]])')" \
     = "200 ('failed', 1, [(500, 'http_status')])"
 check "comando ok al destinatario" f4k_cmd ok
 ui_status=$(f4k_api ritenta POST "$f4k_wh_path_app/deliveries/$f4k_fail_id/retry")
-check "POST …/deliveries/{id}/retry -> 202 pending (stato $ui_status)" test "$ui_status $(f4k_get ritenta 'd["status"]')" = "202 pending"
+check "POST …/deliveries/{id}/retry -> 202 pending (stato $ui_status)" test "$ui_status $(v_get f4k ritenta 'd["status"]')" = "202 pending"
 f4k_delivered() {
     [ "$(f4k_q "$f4k_admin" ritenta-letta GET "$f4k_wh_path_app/deliveries/$f4k_fail_id")" = "200" ] &&
-        [ "$(f4k_get ritenta-letta '(d["status"], d["attempts_count"])')" = "('delivered', 2)" ]
+        [ "$(v_get f4k ritenta-letta '(d["status"], d["attempts_count"])')" = "('delivered', 2)" ]
 }
 check "la consegna passa a delivered con due tentativi entro 30 s" wait_for 30 f4k_delivered
 ui_status=$(f4k_api ritenta-due POST "$f4k_wh_path_app/deliveries/$f4k_fail_id/retry")
-check "un secondo retry -> 409 conflict (stato $ui_status)" test "$ui_status $(f4k_get ritenta-due 'd["error"]["code"]')" = "409 conflict"
+check "un secondo retry -> 409 conflict (stato $ui_status)" test "$ui_status $(v_get f4k ritenta-due 'd["error"]["code"]')" = "409 conflict"
 
 echo "-- 9. TLS: https://f4k-ricevitore.test:$f4k_https_port senza la CA -> failed tls; con la CA nell'archivio di sistema e il servizio riavviato -> delivered"
 f4k_hosts_add "$SIPP_ALT_IP" f4k-ricevitore.test
@@ -21773,10 +21575,10 @@ check "f4k-ricevitore.test si risolve in $SIPP_ALT_IP (/etc/hosts)" test "$(f4k_
 f4k_url_tls="https://f4k-ricevitore.test:$f4k_https_port/hook?k=f4kquery"
 ui_status=$(f4k_api url-tls PATCH "$f4k_wh_path_app" "{\"url\":\"$f4k_url_tls\"}")
 check "PATCH dell'URL a https://f4k-ricevitore.test:$f4k_https_port/hook -> 200 (stato $ui_status)" \
-    test "$ui_status $(f4k_get url-tls 'd["url"] == "'"$f4k_url_tls"'"')" = "200 True"
+    test "$ui_status $(v_get f4k url-tls 'd["url"] == "'"$f4k_url_tls"'"')" = "200 True"
 ui_status=$(f4k_ping prova-tls-no "$f4k_wh_path_app")
 check "la prova senza la CA -> failed con error tls (stato $ui_status)" \
-    test "$ui_status $(f4k_get prova-tls-no '(d["status"], d["last_attempt"]["error"], d["last_attempt"]["status_code"])')" = "200 ('failed', 'tls', None)"
+    test "$ui_status $(v_get f4k prova-tls-no '(d["status"], d["last_attempt"]["error"], d["last_attempt"]["status_code"])')" = "200 ('failed', 'tls', None)"
 check "CA di prova nell'archivio di sistema (update-ca-certificates)" f4k_ca_add
 check "la CA è in /etc/ssl/certs/ca-certificates.crt" f4k_ca_in_store
 f4k_old_main=$(svc_pid)
@@ -21788,12 +21590,12 @@ pid_before=$(asterisk_pid)
 check "destinatario riletto, segno di partenza" f4k_mark_now
 ui_status=$(f4k_ping prova-tls "$f4k_wh_path_app")
 check "la prova con la CA nell'archivio e il servizio riavviato -> delivered con status_code 200 (stato $ui_status)" \
-    test "$ui_status $(f4k_get prova-tls '(d["status"], d["last_attempt"]["status_code"], d["last_attempt"]["error"])')" = "200 ('delivered', 200, None)"
+    test "$ui_status $(v_get f4k prova-tls '(d["status"], d["last_attempt"]["status_code"], d["last_attempt"]["error"])')" = "200 ('delivered', 200, None)"
 check "il destinatario ha ricevuto la prova in HTTPS su /hook con la query, firma valida col segreto 1" \
     f4k_received 'len(pings) == 1 and (pings[0]["scheme"], pings[0]["path"], pings[0]["has_query"], pings[0]["sig"]) == ("https", "/hook", True, [[1]])'
 ui_status=$(f4k_api url-http PATCH "$f4k_wh_path_app" "{\"url\":\"$f4k_url_app\"}")
 check "URL riportato a http://$SIPP_ALT_IP:$f4k_http_port/hook -> 200 (stato $ui_status)" \
-    test "$ui_status $(f4k_get url-http 'd["url"] == "'"$f4k_url_app"'"')" = "200 True"
+    test "$ui_status $(v_get f4k url-http 'd["url"] == "'"$f4k_url_app"'"')" = "200 True"
 
 echo "-- 10. indirizzi interni: f4k-interno.test -> $SIPP_PHONE_IP (rete non aperta): l'URL https e http è accettato (è un nome), la prova -> failed blocked_address, nessuna richiesta al destinatario"
 f4k_hosts_add "$SIPP_PHONE_IP" f4k-interno.test
@@ -21804,13 +21606,13 @@ for f4k_scheme in https http; do
     check "PATCH dell'URL a $f4k_scheme://f4k-interno.test:$f4k_http_port/ -> 200: accettato, è un nome (stato $ui_status)" test "$ui_status" = "200"
     ui_status=$(f4k_ping prova-interno "$f4k_wh_path_app")
     check "la prova verso $f4k_scheme://f4k-interno.test -> failed con blocked_address, un solo tentativo (stato $ui_status)" \
-        test "$ui_status $(f4k_get prova-interno '(d["status"], d["attempts_count"], d["last_attempt"]["error"], d["last_attempt"]["status_code"])')" \
+        test "$ui_status $(v_get f4k prova-interno '(d["status"], d["attempts_count"], d["last_attempt"]["error"], d["last_attempt"]["status_code"])')" \
         = "200 ('failed', 1, 'blocked_address', None)"
 done
 check "nessuna richiesta è arrivata al destinatario" f4k_received 'len(r) == 0'
 ui_status=$(f4k_api url-riporta PATCH "$f4k_wh_path_app" "{\"url\":\"$f4k_url_app\"}")
 check "URL riportato a http://$SIPP_ALT_IP:$f4k_http_port/hook -> 200 (stato $ui_status)" \
-    test "$ui_status $(f4k_get url-riporta 'd["url"] == "'"$f4k_url_app"'"')" = "200 True"
+    test "$ui_status $(v_get f4k url-riporta 'd["url"] == "'"$f4k_url_app"'"')" = "200 True"
 f4k_hosts_del f4k-interno.test
 check "la riga di f4k-interno.test è tolta da /etc/hosts" test "$(grep -c 'f4k-interno.test' /etc/hosts)" = "0"
 
@@ -21818,29 +21620,29 @@ echo "-- 11. rotazione: POST …/secret -> segreto nuovo e previous_secret_expir
 f4k_now=$(date +%s)
 ui_status=$(f4k_api ruota POST "$f4k_wh_path_app/secret")
 check "POST …/secret -> 200, secret whsec_, previous_secret_expires_at fra 23,9 e 24,1 ore da adesso (stato $ui_status)" \
-    test "$ui_status $(f4k_get ruota '(d["secret"].startswith("whsec_"), 23.9 * 3600 <= __import__("datetime").datetime.fromisoformat(d["previous_secret_expires_at"].replace("Z", "+00:00")).timestamp() - '"$f4k_now"' <= 24.1 * 3600)')" = "200 (True, True)"
+    test "$ui_status $(v_get f4k ruota '(d["secret"].startswith("whsec_"), 23.9 * 3600 <= __import__("datetime").datetime.fromisoformat(d["previous_secret_expires_at"].replace("Z", "+00:00")).timestamp() - '"$f4k_now"' <= 24.1 * 3600)')" = "200 (True, True)"
 check "segreto di ruota aggiunto al file della sezione e mandato al destinatario" f4k_take_secret ruota
 check "il segreto nuovo è nel file della sezione, riga 3, diverso dagli altri, e al destinatario" f4k_secrets_ok 3
 check "destinatario riletto, segno di partenza" f4k_mark_now
 ui_status=$(f4k_ping prova-ruotato "$f4k_wh_path_app")
-check "la prova dopo la rotazione -> 200 delivered (stato $ui_status)" test "$ui_status $(f4k_get prova-ruotato 'd["status"]')" = "200 delivered"
+check "la prova dopo la rotazione -> 200 delivered (stato $ui_status)" test "$ui_status $(v_get f4k prova-ruotato 'd["status"]')" = "200 delivered"
 check "due firme: la prima valida col segreto nuovo (riga 3), la seconda col vecchio (riga 1)" \
     f4k_received 'len(pings) == 1 and pings[0]["sig"] == [[3], [1]] and len(pings[0]["headers"]["webhook-signature"].split()) == 2'
 ui_status=$(f4k_api ruota-due POST "$f4k_wh_path_app/secret" '{"keep_previous": false}')
 check "POST …/secret con keep_previous false -> 200, secret nuovo, nessun segreto precedente (stato $ui_status)" \
-    test "$ui_status $(f4k_get ruota-due '(d["secret"].startswith("whsec_"), d["previous_secret_expires_at"])')" = "200 (True, None)"
+    test "$ui_status $(v_get f4k ruota-due '(d["secret"].startswith("whsec_"), d["previous_secret_expires_at"])')" = "200 (True, None)"
 check "segreto di ruota-due aggiunto al file della sezione e mandato al destinatario" f4k_take_secret ruota-due
 check "il terzo segreto nuovo è nel file della sezione, riga 4, e al destinatario" f4k_secrets_ok 4
 check "destinatario riletto, segno di partenza" f4k_mark_now
 ui_status=$(f4k_ping prova-ruotato-due "$f4k_wh_path_app")
-check "la prova -> 200 delivered (stato $ui_status)" test "$ui_status $(f4k_get prova-ruotato-due 'd["status"]')" = "200 delivered"
+check "la prova -> 200 delivered (stato $ui_status)" test "$ui_status $(v_get f4k prova-ruotato-due 'd["status"]')" = "200 delivered"
 check "una sola firma, valida col segreto 4" f4k_received 'len(pings) == 1 and pings[0]["sig"] == [[4]] and len(pings[0]["headers"]["webhook-signature"].split()) == 1'
 
 echo "-- 12. spento e applicazione sospesa: nessuna consegna nuova (registro e destinatario), mentre /full continua a ricevere"
 check "nessuna consegna in attesa entro 30 s" wait_for 30 f4k_settled
 ui_status=$(f4k_api spegni PATCH "$f4k_wh_path_app" '{"enabled":false}')
 check "PATCH {\"enabled\": false} -> 200, status disabled (stato $ui_status)" \
-    test "$ui_status $(f4k_get spegni '(d["enabled"], d["status"])')" = "200 (False, 'disabled')"
+    test "$ui_status $(v_get f4k spegni '(d["enabled"], d["status"])')" = "200 (False, 'disabled')"
 f4k_before=$(f4k_count)
 check "destinatario riletto, segno di partenza" f4k_mark_now
 check "chiamata breve (2 s) con il webhook spento" f4k_phone_call 2000
@@ -21851,7 +21653,7 @@ check "a /hook nessuna richiesta nuova" f4k_received 'not any(x["path"] == "/hoo
 check "nel registro di f4k-app nessuna consegna nuova (prima: $f4k_before)" test "$(f4k_count | cut -d' ' -f1)" = "${f4k_before%% *}"
 ui_status=$(f4k_api accendi PATCH "$f4k_wh_path_app" '{"enabled":true}')
 check "PATCH {\"enabled\": true} -> 200, status active (stato $ui_status)" \
-    test "$ui_status $(f4k_get accendi '(d["enabled"], d["status"])')" = "200 (True, 'active')"
+    test "$ui_status $(v_get f4k accendi '(d["enabled"], d["status"])')" = "200 (True, 'active')"
 check "nessuna consegna in attesa entro 30 s" wait_for 30 f4k_settled
 ui_status=$(f4k_api app-sospendi PATCH "/api/v1/applications/$f4k_app_id" '{"active":false}')
 check "applicazione f4k-app sospesa -> 200 (stato $ui_status)" test "$ui_status" = "200"
@@ -21866,7 +21668,7 @@ check "nel registro di f4k-app nessuna consegna nuova (prima: $f4k_before)" test
 ui_status=$(f4k_api app-riattiva PATCH "/api/v1/applications/$f4k_app_id" '{"active":true}')
 check "applicazione f4k-app riattivata -> 200 (stato $ui_status)" test "$ui_status" = "200"
 ui_status=$(f4k_ping prova-riattivata "$f4k_wh_path_app")
-check "con l'applicazione riattivata la prova -> delivered (stato $ui_status)" test "$ui_status $(f4k_get prova-riattivata 'd["status"]')" = "200 delivered"
+check "con l'applicazione riattivata la prova -> delivered (stato $ui_status)" test "$ui_status $(v_get f4k prova-riattivata 'd["status"]')" = "200 delivered"
 
 echo "-- 13. isolamento e permessi: una chiamata di beta non crea consegne in acme; token di f4k-app e utente con Applications: Elenco 403; corpo di /full nascosto a mrossi e visibile a f4k-privacy"
 check "nessuna consegna in attesa entro 30 s" wait_for 30 f4k_settled
@@ -21885,28 +21687,28 @@ check "al destinatario non è arrivata nessuna richiesta per la chiamata di beta
 check "nei registri di acme nessuna consegna nuova (prima: $f4k_before)" test "$(f4k_count)" = "$f4k_before"
 ui_status=$(f4k_tok token-elenco GET "/api/v1/applications/$f4k_app_id/webhooks")
 check "il token di f4k-app su GET …/webhooks -> 403 forbidden (stato $ui_status)" \
-    test "$ui_status $(f4k_get token-elenco 'd["error"]["code"]')" = "403 forbidden"
+    test "$ui_status $(v_get f4k token-elenco 'd["error"]["code"]')" = "403 forbidden"
 ui_status=$(f4k_req "$f4k_elenco_cookie" elenco-app GET /api/v1/applications)
 check "f4k-elenco (Applications: Elenco) legge l'elenco delle applicazioni -> 200 (stato $ui_status)" test "$ui_status" = "200"
 ui_status=$(f4k_req "$f4k_elenco_cookie" elenco-webhooks GET "/api/v1/applications/$f4k_app_id/webhooks")
 check "f4k-elenco su GET …/webhooks -> 403 forbidden (stato $ui_status)" \
-    test "$ui_status $(f4k_get elenco-webhooks 'd["error"]["code"]')" = "403 forbidden"
+    test "$ui_status $(v_get f4k elenco-webhooks 'd["error"]["code"]')" = "403 forbidden"
 ui_status=$(f4k_api altra-app GET "/api/v1/applications/$f4k_full_id/webhooks/$f4k_wh_app")
 check "un webhook di un'altra applicazione -> 404 not_found (stato $ui_status)" \
-    test "$ui_status $(f4k_get altra-app 'd["error"]["code"]')" = "404 not_found"
+    test "$ui_status $(v_get f4k altra-app 'd["error"]["code"]')" = "404 not_found"
 check "i registri riletti" f4k_reg_refresh
 f4k_full_delivery=$(f4k_eval '[i["id"] for i in f[1]["items"] if i["type"].startswith("call.") and i["status"] == "delivered" and i["view"] == "full"][0]' /root/ui-f4k-reg-app.body /root/ui-f4k-reg-full.body)
 f4k_app_delivery=$(f4k_eval '[i["id"] for i in f[0]["items"] if i["type"].startswith("call.") and i["status"] == "delivered" and i["view"] == "masked"][0]' /root/ui-f4k-reg-app.body /root/ui-f4k-reg-full.body)
 check "una consegna di call.* di /full e una di f4k-app trovate" test -n "$f4k_full_delivery" -a -n "$f4k_app_delivery"
 ui_status=$(f4k_api dettaglio-admin GET "$f4k_wh_path_full/deliveries/$f4k_full_delivery")
 check "il dettaglio di una consegna di /full con mrossi -> payload null, payload_hidden true, view full (stato $ui_status)" \
-    test "$ui_status $(f4k_get dettaglio-admin '(d["payload"], d["payload_hidden"], d["view"])')" = "200 (None, True, 'full')"
+    test "$ui_status $(v_get f4k dettaglio-admin '(d["payload"], d["payload_hidden"], d["view"])')" = "200 (None, True, 'full')"
 ui_status=$(f4k_priv dettaglio-privacy GET "$f4k_wh_path_full/deliveries/$f4k_full_delivery")
 check "lo stesso con f4k-privacy -> payload col numero completo, payload_hidden false (stato $ui_status)" \
-    test "$ui_status $(f4k_get dettaglio-privacy '(d["payload_hidden"], "9887766" in json.dumps(d["payload"]), d["payload"]["type"].startswith("call."), d["payload"]["id"] == d["event_id"])')" = "200 (False, True, True, True)"
+    test "$ui_status $(v_get f4k dettaglio-privacy '(d["payload_hidden"], "9887766" in json.dumps(d["payload"]), d["payload"]["type"].startswith("call."), d["payload"]["id"] == d["event_id"])')" = "200 (False, True, True, True)"
 ui_status=$(f4k_api dettaglio-app GET "$f4k_wh_path_app/deliveries/$f4k_app_delivery")
 check "il dettaglio di una consegna di f4k-app (masked) con mrossi -> payload presente, senza il numero completo (stato $ui_status)" \
-    test "$ui_status $(f4k_get dettaglio-app '(d["payload_hidden"], d["payload"] is not None, "9887766" in json.dumps(d["payload"]))')" = "200 (False, True, False)"
+    test "$ui_status $(v_get f4k dettaglio-app '(d["payload_hidden"], d["payload"] is not None, "9887766" in json.dumps(d["payload"]))')" = "200 (False, True, False)"
 
 echo "-- 14. audit e riservatezza: cancellazione di /full, voci webhook.* e webhooks.networks.set; segreti e f4kquery assenti da log, audit e risposte (salvo quelle col webhook)"
 ui_status=$(f4k_priv full-via DELETE "$f4k_wh_path_full")
@@ -21970,7 +21772,7 @@ ui_status=$(f4k_nets_put "$f4k_nets_init")
 check "reti della piattaforma riportate com'erano -> 200 (stato $ui_status: $f4k_nets_init)" test "$ui_status" = "200"
 ui_status=$(f4k_plat reti-finali GET /api/v1/platform/webhook-networks)
 check "le reti sono come all'inizio (stato $ui_status)" \
-    test "$ui_status $(f4k_get reti-finali 'json.dumps(d["networks"])')" = "200 $f4k_nets_init"
+    test "$ui_status $(v_get f4k reti-finali 'json.dumps(d["networks"])')" = "200 $f4k_nets_init"
 check "destinatario fermato" sipp_relay alt stop f4k-rx
 f4k_hosts_del f4k-ricevitore.test
 check "nessuna riga f4k in /etc/hosts" test "$(grep -c 'f4k-' /etc/hosts)" = "0"
@@ -22038,38 +21840,16 @@ f4l_breve=/root/f4l-token-breve.hdr
 f4l_priv_tok=/root/f4l-token-privacy.hdr
 f4l_ex_tok=/root/f4l-token-ex.hdr
 f4l_extra_tok=/root/f4l-token-extra.hdr
-f4l_tenant_header=
+v1_tenant_header=
 f4l_grants='[{"module":"PersonalTokens","level":"Scrittura"},{"module":"CallControl","level":"Scrittura"},{"module":"Presence","level":"Scrittura"},{"module":"Contacts","level":"Elenco"},{"module":"ActiveCalls","level":"Elenco"},{"module":"Cdr","level":"Lettura"}]'
 f4l_grants_nocdr='[{"module":"PersonalTokens","level":"Scrittura"},{"module":"CallControl","level":"Scrittura"},{"module":"Presence","level":"Scrittura"},{"module":"Contacts","level":"Elenco"},{"module":"ActiveCalls","level":"Elenco"}]'
 f4l_grants_notokens='[{"module":"CallControl","level":"Scrittura"},{"module":"Presence","level":"Scrittura"},{"module":"Contacts","level":"Elenco"},{"module":"ActiveCalls","level":"Elenco"},{"module":"Cdr","level":"Lettura"}]'
 f4l_routes_expected='DELETE /api/v1/me/tokens/{id}|DELETE /api/v1/personal-tokens/{id}|GET /api/v1/me/tokens|GET /api/v1/me/tokens/{id}|GET /api/v1/personal-tokens|GET /api/v1/personal-tokens/{id}|POST /api/v1/me/tokens'
 f4l_contact='{"first_name":"Anna","numbers":[{"type":"casa","number":"+39 02 12345678"}]}'
 
-# f4l_call <sessione|@file del token|-> <nome> <metodo> <percorso> [JSON]: una
-# richiesta alla v1 con la sessione (cookie), con il Bearer letto da un file
-# (@file, intestazione «Authorization: Bearer …») o senza credenziali (-);
-# con f4l_tenant_header non vuoto manda anche Yggdrasil-Tenant. Stampa il
-# codice HTTP; corpo e intestazioni in /root/ui-f4l-<nome>.{body,headers}.
-f4l_call() {
-    local auth=$1 name=$2 method=$3 path=$4
-    local -a args=(-X "$method")
-    case "$auth" in
-    "" | -) ;;
-    @*) args+=(-H "$auth") ;;
-    *) args+=(-H "Cookie: $auth") ;;
-    esac
-    [ -z "$f4l_tenant_header" ] || args+=(-H "Yggdrasil-Tenant: $f4l_tenant_header")
-    [ $# -lt 5 ] || args+=(-H 'Content-Type: application/json' --data "$5")
-    ui_request "f4l-$name" "${args[@]}" "$ui_base$path"
-}
-# f4l_get <nome> <espressione Python su d>: valore dal corpo di
-# /root/ui-f4l-<nome>.body.
-f4l_get() {
-    json_get "/root/ui-f4l-$1.body" "$2"
-}
 # f4l_err <nome>: codice e campo dell'errore della v1.
 f4l_err() {
-    f4l_get "$1" '(d["error"]["code"], d["error"].get("field"))'
+    v_get f4l "$1" '(d["error"]["code"], d["error"].get("field"))'
 }
 # f4l_show <nome> <stato>: diagnostica prima di un controllo: codice e inizio
 # del corpo, senza valori di token (value, secret, token, password, hash
@@ -22101,11 +21881,11 @@ print(text[:300].replace("\n", " "))
 f4l_keep() {
     cat "/root/ui-f4l-$1.headers" "/root/ui-f4l-$1.body" >>"$f4l_tmp/risposte.txt" 2>/dev/null || true
 }
-# f4l_api <sessione|@file|-> <nome> <metodo> <percorso> [JSON]: come f4l_call,
+# f4l_api <sessione|@file|-> <nome> <metodo> <percorso> [JSON]: come v_call f4l,
 # con la risposta tenuta e la diagnostica sullo stderr; stampa il codice.
 f4l_api() {
     local status
-    status=$(f4l_call "$@")
+    status=$(v_call f4l "$@")
     f4l_keep "$2"
     f4l_show "$2" "$status" >&2
     echo "$status"
@@ -22135,7 +21915,7 @@ PYEOF
 # il codice.
 f4l_make() {
     local status
-    status=$(f4l_call "$1" "$2" POST /api/v1/me/tokens "$4")
+    status=$(v_call f4l "$1" "$2" POST /api/v1/me/tokens "$4")
     if [ "$status" = 201 ]; then
         rm -f "$3"
         f4l_take "$2" "$3"
@@ -22157,17 +21937,6 @@ f4l_json_str() {
 f4l_pw_body() {
     python3 -c 'import json, sys; print(json.dumps({"current_password": sys.argv[1], "new_password": sys.argv[2]}))' "$1" "$2"
 }
-# f4l_login <nome> <tenant> <utente> <password>: login; stampa il cookie, o nulla.
-f4l_login() {
-    local status
-    status=$(ui_request "f4l-$1" "${login_form[@]}" --data-urlencode "tenant=$2" \
-        --data-urlencode "username=$3" --data-urlencode "password=$4" "$ui_base/api/tenant_login")
-    echo "   | f4l-$1: login di $3 in $2 -> $status" >&2
-    if [ "$status" = "303" ]; then
-        session_cookie "f4l-$1"
-    fi
-    return 0
-}
 # f4l_login_platform <nome>: login dell'amministratore della piattaforma;
 # stampa il cookie, o nulla.
 f4l_login_platform() {
@@ -22175,7 +21944,7 @@ f4l_login_platform() {
     header_values "f4l-$1" set-cookie | sed -n 's/^\(ygg_platform_session=[^;]*\).*/\1/p' | head -n 1
 }
 # f4l_user <nome> <JSON dell'utente>: l'amministratore crea un utente; stampa
-# il codice. L'id e la password generata si leggono con f4l_get <nome>.
+# il codice. L'id e la password generata si leggono con v_get f4l <nome>.
 f4l_user() {
     f4l_api "$f4l_admin" "$1" POST /api/v1/users "$2"
 }
@@ -22249,16 +22018,16 @@ f4l_types() {
 }
 # f4l_listed <id>: GET /api/v1/calls col token di crm ha solo la chiamata <id>.
 f4l_listed() {
-    [ "$(f4l_call "@$f4l_crm" lista GET /api/v1/calls)" = "200" ] &&
-        [ "$(f4l_get lista '[c["id"] for c in d["items"]] == ["'"$1"'"]')" = "True" ]
+    [ "$(v_call f4l "@$f4l_crm" lista GET /api/v1/calls)" = "200" ] &&
+        [ "$(v_get f4l lista '[c["id"] for c in d["items"]] == ["'"$1"'"]')" = "True" ]
 }
 # f4l_gone <id>: la chiamata non è più fra quelle controllabili (404).
 f4l_gone() {
-    [ "$(f4l_call "@$f4l_crm" sparita GET "/api/v1/calls/$1")" = "404" ]
+    [ "$(v_call f4l "@$f4l_crm" sparita GET "/api/v1/calls/$1")" = "404" ]
 }
 # f4l_expired: il token «breve» risponde 401.
 f4l_expired() {
-    [ "$(f4l_call "@$f4l_breve" breve-scaduto GET /api/v1/credential)" = "401" ]
+    [ "$(v_call f4l "@$f4l_breve" breve-scaduto GET /api/v1/credential)" = "401" ]
 }
 # f4l_audit <azione> <espressione regolare dell'attore> <inizio del soggetto>:
 # una voce dell'audit di acme ($f4l_tmp/audit.txt, letto da mongo_rec
@@ -22324,25 +22093,25 @@ f4l_backup_ready() {
 }
 # f4l_delete_backup <nome>: DELETE del backup, vero con 204 (409 finché ne è in corso uno).
 f4l_delete_backup() {
-    [ "$(f4l_call "$platform_cookie" backup-via DELETE "/api/v1/platform/backup/files/$1")" = "204" ]
+    [ "$(v_call f4l "$platform_cookie" backup-via DELETE "/api/v1/platform/backup/files/$1")" = "204" ]
 }
 # f4l_cleanup_old: resti di una prova interrotta: utenti f4l-* (ruoli
 # tolti dalla piattaforma prima), ruolo, legami, interni.
 f4l_cleanup_old() {
     local id
-    if [ "$(f4l_call "$f4l_admin" vecchi-utenti GET "/api/v1/users?limit=200")" = "200" ]; then
-        for id in $(f4l_get vecchi-utenti '" ".join(u["id"] for u in d["items"] if u["username"].startswith("f4l-"))'); do
+    if [ "$(v_call f4l "$f4l_admin" vecchi-utenti GET "/api/v1/users?limit=200")" = "200" ]; then
+        for id in $(v_get f4l vecchi-utenti '" ".join(u["id"] for u in d["items"] if u["username"].startswith("f4l-"))'); do
             if [ -n "${platform_cookie:-}" ]; then
-                f4l_call "$platform_cookie" vecchio-ruoli PUT "/api/v1/platform/tenants/$tenant_slug/users/$id/roles" '{"roles":[]}' >/dev/null 2>&1 || true
+                v_call f4l "$platform_cookie" vecchio-ruoli PUT "/api/v1/platform/tenants/$tenant_slug/users/$id/roles" '{"roles":[]}' >/dev/null 2>&1 || true
             fi
-            f4l_call "$f4l_admin" vecchio-utente DELETE "/api/v1/users/$id" >/dev/null 2>&1 || true
+            v_call f4l "$f4l_admin" vecchio-utente DELETE "/api/v1/users/$id" >/dev/null 2>&1 || true
         done
     fi
-    f4l_call "$f4l_admin" vecchio-ruolo DELETE /api/v1/roles/f4l-scrivania >/dev/null 2>&1 || true
-    f4l_call "$f4l_admin" vecchio-legame-a PUT "/api/v1/extensions/$f4l_ext_a/user" '{"user_id":null}' >/dev/null 2>&1 || true
-    f4l_call "$f4l_admin" vecchio-legame-b PUT "/api/v1/extensions/$f4l_ext_b/user" '{"user_id":null}' >/dev/null 2>&1 || true
-    f4l_call "$f4l_admin" vecchio-interno-a DELETE "/api/v1/extensions/$f4l_ext_a" >/dev/null 2>&1 || true
-    f4l_call "$f4l_admin" vecchio-interno-b DELETE "/api/v1/extensions/$f4l_ext_b" >/dev/null 2>&1 || true
+    v_call f4l "$f4l_admin" vecchio-ruolo DELETE /api/v1/roles/f4l-scrivania >/dev/null 2>&1 || true
+    v_call f4l "$f4l_admin" vecchio-legame-a PUT "/api/v1/extensions/$f4l_ext_a/user" '{"user_id":null}' >/dev/null 2>&1 || true
+    v_call f4l "$f4l_admin" vecchio-legame-b PUT "/api/v1/extensions/$f4l_ext_b/user" '{"user_id":null}' >/dev/null 2>&1 || true
+    v_call f4l "$f4l_admin" vecchio-interno-a DELETE "/api/v1/extensions/$f4l_ext_a" >/dev/null 2>&1 || true
+    v_call f4l "$f4l_admin" vecchio-interno-b DELETE "/api/v1/extensions/$f4l_ext_b" >/dev/null 2>&1 || true
 }
 # f4l_restore: pulizia anche se un controllo fallisce (restore_on_exit):
 # client fermati, telefoni fermati, legami degli interni tolti, utenti,
@@ -22356,7 +22125,7 @@ f4l_restore() {
     sipp_relay tel stop f4l-210 >/dev/null 2>&1 || true
     sipp_relay tel stop f4l-211 >/dev/null 2>&1 || true
     platform_cookie=$(f4l_login_platform ripristino-piattaforma) || true
-    f4l_admin=$(f4l_login ripristino-admin "$tenant_slug" mrossi password123) || true
+    f4l_admin=$(v_login f4l ripristino-admin "$tenant_slug" mrossi password123) || true
     if [ -n "${f4l_admin:-}" ]; then
         f4l_cleanup_old >/dev/null 2>&1 || true
     fi
@@ -22375,7 +22144,7 @@ echo 0 >"$f4l_seq_file"
 rm -f /root/f4l-token-*.hdr
 f4l_start=$(date +%s)
 check "client degli eventi /root/f4l-ws.py preso dalla f4c" python3 -m py_compile /root/f4l-ws.py
-f4l_admin=$(f4l_login login-admin "$tenant_slug" mrossi password123)
+f4l_admin=$(v_login f4l login-admin "$tenant_slug" mrossi password123)
 check "login di mrossi in acme: cookie ygg_session" test -n "$f4l_admin"
 platform_cookie=$(f4l_login_platform login-piattaforma)
 check "login della piattaforma: cookie ygg_platform_session" test -n "$platform_cookie"
@@ -22384,12 +22153,12 @@ f4l_cleanup_old
 f4l_t=$(date +%s)
 ui_status=$(f4l_api "$f4l_admin" interno-a POST /api/v1/extensions "{\"number\":\"$f4l_ext_a\",\"display_name\":\"Token personali A\"}")
 check "POST /api/v1/extensions $f4l_ext_a -> 201 (stato $ui_status)" test "$ui_status" = "201"
-f4l_user_a=$(f4l_get interno-a 'd["sip_username"]')
-f4l_pass_a=$(f4l_get interno-a 'd["sip_password"]')
+f4l_user_a=$(v_get f4l interno-a 'd["sip_username"]')
+f4l_pass_a=$(v_get f4l interno-a 'd["sip_password"]')
 ui_status=$(f4l_api "$f4l_admin" interno-b POST /api/v1/extensions "{\"number\":\"$f4l_ext_b\",\"display_name\":\"Token personali B\"}")
 check "POST /api/v1/extensions $f4l_ext_b -> 201 (stato $ui_status)" test "$ui_status" = "201"
-f4l_user_b=$(f4l_get interno-b 'd["sip_username"]')
-f4l_pass_b=$(f4l_get interno-b 'd["sip_password"]')
+f4l_user_b=$(v_get f4l interno-b 'd["sip_username"]')
+f4l_pass_b=$(v_get f4l interno-b 'd["sip_password"]')
 check "reload riuscito dopo gli interni, entro 30 s" wait_for 30 reload_ok_since "$f4l_t"
 check "gli endpoint $f4l_user_a e $f4l_user_b sono caricati in Asterisk entro 30 s" \
     wait_for 30 eval 'ari_endpoint_exists "$f4l_user_a" && ari_endpoint_exists "$f4l_user_b"'
@@ -22407,35 +22176,35 @@ ui_status=$(f4l_api "$f4l_admin" ruolo POST /api/v1/roles "{\"slug\":\"f4l-scriv
 check "ruolo f4l-scrivania (PersonalTokens, CallControl, Presence: Scrittura; Contacts, ActiveCalls: Elenco; Cdr: Lettura) -> 201 (stato $ui_status)" \
     test "$ui_status" = "201"
 ui_status=$(f4l_user mario '{"username":"f4l-mario","display_name":"Mario f4l","roles":["f4l-scrivania"]}')
-f4l_mario_id=$(f4l_get mario 'd["user"]["id"]')
-f4l_mario_generated=$(f4l_get mario 'd["generated_password"]')
+f4l_mario_id=$(v_get f4l mario 'd["user"]["id"]')
+f4l_mario_generated=$(v_get f4l mario 'd["generated_password"]')
 check "utente f4l-mario con il ruolo f4l-scrivania -> 201 (stato $ui_status)" test "$ui_status" = "201" -a -n "$f4l_mario_id"
 ui_status=$(f4l_user anna '{"username":"f4l-anna","display_name":"Anna f4l"}')
-f4l_anna_id=$(f4l_get anna 'd["user"]["id"]')
+f4l_anna_id=$(v_get f4l anna 'd["user"]["id"]')
 check "utente f4l-anna -> 201 (stato $ui_status)" test "$ui_status" = "201" -a -n "$f4l_anna_id"
 ui_status=$(f4l_api "$f4l_admin" lega-a PUT "/api/v1/extensions/$f4l_ext_a/user" "{\"user_id\":\"$f4l_mario_id\"}")
 check "PUT /api/v1/extensions/$f4l_ext_a/user: f4l-mario legato -> 200 (stato $ui_status)" test "$ui_status" = "200"
 ui_status=$(f4l_api "$f4l_admin" lega-b PUT "/api/v1/extensions/$f4l_ext_b/user" "{\"user_id\":\"$f4l_anna_id\"}")
 check "PUT /api/v1/extensions/$f4l_ext_b/user: f4l-anna legata -> 200 (stato $ui_status)" test "$ui_status" = "200"
-f4l_mario=$(f4l_login login-mario "$tenant_slug" f4l-mario "$f4l_mario_generated")
+f4l_mario=$(v_login f4l login-mario "$tenant_slug" f4l-mario "$f4l_mario_generated")
 check "login di f4l-mario (sessione limitata)" test -n "$f4l_mario"
 ui_status=$(f4l_api "$f4l_mario" mario-cambio POST /api/v1/me/password "$(f4l_pw_body "$f4l_mario_generated" "$f4l_mario_password")")
 check "f4l-mario cambia la password iniziale -> 204 (stato $ui_status)" test "$ui_status" = "204"
 ui_status=$(f4l_api "$platform_cookie" privacy POST "/api/v1/platform/tenants/$tenant_slug/users" '{"username":"f4l-privacy","display_name":"Privacy f4l"}')
-f4l_privacy_id=$(f4l_get privacy 'd["user"]["id"]')
-f4l_privacy_generated=$(f4l_get privacy 'd["generated_password"]')
+f4l_privacy_id=$(v_get f4l privacy 'd["user"]["id"]')
+f4l_privacy_generated=$(v_get f4l privacy 'd["generated_password"]')
 check "la piattaforma crea f4l-privacy in $tenant_slug -> 201 (stato $ui_status)" test "$ui_status" = "201" -a -n "$f4l_privacy_id"
 ui_status=$(f4l_api "$platform_cookie" privacy-ruoli PUT "/api/v1/platform/tenants/$tenant_slug/users/$f4l_privacy_id/roles" '{"roles":["tenant-admin","privacy-admin"]}')
 check "la piattaforma dà tenant-admin e privacy-admin a f4l-privacy -> 200 (stato $ui_status)" \
-    test "$ui_status $(f4l_get privacy-ruoli 'sorted(d["roles"])')" = "200 ['privacy-admin', 'tenant-admin']"
-f4l_privacy=$(f4l_login login-privacy "$tenant_slug" f4l-privacy "$f4l_privacy_generated")
+    test "$ui_status $(v_get f4l privacy-ruoli 'sorted(d["roles"])')" = "200 ['privacy-admin', 'tenant-admin']"
+f4l_privacy=$(v_login f4l login-privacy "$tenant_slug" f4l-privacy "$f4l_privacy_generated")
 check "login di f4l-privacy (sessione limitata)" test -n "$f4l_privacy"
 ui_status=$(f4l_api "$f4l_privacy" privacy-cambio POST /api/v1/me/password "$(f4l_pw_body "$f4l_privacy_generated" "$f4l_privacy_password")")
 check "f4l-privacy cambia la password -> 204 (stato $ui_status)" test "$ui_status" = "204"
 
 echo "-- 2. contratto: l'OpenAPI ha esattamente le 7 rotte dei token personali; il catalogo dei moduli ha PersonalTokens «Token personali», mai concesso a token personali né ad applicazioni"
 ui_status=$(f4l_api - openapi GET /api/v1/openapi.json)
-f4l_out=$(f4l_get openapi '"|".join(sorted(m.upper() + " " + p for p, ops in d["paths"].items() for m in ops if m in ("get", "post", "put", "patch", "delete") and p.startswith(("/api/v1/me/tokens", "/api/v1/personal-tokens"))))')
+f4l_out=$(v_get f4l openapi '"|".join(sorted(m.upper() + " " + p for p, ops in d["paths"].items() for m in ops if m in ("get", "post", "put", "patch", "delete") and p.startswith(("/api/v1/me/tokens", "/api/v1/personal-tokens"))))')
 f4l_exp=$(python3 -c 'import sys; print("|".join(sorted(sys.argv[1].split("|"))))' "$f4l_routes_expected")
 echo "   | f4l-openapi: $ui_status, $(tr '|' '\n' <<<"$f4l_out" | grep -c .) rotte dei token personali"
 diff <(tr '|' '\n' <<<"$f4l_exp") <(tr '|' '\n' <<<"$f4l_out") | sed 's/^/   | /' || true
@@ -22443,16 +22212,16 @@ check "GET /api/v1/openapi.json -> 200 con le 7 rotte dei token personali, né u
     test "$ui_status $f4l_out" = "200 $f4l_exp"
 ui_status=$(f4l_api "$f4l_admin" moduli GET /api/v1/permissions/modules)
 check "GET /api/v1/permissions/modules -> 200: PersonalTokens «Token personali» non concesso né ai token personali né alle applicazioni; Users, Applications e PersonalTokens mai ai token personali (stato $ui_status)" \
-    test "$ui_status $(f4l_get moduli '([(m["label"], m["grantable_to_personal_tokens"], m["grantable_to_applications"]) for m in d["items"] if m["module"] == "PersonalTokens"], sorted(m["module"] for m in d["items"] if not m["grantable_to_personal_tokens"]))')" \
+    test "$ui_status $(v_get f4l moduli '([(m["label"], m["grantable_to_personal_tokens"], m["grantable_to_applications"]) for m in d["items"] if m["module"] == "PersonalTokens"], sorted(m["module"] for m in d["items"] if not m["grantable_to_personal_tokens"]))')" \
     = "200 ([('Token personali', False, False)], ['Applications', 'PersonalTokens', 'Users'])"
 
 echo "-- 3. creazione con la sessione di f4l-mario: «crm» a 90 giorni con tutti i permessi (201, value yggp_${tenant_slug}_…, Location), lettura senza value, scadenza e permessi non validi 422, dieci token attivi, l'undicesimo 409 limit_reached, poi i nove revocati (204)"
 f4l_exp90=$(f4l_in 7776000)
 ui_status=$(f4l_make "$f4l_mario" crm "$f4l_crm" "{\"label\":\"crm\",\"expires_at\":\"$f4l_exp90\",\"me_access\":true}")
-f4l_crm_id=$(f4l_get crm 'd["id"]')
+f4l_crm_id=$(v_get f4l crm 'd["id"]')
 f4l_crm_prefix="yggp_${tenant_slug}_$f4l_crm_id"
 check "POST /api/v1/me/tokens «crm» a 90 giorni, senza grants -> 201, grants null, accesso ai dati, attivo (stato $ui_status)" \
-    test "$ui_status $(f4l_get crm '(d["label"], d["prefix"] == "'"$f4l_crm_prefix"'", d["grants"], d["me_access"], d["status"], d["user"]["username"])')" \
+    test "$ui_status $(v_get f4l crm '(d["label"], d["prefix"] == "'"$f4l_crm_prefix"'", d["grants"], d["me_access"], d["status"], d["user"]["username"])')" \
     = "201 ('crm', True, None, True, 'active', 'f4l-mario')"
 check "il valore ha la forma yggp_${tenant_slug}_<16 esadecimali>_<43 alfanumerici>, comincia col prefisso ed è nel file (root 600, mai stampato)" \
     test "$(stat -c '%U %a' "$f4l_crm" 2>/dev/null) $(grep -cE '^Authorization: Bearer yggp_'"$tenant_slug"'_[0-9a-f]{16}_[A-Za-z0-9]{43}$' "$f4l_crm") $(grep -c "^Authorization: Bearer ${f4l_crm_prefix}_" "$f4l_crm")" = "root 600 1 1"
@@ -22460,7 +22229,7 @@ check "Location: /api/v1/me/tokens/<id del token>" test "$(header_values f4l-crm
 check "un solo segreto di 43 caratteri nel file dei segreti" f4l_secrets_ok 1
 ui_status=$(f4l_api "$f4l_mario" crm-leggi GET "/api/v1/me/tokens/$f4l_crm_id")
 check "GET /api/v1/me/tokens/<id> -> 200 senza value, utilizzabile (stato $ui_status)" \
-    test "$ui_status $(f4l_get crm-leggi '("value" in d, d["id"] == "'"$f4l_crm_id"'", d["usable"], d["unusable_reason"])')" = "200 (False, True, True, None)"
+    test "$ui_status $(v_get f4l crm-leggi '("value" in d, d["id"] == "'"$f4l_crm_id"'", d["usable"], d["unusable_reason"])')" = "200 (False, True, True, None)"
 ui_status=$(f4l_api "$f4l_mario" nessuna-scadenza POST /api/v1/me/tokens '{"label":"senza scadenza"}')
 check "senza expires_at -> 422 (stato $ui_status)" test "$ui_status" = "422"
 ui_status=$(f4l_api "$f4l_mario" scadenza-passata POST /api/v1/me/tokens "{\"label\":\"passato\",\"expires_at\":\"$(f4l_in -3600)\"}")
@@ -22477,16 +22246,16 @@ f4l_extra_ids=""
 for f4l_n in 1 2 3 4 5 6 7 8 9; do
     ui_status=$(f4l_make "$f4l_mario" "extra-$f4l_n" "$f4l_extra_tok" \
         "{\"label\":\"extra $f4l_n\",\"expires_at\":\"$f4l_exp90\",\"grants\":[{\"module\":\"Contacts\",\"level\":\"Elenco\"}],\"me_access\":false}")
-    f4l_extra_ids+="$(f4l_get "extra-$f4l_n" 'd["id"]') "
+    f4l_extra_ids+="$(v_get f4l "extra-$f4l_n" 'd["id"]') "
     check "POST /api/v1/me/tokens «extra $f4l_n» (Contacts: Elenco, senza accesso ai dati) -> 201 (stato $ui_status)" test "$ui_status" = "201"
 done
 rm -f "$f4l_extra_tok"
 ui_status=$(f4l_api "$f4l_mario" attivi GET "/api/v1/me/tokens?status=active")
 check "GET /api/v1/me/tokens?status=active -> 200 con dieci token attivi, nessuno con value (stato $ui_status)" \
-    test "$ui_status $(f4l_get attivi '(len(d["items"]), any("value" in i for i in d["items"]))')" = "200 (10, False)"
+    test "$ui_status $(v_get f4l attivi '(len(d["items"]), any("value" in i for i in d["items"]))')" = "200 (10, False)"
 ui_status=$(f4l_make "$f4l_mario" undicesimo "$f4l_extra_tok" "{\"label\":\"undicesimo\",\"expires_at\":\"$f4l_exp90\"}")
 check "l'undicesimo token attivo -> 409 limit_reached «al massimo 10 token personali attivi: revocarne uno» (stato $ui_status)" \
-    test "$ui_status $(f4l_get undicesimo '(d["error"]["code"], d["error"]["message"])')" = "409 ('limit_reached', 'al massimo 10 token personali attivi: revocarne uno')"
+    test "$ui_status $(v_get f4l undicesimo '(d["error"]["code"], d["error"]["message"])')" = "409 ('limit_reached', 'al massimo 10 token personali attivi: revocarne uno')"
 rm -f "$f4l_extra_tok"
 check "il rifiuto non ha scritto nessun valore: nel file dei segreti restano dieci segreti, «crm» e i nove" f4l_secrets_ok 10
 for f4l_id in $f4l_extra_ids; do
@@ -22495,20 +22264,20 @@ for f4l_id in $f4l_extra_ids; do
 done
 ui_status=$(f4l_api "$f4l_mario" attivi-dopo GET "/api/v1/me/tokens?status=active")
 check "dopo le revoche resta un solo token attivo, «crm» (stato $ui_status)" \
-    test "$ui_status $(f4l_get attivi-dopo '[i["id"] for i in d["items"]] == ["'"$f4l_crm_id"'"]')" = "200 True"
+    test "$ui_status $(v_get f4l attivi-dopo '[i["id"] for i in d["items"]] == ["'"$f4l_crm_id"'"]')" = "200 True"
 
 echo "-- 4. uso di «crm»: credential personal con interno $f4l_ext_a e i permessi del ruolo; me; un contatto personale; contatti; password e me/tokens 403 session_required; users e personal-tokens 403 forbidden; piattaforma e pannello 401; tenant_mismatch"
 ui_status=$(f4l_api "@$f4l_crm" credenziale GET /api/v1/credential)
 check "GET /api/v1/credential -> 200 kind personal, f4l-mario, prefisso e scadenza di «crm», accesso ai dati, interno $f4l_ext_a (stato $ui_status)" \
-    test "$ui_status $(f4l_get credenziale '(d["kind"], d["username"], d["user_id"] == "'"$f4l_mario_id"'", d["token"]["prefix"] == "'"$f4l_crm_prefix"'", d["token"]["expires_at"] is not None, d["me_access"], d["extension"])')" \
+    test "$ui_status $(v_get f4l credenziale '(d["kind"], d["username"], d["user_id"] == "'"$f4l_mario_id"'", d["token"]["prefix"] == "'"$f4l_crm_prefix"'", d["token"]["expires_at"] is not None, d["me_access"], d["extension"])')" \
     = "200 ('personal', 'f4l-mario', True, True, True, True, '$f4l_ext_a')"
 check "i permessi sono quelli del ruolo, PersonalTokens escluso (Nessuno)" \
-    test "$(f4l_get credenziale '(sorted((k, v) for k, v in d["permissions"].items() if v != "Nessuno"), d["permissions"]["PersonalTokens"])')" \
+    test "$(v_get f4l credenziale '(sorted((k, v) for k, v in d["permissions"].items() if v != "Nessuno"), d["permissions"]["PersonalTokens"])')" \
     = "([('ActiveCalls', 'Elenco'), ('CallControl', 'Scrittura'), ('Cdr', 'Lettura'), ('Contacts', 'Elenco'), ('Presence', 'Scrittura')], 'Nessuno')"
 ui_status=$(f4l_api "@$f4l_crm" me GET /api/v1/me)
 check "GET /api/v1/me -> 200 (stato $ui_status)" test "$ui_status" = "200"
 ui_status=$(f4l_api "@$f4l_crm" contatto-nuovo POST /api/v1/me/contacts "$f4l_contact")
-f4l_contact_id=$(f4l_get contatto-nuovo 'd["id"]')
+f4l_contact_id=$(v_get f4l contatto-nuovo 'd["id"]')
 check "POST /api/v1/me/contacts -> 201 con un id (stato $ui_status)" test "$ui_status" = "201" -a -n "$f4l_contact_id"
 ui_status=$(f4l_api "@$f4l_crm" contatto-leggi GET "/api/v1/me/contacts/$f4l_contact_id")
 check "GET /api/v1/me/contacts/<id> -> 200 (stato $ui_status)" test "$ui_status" = "200"
@@ -22531,15 +22300,15 @@ check "una rotta della piattaforma col token -> 401 (stato $ui_status)" test "$u
 ui_status=$(ui_request f4l-pannello -X POST -H "@$f4l_crm" -H 'Content-Type: application/x-www-form-urlencoded' --data "tenant=$tenant_slug" "$ui_base/api/ui_my_tokens")
 f4l_show pannello "$ui_status" >&2
 check "una rotta interna del pannello (/api/ui_my_tokens) col token -> 401 (stato $ui_status)" test "$ui_status" = "401"
-f4l_tenant_header=beta
+v1_tenant_header=beta
 ui_status=$(f4l_api "@$f4l_crm" tenant GET /api/v1/credential)
-f4l_tenant_header=
+v1_tenant_header=
 check "Yggdrasil-Tenant: beta col token di acme -> 403 tenant_mismatch (stato $ui_status)" test "$ui_status $(f4l_err tenant)" = "403 ('tenant_mismatch', None)"
 
 echo "-- 5. sottoinsieme: «lettore» (Contacts: Elenco, senza accesso ai dati): contatti 200, scrittura 403, cdr 403, me/contacts 403 forbidden"
 ui_status=$(f4l_make "$f4l_mario" lettore "$f4l_lettore" "{\"label\":\"lettore\",\"expires_at\":\"$f4l_exp90\",\"grants\":[{\"module\":\"Contacts\",\"level\":\"Elenco\"}],\"me_access\":false}")
 check "POST /api/v1/me/tokens «lettore» -> 201, me_access false, un solo permesso (stato $ui_status)" \
-    test "$ui_status $(f4l_get lettore '(d["me_access"], d["grants"])')" = "201 (False, [{'module': 'Contacts', 'level': 'Elenco'}])"
+    test "$ui_status $(v_get f4l lettore '(d["me_access"], d["grants"])')" = "201 (False, [{'module': 'Contacts', 'level': 'Elenco'}])"
 ui_status=$(f4l_api "@$f4l_lettore" rubrica GET /api/v1/contacts)
 check "GET /api/v1/contacts col lettore -> 200 (stato $ui_status)" test "$ui_status" = "200"
 ui_status=$(f4l_api "@$f4l_lettore" scrittura POST /api/v1/contacts "$f4l_contact")
@@ -22556,9 +22325,9 @@ ui_status=$(f4l_api "@$f4l_crm" altro-interno POST /api/v1/calls "{\"extension\"
 check "POST /api/v1/calls con extension $f4l_ext_b (non il proprio) -> 403 extension_not_allowed (stato $ui_status)" \
     test "$ui_status $(f4l_err altro-interno)" = "403 ('extension_not_allowed', None)"
 ui_status=$(f4l_api "@$f4l_crm" c2c POST /api/v1/calls "{\"to\":\"$f4l_ext_b\"}")
-f4l_call_id=$(f4l_get c2c 'd["id"]')
+f4l_call_id=$(v_get f4l c2c 'd["id"]')
 check "POST /api/v1/calls senza extension verso $f4l_ext_b -> 202, id ygg-c2c-…, Location /api/v1/calls/<id> (stato $ui_status)" \
-    test "$ui_status $(f4l_get c2c '__import__("re").fullmatch("ygg-c2c-[0-9a-f]{16}", d["id"]) is not None') $(header_values f4l-c2c location)" \
+    test "$ui_status $(v_get f4l c2c '__import__("re").fullmatch("ygg-c2c-[0-9a-f]{16}", d["id"]) is not None') $(header_values f4l-c2c location)" \
     = "202 True /api/v1/calls/$f4l_call_id"
 check "il telefono di $f4l_ext_a squilla entro 10 s" f4l_ctl tel "f4l-$f4l_ext_a" incoming 10
 check "$f4l_ext_a risponde" f4l_ctl tel "f4l-$f4l_ext_a" answer
@@ -22576,7 +22345,7 @@ ui_status=$(f4l_api "@$f4l_crm" presenza-b PATCH "/api/v1/presence/$f4l_ext_b" '
 check "PATCH /api/v1/presence/$f4l_ext_b (interno di un altro) -> 404 not_found (stato $ui_status)" test "$ui_status $(f4l_err presenza-b)" = "404 ('not_found', None)"
 ui_status=$(f4l_api "@$f4l_crm" presenza-elenco GET '/api/v1/presence?limit=100')
 check "GET /api/v1/presence vede $f4l_ext_a e $f4l_ext_b (stato $ui_status)" \
-    test "$ui_status $(f4l_get presenza-elenco 'sorted(p["extension"] for p in d["items"] if p["extension"] in ("'"$f4l_ext_a"'", "'"$f4l_ext_b"'"))')" = "200 ['$f4l_ext_a', '$f4l_ext_b']"
+    test "$ui_status $(v_get f4l presenza-elenco 'sorted(p["extension"] for p in d["items"] if p["extension"] in ("'"$f4l_ext_a"'", "'"$f4l_ext_b"'"))')" = "200 ['$f4l_ext_a', '$f4l_ext_b']"
 ui_status=$(f4l_api "@$f4l_crm" presenza-a-via PATCH "/api/v1/presence/$f4l_ext_a" '{"dnd":false}')
 check "PATCH /api/v1/presence/$f4l_ext_a {dnd: false} -> 200 (stato $ui_status)" test "$ui_status" = "200"
 ui_status=$(f4l_api "$f4l_admin" slega-a PUT "/api/v1/extensions/$f4l_ext_a/user" '{"user_id":null}')
@@ -22599,7 +22368,7 @@ f4l_mark=$(f4l_eval main 'len(ev)')
 check "$f4l_ext_a squilla senza rispondere (modo ring)" f4l_ctl tel "f4l-$f4l_ext_a" mode ring
 check "$f4l_ext_b squilla senza rispondere (modo ring)" f4l_ctl tel "f4l-$f4l_ext_b" mode ring
 ui_status=$(f4l_api "@$f4l_crm" c2c-eventi POST /api/v1/calls "{\"to\":\"$f4l_ext_b\"}")
-f4l_call2=$(f4l_get c2c-eventi 'd["id"]')
+f4l_call2=$(v_get f4l c2c-eventi 'd["id"]')
 check "POST /api/v1/calls verso $f4l_ext_b -> 202 (stato $ui_status)" test "$ui_status" = "202" -a -n "$f4l_call2"
 check "il telefono di $f4l_ext_a squilla e risponde" eval 'f4l_ctl tel "f4l-$f4l_ext_a" incoming 10 && f4l_ctl tel "f4l-$f4l_ext_a" answer'
 check "il telefono di $f4l_ext_b squilla e risponde" eval 'f4l_ctl tel "f4l-$f4l_ext_b" incoming 10 && f4l_ctl tel "f4l-$f4l_ext_b" answer'
@@ -22645,7 +22414,7 @@ check "l'amministratore riattiva f4l-mario -> 200 (stato $ui_status)" test "$ui_
 ui_status=$(f4l_api "@$f4l_crm" riattivato GET /api/v1/credential)
 check "GET /api/v1/credential con «crm» -> 200 di nuovo (stato $ui_status)" test "$ui_status" = "200"
 ui_status=$(f4l_api "$f4l_admin" reimposta POST "/api/v1/users/$f4l_mario_id/password-reset")
-f4l_mario_generated=$(f4l_get reimposta 'd["generated_password"]')
+f4l_mario_generated=$(v_get f4l reimposta 'd["generated_password"]')
 check "l'amministratore reimposta la password di f4l-mario -> 200 con una password generata (stato $ui_status)" \
     test "$ui_status" = "200" -a -n "$f4l_mario_generated"
 ui_status=$(f4l_api "@$f4l_crm" revocato GET /api/v1/credential)
@@ -22654,35 +22423,35 @@ ui_status=$(f4l_api "@$f4l_lettore" revocato-lettore GET /api/v1/contacts)
 check "GET /api/v1/contacts con «lettore» -> 401 token_revoked (stato $ui_status)" test "$ui_status $(f4l_err revocato-lettore)" = "401 ('token_revoked', None)"
 
 echo "-- 10. amministratore: nuovo login di f4l-mario con il cambio imposto, «breve» (70 s, 200 subito: il 401 è nel caso 11) e «crm2»; elenco di f4l-mario senza value; DELETE -> 204 e «crm2» 401 token_revoked; token di f4l-privacy: 403 forbidden per mrossi, 204 per f4l-privacy stesso"
-f4l_mario=$(f4l_login login-mario-reimpostata "$tenant_slug" f4l-mario "$f4l_mario_generated")
+f4l_mario=$(v_login f4l login-mario-reimpostata "$tenant_slug" f4l-mario "$f4l_mario_generated")
 check "login di f4l-mario con la password generata (sessione limitata)" test -n "$f4l_mario"
 ui_status=$(f4l_api "$f4l_mario" mario-cambio-2 POST /api/v1/me/password "$(f4l_pw_body "$f4l_mario_generated" "$f4l_mario_password2")")
 check "f4l-mario cambia la password imposta dalla reimpostazione -> 204 (stato $ui_status)" test "$ui_status" = "204"
 ui_status=$(f4l_make "$f4l_mario" breve "$f4l_breve" "{\"label\":\"breve\",\"expires_at\":\"$(f4l_in 70)\"}")
 f4l_breve_t=$(date +%s)
-f4l_breve_id=$(f4l_get breve 'd["id"]')
+f4l_breve_id=$(v_get f4l breve 'd["id"]')
 check "POST /api/v1/me/tokens «breve» a 70 secondi -> 201 (stato $ui_status)" test "$ui_status" = "201"
 ui_status=$(f4l_api "@$f4l_breve" breve-subito GET /api/v1/credential)
 check "GET /api/v1/credential con «breve» subito dopo -> 200 (stato $ui_status)" test "$ui_status" = "200"
 ui_status=$(f4l_make "$f4l_mario" crm2 "$f4l_crm2" "{\"label\":\"crm2\",\"expires_at\":\"$f4l_exp90\"}")
-f4l_crm2_id=$(f4l_get crm2 'd["id"]')
+f4l_crm2_id=$(v_get f4l crm2 'd["id"]')
 check "POST /api/v1/me/tokens «crm2» (dopo la reimpostazione) -> 201 (stato $ui_status)" test "$ui_status" = "201" -a -n "$f4l_crm2_id"
 ui_status=$(f4l_api "$f4l_admin" elenco-admin GET "/api/v1/personal-tokens?user_id=$f4l_mario_id&limit=200")
 check "GET /api/v1/personal-tokens?user_id=<f4l-mario> (mrossi) -> 200: «crm2» attivo col prefisso, nessun value, «crm» revocato (stato $ui_status)" \
-    test "$ui_status $(f4l_get elenco-admin '([(i["status"], i["prefix"] == "yggp_'"$tenant_slug"'_'"$f4l_crm2_id"'") for i in d["items"] if i["id"] == "'"$f4l_crm2_id"'"], [i["status"] for i in d["items"] if i["id"] == "'"$f4l_crm_id"'"], any("value" in i for i in d["items"]))')" \
+    test "$ui_status $(v_get f4l elenco-admin '([(i["status"], i["prefix"] == "yggp_'"$tenant_slug"'_'"$f4l_crm2_id"'") for i in d["items"] if i["id"] == "'"$f4l_crm2_id"'"], [i["status"] for i in d["items"] if i["id"] == "'"$f4l_crm_id"'"], any("value" in i for i in d["items"]))')" \
     = "200 ([('active', True)], ['revoked'], False)"
 ui_status=$(f4l_api "$f4l_admin" scheda-admin GET "/api/v1/personal-tokens/$f4l_crm2_id")
 check "GET /api/v1/personal-tokens/<id> (mrossi) -> 200 senza value (stato $ui_status)" \
-    test "$ui_status $(f4l_get scheda-admin '("value" in d, d["user"]["username"])')" = "200 (False, 'f4l-mario')"
+    test "$ui_status $(v_get f4l scheda-admin '("value" in d, d["user"]["username"])')" = "200 (False, 'f4l-mario')"
 ui_status=$(f4l_api "$f4l_admin" revoca-admin DELETE "/api/v1/personal-tokens/$f4l_crm2_id")
 check "DELETE /api/v1/personal-tokens/<crm2> (mrossi) -> 204 (stato $ui_status)" test "$ui_status" = "204"
 ui_status=$(f4l_api "@$f4l_crm2" crm2-revocato GET /api/v1/credential)
 check "«crm2» dopo la revoca -> 401 token_revoked (stato $ui_status)" test "$ui_status $(f4l_err crm2-revocato)" = "401 ('token_revoked', None)"
 ui_status=$(f4l_make "$f4l_mario" crm3 "$f4l_crm3" "{\"label\":\"crm3\",\"expires_at\":\"$f4l_exp90\"}")
-f4l_crm3_id=$(f4l_get crm3 'd["id"]')
+f4l_crm3_id=$(v_get f4l crm3 'd["id"]')
 check "POST /api/v1/me/tokens «crm3» (resta attivo fino alla pulizia) -> 201 (stato $ui_status)" test "$ui_status" = "201" -a -n "$f4l_crm3_id"
 ui_status=$(f4l_make "$f4l_privacy" privacy "$f4l_priv_tok" "{\"label\":\"privacy\",\"expires_at\":\"$f4l_exp90\"}")
-f4l_priv_id=$(f4l_get privacy 'd["id"]')
+f4l_priv_id=$(v_get f4l privacy 'd["id"]')
 check "f4l-privacy (PersonalTokens da tenant-admin) crea un token -> 201 (stato $ui_status)" test "$ui_status" = "201" -a -n "$f4l_priv_id"
 ui_status=$(f4l_api "$f4l_admin" privacy-revoca-admin DELETE "/api/v1/personal-tokens/$f4l_priv_id")
 check "mrossi (tenant-admin senza PersonalData) revoca il token di f4l-privacy -> 403 forbidden (stato $ui_status)" \
@@ -22701,7 +22470,7 @@ check "GET /api/v1/credential con «breve» -> 401 token_expired, con WWW-Authen
     test "$ui_status $(f4l_err breve-scaduto-codice) $(header_values f4l-breve-scaduto-codice www-authenticate | grep -c Bearer)" = "401 ('token_expired', None) 1"
 ui_status=$(f4l_api "$f4l_mario" breve-stato GET "/api/v1/me/tokens/$f4l_breve_id")
 check "la scheda di «breve» dice expired e non utilizzabile (stato $ui_status)" \
-    test "$ui_status $(f4l_get breve-stato '(d["status"], d["usable"], d["unusable_reason"])')" = "200 ('expired', False, 'expired')"
+    test "$ui_status $(v_get f4l breve-stato '(d["status"], d["usable"], d["unusable_reason"])')" = "200 ('expired', False, 'expired')"
 
 echo "-- 12. pannello e TUI: «I miei token» e «Token personali» rispondono 200 e i loro elenchi hanno il prefisso del token, senza valore; le operazioni my_tokens_list e personal_tokens_list della TUI danno gli stessi elenchi"
 ui_status=$(ui_request f4l-pagina-miei -H "Cookie: $f4l_mario" -H 'Accept: text/html' "$ui_base/$tenant_slug/admin/me/tokens")
@@ -22711,24 +22480,24 @@ ui_status=$(ui_request f4l-pagina-admin -H "Cookie: $f4l_admin" -H 'Accept: text
 check "GET /$tenant_slug/admin/personal-tokens (mrossi) -> 200, senza valori di token (stato $ui_status)" \
     test "$ui_status $(f4l_leaks /root/ui-f4l-pagina-admin.body) $(grep -cE 'yggp_[a-z0-9-]+_[0-9a-f]{16}_[A-Za-z0-9]{43}' /root/ui-f4l-pagina-admin.body || true)" = "200 0 0"
 ui_status=$(f4l_api "$f4l_mario" miei-v1 GET "/api/v1/me/tokens?status=active")
-f4l_miei_v1=$(f4l_get miei-v1 'sorted(i["prefix"] for i in d["items"])')
+f4l_miei_v1=$(v_get f4l miei-v1 'sorted(i["prefix"] for i in d["items"])')
 check "v1: i token attivi di f4l-mario sono solo «crm3» (stato $ui_status: $f4l_miei_v1)" \
     test "$ui_status $f4l_miei_v1" = "200 ['yggp_${tenant_slug}_$f4l_crm3_id']"
 ui_status=$(ui_request f4l-sf-miei -X POST -H "Cookie: $f4l_mario" -H 'Content-Type: application/x-www-form-urlencoded' \
     --data "tenant=$tenant_slug&after=" "$ui_base/api/ui_my_tokens")
 f4l_show sf-miei "$ui_status" >&2
 check "server function ui_my_tokens (f4l-mario) -> 200, gli stessi token attivi con il prefisso, può creare, senza value (stato $ui_status)" \
-    test "$ui_status $(f4l_get sf-miei 'sorted(i["prefix"] for i in d["items"] if i["status"] == "active")') $(f4l_get sf-miei '(d["can_create"], any("value" in i for i in d["items"]))')" \
+    test "$ui_status $(v_get f4l sf-miei 'sorted(i["prefix"] for i in d["items"] if i["status"] == "active")') $(v_get f4l sf-miei '(d["can_create"], any("value" in i for i in d["items"]))')" \
     = "200 $f4l_miei_v1 (True, False)"
 ui_status=$(f4l_api "$f4l_admin" admin-v1 GET "/api/v1/personal-tokens?user_id=$f4l_mario_id&limit=200")
-f4l_admin_v1=$(f4l_get admin-v1 'sorted(i["prefix"] for i in d["items"])')
+f4l_admin_v1=$(v_get f4l admin-v1 'sorted(i["prefix"] for i in d["items"])')
 check "v1: i token di f4l-mario per l'amministratore sono 14 (stato $ui_status)" \
-    test "$ui_status $(f4l_get admin-v1 'len(d["items"])')" = "200 14"
+    test "$ui_status $(v_get f4l admin-v1 'len(d["items"])')" = "200 14"
 ui_status=$(ui_request f4l-sf-admin -X POST -H "Cookie: $f4l_admin" -H 'Content-Type: application/x-www-form-urlencoded' \
     --data "tenant=$tenant_slug&user_id=$f4l_mario_id&status=&after=" "$ui_base/api/ui_personal_tokens")
 f4l_show sf-admin "$ui_status" >&2
 check "server function ui_personal_tokens (mrossi, utente f4l-mario) -> 200, gli stessi prefissi, senza value (stato $ui_status)" \
-    test "$ui_status $(f4l_get sf-admin 'sorted(i["prefix"] for i in d["items"])') $(f4l_get sf-admin 'any("value" in i for i in d["items"])')" \
+    test "$ui_status $(v_get f4l sf-admin 'sorted(i["prefix"] for i in d["items"])') $(v_get f4l sf-admin 'any("value" in i for i in d["items"])')" \
     = "200 $f4l_admin_v1 False"
 f4l_out=$(f4l_tui tui-miei f4l-mario "$f4l_mario_password2" '{"op":"my_tokens_list","after":""}' \
     'sorted(t["prefix"] for t in r["Ok"]["items"] if t["status"] == "active") if "Ok" in r else r')
@@ -22743,10 +22512,10 @@ check "le risposte della TUI non hanno il segreto di nessun token" \
 
 echo "-- 13. cancellazione: l'utente f4l-ex con un token attivo è cancellato -> il token 401 unauthenticated, l'elenco dell'amministratore per quell'utente è vuoto"
 ui_status=$(f4l_user ex '{"username":"f4l-ex","display_name":"Ex f4l","roles":["f4l-scrivania"]}')
-f4l_ex_id=$(f4l_get ex 'd["user"]["id"]')
-f4l_ex_generated=$(f4l_get ex 'd["generated_password"]')
+f4l_ex_id=$(v_get f4l ex 'd["user"]["id"]')
+f4l_ex_generated=$(v_get f4l ex 'd["generated_password"]')
 check "utente f4l-ex con il ruolo f4l-scrivania -> 201 (stato $ui_status)" test "$ui_status" = "201" -a -n "$f4l_ex_id"
-f4l_ex=$(f4l_login login-ex "$tenant_slug" f4l-ex "$f4l_ex_generated")
+f4l_ex=$(v_login f4l login-ex "$tenant_slug" f4l-ex "$f4l_ex_generated")
 check "login di f4l-ex (sessione limitata)" test -n "$f4l_ex"
 ui_status=$(f4l_api "$f4l_ex" ex-cambio POST /api/v1/me/password "$(f4l_pw_body "$f4l_ex_generated" "$f4l_ex_password")")
 check "f4l-ex cambia la password -> 204 (stato $ui_status)" test "$ui_status" = "204"
@@ -22760,7 +22529,7 @@ ui_status=$(f4l_api "@$f4l_ex_tok" ex-dopo GET /api/v1/credential)
 check "il token dell'utente cancellato -> 401 unauthenticated (stato $ui_status)" test "$ui_status $(f4l_err ex-dopo)" = "401 ('unauthenticated', None)"
 ui_status=$(f4l_api "$f4l_admin" ex-elenco GET "/api/v1/personal-tokens?user_id=$f4l_ex_id")
 check "GET /api/v1/personal-tokens?user_id=<f4l-ex> -> 200 con l'elenco vuoto (stato $ui_status)" \
-    test "$ui_status $(f4l_get ex-elenco 'd["items"]')" = "200 []"
+    test "$ui_status $(v_get f4l ex-elenco 'd["items"]')" = "200 []"
 
 echo "-- 14. audit e riservatezza: voci personal_token.create, .revoke e .revoke_all, scritture col token con attore personale:…; i segreti (letti dal file della sezione) assenti da log, audit, backup del tenant e risposte (il 201 senza value)"
 check "un segreto ben formato per ognuno dei sedici token creati" f4l_secrets_ok 16
@@ -22789,7 +22558,7 @@ check "i segreti assenti dal log del servizio e da quelli dell'init" f4l_logs_cl
 f4l_hash3=$(printf '%s' "$(sed -n 's/^Authorization: Bearer //p' "$f4l_crm3" | sed 's/^.*_//')" | sha256sum | cut -d' ' -f1)
 ui_status=$(f4l_api "$platform_cookie" backup POST /api/v1/platform/backup/run)
 check "POST /api/v1/platform/backup/run -> 202 (stato $ui_status)" test "$ui_status" = "202"
-f4l_backup=$(f4l_get backup 'd["name"]')
+f4l_backup=$(v_get f4l backup 'd["name"]')
 check "il backup $f4l_backup finisce entro 60 s ed è leggibile" wait_for 60 f4l_backup_ready "$f4l_backup"
 f4l_age=$(bk_age_dir || true)
 check "age disponibile per leggere il backup (${f4l_age:-manca})" test -n "$f4l_age"
@@ -22812,7 +22581,7 @@ echo "-- 15. pulizia in ordine inverso: token, utenti, ruolo, legami, telefoni, 
 ui_status=$(f4l_api "$f4l_mario" crm3-via DELETE "/api/v1/me/tokens/$f4l_crm3_id")
 check "f4l-mario revoca «crm3» -> 204 (stato $ui_status)" test "$ui_status" = "204"
 ui_status=$(f4l_api "$f4l_mario" attivi-fine GET "/api/v1/me/tokens?status=active")
-check "f4l-mario non ha più token attivi (stato $ui_status)" test "$ui_status $(f4l_get attivi-fine 'd["items"]')" = "200 []"
+check "f4l-mario non ha più token attivi (stato $ui_status)" test "$ui_status $(v_get f4l attivi-fine 'd["items"]')" = "200 []"
 ui_status=$(f4l_api "$f4l_admin" anna-via DELETE "/api/v1/users/$f4l_anna_id")
 check "f4l-anna cancellata -> 204 (stato $ui_status)" test "$ui_status" = "204"
 ui_status=$(f4l_api "$platform_cookie" privacy-senza-ruoli PUT "/api/v1/platform/tenants/$tenant_slug/users/$f4l_privacy_id/roles" '{"roles":[]}')
@@ -22822,10 +22591,10 @@ check "f4l-privacy cancellato (mrossi) -> 204 (stato $ui_status)" test "$ui_stat
 ui_status=$(f4l_api "$f4l_admin" mario-via DELETE "/api/v1/users/$f4l_mario_id")
 check "f4l-mario cancellato -> 204 (stato $ui_status)" test "$ui_status" = "204"
 ui_status=$(f4l_api "$f4l_admin" mario-elenco GET "/api/v1/personal-tokens?user_id=$f4l_mario_id")
-check "i token di f4l-mario sono spariti con l'utente: l'elenco è vuoto (stato $ui_status)" test "$ui_status $(f4l_get mario-elenco 'd["items"]')" = "200 []"
+check "i token di f4l-mario sono spariti con l'utente: l'elenco è vuoto (stato $ui_status)" test "$ui_status $(v_get f4l mario-elenco 'd["items"]')" = "200 []"
 ui_status=$(f4l_api "$f4l_admin" utenti-fine GET "/api/v1/users?limit=200")
 check "nessun utente f4l-* resta (stato $ui_status)" \
-    test "$ui_status $(f4l_get utenti-fine '[u["username"] for u in d["items"] if u["username"].startswith("f4l-")]')" = "200 []"
+    test "$ui_status $(v_get f4l utenti-fine '[u["username"] for u in d["items"] if u["username"].startswith("f4l-")]')" = "200 []"
 ui_status=$(f4l_api "$f4l_admin" ruolo-via DELETE /api/v1/roles/f4l-scrivania)
 check "il ruolo f4l-scrivania cancellato -> 204 (stato $ui_status)" test "$ui_status" = "204"
 ui_status=$(f4l_api "$f4l_admin" slega-a-fine PUT "/api/v1/extensions/$f4l_ext_a/user" '{"user_id":null}')
@@ -22910,29 +22679,9 @@ f4m_msg_gone="La chiamata è già terminata."
 f4m_msg_filter="Filtro non valido."
 f4m_msg_status="Stato non valido."
 
-# f4m_call <sessione|@file del token|-> <nome> <metodo> <percorso> [JSON]: una
-# richiesta alla v1 con la sessione (cookie), con il Bearer letto da un file
-# (@file, intestazione «Authorization: Bearer …») o senza credenziali (-).
-# Stampa il codice HTTP; corpo e intestazioni in /root/ui-f4m-<nome>.{body,headers}.
-f4m_call() {
-    local auth=$1 name=$2 method=$3 path=$4
-    local -a args=(-X "$method")
-    case "$auth" in
-    "" | -) ;;
-    @*) args+=(-H "$auth") ;;
-    *) args+=(-H "Cookie: $auth") ;;
-    esac
-    [ $# -lt 5 ] || args+=(-H 'Content-Type: application/json' --data "$5")
-    ui_request "f4m-$name" "${args[@]}" "$ui_base$path"
-}
-# f4m_get <nome> <espressione Python su d>: valore dal corpo di
-# /root/ui-f4m-<nome>.body.
-f4m_get() {
-    json_get "/root/ui-f4m-$1.body" "$2"
-}
 # f4m_err <nome>: codice e campo dell'errore della v1.
 f4m_err() {
-    f4m_get "$1" '(d["error"]["code"], d["error"].get("field"))'
+    v_get f4m "$1" '(d["error"]["code"], d["error"].get("field"))'
 }
 # f4m_show <nome> <stato>: diagnostica prima di un controllo: codice e inizio
 # del corpo di /root/ui-f4m-<nome>.body, senza valori di token, password o PIN
@@ -22960,11 +22709,11 @@ except Exception:
 print(text[:700].replace("\n", " "))
 ' "/root/ui-f4m-$1.body" 2>/dev/null || echo
 }
-# f4m_api <sessione|@file|-> <nome> <metodo> <percorso> [JSON]: come f4m_call,
+# f4m_api <sessione|@file|-> <nome> <metodo> <percorso> [JSON]: come v_call f4m,
 # con la diagnostica sullo stderr; stampa il codice.
 f4m_api() {
     local status
-    status=$(f4m_call "$@")
+    status=$(v_call f4m "$@")
     f4m_show "$2" "$status" >&2
     echo "$status"
 }
@@ -23004,17 +22753,6 @@ f4m_fn_is() {
 f4m_pw_body() {
     python3 -c 'import json, sys; print(json.dumps({"current_password": sys.argv[1], "new_password": sys.argv[2]}))' "$1" "$2"
 }
-# f4m_login <nome> <tenant> <utente> <password>: login; stampa il cookie, o nulla.
-f4m_login() {
-    local status
-    status=$(ui_request "f4m-$1" "${login_form[@]}" --data-urlencode "tenant=$2" \
-        --data-urlencode "username=$3" --data-urlencode "password=$4" "$ui_base/api/tenant_login")
-    echo "   | f4m-$1: login di $3 in $2 -> $status" >&2
-    if [ "$status" = "303" ]; then
-        session_cookie "f4m-$1"
-    fi
-    return 0
-}
 # f4m_keep_cookie <utente> <cookie>: il cookie in /root/f4m-cookie-<utente>
 # (root 600) e il suo valore nel file dei segreti; mai stampati.
 f4m_keep_cookie() {
@@ -23023,7 +22761,7 @@ f4m_keep_cookie() {
     printf '%s\n' "${2#*=}" >>"$f4m_secrets"
 }
 # f4m_user <nome> <JSON dell'utente>: l'amministratore crea un utente; stampa
-# il codice. L'id e la password generata si leggono con f4m_get <nome>.
+# il codice. L'id e la password generata si leggono con v_get f4m <nome>.
 f4m_user() {
     f4m_api "$f4m_admin" "$1" POST /api/v1/users "$2"
 }
@@ -23054,7 +22792,7 @@ f4m_in() {
 # value. Stampa il codice.
 f4m_make_token() {
     local status
-    status=$(f4m_call "$(cat /root/f4m-cookie-mario)" token POST /api/v1/me/tokens "$1")
+    status=$(v_call f4m "$(cat /root/f4m-cookie-mario)" token POST /api/v1/me/tokens "$1")
     if [ "$status" = 201 ]; then
         rm -f "$f4m_token_file"
         (
@@ -23221,7 +22959,7 @@ json.dump({"enabled": d["enabled"], "shared": d["shared"]}, open(sys.argv[2], "w
 # f4m_directory_restore: rimette enabled e shared come erano; toglie il file.
 f4m_directory_restore() {
     [ -s "$f4m_directory_file" ] || return 0
-    [ "$(f4m_call "$f4m_admin" directory-ripristino PATCH /api/v1/provisioning/directory "$(cat "$f4m_directory_file")")" = "200" ] || return 1
+    [ "$(v_call f4m "$f4m_admin" directory-ripristino PATCH /api/v1/provisioning/directory "$(cat "$f4m_directory_file")")" = "200" ] || return 1
     rm -f "$f4m_directory_file"
 }
 # f4m_cleanup_old: resti di una prova interrotta: utenti f4m-* (e i loro
@@ -23229,32 +22967,32 @@ f4m_directory_restore() {
 # messaggi in segreteria di $f4m_ext_a, legami, interni.
 f4m_cleanup_old() {
     local id n
-    if [ "$(f4m_call "$f4m_admin" vecchi-utenti GET "/api/v1/users?limit=200")" = "200" ]; then
-        for id in $(f4m_get vecchi-utenti '" ".join(u["id"] for u in d["items"] if u["username"].startswith("f4m-"))'); do
-            f4m_call "$f4m_admin" vecchio-utente DELETE "/api/v1/users/$id" >/dev/null 2>&1 || true
+    if [ "$(v_call f4m "$f4m_admin" vecchi-utenti GET "/api/v1/users?limit=200")" = "200" ]; then
+        for id in $(v_get f4m vecchi-utenti '" ".join(u["id"] for u in d["items"] if u["username"].startswith("f4m-"))'); do
+            v_call f4m "$f4m_admin" vecchio-utente DELETE "/api/v1/users/$id" >/dev/null 2>&1 || true
         done
     fi
     for n in f4m-scrivania f4m-chiave f4m-contatti; do
-        f4m_call "$f4m_admin" vecchio-ruolo DELETE "/api/v1/roles/$n" >/dev/null 2>&1 || true
+        v_call f4m "$f4m_admin" vecchio-ruolo DELETE "/api/v1/roles/$n" >/dev/null 2>&1 || true
     done
-    if [ "$(f4m_call "$f4m_admin" vecchie-app GET "/api/v1/applications?limit=200")" = "200" ]; then
-        for id in $(f4m_get vecchie-app '" ".join(a["id"] for a in d["items"] if a["name"].startswith("f4m-"))'); do
-            f4m_call "$f4m_admin" vecchia-app DELETE "/api/v1/applications/$id" >/dev/null 2>&1 || true
+    if [ "$(v_call f4m "$f4m_admin" vecchie-app GET "/api/v1/applications?limit=200")" = "200" ]; then
+        for id in $(v_get f4m vecchie-app '" ".join(a["id"] for a in d["items"] if a["name"].startswith("f4m-"))'); do
+            v_call f4m "$f4m_admin" vecchia-app DELETE "/api/v1/applications/$id" >/dev/null 2>&1 || true
         done
     fi
-    if [ "$(f4m_call "$f4m_admin" vecchi-contatti GET "/api/v1/contacts?limit=200")" = "200" ]; then
-        for id in $(f4m_get vecchi-contatti '" ".join(c["id"] for c in d["items"] if "f4m-" in (c.get("first_name") or ""))'); do
-            f4m_call "$f4m_admin" vecchio-contatto DELETE "/api/v1/contacts/$id" >/dev/null 2>&1 || true
+    if [ "$(v_call f4m "$f4m_admin" vecchi-contatti GET "/api/v1/contacts?limit=200")" = "200" ]; then
+        for id in $(v_get f4m vecchi-contatti '" ".join(c["id"] for c in d["items"] if "f4m-" in (c.get("first_name") or ""))'); do
+            v_call f4m "$f4m_admin" vecchio-contatto DELETE "/api/v1/contacts/$id" >/dev/null 2>&1 || true
         done
     fi
-    if [ "$(f4m_call "$f4m_admin" vecchi-messaggi GET "/api/v1/voicemail-boxes/$f4m_ext_a/messages?limit=200")" = "200" ]; then
-        for id in $(f4m_get vecchi-messaggi '" ".join(m["id"] for m in d["items"])'); do
-            f4m_call "$f4m_admin" vecchio-messaggio DELETE "/api/v1/voicemail-boxes/$f4m_ext_a/messages/$id" >/dev/null 2>&1 || true
+    if [ "$(v_call f4m "$f4m_admin" vecchi-messaggi GET "/api/v1/voicemail-boxes/$f4m_ext_a/messages?limit=200")" = "200" ]; then
+        for id in $(v_get f4m vecchi-messaggi '" ".join(m["id"] for m in d["items"])'); do
+            v_call f4m "$f4m_admin" vecchio-messaggio DELETE "/api/v1/voicemail-boxes/$f4m_ext_a/messages/$id" >/dev/null 2>&1 || true
         done
     fi
     for n in "$f4m_ext_a" "$f4m_ext_b" "$f4m_ext_c"; do
-        f4m_call "$f4m_admin" vecchio-legame PUT "/api/v1/extensions/$n/user" '{"user_id":null}' >/dev/null 2>&1 || true
-        f4m_call "$f4m_admin" vecchio-interno DELETE "/api/v1/extensions/$n" >/dev/null 2>&1 || true
+        v_call f4m "$f4m_admin" vecchio-legame PUT "/api/v1/extensions/$n/user" '{"user_id":null}' >/dev/null 2>&1 || true
+        v_call f4m "$f4m_admin" vecchio-interno DELETE "/api/v1/extensions/$n" >/dev/null 2>&1 || true
     done
 }
 # f4m_restore: pulizia anche se un controllo fallisce (restore_on_exit):
@@ -23270,7 +23008,7 @@ f4m_restore() {
     sipp_relay tel stop "f4m-$f4m_ext_a" >/dev/null 2>&1 || true
     sipp_relay tel stop "f4m-$f4m_ext_b" >/dev/null 2>&1 || true
     sipp_relay tel stop "f4m-$f4m_ext_c" >/dev/null 2>&1 || true
-    f4m_admin=$(f4m_login ripristino-admin "$tenant_slug" mrossi password123) || true
+    f4m_admin=$(v_login f4m ripristino-admin "$tenant_slug" mrossi password123) || true
     if [ -n "${f4m_admin:-}" ]; then
         f4m_directory_restore >/dev/null 2>&1 || true
         f4m_cleanup_old >/dev/null 2>&1 || true
@@ -23290,7 +23028,7 @@ mkdir -m 0700 -p "$f4m_tmp"
 echo 0 >"$f4m_seq_file"
 f4m_start=$(date +%s)
 check "client WebSocket /root/f4m-ws.py preso dalla f4c" python3 -m py_compile /root/f4m-ws.py
-f4m_admin=$(f4m_login login-admin "$tenant_slug" mrossi password123)
+f4m_admin=$(v_login f4m login-admin "$tenant_slug" mrossi password123)
 check "login di mrossi in acme: cookie ygg_session" test -n "$f4m_admin"
 restore_on_exit=f4m_restore
 check "la directory di una prova interrotta è ripristinata (se c'era un file)" f4m_directory_restore
@@ -23300,7 +23038,7 @@ for f4m_n in a b c; do
     case "$f4m_n" in a) f4m_ext=$f4m_ext_a ;; b) f4m_ext=$f4m_ext_b ;; *) f4m_ext=$f4m_ext_c ;; esac
     ui_status=$(f4m_api "$f4m_admin" "interno-$f4m_n" POST /api/v1/extensions "{\"number\":\"$f4m_ext\",\"display_name\":\"Web CTI $f4m_ext\"}")
     check "POST /api/v1/extensions $f4m_ext -> 201 (stato $ui_status)" test "$ui_status" = "201"
-    printf '%s %s\n' "$(f4m_get "interno-$f4m_n" 'd["sip_username"]')" "$(f4m_get "interno-$f4m_n" 'd["sip_password"]')" >"$f4m_tmp/sip-$f4m_ext"
+    printf '%s %s\n' "$(v_get f4m "interno-$f4m_n" 'd["sip_username"]')" "$(v_get f4m "interno-$f4m_n" 'd["sip_password"]')" >"$f4m_tmp/sip-$f4m_ext"
 done
 read -r f4m_user_a f4m_pass_a <"$f4m_tmp/sip-$f4m_ext_a"
 read -r f4m_user_b f4m_pass_b <"$f4m_tmp/sip-$f4m_ext_b"
@@ -23330,24 +23068,24 @@ done
 for f4m_n in "mario|f4m-chiave" "anna|f4m-scrivania" "luca|f4m-scrivania" "nessuno|f4m-contatti"; do
     IFS='|' read -r f4m_who f4m_role <<<"$f4m_n"
     ui_status=$(f4m_user "$f4m_who" "{\"username\":\"f4m-$f4m_who\",\"display_name\":\"$f4m_who f4m\",\"roles\":[\"$f4m_role\"]}")
-    check "utente f4m-$f4m_who con il ruolo $f4m_role -> 201 (stato $ui_status)" test "$ui_status" = "201" -a -n "$(f4m_get "$f4m_who" 'd["user"]["id"]')"
+    check "utente f4m-$f4m_who con il ruolo $f4m_role -> 201 (stato $ui_status)" test "$ui_status" = "201" -a -n "$(v_get f4m "$f4m_who" 'd["user"]["id"]')"
 done
-f4m_id_mario=$(f4m_get mario 'd["user"]["id"]')
-f4m_id_anna=$(f4m_get anna 'd["user"]["id"]')
-f4m_id_luca=$(f4m_get luca 'd["user"]["id"]')
-f4m_id_nessuno=$(f4m_get nessuno 'd["user"]["id"]')
+f4m_id_mario=$(v_get f4m mario 'd["user"]["id"]')
+f4m_id_anna=$(v_get f4m anna 'd["user"]["id"]')
+f4m_id_luca=$(v_get f4m luca 'd["user"]["id"]')
+f4m_id_nessuno=$(v_get f4m nessuno 'd["user"]["id"]')
 ui_status=$(f4m_api "$f4m_admin" lega-a PUT "/api/v1/extensions/$f4m_ext_a/user" "{\"user_id\":\"$f4m_id_mario\"}")
 check "PUT /api/v1/extensions/$f4m_ext_a/user: f4m-mario legato -> 200 (stato $ui_status)" test "$ui_status" = "200"
 ui_status=$(f4m_api "$f4m_admin" lega-b PUT "/api/v1/extensions/$f4m_ext_b/user" "{\"user_id\":\"$f4m_id_anna\"}")
 check "PUT /api/v1/extensions/$f4m_ext_b/user: f4m-anna legata -> 200 (stato $ui_status)" test "$ui_status" = "200"
 for f4m_who in mario anna luca nessuno; do
-    f4m_generated=$(f4m_get "$f4m_who" 'd["generated_password"]')
-    f4m_cookie=$(f4m_login "login-$f4m_who" "$tenant_slug" "f4m-$f4m_who" "$f4m_generated")
+    f4m_generated=$(v_get f4m "$f4m_who" 'd["generated_password"]')
+    f4m_cookie=$(v_login f4m "login-$f4m_who" "$tenant_slug" "f4m-$f4m_who" "$f4m_generated")
     check "login di f4m-$f4m_who (sessione limitata)" test -n "$f4m_cookie"
     f4m_new=$(eval "echo \$f4m_password_$f4m_who")
     ui_status=$(f4m_api "$f4m_cookie" "cambio-$f4m_who" POST /api/v1/me/password "$(f4m_pw_body "$f4m_generated" "$f4m_new")")
     check "f4m-$f4m_who cambia la password iniziale -> 204 (stato $ui_status)" test "$ui_status" = "204"
-    f4m_cookie=$(f4m_login "accesso-$f4m_who" "$tenant_slug" "f4m-$f4m_who" "$f4m_new")
+    f4m_cookie=$(v_login f4m "accesso-$f4m_who" "$tenant_slug" "f4m-$f4m_who" "$f4m_new")
     check "nuovo login di f4m-$f4m_who con la password cambiata: cookie ygg_session" test -n "$f4m_cookie"
     f4m_keep_cookie "$f4m_who" "$f4m_cookie"
 done
@@ -23358,14 +23096,14 @@ check "i quattro cookie stanno in /root/f4m-cookie-* (root 600)" \
 echo "-- 2. permesso: GET /api/v1/permissions/modules ha WebCti «Web CTI» non concedibile alle applicazioni e concedibile ai token personali; tenant-admin ha WebCti: Scrittura (seed 14), privacy-admin Nessuno; un'applicazione con WebCti -> 422"
 ui_status=$(f4m_api "$f4m_admin" moduli GET /api/v1/permissions/modules)
 check "GET /api/v1/permissions/modules -> 200: WebCti «Web CTI», grantable_to_applications falso, grantable_to_personal_tokens vero (stato $ui_status)" \
-    test "$ui_status $(f4m_get moduli '[(m["label"], m["grantable_to_applications"], m["grantable_to_personal_tokens"]) for m in d["items"] if m["module"] == "WebCti"]')" \
+    test "$ui_status $(v_get f4m moduli '[(m["label"], m["grantable_to_applications"], m["grantable_to_personal_tokens"]) for m in d["items"] if m["module"] == "WebCti"]')" \
     = "200 [('Web CTI', False, True)]"
 ui_status=$(f4m_api "$f4m_admin" ruolo-admin GET /api/v1/roles/tenant-admin)
 check "il ruolo tenant-admin ha WebCti: Scrittura (stato $ui_status)" \
-    test "$ui_status $(f4m_get ruolo-admin '[g["level"] for g in d["grants"] if g["module"] == "WebCti"]')" = "200 ['Scrittura']"
+    test "$ui_status $(v_get f4m ruolo-admin '[g["level"] for g in d["grants"] if g["module"] == "WebCti"]')" = "200 ['Scrittura']"
 ui_status=$(f4m_api "$f4m_admin" ruolo-privacy GET /api/v1/roles/privacy-admin)
 check "il ruolo privacy-admin ha WebCti: Nessuno (stato $ui_status)" \
-    test "$ui_status $(f4m_get ruolo-privacy '[g["level"] for g in d["grants"] if g["module"] == "WebCti"]')" = "200 ['Nessuno']"
+    test "$ui_status $(v_get f4m ruolo-privacy '[g["level"] for g in d["grants"] if g["module"] == "WebCti"]')" = "200 ['Nessuno']"
 ui_status=$(f4m_api "$f4m_admin" applicazione POST /api/v1/applications '{"name":"f4m-app","description":"WebCti non concedibile","grants":[{"module":"WebCti","level":"Scrittura"}]}')
 check "un'applicazione con WebCti: Scrittura -> 422 (stato $ui_status)" test "$ui_status" = "422"
 
@@ -23398,7 +23136,7 @@ check "la panoramica di f4m-mario ha dnd vero e origine panel" \
     wait_for 15 f4m_ov_is mario 'd["presence"]["dnd"] is True and d["presence"]["dnd_source"] == "panel"'
 ui_status=$(f4m_api "$f4m_admin" presenza-a GET "/api/v1/presence/$f4m_ext_a")
 check "GET /api/v1/presence/$f4m_ext_a (mrossi) -> 200 con dnd vero (stato $ui_status)" \
-    test "$ui_status $(f4m_get presenza-a 'd["dnd"]')" = "200 True"
+    test "$ui_status $(v_get f4m presenza-a 'd["dnd"]')" = "200 True"
 ui_status=$(f4m_fn mario ui_cti_set_status "status=meeting")
 check "ui_cti_set_status(\"meeting\") -> 200 con stato meeting (stato $ui_status)" \
     test "$ui_status $(f4m_fn_get 'd["status"]')" = "200 meeting"
@@ -23530,17 +23268,17 @@ check "la panoramica di f4m-anna è vuota entro 20 s" wait_for 20 f4m_ov_is anna
 
 echo "-- 9. contatti: un contatto f4m-fornitore in rubrica e uno personale di f4m-mario; con la directory dei telefoni spenta ui_cti_contacts(shared) dà available falso, accesa trova f4m-fornitore (senza Contacts); ui_cti_contacts(personal) di f4m-mario ha il suo e non quello di f4m-anna; la directory torna com'era"
 ui_status=$(f4m_api "$f4m_admin" contatto-fornitore POST /api/v1/contacts '{"first_name":"f4m-fornitore","last_name":"Verdi","numbers":[{"type":"casa","number":"+39 06 11122233"}]}')
-f4m_contact_shared=$(f4m_get contatto-fornitore 'd["id"]')
+f4m_contact_shared=$(v_get f4m contatto-fornitore 'd["id"]')
 check "POST /api/v1/contacts f4m-fornitore -> 201 (stato $ui_status)" test "$ui_status" = "201" -a -n "$f4m_contact_shared"
 ui_status=$(f4m_api "$(cat /root/f4m-cookie-mario)" contatto-mio POST /api/v1/me/contacts '{"first_name":"f4m-mio","last_name":"Rossi","numbers":[{"type":"casa","number":"+39 02 12345678"}]}')
-f4m_contact_mario=$(f4m_get contatto-mio 'd["id"]')
+f4m_contact_mario=$(v_get f4m contatto-mio 'd["id"]')
 check "contatto personale f4m-mio di f4m-mario -> 201 (stato $ui_status)" test "$ui_status" = "201" -a -n "$f4m_contact_mario"
 ui_status=$(f4m_api "$(cat /root/f4m-cookie-anna)" contatto-altrui POST /api/v1/me/contacts '{"first_name":"f4m-altrui","last_name":"Bianchi","numbers":[{"type":"casa","number":"+39 02 87654321"}]}')
-f4m_contact_anna=$(f4m_get contatto-altrui 'd["id"]')
+f4m_contact_anna=$(v_get f4m contatto-altrui 'd["id"]')
 check "contatto personale f4m-altrui di f4m-anna -> 201 (stato $ui_status)" test "$ui_status" = "201" -a -n "$f4m_contact_anna"
 ui_status=$(f4m_api "$f4m_admin" directory-prima GET /api/v1/provisioning/directory)
 check "GET /api/v1/provisioning/directory -> 200 (stato $ui_status)" test "$ui_status" = "200"
-f4m_dir_before=$(f4m_get directory-prima '(d["enabled"], d["shared"])')
+f4m_dir_before=$(v_get f4m directory-prima '(d["enabled"], d["shared"])')
 f4m_directory_save
 check "lo stato della directory ($f4m_dir_before) è in /root/f4m-directory.json (root 600)" \
     test "$(stat -c '%U %a' "$f4m_directory_file") $(json_get "$f4m_directory_file" '(d["enabled"], d["shared"])')" = "root 600 $f4m_dir_before"
@@ -23562,7 +23300,7 @@ check "cercando il nome del contatto di f4m-anna, f4m-mario non trova niente (st
 check "la directory dei telefoni torna com'era ($f4m_dir_before)" f4m_directory_restore
 ui_status=$(f4m_api "$f4m_admin" directory-dopo GET /api/v1/provisioning/directory)
 check "GET /api/v1/provisioning/directory: enabled e shared come prima (stato $ui_status)" \
-    test "$ui_status $(f4m_get directory-dopo '(d["enabled"], d["shared"])')" = "200 $f4m_dir_before"
+    test "$ui_status $(v_get f4m directory-dopo '(d["enabled"], d["shared"])')" = "200 $f4m_dir_before"
 check "il file /root/f4m-directory.json è stato tolto" test ! -e "$f4m_directory_file"
 
 echo "-- 10. storico: ui_cti_history di f4m-mario ha la chiamata del caso 7 con l'altra parte in chiaro e non quella di B e C; quello di f4m-anna ha la chiamata con $f4m_ext_c; f4m-luca (senza interno) -> «$f4m_msg_no_ext»; slegato e rilegato $f4m_ext_a, lo storico di f4m-mario riparte vuoto; period=boh -> «$f4m_msg_filter»"
@@ -23593,7 +23331,7 @@ echo "-- 11. segreteria: un messaggio nella casella di $f4m_ext_a lasciato da $f
 (umask 077 && python3 -c 'import secrets; print(secrets.randbelow(900000) + 100000)' >"$f4m_tmp/pin-casella")
 f4m_t=$(date +%s)
 ui_status=$(f4m_api "$f4m_admin" casella PATCH "/api/v1/extensions/$f4m_ext_a/voicemail" "{\"enabled\":true,\"pin\":\"$(cat "$f4m_tmp/pin-casella")\"}")
-check "PATCH /api/v1/extensions/$f4m_ext_a/voicemail: casella accesa -> 200 (stato $ui_status)" test "$ui_status $(f4m_get casella 'd["enabled"]')" = "200 True"
+check "PATCH /api/v1/extensions/$f4m_ext_a/voicemail: casella accesa -> 200 (stato $ui_status)" test "$ui_status $(v_get f4m casella 'd["enabled"]')" = "200 True"
 check "reload riuscito dopo la casella, entro 30 s" wait_for 30 reload_ok_since "$f4m_t"
 ui_status=$(f4m_fn mario ui_cti_voicemail "")
 check "ui_cti_voicemail con la casella accesa e vuota -> enabled vero, nessun messaggio (stato $ui_status)" \
@@ -23650,9 +23388,9 @@ f4m_ws_stop luca
 
 echo "-- 13. token personali: f4m-mario crea un token con WebCti: Scrittura; POST /api/v1/calls senza extension -> 202, con extension $f4m_ext_b -> 403 extension_not_allowed; PATCH /api/v1/presence/$f4m_ext_a -> 200, …/$f4m_ext_b -> 404; GET /api/v1/presence -> 403; la stessa POST /api/v1/calls con la sessione di f4m-mario -> 403; il WebSocket col Bearer -> 401"
 ui_status=$(f4m_make_token "{\"label\":\"f4m\",\"expires_at\":\"$(f4m_in 86400)\",\"grants\":[{\"module\":\"WebCti\",\"level\":\"Scrittura\"}],\"me_access\":false}")
-f4m_token_id=$(f4m_get token 'd["id"]')
+f4m_token_id=$(v_get f4m token 'd["id"]')
 check "POST /api/v1/me/tokens con WebCti: Scrittura -> 201, un solo permesso, attivo (stato $ui_status)" \
-    test "$ui_status $(f4m_get token '(d["grants"], d["status"])')" = "201 ([{'module': 'WebCti', 'level': 'Scrittura'}], 'active')"
+    test "$ui_status $(v_get f4m token '(d["grants"], d["status"])')" = "201 ([{'module': 'WebCti', 'level': 'Scrittura'}], 'active')"
 check "il valore è nel file (root 600, mai stampato) e manca dal corpo tenuto" \
     test "$(stat -c '%U %a' "$f4m_token_file") $(grep -c '^Authorization: Bearer yggp_' "$f4m_token_file") $(grep -c '"value"' /root/ui-f4m-token.body || true)" = "root 600 1 0"
 check "$f4m_ext_a risponde occupato (486): il click-to-call finisce subito" f4m_ctl tel "f4m-$f4m_ext_a" mode busy
@@ -23728,10 +23466,10 @@ f4m_ws_stop mario
 f4m_ws_stop anna
 f4m_ws_stop fine
 ui_status=$(f4m_api "$f4m_admin" messaggi-fine GET "/api/v1/voicemail-boxes/$f4m_ext_a/messages?limit=200")
-check "nella casella di $f4m_ext_a non resta nessun messaggio (stato $ui_status)" test "$ui_status $(f4m_get messaggi-fine 'd["items"]')" = "200 []"
+check "nella casella di $f4m_ext_a non resta nessun messaggio (stato $ui_status)" test "$ui_status $(v_get f4m messaggi-fine 'd["items"]')" = "200 []"
 ui_status=$(f4m_api "$f4m_admin" contatto-via DELETE "/api/v1/contacts/$f4m_contact_shared")
 check "il contatto f4m-fornitore cancellato -> 204 (stato $ui_status)" test "$ui_status" = "204"
-f4m_cookie=$(f4m_login rientro-mario "$tenant_slug" f4m-mario "$f4m_password_mario")
+f4m_cookie=$(v_login f4m rientro-mario "$tenant_slug" f4m-mario "$f4m_password_mario")
 check "nuovo login di f4m-mario (la sessione di prima è chiusa)" test -n "$f4m_cookie"
 f4m_keep_cookie mario "$f4m_cookie"
 ui_status=$(f4m_api "$f4m_cookie" contatto-mio-via DELETE "/api/v1/me/contacts/$f4m_contact_mario")
@@ -23741,7 +23479,7 @@ check "il contatto personale di f4m-anna cancellato -> 204 (stato $ui_status)" t
 ui_status=$(f4m_api "$f4m_cookie" token-via DELETE "/api/v1/me/tokens/$f4m_token_id")
 check "f4m-mario revoca il token -> 204 (stato $ui_status)" test "$ui_status" = "204"
 ui_status=$(f4m_api "$f4m_cookie" token-attivi GET "/api/v1/me/tokens?status=active")
-check "f4m-mario non ha più token attivi (stato $ui_status)" test "$ui_status $(f4m_get token-attivi 'd["items"]')" = "200 []"
+check "f4m-mario non ha più token attivi (stato $ui_status)" test "$ui_status $(v_get f4m token-attivi 'd["items"]')" = "200 []"
 unset f4m_cookie
 ui_status=$(f4m_api "$f4m_admin" slega-a-fine PUT "/api/v1/extensions/$f4m_ext_a/user" '{"user_id":null}')
 check "legame di $f4m_ext_a tolto -> 200 (stato $ui_status)" test "$ui_status" = "200"
@@ -23754,7 +23492,7 @@ for f4m_who in mario anna luca nessuno; do
 done
 ui_status=$(f4m_api "$f4m_admin" utenti-fine GET "/api/v1/users?limit=200")
 check "nessun utente f4m-* resta (stato $ui_status)" \
-    test "$ui_status $(f4m_get utenti-fine '[u["username"] for u in d["items"] if u["username"].startswith("f4m-")]')" = "200 []"
+    test "$ui_status $(v_get f4m utenti-fine '[u["username"] for u in d["items"] if u["username"].startswith("f4m-")]')" = "200 []"
 for f4m_n in scrivania chiave contatti; do
     ui_status=$(f4m_api "$f4m_admin" "ruolo-via-$f4m_n" DELETE "/api/v1/roles/f4m-$f4m_n")
     check "il ruolo f4m-$f4m_n cancellato -> 204 (stato $ui_status)" test "$ui_status" = "204"
@@ -23852,27 +23590,9 @@ f4n_grants_contatti='[{"module":"Contacts","level":"Elenco"}]'
 f4n_msg_denied="Accesso negato."
 f4n_msg_bad="Richiesta non valida."
 
-# f4n_call <sessione|-> <nome> <metodo> <percorso> [JSON]: una richiesta alla
-# v1 con la sessione (cookie) o senza credenziali (-). Stampa il codice HTTP;
-# corpo e intestazioni in /root/ui-f4n-<nome>.{body,headers}.
-f4n_call() {
-    local auth=$1 name=$2 method=$3 path=$4
-    local -a args=(-X "$method")
-    case "$auth" in
-    "" | -) ;;
-    *) args+=(-H "Cookie: $auth") ;;
-    esac
-    [ $# -lt 5 ] || args+=(-H 'Content-Type: application/json' --data "$5")
-    ui_request "f4n-$name" "${args[@]}" "$ui_base$path"
-}
-# f4n_get <nome> <espressione Python su d>: valore dal corpo di
-# /root/ui-f4n-<nome>.body.
-f4n_get() {
-    json_get "/root/ui-f4n-$1.body" "$2"
-}
 # f4n_err <nome>: codice e campo dell'errore della v1.
 f4n_err() {
-    f4n_get "$1" '(d["error"]["code"], d["error"].get("field"))'
+    v_get f4n "$1" '(d["error"]["code"], d["error"].get("field"))'
 }
 # f4n_show <nome> <stato>: diagnostica prima di un controllo: codice e inizio
 # del corpo di /root/ui-f4n-<nome>.body, senza valori di password, PIN o
@@ -23899,11 +23619,11 @@ except Exception:
 print(text[:700].replace("\n", " "))
 ' "/root/ui-f4n-$1.body" 2>/dev/null || echo
 }
-# f4n_api <sessione|-> <nome> <metodo> <percorso> [JSON]: come f4n_call, con
+# f4n_api <sessione|-> <nome> <metodo> <percorso> [JSON]: come v_call f4n, con
 # la diagnostica sullo stderr; stampa il codice.
 f4n_api() {
     local status
-    status=$(f4n_call "$@")
+    status=$(v_call f4n "$@")
     f4n_show "$2" "$status" >&2
     echo "$status"
 }
@@ -23942,17 +23662,6 @@ f4n_fn_is() {
 f4n_pw_body() {
     python3 -c 'import json, sys; print(json.dumps({"current_password": sys.argv[1], "new_password": sys.argv[2]}))' "$1" "$2"
 }
-# f4n_login <nome> <tenant> <utente> <password>: login; stampa il cookie, o nulla.
-f4n_login() {
-    local status
-    status=$(ui_request "f4n-$1" "${login_form[@]}" --data-urlencode "tenant=$2" \
-        --data-urlencode "username=$3" --data-urlencode "password=$4" "$ui_base/api/tenant_login")
-    echo "   | f4n-$1: login di $3 in $2 -> $status" >&2
-    if [ "$status" = "303" ]; then
-        session_cookie "f4n-$1"
-    fi
-    return 0
-}
 # f4n_keep_cookie <utente> <cookie>: il cookie in /root/f4n-cookie-<utente>
 # (root 600) e il suo valore nel file dei segreti; mai stampati.
 f4n_keep_cookie() {
@@ -23961,7 +23670,7 @@ f4n_keep_cookie() {
     printf '%s\n' "${2#*=}" >>"$f4n_secrets"
 }
 # f4n_user <nome> <JSON dell'utente>: l'amministratore crea un utente; stampa
-# il codice. L'id e la password generata si leggono con f4n_get <nome>.
+# il codice. L'id e la password generata si leggono con v_get f4n <nome>.
 f4n_user() {
     f4n_api "$f4n_admin" "$1" POST /api/v1/users "$2"
 }
@@ -24844,21 +24553,21 @@ f4n_logs_nonce() {
 # legami, utenti f4n-*, ruoli, interni.
 f4n_cleanup_old() {
     local id n
-    f4n_call "$f4n_admin" vecchio-gruppo DELETE /api/v1/ring-groups/f4nrg >/dev/null 2>&1 || true
+    v_call f4n "$f4n_admin" vecchio-gruppo DELETE /api/v1/ring-groups/f4nrg >/dev/null 2>&1 || true
     for n in "$f4n_ext_a" "$f4n_ext_b" "$f4n_ext_c"; do
-        f4n_call "$f4n_admin" vecchio-browser PATCH "/api/v1/extensions/$n" '{"webrtc":false}' >/dev/null 2>&1 || true
-        f4n_call "$f4n_admin" vecchio-legame PUT "/api/v1/extensions/$n/user" '{"user_id":null}' >/dev/null 2>&1 || true
+        v_call f4n "$f4n_admin" vecchio-browser PATCH "/api/v1/extensions/$n" '{"webrtc":false}' >/dev/null 2>&1 || true
+        v_call f4n "$f4n_admin" vecchio-legame PUT "/api/v1/extensions/$n/user" '{"user_id":null}' >/dev/null 2>&1 || true
     done
-    if [ "$(f4n_call "$f4n_admin" vecchi-utenti GET "/api/v1/users?limit=200")" = "200" ]; then
-        for id in $(f4n_get vecchi-utenti '" ".join(u["id"] for u in d["items"] if u["username"].startswith("f4n-"))'); do
-            f4n_call "$f4n_admin" vecchio-utente DELETE "/api/v1/users/$id" >/dev/null 2>&1 || true
+    if [ "$(v_call f4n "$f4n_admin" vecchi-utenti GET "/api/v1/users?limit=200")" = "200" ]; then
+        for id in $(v_get f4n vecchi-utenti '" ".join(u["id"] for u in d["items"] if u["username"].startswith("f4n-"))'); do
+            v_call f4n "$f4n_admin" vecchio-utente DELETE "/api/v1/users/$id" >/dev/null 2>&1 || true
         done
     fi
     for n in f4n-scrivania f4n-contatti; do
-        f4n_call "$f4n_admin" vecchio-ruolo DELETE "/api/v1/roles/$n" >/dev/null 2>&1 || true
+        v_call f4n "$f4n_admin" vecchio-ruolo DELETE "/api/v1/roles/$n" >/dev/null 2>&1 || true
     done
     for n in "$f4n_ext_a" "$f4n_ext_b" "$f4n_ext_c" "$f4n_ext_d"; do
-        f4n_call "$f4n_admin" vecchio-interno DELETE "/api/v1/extensions/$n" >/dev/null 2>&1 || true
+        v_call f4n "$f4n_admin" vecchio-interno DELETE "/api/v1/extensions/$n" >/dev/null 2>&1 || true
     done
 }
 # f4n_restore: pulizia anche se un controllo fallisce (restore_on_exit):
@@ -24873,7 +24582,7 @@ f4n_restore() {
     sipp_relay tel stop "f4n-$f4n_ext_a" >/dev/null 2>&1 || true
     sipp_relay tel stop "f4n-$f4n_ext_b" >/dev/null 2>&1 || true
     sipp_relay tel stop "f4n-$f4n_ext_c" >/dev/null 2>&1 || true
-    f4n_admin=$(f4n_login ripristino-admin "$tenant_slug" mrossi password123) || true
+    f4n_admin=$(v_login f4n ripristino-admin "$tenant_slug" mrossi password123) || true
     if [ -n "${f4n_admin:-}" ]; then
         f4n_cleanup_old >/dev/null 2>&1 || true
     fi
@@ -24893,7 +24602,7 @@ echo 0 >"$f4n_seq_file"
 f4n_start=$(date +%s)
 check "client /root/f4n-sip.py compila" python3 -I -c 'import sys; compile(open(sys.argv[1]).read(), sys.argv[1], "exec")' /root/f4n-sip.py
 check "client WebSocket /root/f4n-ws.py preso dalla f4c compila" python3 -I -c 'import sys; compile(open(sys.argv[1]).read(), sys.argv[1], "exec")' /root/f4n-ws.py
-f4n_admin=$(f4n_login login-admin "$tenant_slug" mrossi password123)
+f4n_admin=$(v_login f4n login-admin "$tenant_slug" mrossi password123)
 check "login di mrossi in acme: cookie ygg_session" test -n "$f4n_admin"
 f4n_keep_cookie admin "$f4n_admin"
 restore_on_exit=f4n_restore
@@ -24903,7 +24612,7 @@ for f4n_n in a b c; do
     case "$f4n_n" in a) f4n_ext=$f4n_ext_a ;; b) f4n_ext=$f4n_ext_b ;; *) f4n_ext=$f4n_ext_c ;; esac
     ui_status=$(f4n_api "$f4n_admin" "interno-$f4n_n" POST /api/v1/extensions "{\"number\":\"$f4n_ext\",\"display_name\":\"Web CTI $f4n_ext\"}")
     check "POST /api/v1/extensions $f4n_ext -> 201 (stato $ui_status)" test "$ui_status" = "201"
-    (umask 077 && printf '%s %s\n' "$(f4n_get "interno-$f4n_n" 'd["sip_username"]')" "$(f4n_get "interno-$f4n_n" 'd["sip_password"]')" >"/root/f4n-cred-$f4n_ext")
+    (umask 077 && printf '%s %s\n' "$(v_get f4n "interno-$f4n_n" 'd["sip_username"]')" "$(v_get f4n "interno-$f4n_n" 'd["sip_password"]')" >"/root/f4n-cred-$f4n_ext")
 done
 read -r f4n_user_a f4n_pass_a <"/root/f4n-cred-$f4n_ext_a"
 read -r f4n_user_b f4n_pass_b <"/root/f4n-cred-$f4n_ext_b"
@@ -24932,24 +24641,24 @@ done
 for f4n_n in "mario|f4n-scrivania" "anna|f4n-scrivania" "luca|f4n-scrivania" "nessuno|f4n-contatti"; do
     IFS='|' read -r f4n_who f4n_role <<<"$f4n_n"
     ui_status=$(f4n_user "$f4n_who" "{\"username\":\"f4n-$f4n_who\",\"display_name\":\"$f4n_who f4n\",\"roles\":[\"$f4n_role\"]}")
-    check "utente f4n-$f4n_who con il ruolo $f4n_role -> 201 (stato $ui_status)" test "$ui_status" = "201" -a -n "$(f4n_get "$f4n_who" 'd["user"]["id"]')"
+    check "utente f4n-$f4n_who con il ruolo $f4n_role -> 201 (stato $ui_status)" test "$ui_status" = "201" -a -n "$(v_get f4n "$f4n_who" 'd["user"]["id"]')"
 done
-f4n_id_mario=$(f4n_get mario 'd["user"]["id"]')
-f4n_id_anna=$(f4n_get anna 'd["user"]["id"]')
-f4n_id_luca=$(f4n_get luca 'd["user"]["id"]')
-f4n_id_nessuno=$(f4n_get nessuno 'd["user"]["id"]')
+f4n_id_mario=$(v_get f4n mario 'd["user"]["id"]')
+f4n_id_anna=$(v_get f4n anna 'd["user"]["id"]')
+f4n_id_luca=$(v_get f4n luca 'd["user"]["id"]')
+f4n_id_nessuno=$(v_get f4n nessuno 'd["user"]["id"]')
 ui_status=$(f4n_api "$f4n_admin" lega-a PUT "/api/v1/extensions/$f4n_ext_a/user" "{\"user_id\":\"$f4n_id_mario\"}")
 check "PUT /api/v1/extensions/$f4n_ext_a/user: f4n-mario legato -> 200 (stato $ui_status)" test "$ui_status" = "200"
 ui_status=$(f4n_api "$f4n_admin" lega-b PUT "/api/v1/extensions/$f4n_ext_b/user" "{\"user_id\":\"$f4n_id_anna\"}")
 check "PUT /api/v1/extensions/$f4n_ext_b/user: f4n-anna legata -> 200 (stato $ui_status)" test "$ui_status" = "200"
 for f4n_who in mario anna luca nessuno; do
-    f4n_generated=$(f4n_get "$f4n_who" 'd["generated_password"]')
-    f4n_cookie=$(f4n_login "login-$f4n_who" "$tenant_slug" "f4n-$f4n_who" "$f4n_generated")
+    f4n_generated=$(v_get f4n "$f4n_who" 'd["generated_password"]')
+    f4n_cookie=$(v_login f4n "login-$f4n_who" "$tenant_slug" "f4n-$f4n_who" "$f4n_generated")
     check "login di f4n-$f4n_who (sessione limitata)" test -n "$f4n_cookie"
     f4n_new=$(eval "echo \$f4n_password_$f4n_who")
     ui_status=$(f4n_api "$f4n_cookie" "cambio-$f4n_who" POST /api/v1/me/password "$(f4n_pw_body "$f4n_generated" "$f4n_new")")
     check "f4n-$f4n_who cambia la password iniziale -> 204 (stato $ui_status)" test "$ui_status" = "204"
-    f4n_cookie=$(f4n_login "accesso-$f4n_who" "$tenant_slug" "f4n-$f4n_who" "$f4n_new")
+    f4n_cookie=$(v_login f4n "accesso-$f4n_who" "$tenant_slug" "f4n-$f4n_who" "$f4n_new")
     check "nuovo login di f4n-$f4n_who con la password cambiata: cookie ygg_session" test -n "$f4n_cookie"
     f4n_keep_cookie "$f4n_who" "$f4n_cookie"
 done
@@ -24961,12 +24670,12 @@ echo "-- 2. configurazione: PATCH webrtc true su $f4n_ext_a -> 200 e webrtc vero
 f4n_t=$(date +%s)
 ui_status=$(f4n_api "$f4n_admin" accendi-a PATCH "/api/v1/extensions/$f4n_ext_a" '{"webrtc":true}')
 check "PATCH /api/v1/extensions/$f4n_ext_a {webrtc: true} -> 200 con webrtc vero (stato $ui_status)" \
-    test "$ui_status $(f4n_get accendi-a 'd["webrtc"]')" = "200 True"
+    test "$ui_status $(v_get f4n accendi-a 'd["webrtc"]')" = "200 True"
 check "la risposta del PATCH non ha nessun campo con «password» nel nome" \
-    test "$(f4n_get accendi-a 'any("password" in k for k in d)')" = "False"
+    test "$(v_get f4n accendi-a 'any("password" in k for k in d)')" = "False"
 ui_status=$(f4n_api "$f4n_admin" leggi-a GET "/api/v1/extensions/$f4n_ext_a")
 check "GET /api/v1/extensions/$f4n_ext_a: webrtc vero e nessun campo «password» oltre alla SIP del telefono (stato $ui_status)" \
-    test "$ui_status $(f4n_get leggi-a 'd["webrtc"]') $(f4n_get leggi-a 'sorted(k for k in d if "password" in k)')" = "200 True []"
+    test "$ui_status $(v_get f4n leggi-a 'd["webrtc"]') $(v_get f4n leggi-a 'sorted(k for k in d if "password" in k)')" = "200 True []"
 check "reload riuscito dopo l'accensione, entro 30 s" f4n_reload "$f4n_t"
 check "pjsip.conf è 0600 (modo $(stat -c '%a' /etc/yggdrasil/asterisk/pjsip.conf))" \
     test "$(stat -c '%a' /etc/yggdrasil/asterisk/pjsip.conf)" = "600"
@@ -25182,7 +24891,7 @@ echo "-- 12. chiusure: campo webrtc spento -> 4410 entro 5 s, sezione .web spari
 f4n_t=$(date +%s)
 ui_status=$(f4n_api "$f4n_admin" spegni-a PATCH "/api/v1/extensions/$f4n_ext_a" '{"webrtc":false}')
 check "PATCH /api/v1/extensions/$f4n_ext_a {webrtc: false} -> 200 con webrtc falso (stato $ui_status)" \
-    test "$ui_status $(f4n_get spegni-a 'd["webrtc"]')" = "200 False"
+    test "$ui_status $(v_get f4n spegni-a 'd["webrtc"]')" = "200 False"
 check "il WebSocket di f4n-mario chiude con 4410 entro 5 s" wait_for 5 f4n_closed m3 4410
 f4n_sip_show m3
 check "dopo la chiusura $f4n_web_a è offline (o già senza sezione) entro 5 s" wait_for 5 f4n_web_is "$f4n_web_a" offline assente
@@ -25202,7 +24911,7 @@ f4n_sip_stop m3
 f4n_t=$(date +%s)
 ui_status=$(f4n_api "$f4n_admin" riaccendi-a PATCH "/api/v1/extensions/$f4n_ext_a" '{"webrtc":true}')
 check "PATCH /api/v1/extensions/$f4n_ext_a {webrtc: true} -> 200 con webrtc vero (stato $ui_status)" \
-    test "$ui_status $(f4n_get riaccendi-a 'd["webrtc"]')" = "200 True"
+    test "$ui_status $(v_get f4n riaccendi-a 'd["webrtc"]')" = "200 True"
 check "reload riuscito dopo l'accensione, entro 30 s" f4n_reload "$f4n_t"
 check "l'endpoint $f4n_web_a esiste di nuovo in Asterisk entro 30 s" wait_for 30 eval '! f4n_web_is "$f4n_web_a" assente'
 f4n_sip_start m4 mario
@@ -25228,7 +24937,7 @@ check "il WebSocket di f4n-mario chiude con 4401 entro 35 s" wait_for 35 f4n_clo
 f4n_sip_show m5
 check "dopo la chiusura $f4n_web_a è offline entro 5 s" wait_for 5 f4n_web_is "$f4n_web_a" offline
 f4n_sip_stop m5
-f4n_cookie=$(f4n_login rientro-mario "$tenant_slug" f4n-mario "$f4n_password_mario")
+f4n_cookie=$(v_login f4n rientro-mario "$tenant_slug" f4n-mario "$f4n_password_mario")
 check "nuovo login di f4n-mario (la sessione di prima è chiusa)" test -n "$f4n_cookie"
 f4n_keep_cookie mario "$f4n_cookie"
 unset f4n_cookie
@@ -25278,12 +24987,12 @@ check "login della piattaforma: cookie ygg_platform_session" test -n "$f4n_plat"
 printf '%s\n' "${f4n_plat#*=}" >>"$f4n_secrets"
 ui_status=$(v1 f4n-acc-iniziale GET /api/v1/platform/security/access "$f4n_plat")
 f4n_show acc-iniziale "$ui_status" || true
-f4n_access_init=$(f4n_get acc-iniziale 'json.dumps({k: d[k] for k in ("sip", "web_tenant", "web_platform", "provisioning")})')
+f4n_access_init=$(v_get f4n acc-iniziale 'json.dumps({k: d[k] for k in ("sip", "web_tenant", "web_platform", "provisioning")})')
 check "accesso iniziale letto (stato $ui_status: $f4n_access_init)" test "$ui_status" = "200" -a -n "$f4n_access_init"
 ui_status=$(v1 f4n-acc-fidate PATCH /api/v1/platform/security/access "$f4n_plat" '{"web_tenant":"solo_fidate"}')
 f4n_show acc-fidate "$ui_status" || true
 check "PATCH {\"web_tenant\":\"solo_fidate\"} da 127.0.0.1 -> 200 (stato $ui_status)" \
-    test "$ui_status $(f4n_get acc-fidate 'd["web_tenant"]')" = "200 solo_fidate"
+    test "$ui_status $(v_get f4n acc-fidate 'd["web_tenant"]')" = "200 solo_fidate"
 ui_status=$(ui_request f4n-wp-fw-js --interface "$PBX_IP" -X GET "$ui_base/webphone/webphone.js")
 echo "   | f4n-wp-fw-js da $PBX_IP: $ui_status"
 check "da $PBX_IP GET /webphone/webphone.js -> 200 (sempre raggiungibile, stato $ui_status)" test "$ui_status" = "200"
@@ -25293,7 +25002,7 @@ check "da $PBX_IP GET /$tenant_slug/admin/me/phone -> 403 (web del tenant solo f
 ui_status=$(v1 f4n-acc-ripristino PATCH /api/v1/platform/security/access "$f4n_plat" "$f4n_access_init")
 f4n_show acc-ripristino "$ui_status" || true
 check "accesso riportato com'era -> 200 (stato $ui_status)" \
-    test "$ui_status $(f4n_get acc-ripristino 'json.dumps({k: d[k] for k in ("sip", "web_tenant", "web_platform", "provisioning")})')" = "200 $f4n_access_init"
+    test "$ui_status $(v_get f4n acc-ripristino 'json.dumps({k: d[k] for k in ("sip", "web_tenant", "web_platform", "provisioning")})')" = "200 $f4n_access_init"
 f4n_access_init=
 ui_status=$(ui_request f4n-wp-fw-dopo --interface "$PBX_IP" -X GET -H "Cookie: $(cat /root/f4n-cookie-mario)" "$ui_base/$tenant_slug/admin/me/phone")
 echo "   | f4n-wp-fw-dopo da $PBX_IP: $ui_status"
@@ -25305,7 +25014,7 @@ ui_status=$(f4n_api "$f4n_admin" rilega-a PUT "/api/v1/extensions/$f4n_ext_a/use
 check "PUT /api/v1/extensions/$f4n_ext_a/user: f4n-mario legato di nuovo -> 200 (stato $ui_status)" test "$ui_status" = "200"
 ui_status=$(f4n_api "$f4n_admin" rilega-webrtc PATCH "/api/v1/extensions/$f4n_ext_a" '{"webrtc":true}')
 check "PATCH /api/v1/extensions/$f4n_ext_a {webrtc: true} -> 200 con webrtc vero (stato $ui_status)" \
-    test "$ui_status $(f4n_get rilega-webrtc 'd["webrtc"]')" = "200 True"
+    test "$ui_status $(v_get f4n rilega-webrtc 'd["webrtc"]')" = "200 True"
 check "reload riuscito dopo il nuovo legame, entro 30 s" f4n_reload "$f4n_t"
 check "la password di $f4n_web_a in pjsip.conf è nuova (diversa da /root/f4n-pw-2) e di 32 caratteri alfanumerici (messa in /root/f4n-pw-3; non stampata)" \
     wait_for 30 eval 'f4n_keep_password 3 && ! cmp -s /root/f4n-pw-2 /root/f4n-pw-3'
@@ -25329,7 +25038,7 @@ f4n_status=$(ui_request f4n-wp-config-nonsicuro --interface "$PBX_IP" -X POST -H
     -H 'Content-Type: application/x-www-form-urlencoded' --data "tenant=$tenant_slug" "$ui_base/api/ui_webrtc_config")
 f4n_show wp-config-nonsicuro "$f4n_status" || true
 check "ui_webrtc_config di f4n-mario da $PBX_IP -> 200 Unavailable NotSecure (stato $f4n_status)" \
-    test "$f4n_status $(f4n_get wp-config-nonsicuro 'd["Unavailable"]["reason"]')" = "200 NotSecure"
+    test "$f4n_status $(v_get f4n wp-config-nonsicuro 'd["Unavailable"]["reason"]')" = "200 NotSecure"
 check "nessuna password di /root/f4n-pw-* nelle risposte di anna, luca e da $PBX_IP" \
     test "$(cat /root/ui-f4n-wp-config-anna.body /root/ui-f4n-fn.body /root/ui-f4n-wp-config-nonsicuro.body | grep -acF -f /root/f4n-pw-1 -f /root/f4n-pw-2 -f /root/f4n-pw-3 || true)" = "0"
 
@@ -25352,10 +25061,10 @@ for f4n_n in "${!f4n_pids[@]}"; do
 done
 ui_status=$(f4n_api "$f4n_admin" gruppi-fine GET "/api/v1/ring-groups?limit=200")
 check "il ring group f4nrg non esiste più (stato $ui_status)" \
-    test "$ui_status $(f4n_get gruppi-fine 'any(g["name"] == "f4nrg" for g in d["items"])')" = "200 False"
+    test "$ui_status $(v_get f4n gruppi-fine 'any(g["name"] == "f4nrg" for g in d["items"])')" = "200 False"
 ui_status=$(f4n_api "$f4n_admin" spegni-fine PATCH "/api/v1/extensions/$f4n_ext_a" '{"webrtc":false}')
 check "PATCH /api/v1/extensions/$f4n_ext_a {webrtc: false} -> 200 con webrtc falso (stato $ui_status)" \
-    test "$ui_status $(f4n_get spegni-fine 'd["webrtc"]')" = "200 False"
+    test "$ui_status $(v_get f4n spegni-fine 'd["webrtc"]')" = "200 False"
 check "reload riuscito dopo lo spegnimento finale, entro 30 s" f4n_reload "$f4n_t"
 check "la sezione [$f4n_web_a] non è più in pjsip.conf" test "$(f4n_conf_section_count "$f4n_web_a")" = "0"
 ui_status=$(f4n_api "$f4n_admin" slega-b-fine PUT "/api/v1/extensions/$f4n_ext_b/user" '{"user_id":null}')
@@ -25367,7 +25076,7 @@ for f4n_who in mario anna luca nessuno; do
 done
 ui_status=$(f4n_api "$f4n_admin" utenti-fine GET "/api/v1/users?limit=200")
 check "nessun utente f4n-* resta (stato $ui_status)" \
-    test "$ui_status $(f4n_get utenti-fine '[u["username"] for u in d["items"] if u["username"].startswith("f4n-")]')" = "200 []"
+    test "$ui_status $(v_get f4n utenti-fine '[u["username"] for u in d["items"] if u["username"].startswith("f4n-")]')" = "200 []"
 for f4n_n in scrivania contatti; do
     ui_status=$(f4n_api "$f4n_admin" "ruolo-via-$f4n_n" DELETE "/api/v1/roles/f4n-$f4n_n")
     check "il ruolo f4n-$f4n_n cancellato -> 204 (stato $ui_status)" test "$ui_status" = "204"
