@@ -5409,8 +5409,10 @@ check "poi la rigenerazione ha sostituito il file (inode nuovo) tenendo il PIN n
     test "$(tail -n 1 /root/vk-conf-watch.txt | cut -d' ' -f2-)" = "yggdrasil:640 generato pin-nuovo" -a \
     "$(tail -n 1 /root/vk-conf-watch.txt | cut -d' ' -f1)" != "$vm_inode"
 regen_time=$(date +%s)
+# max_messages cambia davvero voicemail.conf: senza file cambiati la
+# rigenerazione non chiede il reload.
 ui_status=$(v1d vk-box-131 PATCH /api/v1/extensions/131/voicemail "$acme_cookie" \
-    "$(vm_box_body '{"enabled":true}')")
+    "$(vm_box_body '{"enabled":true,"max_messages":99}')")
 check "una modifica di un'altra casella rigenera la configurazione -> 200 (stato $ui_status)" test "$ui_status" = "200"
 check "reload riuscito entro 30 s" wait_for 30 reload_ok_since "$regen_time"
 check "dopo la rigenerazione voicemail.conf ha ancora il PIN cambiato dal telefono" vk_conf_pin_is 130 739154
