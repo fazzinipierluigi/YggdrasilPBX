@@ -57,7 +57,7 @@ use crate::services::sounds::too_large;
 use crate::services::voicemail::{AudioUse, MessageRef};
 use crate::services::{cdr, contacts, firmware, personal_contacts, recordings, sounds, voicemail};
 use crate::tenant::{AppState, TenantContext};
-use crate::ui_cdr::{DIRECTIONS, OUTCOMES, choice, day_start};
+use crate::ui_cdr::PERSONAL_DATA_LETTURA;
 use crate::voicemail::spool::Folder;
 use axum::body::{Body, Bytes};
 use axum::extract::multipart::{Field, MultipartError};
@@ -302,13 +302,6 @@ async fn personal_import(
     Ok(import_response(report, query.dry_run))
 }
 
-/// Numeri esterni completi nell'esportazione dello storico: lo stesso
-/// permesso della ricerca del pannello.
-const PERSONAL_DATA_LETTURA: RequiredPermission = RequiredPermission {
-    module: Module::PersonalData,
-    level: Level::Lettura,
-};
-
 /// Filtri dell'esportazione dello storico, come nella ricerca del pannello;
 /// tutti facoltativi.
 #[derive(Debug, Default, Deserialize)]
@@ -328,24 +321,20 @@ struct CdrExportQuery {
 /// Filtro dai parametri del pannello; il Paese e il permesso sui numeri li
 /// mette il servizio.
 fn cdr_filter(query: &CdrExportQuery) -> Result<CdrFilter, ServiceError> {
-    let number = query.number.trim();
-    let from = day_start(&query.from, false)
-        .map_err(|()| ServiceError::invalid("from", "data non valida (AAAA-MM-GG)"))?;
-    let to =
-        day_start(&query.to, true).map_err(|()| ServiceError::invalid("to", "data non valida (AAAA-MM-GG)"))?;
-    let direction = choice(&query.direction, &DIRECTIONS, |d| d.as_storage_str())
-        .map_err(|()| ServiceError::invalid("direction", "direzione non valida"))?;
-    let outcome = choice(&query.outcome, &OUTCOMES, |o| o.as_storage_str())
-        .map_err(|()| ServiceError::invalid("outcome", "esito non valido"))?;
-    Ok(CdrFilter {
-        number: (!number.is_empty()).then(|| number.to_string()),
-        numbers_allowed: false,
-        default_country: String::new(),
-        from,
-        to,
-        direction,
-        outcome,
-        extension: None,
+    crate::ui_cdr::cdr_filter(
+        &query.number,
+        &query.from,
+        &query.to,
+        &query.direction,
+        &query.outcome,
+    )
+    .map_err(|field| {
+        let message = match field {
+            "from" | "to" => "data non valida (AAAA-MM-GG)",
+            "direction" => "direzione non valida",
+            _ => "esito non valido",
+        };
+        ServiceError::invalid(field, message)
     })
 }
 
