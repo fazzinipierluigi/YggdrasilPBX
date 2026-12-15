@@ -2555,8 +2555,8 @@ mod ui_twins {
         }
     }
 
-    fn agent_ui() -> ui::QueueAgentRow {
-        ui::QueueAgentRow {
+    fn agent_ui() -> ui::AgentLive {
+        ui::AgentLive {
             extension: "201".into(),
             logged_in: true,
             paused: false,

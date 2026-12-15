@@ -181,20 +181,12 @@ pub struct QueueAppForm {
     pub dynamic_agents: Vec<String>,
 }
 
-/// Operatore nella vista dal vivo.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct QueueAgentRow {
-    pub extension: String,
-    pub logged_in: bool,
-    pub paused: bool,
-    pub in_call: bool,
-    pub static_member: bool,
-}
+pub use yggdrasil_wire::call_apps::AgentLive;
 
 /// Vista dal vivo di una coda.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QueueLiveView {
-    pub agents: Vec<QueueAgentRow>,
+    pub agents: Vec<AgentLive>,
     pub waiting: u32,
 }
 

@@ -16,15 +16,15 @@ use crate::pages::manage::{
     ErrorAlert, FORM_GRID, Polled, SectionCard, SuccessNotice, field_error, use_hydrated,
 };
 use crate::server::{
-    DestinationChoices, DestinationType, ManageError, QueueAgentAction, QueueAgentRow,
-    QueueAppForm, QueueAppSave, QueueLiveView, RuleDestination,
+    AgentLive, DestinationChoices, DestinationType, ManageError, QueueAgentAction, QueueAppForm,
+    QueueAppSave, QueueLiveView, RuleDestination,
 };
 use crate::server::{join_members, parse_members};
 use leptos::form::ActionForm;
 use leptos::prelude::*;
 
 /// Stato di un operatore in italiano.
-pub fn agent_state_label(agent: &QueueAgentRow) -> &'static str {
+pub fn agent_state_label(agent: &AgentLive) -> &'static str {
     match (agent.logged_in, agent.paused, agent.in_call) {
         (false, _, _) => "Fuori",
         (true, _, true) => "In chiamata",
@@ -96,7 +96,7 @@ fn QueueLiveCard(
                 };
                 let state = agent_state_label(&agent);
                 let shown = agent.extension.clone();
-                let QueueAgentRow { extension: agent_number, logged_in, paused, static_member, .. } = agent;
+                let AgentLive { extension: agent_number, logged_in, paused, static_member, .. } = agent;
                 let actions = can_write.then(|| {
                     let button = |action: &'static str, text: &'static str| {
                         let (tenant, number, extension) = (tenant.clone(), number.clone(), agent_number.clone());
