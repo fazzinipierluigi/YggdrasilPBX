@@ -3046,6 +3046,54 @@ mod ui_twins {
         ]);
     }
 
+    const PREVIEW: &str = r#"{
+  "text": "account.1.password = ********",
+  "errors": [
+    {
+      "line": 4,
+      "message": "filtro sconosciuto"
+    }
+  ],
+  "warnings": [
+    "Fanvil e Poly"
+  ]
+}"#;
+
+    /// Involucro: l'anteprima del template della UI ha la forma di
+    /// `TemplatePreview` del servizio (figli già in `yggdrasil-wire`).
+    #[test]
+    fn template_preview_json_unchanged() {
+        let errors = vec![TemplateError {
+            line: Some(4),
+            message: "filtro sconosciuto".into(),
+        }];
+        check(&[
+            (
+                "preview",
+                pretty(&yggdrasil_wire::phone_files::TemplatePreview {
+                    text: "account.1.password = ********".into(),
+                    errors: errors.clone(),
+                    warnings: vec!["Fanvil e Poly".into()],
+                }),
+                PREVIEW,
+            ),
+            (
+                "preview_ui",
+                pretty(&ui::TemplatePreviewView {
+                    text: "account.1.password = ********".into(),
+                    errors,
+                    warnings: vec!["Fanvil e Poly".into()],
+                }),
+                PREVIEW,
+            ),
+            (
+                "preview_default_ui",
+                pretty(&ui::TemplatePreviewView::default()),
+                "{\n  \"text\": \"\",\n  \"errors\": [],\n  \"warnings\": []\n}",
+            ),
+        ]);
+    }
+
     /// Le impostazioni di rilevamento della UI senza `prov_scan` (risposta
     /// di un servizio vecchio) prendono la regola predefinita: attiva, 10
     /// eventi in 10 minuti.
