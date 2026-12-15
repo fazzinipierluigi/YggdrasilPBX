@@ -185,16 +185,3 @@ fn presence_set_status(
         .map_err(presence_error)
     })
 }
-
-inventory::submit! {
-    yggdrasil_acl::PermissionDeclaration { module: Module::Presence, level: Level::Elenco, operation: "ui.manage.presence_list", route: "POST /api/presence_list" }
-}
-inventory::submit! {
-    yggdrasil_acl::PermissionDeclaration { module: Module::Presence, level: Level::Lettura, operation: "ui.manage.presence_get", route: "POST /api/presence_get" }
-}
-inventory::submit! {
-    yggdrasil_acl::PermissionDeclaration { module: Module::Presence, level: Level::Scrittura, operation: "ui.manage.presence_set_dnd", route: "POST /api/presence_set_dnd" }
-}
-inventory::submit! {
-    yggdrasil_acl::PermissionDeclaration { module: Module::Presence, level: Level::Scrittura, operation: "ui.manage.presence_set_status", route: "POST /api/presence_set_status" }
-}

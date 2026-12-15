@@ -419,30 +419,6 @@ inventory::submit! {
 inventory::submit! {
     yggdrasil_acl::PermissionDeclaration { module: Module::Applications, level: Level::Lettura, operation: "ui.application_detail", route: "GET /{tenant}/admin/applications/{id}" }
 }
-inventory::submit! {
-    yggdrasil_acl::PermissionDeclaration { module: Module::Applications, level: Level::Elenco, operation: "ui.manage.applications_list", route: "POST /api/ui_applications_list" }
-}
-inventory::submit! {
-    yggdrasil_acl::PermissionDeclaration { module: Module::Applications, level: Level::Lettura, operation: "ui.manage.applications_get", route: "POST /api/ui_applications_get" }
-}
-inventory::submit! {
-    yggdrasil_acl::PermissionDeclaration { module: Module::Applications, level: Level::Scrittura, operation: "ui.manage.applications_create", route: "POST /api/ui_applications_create" }
-}
-inventory::submit! {
-    yggdrasil_acl::PermissionDeclaration { module: Module::Applications, level: Level::Scrittura, operation: "ui.manage.applications_update", route: "POST /api/ui_applications_update" }
-}
-inventory::submit! {
-    yggdrasil_acl::PermissionDeclaration { module: Module::Applications, level: Level::Scrittura, operation: "ui.manage.applications_set_active", route: "POST /api/ui_applications_set_active" }
-}
-inventory::submit! {
-    yggdrasil_acl::PermissionDeclaration { module: Module::Applications, level: Level::Scrittura, operation: "ui.manage.applications_delete", route: "POST /api/ui_applications_delete" }
-}
-inventory::submit! {
-    yggdrasil_acl::PermissionDeclaration { module: Module::Applications, level: Level::Scrittura, operation: "ui.manage.applications_token_create", route: "POST /api/ui_applications_token_create" }
-}
-inventory::submit! {
-    yggdrasil_acl::PermissionDeclaration { module: Module::Applications, level: Level::Scrittura, operation: "ui.manage.applications_token_revoke", route: "POST /api/ui_applications_token_revoke" }
-}
 
 #[cfg(test)]
 mod tests {
