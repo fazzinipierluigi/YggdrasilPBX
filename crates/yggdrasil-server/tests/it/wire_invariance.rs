@@ -2062,7 +2062,7 @@ mod recordings {
 
     use super::w3::{check, pretty};
     use yggdrasil_server::services::recordings::{
-        RecordingSettings, RecordingView, RecordingsPage,
+        RecordingSettings, RecordingView, RecordingsOverview, RecordingsPage,
     };
     use yggdrasil_telephony::recording::{RecordingOrigin, RecordingOriginKind};
 
@@ -2163,13 +2163,7 @@ mod recordings {
     /// La risposta di `RecordingsList` come la compone il canale della TUI
     /// (`tui_channel/recordings.rs`), passata da `serde_json::Value`.
     fn overview(page: RecordingsPage, settings: RecordingSettings) -> serde_json::Value {
-        serde_json::json!({
-            "recordings": page.recordings,
-            "has_more": page.has_more,
-            "used_bytes": page.used_bytes,
-            "retention_days": settings.retention_days,
-            "announce_sound": settings.announce_sound,
-        })
+        serde_json::to_value(RecordingsOverview::new(page, settings)).unwrap()
     }
 
     #[test]

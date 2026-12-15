@@ -84,76 +84,7 @@ pub enum ExtensionRecordMode {
     All,
 }
 
-/// Cosa ha avviato la registrazione: una regola (con id e nome dell'oggetto)
-/// o il tasto in chiamata (con l'interno).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum RecordingOrigin {
-    InboundRoute { id: String, name: String },
-    OutboundRoute { id: String, name: String },
-    Queue { id: String, name: String },
-    Extension { number: String },
-    OnDemand { extension: String },
-    Conference { id: String, name: String },
-}
-
-/// Tipo di origine, per il filtro dell'elenco.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RecordingOriginKind {
-    InboundRoute,
-    OutboundRoute,
-    Queue,
-    Extension,
-    OnDemand,
-    Conference,
-}
-
-impl RecordingOriginKind {
-    /// Valore salvato nel database, identico a quello di serde.
-    pub fn as_storage_str(self) -> &'static str {
-        match self {
-            Self::InboundRoute => "inbound_route",
-            Self::OutboundRoute => "outbound_route",
-            Self::Queue => "queue",
-            Self::Extension => "extension",
-            Self::OnDemand => "on_demand",
-            Self::Conference => "conference",
-        }
-    }
-}
-
-impl RecordingOrigin {
-    pub fn kind(&self) -> RecordingOriginKind {
-        match self {
-            Self::InboundRoute { .. } => RecordingOriginKind::InboundRoute,
-            Self::OutboundRoute { .. } => RecordingOriginKind::OutboundRoute,
-            Self::Queue { .. } => RecordingOriginKind::Queue,
-            Self::Extension { .. } => RecordingOriginKind::Extension,
-            Self::OnDemand { .. } => RecordingOriginKind::OnDemand,
-            Self::Conference { .. } => RecordingOriginKind::Conference,
-        }
-    }
-
-    /// Nome dell'oggetto che ha avviato la registrazione, o il numero
-    /// dell'interno.
-    pub fn subject(&self) -> &str {
-        match self {
-            Self::InboundRoute { name, .. }
-            | Self::OutboundRoute { name, .. }
-            | Self::Queue { name, .. }
-            | Self::Conference { name, .. } => name,
-            Self::Extension { number } => number,
-            Self::OnDemand { extension } => extension,
-        }
-    }
-
-    /// `true` se l'ha avviata il tasto in chiamata.
-    pub fn is_on_demand(&self) -> bool {
-        matches!(self, Self::OnDemand { .. })
-    }
-}
+pub use yggdrasil_wire::recordings::{RecordingOrigin, RecordingOriginKind};
 
 /// Passo `recording` del registro chiamate, uno per tratto registrato:
 /// `subject` è il nome dell'oggetto (o l'interno), `name` il tipo di origine

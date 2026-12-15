@@ -61,25 +61,17 @@ pub enum SpoolError {
     Io(#[from] io::Error),
 }
 
-/// Cartella di una casella: `inbox` («nuovi») e `old` («vecchi») in JSON.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize, utoipa::ToSchema,
-)]
-#[serde(rename_all = "snake_case")]
-pub enum Folder {
-    Inbox,
-    Old,
-}
+pub use yggdrasil_wire::voicemail::Folder;
 
-impl Folder {
-    fn dir_name(self) -> &'static str {
-        match self {
-            Self::Inbox => "INBOX",
-            Self::Old => "Old",
-        }
+/// Le due cartelle di una casella.
+const FOLDERS: [Folder; 2] = [Folder::Inbox, Folder::Old];
+
+/// Nome della cartella nello spool.
+fn dir_name(folder: Folder) -> &'static str {
+    match folder {
+        Folder::Inbox => "INBOX",
+        Folder::Old => "Old",
     }
-
-    const ALL: [Self; 2] = [Self::Inbox, Self::Old];
 }
 
 /// Messaggio di una casella, dal dato grezzo del `.txt`: il chiamante non è
@@ -131,7 +123,7 @@ impl Mailbox {
     }
 
     fn folder_dir(&self, folder: Folder) -> PathBuf {
-        self.dir.join(folder.dir_name())
+        self.dir.join(dir_name(folder))
     }
 }
 
@@ -422,7 +414,7 @@ fn locate(mailbox: &Mailbox, folder: Folder, id: &str) -> io::Result<Option<(u32
 /// Cartella del messaggio `id`; con `id` duplicato vince la prima copia:
 /// INBOX prima di Old.
 fn find_folder(mailbox: &Mailbox, id: &str) -> io::Result<Option<Folder>> {
-    for folder in Folder::ALL {
+    for folder in FOLDERS {
         if read_messages(mailbox, folder)?
             .iter()
             .any(|message| message.id == id)
@@ -450,7 +442,7 @@ pub fn list(mailbox: &Mailbox) -> Result<Vec<VmMessage>, SpoolError> {
     let process = lock_in_process(mailbox);
     let _guard = crate::util::lock_unpoisoned(&process);
     let mut all = Vec::new();
-    for folder in Folder::ALL {
+    for folder in FOLDERS {
         all.extend(read_messages(mailbox, folder)?);
     }
     Ok(all)

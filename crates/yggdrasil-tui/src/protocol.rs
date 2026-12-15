@@ -18,6 +18,7 @@ use yggdrasil_ui::server::{
     UserUpdateInput, WebhookInput, WebhookNetworkRow, WebhookUpdateInput,
 };
 pub use yggdrasil_ui::server::{ManageError, Permissions};
+use yggdrasil_wire::voicemail::Folder;
 
 /// Versione del protocollo, scambiata nel primo messaggio.
 pub const PROTOCOL_VERSION: u32 = 1;
@@ -1122,86 +1123,13 @@ pub struct RecordOptionsView {
     pub announce_missing: bool,
 }
 
-/// Una registrazione (stessa forma della REST: niente percorso del file;
-/// i numeri esterni sono già mascherati dal server).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RecordingRow {
-    pub id: String,
-    pub linkedid: String,
-    /// Origine come la manda la REST (`{"kind": "queue", "name": ..}`).
-    pub origin: serde_json::Value,
-    pub started_ms: i64,
-    pub ended_ms: i64,
-    pub duration_s: u32,
-    pub size_bytes: u64,
-    pub caller: String,
-    pub called: String,
-    pub extensions: Vec<String>,
-    /// Il file non c'è più sul disco.
-    pub missing: bool,
-}
-
-/// Prima pagina delle registrazioni, lo spazio usato e le impostazioni.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub struct RecordingsOverview {
-    pub recordings: Vec<RecordingRow>,
-    /// Ce ne sono altre oltre la pagina.
-    pub has_more: bool,
-    pub used_bytes: u64,
-    pub retention_days: u16,
-    /// Audio dell'avviso del tenant; assente: un bip.
-    pub announce_sound: Option<String>,
-}
-
-/// Cartella di una casella: `inbox` («nuovi») e `old` («vecchi»).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum MailFolder {
-    Inbox,
-    Old,
-}
-
 /// Riga di un messaggio su cui agire: cartella, indice e id insieme (se la
 /// casella cambia, il server risponde con un conflitto).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MessageRef {
-    pub folder: MailFolder,
+    pub folder: Folder,
     pub index: u32,
     pub id: String,
-}
-
-/// Una casella nell'elenco (stessa forma della REST).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct VoicemailBoxRow {
-    pub extension: String,
-    pub enabled: bool,
-    pub new: usize,
-    pub old: usize,
-}
-
-/// Un messaggio nell'elenco: il chiamante è già mascherato dal server per
-/// chi non ha `PersonalData: Lettura`. Nessun audio e nessun PIN.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct VoicemailMessage {
-    pub id: String,
-    pub folder: MailFolder,
-    pub index: u32,
-    pub caller: Option<String>,
-    pub caller_name: Option<String>,
-    /// Ricezione, in millisecondi Unix.
-    pub received_ms: i64,
-    pub duration_s: u32,
-}
-
-impl VoicemailMessage {
-    /// Il riferimento con cui si agisce sul messaggio.
-    pub fn reference(&self) -> MessageRef {
-        MessageRef {
-            folder: self.folder,
-            index: self.index,
-            id: self.id.clone(),
-        }
-    }
 }
 
 /// Comando su un partecipante.
@@ -1220,47 +1148,6 @@ pub enum RoomAction {
     Lock,
     Unlock,
     End,
-}
-
-/// Ruolo di chi è in sala.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Role {
-    Admin,
-    User,
-}
-
-/// Una sala nell'elenco: solo i campi da mostrare, mai i PIN (nemmeno se
-/// ci sono).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ConferenceRoomRow {
-    pub name: String,
-    pub number: String,
-    pub max_members: u32,
-    pub wait_for_admin: bool,
-    pub muted_on_join: bool,
-}
-
-/// Un partecipante nella vista dal vivo.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LiveParticipant {
-    /// Canale ARI: l'argomento dei comandi.
-    pub channel: String,
-    /// Numero già mascherato dal server per chi non ha `PersonalData`.
-    pub caller: Option<String>,
-    pub role: Role,
-    pub muted: bool,
-    /// Secondi dall'ingresso.
-    pub joined_s: u64,
-}
-
-/// Vista dal vivo di una sala.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ConferenceLive {
-    pub number: String,
-    pub name: String,
-    pub locked: bool,
-    pub participants: Vec<LiveParticipant>,
 }
 
 /// Attesa massima di un caricamento: la conversione di un file da 20 MB
@@ -2547,7 +2434,7 @@ mod tests {
             Op::VoicemailMarkRead {
                 number: s(),
                 message: MessageRef {
-                    folder: MailFolder::Inbox,
+                    folder: Folder::Inbox,
                     index: 0,
                     id: s(),
                 },
@@ -2555,7 +2442,7 @@ mod tests {
             Op::VoicemailMessageDelete {
                 number: s(),
                 message: MessageRef {
-                    folder: MailFolder::Old,
+                    folder: Folder::Old,
                     index: 1,
                     id: s(),
                 },

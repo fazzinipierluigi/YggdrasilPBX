@@ -15,12 +15,13 @@ use serde_json::Value;
 use yggdrasil_ui::call_apps::seconds_label;
 use yggdrasil_ui::server::{AccessLevel, ManageError, Permissions};
 
-use crate::protocol::{MailFolder, Op, VoicemailBoxRow as BoxRow, VoicemailMessage as Message};
+use crate::protocol::{MessageRef, Op};
 use crate::ui::app::{Ctx, Effects, FormOverlay};
 use crate::ui::confirm::{Confirm, Then};
 use crate::ui::layout::{KeyHint, muted_style};
 use crate::ui::manage::{DetailKey, Kind, Opened, PERIOD, fit, heading, item};
 use crate::ui::shell::Section;
+use yggdrasil_wire::voicemail::{BoxSummary, Folder, MessageRow};
 
 #[derive(Debug, Clone)]
 pub struct Voicemail;
@@ -64,21 +65,21 @@ fn or_dash(value: Option<&str>) -> String {
         .to_string()
 }
 
-fn caller_label(message: &Message) -> String {
+fn caller_label(message: &MessageRow) -> String {
     match (message.caller.as_deref(), message.caller_name.as_deref()) {
         (Some(number), Some(name)) if !name.is_empty() => format!("{number} ({name})"),
         (number, _) => or_dash(number),
     }
 }
 
-fn folder_label(folder: MailFolder) -> &'static str {
+fn folder_label(folder: Folder) -> &'static str {
     match folder {
-        MailFolder::Inbox => "Nuovo",
-        MailFolder::Old => "Letto",
+        Folder::Inbox => "Nuovo",
+        Folder::Old => "Letto",
     }
 }
 
-fn message_line(message: &Message) -> Line<'static> {
+fn message_line(message: &MessageRow) -> Line<'static> {
     Line::raw(format!(
         "{} {} {} {}",
         fit(folder_label(message.folder), 6),
@@ -88,15 +89,24 @@ fn message_line(message: &Message) -> Line<'static> {
     ))
 }
 
+/// Il riferimento con cui si agisce sul messaggio.
+fn reference(message: &MessageRow) -> MessageRef {
+    MessageRef {
+        folder: message.folder,
+        index: message.index,
+        id: message.id.clone(),
+    }
+}
+
 /// Il messaggio scelto e il suo riferimento.
-fn chosen<'a>(opened: &'a Opened<Voicemail>) -> Option<&'a Message> {
+fn chosen<'a>(opened: &'a Opened<Voicemail>) -> Option<&'a MessageRow> {
     opened.detail.get(opened.cursor?)
 }
 
 impl Kind for Voicemail {
-    type List = Vec<BoxRow>;
-    type Row = BoxRow;
-    type Detail = Vec<Message>;
+    type List = Vec<BoxSummary>;
+    type Row = BoxSummary;
+    type Detail = Vec<MessageRow>;
     type Extra = ();
 
     const SECTION: Section = Section::Voicemail;
@@ -127,13 +137,13 @@ impl Kind for Voicemail {
         }
     }
 
-    fn rows(list: &Vec<BoxRow>) -> &[BoxRow] {
+    fn rows(list: &Vec<BoxSummary>) -> &[BoxSummary] {
         list
     }
 
-    fn visible(list: &Vec<BoxRow>, query: &str) -> Vec<BoxRow> {
+    fn visible(list: &Vec<BoxSummary>, query: &str) -> Vec<BoxSummary> {
         let query = query.trim();
-        let mut rows: Vec<BoxRow> = list
+        let mut rows: Vec<BoxSummary> = list
             .iter()
             .filter(|row| row.extension.contains(query))
             .cloned()
@@ -142,11 +152,11 @@ impl Kind for Voicemail {
         rows
     }
 
-    fn key(row: &BoxRow) -> &str {
+    fn key(row: &BoxSummary) -> &str {
         &row.extension
     }
 
-    fn header(_list: &Vec<BoxRow>) -> String {
+    fn header(_list: &Vec<BoxSummary>) -> String {
         format!(
             "{} {} {} {}",
             fit("Interno", 10),
@@ -156,7 +166,7 @@ impl Kind for Voicemail {
         )
     }
 
-    fn row_line(row: &BoxRow, _list: &Vec<BoxRow>) -> Line<'static> {
+    fn row_line(row: &BoxSummary, _list: &Vec<BoxSummary>) -> Line<'static> {
         Line::raw(format!(
             "{} {} {} {}",
             fit(&row.extension, 10),
@@ -170,10 +180,10 @@ impl Kind for Voicemail {
         format!("Casella {key}")
     }
 
-    fn detail_lines(detail: &Vec<Message>, _ctx: &Ctx) -> Vec<Line<'static>> {
+    fn detail_lines(detail: &Vec<MessageRow>, _ctx: &Ctx) -> Vec<Line<'static>> {
         let new = detail
             .iter()
-            .filter(|message| message.folder == MailFolder::Inbox)
+            .filter(|message| message.folder == Folder::Inbox)
             .count();
         let mut lines = vec![item(
             "Messaggi",
@@ -221,10 +231,10 @@ impl Kind for Voicemail {
         let message = chosen(opened)?;
         let number = opened.key.to_string();
         match key.code {
-            KeyCode::Char('l') if message.folder == MailFolder::Inbox => Some(DetailKey::Save {
+            KeyCode::Char('l') if message.folder == Folder::Inbox => Some(DetailKey::Save {
                 op: Box::new(Op::VoicemailMarkRead {
                     number,
-                    message: message.reference(),
+                    message: reference(message),
                 }),
                 done: "Messaggio segnato come letto".to_string(),
                 cursor: opened.cursor?,
@@ -244,7 +254,7 @@ impl Kind for Voicemail {
                     Then::Call {
                         op: Box::new(Op::VoicemailMessageDelete {
                             number,
-                            message: message.reference(),
+                            message: reference(message),
                         }),
                         done: "Messaggio eliminato".to_string(),
                     },
@@ -259,7 +269,7 @@ impl Kind for Voicemail {
             return Vec::new();
         };
         let mut hints = Vec::new();
-        if message.folder == MailFolder::Inbox {
+        if message.folder == Folder::Inbox {
             hints.push(("l", "segna letto"));
         }
         hints.push(("d", "elimina"));
@@ -279,7 +289,7 @@ impl Kind for Voicemail {
         Err(ManageError::general(EDIT_ELSEWHERE))
     }
 
-    fn edit_form(_row: &BoxRow, _fetched: Vec<Value>) -> Result<FormOverlay, ManageError> {
+    fn edit_form(_row: &BoxSummary, _fetched: Vec<Value>) -> Result<FormOverlay, ManageError> {
         Err(ManageError::general(EDIT_ELSEWHERE))
     }
 }

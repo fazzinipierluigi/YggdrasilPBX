@@ -17,14 +17,12 @@ use serde_json::Value;
 
 use yggdrasil_ui::call_apps::seconds_label;
 use yggdrasil_ui::recordings::{
-    ANNOUNCE_BEEP_BASE, ANNOUNCE_BEEP_TUI_HINT, FILE_MISSING, ON_DEMAND_NOTE, ORIGINS, SIZE_LABEL,
+    ANNOUNCE_BEEP_BASE, ANNOUNCE_BEEP_TUI_HINT, FILE_MISSING, ON_DEMAND_NOTE, SIZE_LABEL,
     origin_text, size_label,
 };
 use yggdrasil_ui::server::{AccessLevel, ManageError, Permissions};
 
-use crate::protocol::{
-    Op, RecordOptions, RecordOptionsView, RecordTarget, RecordingRow, RecordingsOverview,
-};
+use crate::protocol::{Op, RecordOptions, RecordOptionsView, RecordTarget};
 use crate::ui::app::{Ctx, Effects, FormOverlay, Overlay};
 use crate::ui::confirm::{Confirm, Then};
 use crate::ui::destination::toggle_field;
@@ -33,6 +31,7 @@ use crate::ui::layout::{KeyHint, error_style, muted_style};
 use crate::ui::manage::{DetailKey, Kind, Opened, fit, heading, item};
 use crate::ui::shell::Section;
 use crate::ui::voicemail::received_label;
+use yggdrasil_wire::recordings::{RecordingOrigin, RecordingView, RecordingsOverview};
 
 #[derive(Debug, Clone)]
 pub struct Recordings;
@@ -46,18 +45,10 @@ const MORE_RECORDINGS: &str =
 const DELETE_WARNING: &str = "Il file e i dati della registrazione spariscono. Il registro chiamate non cambia. L'operazione non si può annullare.";
 
 /// Descrizione dell'origine («Coda Vendite»): le stesse frasi del pannello.
-pub fn origin_label(origin: &Value) -> String {
-    let text = |key: &str| origin.get(key).and_then(Value::as_str).unwrap_or("");
-    let kind = text("kind");
-    if !ORIGINS.iter().any(|(value, _)| *value == kind) {
-        return "—".to_string();
-    }
-    let subject = match kind {
-        "extension" => text("number"),
-        "on_demand" => text("extension"),
-        _ => text("name"),
-    };
-    origin_text(kind, subject).trim_end().to_string()
+pub fn origin_label(origin: &RecordingOrigin) -> String {
+    origin_text(origin.kind().as_storage_str(), origin.subject())
+        .trim_end()
+        .to_string()
 }
 
 /// Avviso del bip nella TUI: la frase condivisa e il suggerimento della TUI.
@@ -69,7 +60,7 @@ fn or_dash(value: &str) -> &str {
     if value.is_empty() { "—" } else { value }
 }
 
-fn row_line(row: &RecordingRow) -> Line<'static> {
+fn row_line(row: &RecordingView) -> Line<'static> {
     Line::raw(format!(
         "{} {} {} {} {}",
         fit(&received_label(row.started_ms), 11),
@@ -82,7 +73,7 @@ fn row_line(row: &RecordingRow) -> Line<'static> {
 
 /// Il dettaglio può cancellare solo con `Scrittura`; il tasto è già
 /// filtrato da `Manage`, qui basta costruire la conferma.
-fn delete_confirm_for(row: &RecordingRow) -> Confirm {
+fn delete_confirm_for(row: &RecordingView) -> Confirm {
     Confirm::new(
         format!(
             "Eliminare la registrazione del {}?",
@@ -107,8 +98,8 @@ fn delete_confirm_for(row: &RecordingRow) -> Confirm {
 
 impl Kind for Recordings {
     type List = RecordingsOverview;
-    type Row = RecordingRow;
-    type Detail = RecordingRow;
+    type Row = RecordingView;
+    type Detail = RecordingView;
     type Extra = ();
 
     const SECTION: Section = Section::Recordings;
@@ -133,11 +124,11 @@ impl Kind for Recordings {
         }
     }
 
-    fn rows(list: &RecordingsOverview) -> &[RecordingRow] {
+    fn rows(list: &RecordingsOverview) -> &[RecordingView] {
         &list.recordings
     }
 
-    fn visible(list: &RecordingsOverview, query: &str) -> Vec<RecordingRow> {
+    fn visible(list: &RecordingsOverview, query: &str) -> Vec<RecordingView> {
         let query = query.trim().to_lowercase();
         list.recordings
             .iter()
@@ -157,7 +148,7 @@ impl Kind for Recordings {
             .collect()
     }
 
-    fn key(row: &RecordingRow) -> &str {
+    fn key(row: &RecordingView) -> &str {
         &row.id
     }
 
@@ -189,7 +180,7 @@ impl Kind for Recordings {
         )
     }
 
-    fn row_line(row: &RecordingRow, _list: &RecordingsOverview) -> Line<'static> {
+    fn row_line(row: &RecordingView, _list: &RecordingsOverview) -> Line<'static> {
         row_line(row)
     }
 
@@ -197,7 +188,7 @@ impl Kind for Recordings {
         "Registrazione".to_string()
     }
 
-    fn detail_lines(detail: &RecordingRow, _ctx: &Ctx) -> Vec<Line<'static>> {
+    fn detail_lines(detail: &RecordingView, _ctx: &Ctx) -> Vec<Line<'static>> {
         let mut lines = vec![
             item("Data (UTC)", received_label(detail.started_ms)),
             item("Durata", seconds_label(u64::from(detail.duration_s))),
@@ -261,7 +252,7 @@ impl Kind for Recordings {
         Err(ManageError::general(EDIT_ELSEWHERE))
     }
 
-    fn edit_form(_row: &RecordingRow, _fetched: Vec<Value>) -> Result<FormOverlay, ManageError> {
+    fn edit_form(_row: &RecordingView, _fetched: Vec<Value>) -> Result<FormOverlay, ManageError> {
         Err(ManageError::general(EDIT_ELSEWHERE))
     }
 }
@@ -456,10 +447,13 @@ mod tests {
 
     #[test]
     fn long_duration_is_shown_whole() {
-        let row = RecordingRow {
+        let row = RecordingView {
             id: "r1".into(),
             linkedid: "call-r1".into(),
-            origin: serde_json::json!({"kind": "queue", "id": "q", "name": "Vendite"}),
+            origin: RecordingOrigin::Queue {
+                id: "q".into(),
+                name: "Vendite".into(),
+            },
             started_ms: 1_764_000_000_000,
             ended_ms: 1_764_003_725_000,
             duration_s: 3725,
@@ -476,9 +470,14 @@ mod tests {
 
     #[test]
     fn origin_names_the_object() {
-        let origin = serde_json::json!({"kind": "queue", "id": "q", "name": "Vendite"});
+        let origin = RecordingOrigin::Queue {
+            id: "q".into(),
+            name: "Vendite".into(),
+        };
         assert_eq!(origin_label(&origin), "Coda Vendite");
-        let origin = serde_json::json!({"kind": "on_demand", "extension": "201"});
+        let origin = RecordingOrigin::OnDemand {
+            extension: "201".into(),
+        };
         assert_eq!(origin_label(&origin), "Tasto in chiamata dell'interno 201");
     }
 }

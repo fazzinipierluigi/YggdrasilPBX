@@ -7,11 +7,12 @@ use serde_json::Value;
 use crate::common::{env, open, ops, press, screen, to_json};
 use yggdrasil_tui::ui::{Action, App, ConnectOutcome, Fetch, Overlay, Purpose, Section};
 use yggdrasil_tui::{
-    ClientError, ConferenceLive, ConferenceRoomRow, Identity, LiveParticipant, MailFolder,
-    ManageError, MessageRef, Op, ParticipantAction, Permissions, Role, RoomAction, ServiceMode,
-    VoicemailBoxRow, VoicemailMessage,
+    ClientError, Identity, ManageError, MessageRef, Op, ParticipantAction, Permissions, RoomAction,
+    ServiceMode,
 };
 use yggdrasil_ui::server::AccessLevel;
+use yggdrasil_wire::conferences::{ConferenceLive, ConferenceRoomView, LiveParticipant, Role};
+use yggdrasil_wire::voicemail::{BoxSummary, Folder, MessageRow};
 
 fn tenant(level: AccessLevel) -> App {
     let mut app = App::new(env(false));
@@ -36,8 +37,8 @@ fn reply(app: &mut App, section: Section, fetch: Fetch, value: Value) -> Vec<Act
 
 // --- Segreteria ---------------------------------------------------------------
 
-fn message(index: u32, folder: MailFolder, caller: &str) -> VoicemailMessage {
-    VoicemailMessage {
+fn message(index: u32, folder: Folder, caller: &str) -> MessageRow {
+    MessageRow {
         id: format!("id-{index}"),
         folder,
         index,
@@ -48,15 +49,15 @@ fn message(index: u32, folder: MailFolder, caller: &str) -> VoicemailMessage {
     }
 }
 
-fn messages() -> Vec<VoicemailMessage> {
+fn messages() -> Vec<MessageRow> {
     vec![
-        message(0, MailFolder::Inbox, "+39 06 \u{2022}\u{2022}\u{2022} 4321"),
-        message(0, MailFolder::Old, "102"),
+        message(0, Folder::Inbox, "+39 06 \u{2022}\u{2022}\u{2022} 4321"),
+        message(0, Folder::Old, "102"),
     ]
 }
 
-fn box_row(extension: &str, enabled: bool, new: usize, old: usize) -> VoicemailBoxRow {
-    VoicemailBoxRow {
+fn box_row(extension: &str, enabled: bool, new: usize, old: usize) -> BoxSummary {
+    BoxSummary {
         extension: extension.into(),
         enabled,
         new,
@@ -132,7 +133,7 @@ fn delete_message_needs_write() {
     let mut app = tenant(AccessLevel::Scrittura);
     open_box(&mut app);
     let reference = MessageRef {
-        folder: MailFolder::Inbox,
+        folder: Folder::Inbox,
         index: 0,
         id: "id-0".into(),
     };
@@ -235,12 +236,21 @@ fn open_room(app: &mut App, locked: bool) {
         app,
         Section::Conferences,
         Fetch::List,
-        to_json(&vec![ConferenceRoomRow {
+        to_json(&vec![ConferenceRoomView {
             name: "riunione".into(),
             number: "800".into(),
+            user_pin_set: false,
+            admin_pin_set: false,
             max_members: 20,
             wait_for_admin: false,
+            end_on_admin_leave: false,
             muted_on_join: false,
+            announce_count: true,
+            join_leave_sound: false,
+            music_class: None,
+            trunk_reachable: false,
+            record: false,
+            record_announce_sound: None,
         }]),
     );
     press(app, KeyCode::Enter);
