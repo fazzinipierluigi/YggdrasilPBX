@@ -36,6 +36,7 @@ toml = { workspace = true }
 thiserror = { workspace = true }
 mongodb = { workspace = true }
 yggdrasil-auth = { workspace = true }
+yggdrasil-tools = { workspace = true }
 axum-extra = { workspace = true }
 base64 = { workspace = true }
 utoipa = { workspace = true }

@@ -621,6 +621,29 @@ pub struct GeneratedFile {
     pub content_type: &'static str,
 }
 
+impl GeneratedFile {
+    /// Tipo dei file XML dei produttori (Snom, Grandstream, Fanvil, Poly, Gigaset).
+    pub const XML: &'static str = "application/xml; charset=utf-8";
+    /// Tipo dei file di testo (Yealink).
+    pub const TEXT: &'static str = "text/plain; charset=utf-8";
+
+    /// File XML di un produttore.
+    pub fn xml(body: String) -> Self {
+        Self {
+            body: body.into_bytes(),
+            content_type: Self::XML,
+        }
+    }
+
+    /// File di testo di un produttore.
+    pub fn text(body: String) -> Self {
+        Self {
+            body: body.into_bytes(),
+            content_type: Self::TEXT,
+        }
+    }
+}
+
 // Il corpo contiene la password SIP: mai nei log.
 impl fmt::Debug for GeneratedFile {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

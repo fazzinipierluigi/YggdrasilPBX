@@ -107,11 +107,11 @@ impl HotDeskEvent {
 }
 
 fn hotdesk_family(slug: &str) -> String {
-    format!("ygg/{slug}/hotdesk")
+    yggdrasil_telephony::astdb::family_hotdesk(slug)
 }
 
 fn at_family(slug: &str) -> String {
-    format!("ygg/{slug}/at")
+    yggdrasil_telephony::astdb::family_at(slug)
 }
 
 fn unavailable() -> ServiceError {

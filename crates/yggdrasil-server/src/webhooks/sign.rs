@@ -8,8 +8,6 @@ use std::fmt;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use hmac::{Hmac, Mac};
-use rand::RngCore;
-use rand::rngs::OsRng;
 use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, USER_AGENT};
 use sha2::Sha256;
 
@@ -19,8 +17,7 @@ const SIGNATURE_HEADER: &str = "webhook-signature";
 /// Nuovo segreto: `whsec_` e il base64 standard di 32 byte del generatore
 /// crittografico del sistema.
 pub fn generate_secret() -> String {
-    let mut bytes = [0u8; 32];
-    OsRng.fill_bytes(&mut bytes);
+    let bytes: [u8; 32] = yggdrasil_tools::random_bytes();
     format!("{SECRET_PREFIX}{}", STANDARD.encode(bytes))
 }
 

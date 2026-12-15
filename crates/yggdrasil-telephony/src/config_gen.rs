@@ -208,7 +208,7 @@ pub const MARKER_API_TRANSFER: &str = "api_transfer";
 /// Chiave AstDB del non disturbare dell'interno `number` (`1` attivo, `0`
 /// spento, assente = spento): la scrive solo il dialplan (spec §6.1).
 pub fn dnd_key(slug: &str, number: &str) -> String {
-    format!("ygg/{slug}/dnd/{number}")
+    astdb::key(&astdb::family_dnd(slug), number)
 }
 
 /// Stato di device della spia del non disturbare di un interno o di una
@@ -313,12 +313,11 @@ fn dial_subroutine_text(slug: &str) -> String {
         "Set(TIMEOUT(absolute)=0)".to_string(),
         "Goto(s,plain)".to_string(),
     ];
-    format!(
-        "[{}]\n{}{}\n",
-        dial_subroutine(slug),
-        exten_block("s", &steps),
-        exten_block("T", &timeout)
-    )
+    let mut out = format!("[{}]\n", dial_subroutine(slug));
+    exten_block_into(&mut out, "s", &steps);
+    exten_block_into(&mut out, "T", &timeout);
+    out.push('\n');
+    out
 }
 
 /// Context [`dial_leg_context`] (spec §7.2): la gamba `Local` del server,
@@ -347,13 +346,13 @@ fn dial_leg_text(slug: &str) -> String {
         format!("Set(SHARED({SC_RESULT_VAR},${{{SC_FROM_VAR}}})=${{DIALSTATUS}},${{HANGUPCAUSE}})"),
         "Hangup()".to_string(),
     ]);
-    format!(
-        "[{}]\n{}\n",
-        dial_leg_context(slug),
-        exten_block("_X.", &steps)
-    )
+    let mut out = format!("[{}]\n", dial_leg_context(slug));
+    exten_block_into(&mut out, "_X.", &steps);
+    out.push('\n');
+    out
 }
 
+use crate::astdb;
 use crate::class_of_service::{ClassOfService, list_classes_of_service};
 use crate::conference::{ConferenceRoom, list_rooms};
 use crate::config_gen_contacts::{cnam_context, cnam_gosub};
@@ -371,8 +370,8 @@ use crate::queue::{Queue, list_queues};
 use crate::ring_group::{RingGroup, list_ring_groups};
 use crate::route::validate_destination;
 use crate::route::{
-    Destination, DestinationKind, InboundRoute, OutboundRoute, OutboundRule, TrunkGroup,
-    TrunkStrategy, list_inbound_routes, list_outbound_routes,
+    Destination, DestinationKind, InboundRoute, OutboundRoute, OutboundRule, TrunkStrategy,
+    list_inbound_routes, list_outbound_routes,
 };
 use crate::schedule::{
     Schedule, ScheduleRule, day_matches, list_schedules, parse_hhmm, reaches_cycle,
@@ -397,6 +396,7 @@ use jiff::civil::{Date, Weekday};
 use jiff::tz::TimeZone;
 use jiff::{Span, Timestamp};
 use std::collections::{HashMap, HashSet};
+use std::fmt::Write;
 use std::path::Path;
 use yggdrasil_ari::web_endpoint;
 use yggdrasil_db::{MongoContext, TenantSlug};
@@ -871,7 +871,8 @@ fn pjsip_extension(
         out.push('\n');
         return out;
     }
-    out.push_str(&format!(
+    let _ = write!(
+        out,
         "auth = {qualified}\n\
          aors = {qualified}\n\n\
          [{qualified}]\n\
@@ -884,8 +885,8 @@ fn pjsip_extension(
          max_contacts = {max_contacts}\n\
          remove_existing = yes\n\n",
         username = extension.sip_username,
-        password = extension.sip_password,
-    ));
+        password = extension.sip_password
+    );
     out
 }
 
@@ -1025,7 +1026,8 @@ fn pjsip_trunk(slug: &str, trunk: &Trunk, identify: bool) -> String {
     let mut out = String::new();
     let mut endpoint_extra = String::new();
     if trunk.auth_mode == TrunkAuthMode::Registration {
-        out.push_str(&format!(
+        let _ = write!(
+            out,
             "[{qualified}]\n\
              type = registration\n\
              {transport}\
@@ -1040,8 +1042,8 @@ fn pjsip_trunk(slug: &str, trunk: &Trunk, identify: bool) -> String {
              username = {username}\n\
              password = {password}\n\n",
             username = trunk.username,
-            password = trunk.password,
-        ));
+            password = trunk.password
+        );
         endpoint_extra = format!(
             "outbound_auth = {qualified}\n\
              from_user = {username}\n\
@@ -1061,7 +1063,8 @@ fn pjsip_trunk(slug: &str, trunk: &Trunk, identify: bool) -> String {
         endpoint_extra.push_str(transport);
         endpoint_extra.push_str(media_encryption_lines(trunk.encryption));
     }
-    out.push_str(&format!(
+    let _ = write!(
+        out,
         "[{qualified}]\n\
          type = aor\n\
          contact = sip:{uri_host}:{port}\n\n\
@@ -1076,15 +1079,16 @@ fn pjsip_trunk(slug: &str, trunk: &Trunk, identify: bool) -> String {
          identify_by = ip\n\
          {endpoint_extra}\
          aors = {qualified}\n\n",
-        context = trunk_context(slug, &trunk.name),
-    ));
+        context = trunk_context(slug, &trunk.name)
+    );
     if identify {
-        out.push_str(&format!(
+        let _ = write!(
+            out,
             "[{qualified}]\n\
              type = identify\n\
              endpoint = {qualified}\n\
              match = {host}\n\n"
-        ));
+        );
     }
     out
 }
@@ -1402,15 +1406,10 @@ fn group_orders<'t>(trunks: &[&'t Trunk], strategy: TrunkStrategy) -> GroupOrder
             branches: Vec::new(),
         };
     }
-    let group = TrunkGroup {
-        trunks: trunks.iter().map(|trunk| trunk.name.clone()).collect(),
-        strategy,
-    };
-    let owned: Vec<Trunk> = trunks.iter().map(|trunk| (*trunk).clone()).collect();
     let order = |number: &str| -> Vec<&'t Trunk> {
-        order_by_cost(&group, &owned, number)
-            .iter()
-            .filter_map(|name| trunks.iter().copied().find(|trunk| &trunk.name == name))
+        order_by_cost(trunks, number)
+            .into_iter()
+            .filter_map(|index| trunks.get(index).copied())
             .collect()
     };
     let mut prefixes: Vec<&'t str> = trunks
@@ -1811,7 +1810,10 @@ fn outbound_route_context(
         plan.label("done".to_string());
         plan.push(DIAL_HANGUP.to_string());
     }
-    Some(format!("{header}{}\n", exten_block(pattern, &plan.steps)))
+    let mut out = header;
+    exten_block_into(&mut out, pattern, &plan.steps);
+    out.push('\n');
+    Some(out)
 }
 
 /// Context `from-trunk-{slug}-{trunk}`, in quest'ordine:
@@ -1939,7 +1941,7 @@ fn inbound_trunk_context(
             } else {
                 rule_target
             };
-            rule_targets.push_str(&exten_block(&position.to_string(), &rule_target));
+            exten_block_into(&mut rule_targets, &position.to_string(), &rule_target);
         }
         if !rule_targets.is_empty() {
             steps.push(format!(
@@ -1947,7 +1949,7 @@ fn inbound_trunk_context(
                 route.name,
                 route.destination.kind.as_storage_str()
             ));
-            rule_contexts.push_str(&format!("[{rule_context}]\n{rule_targets}\n"));
+            let _ = writeln!(rule_contexts, "[{rule_context}]\n{rule_targets}");
         }
         // Nome del chiamante: dopo registrazione e regole, subito prima
         // della destinazione predefinita.
@@ -1957,10 +1959,10 @@ fn inbound_trunk_context(
         steps.extend(target);
         let steps = trunk_tls_guarded(trunk, steps);
         if route.did == "any" {
-            any.push_str(&exten_block("_[+0-9].", &steps));
-            any.push_str(&exten_block("s", &steps));
+            exten_block_into(&mut any, "_[+0-9].", &steps);
+            exten_block_into(&mut any, "s", &steps);
         } else {
-            exact.push_str(&exten_block(&route.did, &steps));
+            exten_block_into(&mut exact, &route.did, &steps);
         }
     }
     let fallback = trunk_tls_guarded(
@@ -1973,15 +1975,15 @@ fn inbound_trunk_context(
             "Hangup(1)".to_string(),
         ],
     );
-    let context = format!(
+    let mut context = format!(
         "[{context}]\n\
          {exact}\
          {any}\
-         exten => h,1,Hangup()\n\
-         {fallback}\n",
-        fallback = exten_block("_[+0-9a-zA-Z*#]!", &fallback),
+         exten => h,1,Hangup()\n",
         context = trunk_context(slug, &trunk.name),
     );
+    exten_block_into(&mut context, "_[+0-9a-zA-Z*#]!", &fallback);
+    context.push('\n');
     (context, rule_contexts)
 }
 
@@ -2149,16 +2151,21 @@ fn set_contains(set: &[char], digit: char) -> bool {
 /// `same => n(etichetta),…` (destinazione dei `GotoIf`).
 fn exten_block(exten: &str, steps: &[String]) -> String {
     let mut out = String::new();
+    exten_block_into(&mut out, exten, steps);
+    out
+}
+
+/// Come [`exten_block`], scritto in fondo a `out`.
+fn exten_block_into(out: &mut String, exten: &str, steps: &[String]) {
     for (index, step) in steps.iter().enumerate() {
         if index == 0 {
-            out.push_str(&format!("exten => {exten},1,{step}\n"));
+            let _ = writeln!(out, "exten => {exten},1,{step}");
         } else if let Some((label, app)) = step.strip_prefix('(').and_then(|s| s.split_once(')')) {
-            out.push_str(&format!("same => n({label}),{app}\n"));
+            let _ = writeln!(out, "same => n({label}),{app}");
         } else {
-            out.push_str(&format!("same => n,{step}\n"));
+            let _ = writeln!(out, "same => n,{step}");
         }
     }
-    out
 }
 
 /// Nome dell'interno dentro un argomento del dialplan (`Set(CALLERID(name)=…)`):
@@ -2237,7 +2244,7 @@ fn command_contexts(
         steps.extend(apps.unrecorded_phone_steps(number, "", "", ""));
         steps.push(DIAL_HANGUP.to_string());
         steps.push("(refuse)Hangup(1)".to_string());
-        ring.push_str(&exten_block(number, &steps));
+        exten_block_into(&mut ring, number, &steps);
 
         // Trasferimento cieco: il CallerID resta quello del trasferito.
         let blind = [
@@ -2249,14 +2256,16 @@ fn command_contexts(
         let mut as_extension = caller_profile(plan.extension);
         as_extension.extend(recording.occupant_steps(plan.extension));
         as_extension.push(goto);
-        contexts.push_str(&format!(
-            "[{route}]\ninclude => {outgoing}\n\n[{blind_context}]\n{blind}\n[{as_context}]\n{as_extension}\n",
+        let _ = write!(
+            contexts,
+            "[{route}]\ninclude => {outgoing}\n\n[{blind_context}]\n",
             outgoing = plan.outgoing,
             blind_context = cmdtr_context(slug, number),
-            blind = exten_block(ANY_NUMBER, &blind),
-            as_context = cmdas_context(slug, number),
-            as_extension = exten_block(ANY_NUMBER, &as_extension),
-        ));
+        );
+        exten_block_into(&mut contexts, ANY_NUMBER, &blind);
+        let _ = writeln!(contexts, "\n[{}]", cmdas_context(slug, number));
+        exten_block_into(&mut contexts, ANY_NUMBER, &as_extension);
+        contexts.push('\n');
     }
     ring.push('\n');
     ring.push_str(&contexts);
@@ -2741,15 +2750,52 @@ fn extension_exten(
 /// `number` (vedi [`extension_exten`]), poi saltano all'etichetta `dial`, che
 /// il chiamante mette sul `Dial`. Usati anche dai membri dei ring group.
 fn desk_steps(slug: &str, number: &str) -> Vec<String> {
-    vec![
-        format!("Set(YGG_AT=${{FILTER(0-9a-zA-Z_,${{DB(ygg/{slug}/at/{number})}})}})"),
-        "GotoIf($[\"${YGG_AT}\"=\"\"]?dial)".to_string(),
-        format!(
-            "GotoIf($[\"${{FILTER(0-9a-zA-Z_,${{DB(ygg/{slug}/hotdesk/${{YGG_AT}})}})}}\"!=\"{number}\"]?dial)"
-        ),
+    let mut steps = desk_check_steps(slug, number, "dial");
+    steps.extend([
         format!("GotoIf($[! ${{DIALPLAN_EXISTS(tenant-{slug}-desk_${{YGG_AT}})}}]?dial)"),
         format!("Set(YGG_DIAL=${{YGG_DIAL}}&PJSIP/{slug}-${{YGG_AT}})"),
+    ]);
+    steps
+}
+
+/// Valore AstDB `{family}/{key}` ridotto ai caratteri di un identificatore.
+fn db_ident(family: &str, key: &str) -> String {
+    format!(
+        "${{FILTER(0-9a-zA-Z_,${{DB({})}})}}",
+        astdb::key(family, key)
+    )
+}
+
+/// Postazione occupata dall'interno `who` in `YGG_AT`; salto a `label` se
+/// non ne occupa nessuna o se la postazione non lo conferma
+/// (`hotdesk/{postazione}` diverso da `who`: un accesso rimasto a metà).
+pub(crate) fn desk_check_steps(slug: &str, who: &str, label: &str) -> Vec<String> {
+    vec![
+        format!("Set(YGG_AT={})", db_ident(&astdb::family_at(slug), who)),
+        format!("GotoIf($[\"${{YGG_AT}}\"=\"\"]?{label})"),
+        format!(
+            "GotoIf($[\"{}\"!=\"{who}\"]?{label})",
+            db_ident(&astdb::family_hotdesk(slug), "${YGG_AT}")
+        ),
     ]
+}
+
+/// Occupante della postazione `desk` nella variabile `var`
+/// (`hotdesk/{desk}`).
+fn desk_occupant_step(slug: &str, desk: &str, var: &str) -> String {
+    format!(
+        "Set({var}={})",
+        db_ident(&astdb::family_hotdesk(slug), desk)
+    )
+}
+
+/// Salto a `label` se l'occupante in `var` non conferma la postazione
+/// `desk` (`at/{occupante}` diverso da `desk`).
+fn desk_occupant_crossed_step(slug: &str, desk: &str, var: &str, label: &str) -> String {
+    format!(
+        "GotoIf($[\"{}\"!=\"{desk}\"]?{label})",
+        db_ident(&astdb::family_at(slug), &format!("${{{var}}}"))
+    )
 }
 
 /// Passi che mettono in `YGG_DIAL` un canale per ogni contatto registrato
@@ -2804,10 +2850,10 @@ fn mobile_context(slug: &str, plan: &ExtensionPlan<'_>) -> Option<String> {
         "UserEvent(YggStep,kind: ring,extension: {number},number: {target})"
     ));
     steps.push(format!("Goto({},{target},1)", plan.outgoing));
-    Some(format!(
-        "[tenant-{slug}-mob_{number}]\n{}\n",
-        exten_block(target, &steps)
-    ))
+    let mut out = format!("[tenant-{slug}-mob_{number}]\n");
+    exten_block_into(&mut out, target, &steps);
+    out.push('\n');
+    Some(out)
 }
 
 /// Context `tenant-{slug}-as_{interno}` di ogni interno che può occupare una
@@ -2827,12 +2873,14 @@ fn occupant_context(
     let mut steps = caller_profile(plan.extension);
     steps.extend(recording.occupant_steps(plan.extension));
     steps.push("Return()".to_string());
-    Some(format!(
-        "[tenant-{slug}-as_{number}]\ninclude => {outgoing}\n{block}\n",
+    let mut out = format!(
+        "[tenant-{slug}-as_{number}]\ninclude => {outgoing}\n",
         number = plan.extension.number,
         outgoing = plan.outgoing,
-        block = exten_block("s", &steps),
-    ))
+    );
+    exten_block_into(&mut out, "s", &steps);
+    out.push('\n');
+    Some(out)
 }
 
 /// Context `tenant-{slug}-desk_{postazione}` dell'endpoint di una
@@ -2860,15 +2908,12 @@ fn desk_context(slug: &str, plan: &ExtensionPlan<'_>) -> Option<String> {
     }
     let desk = plan.extension.number.as_str();
     let exten = "${YGG_EXTEN}";
-    let occupant =
-        format!("Set(YGG_USER=${{FILTER(0-9a-zA-Z_,${{DB(ygg/{slug}/hotdesk/{desk})}})}})");
+    let occupant = desk_occupant_step(slug, desk, "YGG_USER");
     let known = format!("GotoIf($[! ${{DIALPLAN_EXISTS(tenant-{slug}-as_${{YGG_USER}})}}]?free)");
     // Occupata solo se anche `at/{occupante}` indica questa postazione
     // (stessa regola del servizio): un valore rimasto da un accesso a metà
     // non fa uscire le chiamate come un altro interno.
-    let crossed = format!(
-        "GotoIf($[\"${{FILTER(0-9a-zA-Z_,${{DB(ygg/{slug}/at/${{YGG_USER}})}})}}\"!=\"{desk}\"]?free)"
-    );
+    let crossed = desk_occupant_crossed_step(slug, desk, "YGG_USER", "free");
     let steps = [
         "Set(YGG_EXTEN=${FILTER(0-9a-zA-Z+*#,${EXTEN})})".to_string(),
         "GotoIf($[\"${YGG_EXTEN}\"=\"\" | \"${YGG_EXTEN}\"=\"s\"]?end)".to_string(),
@@ -2895,10 +2940,11 @@ fn desk_context(slug: &str, plan: &ExtensionPlan<'_>) -> Option<String> {
         format!("(free)Goto({},{exten},1)", plan.outgoing),
         format!("(end){DIAL_HANGUP}"),
     ];
-    Some(format!(
-        "[tenant-{slug}-desk_{desk}]\nexten => h,1,Hangup()\nexten => s,1,{DIAL_HANGUP}\n{}\n",
-        exten_block("_[+0-9a-zA-Z*#]!", &steps)
-    ))
+    let mut out =
+        format!("[tenant-{slug}-desk_{desk}]\nexten => h,1,Hangup()\nexten => s,1,{DIAL_HANGUP}\n");
+    exten_block_into(&mut out, "_[+0-9a-zA-Z*#]!", &steps);
+    out.push('\n');
+    Some(out)
 }
 
 /// Passi che rifiutano `*11`/`*12` se il canale non è quello di una
@@ -2950,7 +2996,8 @@ fn refuse_steps() -> [String; 4] {
 /// I valori numerici letti da AstDB passano da `FILTER` e lo `0` davanti
 /// li rende numeri anche se mancano.
 fn hotdesk_context(slug: &str) -> String {
-    let db = |family: &str, key: &str| format!("ygg/{slug}/{family}/${{{key}}}");
+    let db =
+        |family: &str, key: &str| astdb::key(&astdb::family(slug, family), &format!("${{{key}}}"));
     let mut login = desk_guard(slug);
     login.extend([
         "Answer()".to_string(),
@@ -3079,11 +3126,11 @@ fn hotdesk_context(slug: &str) -> String {
     ]);
     logout.extend(refuse_steps());
 
-    format!(
-        "[tenant-{slug}-sys_hotdesk]\n{}{}\n",
-        exten_block("login", &login),
-        exten_block("logout", &logout)
-    )
+    let mut out = format!("[tenant-{slug}-sys_hotdesk]\n");
+    exten_block_into(&mut out, "login", &login);
+    exten_block_into(&mut out, "logout", &logout);
+    out.push('\n');
+    out
 }
 
 /// Context `tenant-{slug}-sys_pin`: per ogni interno con PIN, una
@@ -3094,10 +3141,11 @@ fn pin_context(slug: &str, plans: &[ExtensionPlan<'_>]) -> String {
     let mut out = String::new();
     for plan in plans {
         if let Some(hash) = plan.pin_hash {
-            out.push_str(&format!(
-                "exten => {number},1,Return(${{IF($[\"${{SHA1({slug}:${{YGG_USER}}:${{FILTER(0-9,${{YGG_PIN}})}})}}\"=\"{hash}\"]?1:0)}})\n",
-                number = plan.extension.number,
-            ));
+            let _ = writeln!(
+                out,
+                "exten => {number},1,Return(${{IF($[\"${{SHA1({slug}:${{YGG_USER}}:${{FILTER(0-9,${{YGG_PIN}})}})}}\"=\"{hash}\"]?1:0)}})",
+                number = plan.extension.number
+            );
         }
     }
     if out.is_empty() {
@@ -3926,11 +3974,10 @@ pub fn schedule_dialplan(
         steps.push("(off)Set(YGG_SCH=0)".to_string());
         steps.push("Return()".to_string());
     }
-    format!(
-        "[{}]\n{}\n",
-        schedule_context(slug, name),
-        exten_block("s", &steps)
-    )
+    let mut out = format!("[{}]\n", schedule_context(slug, name));
+    exten_block_into(&mut out, "s", &steps);
+    out.push('\n');
+    out
 }
 
 /// Directory del database dei fusi che legge Asterisk.
@@ -4197,10 +4244,11 @@ pub async fn generate_config_with_ca_root(
         let mut tenant_context =
             format!("[tenant-{slug_str}]\ninclude => tenant-{slug_str}-sys_internal\n");
         for route in &routes.routes {
-            tenant_context.push_str(&format!(
-                "include => tenant-{slug_str}-out_{}\n",
+            let _ = writeln!(
+                tenant_context,
+                "include => tenant-{slug_str}-out_{}",
                 route.priority
-            ));
+            );
         }
         let mut class_contexts = String::new();
         for class in &tenant.classes {
@@ -4214,15 +4262,17 @@ pub async fn generate_config_with_ca_root(
                 }
             }
             let allowed = class_routes(class, &routes.routes);
-            class_contexts.push_str(&format!(
-                "[tenant-{slug_str}-cos_{name}]\ninclude => tenant-{slug_str}-sys_internal\n",
+            let _ = writeln!(
+                class_contexts,
+                "[tenant-{slug_str}-cos_{name}]\ninclude => tenant-{slug_str}-sys_internal",
                 name = class.name
-            ));
+            );
             for route in &allowed {
-                class_contexts.push_str(&format!(
-                    "include => tenant-{slug_str}-out_{}\n",
+                let _ = writeln!(
+                    class_contexts,
+                    "include => tenant-{slug_str}-out_{}",
                     route.priority
-                ));
+                );
             }
             class_contexts.push('\n');
             routes.classes.insert(class.name.as_str(), allowed);
@@ -4512,11 +4562,12 @@ pub async fn generate_config_with_ca_root(
                     queue.number
                 );
             } else {
-                internal_context.push_str(&format!(
-                    "exten => {number},1,Goto({context},s,1)\n",
+                let _ = writeln!(
+                    internal_context,
+                    "exten => {number},1,Goto({context},s,1)",
                     number = queue.number,
-                    context = apps::queue_context(slug_str, &queue.number),
-                ));
+                    context = apps::queue_context(slug_str, &queue.number)
+                );
             }
         }
 
@@ -4555,7 +4606,7 @@ pub async fn generate_config_with_ca_root(
                 );
                 continue;
             }
-            internal_context.push_str(&format!("exten => {number},1,{goto}\n"));
+            let _ = writeln!(internal_context, "exten => {number},1,{goto}");
         }
         // Parcheggio, paging e filtro segretaria (vedi
         // `config_gen_services.rs`): i numeri si aggiungono a quelli presi.
@@ -4582,10 +4633,11 @@ pub async fn generate_config_with_ca_root(
 
         // Accesso e uscita dalle postazioni, solo se il tenant ne ha.
         if has_desks {
-            internal_context.push_str(&format!(
+            let _ = writeln!(
+                internal_context,
                 "exten => *11,1,Goto(tenant-{slug_str}-sys_hotdesk,login,1)\n\
-                 exten => *12,1,Goto(tenant-{slug_str}-sys_hotdesk,logout,1)\n"
-            ));
+                 exten => *12,1,Goto(tenant-{slug_str}-sys_hotdesk,logout,1)"
+            );
             extension_contexts.push_str(&hotdesk_context(slug_str));
         }
         extension_contexts.push_str(&pin_context(slug_str, &plans));

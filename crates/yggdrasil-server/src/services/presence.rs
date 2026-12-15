@@ -254,7 +254,7 @@ fn unavailable() -> ServiceError {
 }
 
 fn dnd_family(slug: &str) -> String {
-    format!("ygg/{slug}/dnd")
+    yggdrasil_telephony::astdb::family_dnd(slug)
 }
 
 /// L'interno su cui si agisce: esistente nel tenant, non postazione, dentro

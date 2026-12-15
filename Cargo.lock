@@ -7815,6 +7815,7 @@ dependencies = [
  "yggdrasil-asterisk-supervisor",
  "yggdrasil-db",
  "yggdrasil-testkit",
+ "yggdrasil-tools",
 ]
 
 [[package]]
@@ -7892,6 +7893,7 @@ dependencies = [
  "yggdrasil-server",
  "yggdrasil-telephony",
  "yggdrasil-testkit",
+ "yggdrasil-tools",
  "yggdrasil-tui",
  "yggdrasil-ui",
 ]
@@ -7931,6 +7933,7 @@ dependencies = [
  "yggdrasil-ari",
  "yggdrasil-db",
  "yggdrasil-testkit",
+ "yggdrasil-tools",
 ]
 
 [[package]]

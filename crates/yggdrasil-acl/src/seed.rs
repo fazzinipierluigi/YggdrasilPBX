@@ -119,6 +119,42 @@ fn remove_builtin_roles(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
     })
 }
 
+fn to_bson<T: serde::Serialize>(value: &T) -> Result<mongodb::bson::Bson, DbError> {
+    mongodb::bson::to_bson(value).map_err(|error| DbError::Connection(error.into()))
+}
+
+/// Aggiunge a ciascun ruolo dato la grant del modulo, se non ne ha già una
+/// per quel modulo. Una grant già presente (anche cambiata da un
+/// amministratore) resta com'è, quindi il passo è idempotente.
+async fn grant_modules(db: &Database, grants: &[(&str, Module, Level)]) -> Result<(), DbError> {
+    let coll = db.collection::<Role>("roles");
+    for &(slug, module, level) in grants {
+        let module_name = to_bson(&module)?;
+        let grant = to_bson(&GrantEntry { module, level })?;
+        coll.update_one(
+            mongodb::bson::doc! { "_id": slug, "grants.module": { "$ne": module_name } },
+            mongodb::bson::doc! { "$push": { "grants": grant } },
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// Toglie le grant dei moduli da TUTTI i ruoli del tenant, non solo dai due
+/// built-in: anche un ruolo creato da un amministratore dopo l'`up` può
+/// contenerle, e un binario precedente non saprebbe leggere nessun documento
+/// con le varianti. Dopo il rollback nessun ruolo nomina quei moduli.
+async fn revoke_modules(db: &Database, modules: &[Module]) -> Result<(), DbError> {
+    let names = modules.iter().map(to_bson).collect::<Result<Vec<_>, _>>()?;
+    db.collection::<Role>("roles")
+        .update_many(
+            mongodb::bson::doc! { "grants.module": { "$in": names.clone() } },
+            mongodb::bson::doc! { "$pull": { "grants": { "module": { "$in": names } } } },
+        )
+        .await?;
+    Ok(())
+}
+
 /// Grant del modulo `Stato` (dashboard della UI) per ciascun ruolo
 /// built-in, aggiunte dalla versione 2 del seed. Le grant della versione 1
 /// (`tenant_admin()`, `privacy_admin()`) restano quelle originali: un tenant
@@ -129,31 +165,16 @@ fn remove_builtin_roles(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
 /// - `privacy-admin`: `Nessuno`, esplicito. Il ruolo è separato dalle
 ///   operazioni (vedi la nota sulla separazione dei compiti sopra) e il seed
 ///   gli nega già ogni modulo operativo.
-const STATO_GRANTS: [(&str, Level); 2] = [
-    ("tenant-admin", Level::Lettura),
-    ("privacy-admin", Level::Nessuno),
+const STATO_GRANTS: [(&str, Module, Level); 2] = [
+    ("tenant-admin", Module::Stato, Level::Lettura),
+    ("privacy-admin", Module::Stato, Level::Nessuno),
 ];
 
 /// Aggiunge la grant di `Stato` ai ruoli built-in che non ne hanno una.
 /// Una grant già presente (anche cambiata da un amministratore) resta com'è,
 /// quindi il passo è idempotente.
 fn grant_stato_to_builtin_roles(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
-    Box::pin(async move {
-        let coll = db.collection::<Role>("roles");
-        for (slug, level) in STATO_GRANTS {
-            let grant = mongodb::bson::to_bson(&GrantEntry {
-                module: Module::Stato,
-                level,
-            })
-            .map_err(|error| DbError::Connection(error.into()))?;
-            coll.update_one(
-                mongodb::bson::doc! { "_id": slug, "grants.module": { "$ne": "Stato" } },
-                mongodb::bson::doc! { "$push": { "grants": grant } },
-            )
-            .await?;
-        }
-        Ok(())
-    })
+    Box::pin(grant_modules(db, &STATO_GRANTS))
 }
 
 /// Toglie ogni grant di `Stato` da TUTTI i ruoli del tenant, non solo dai
@@ -161,15 +182,7 @@ fn grant_stato_to_builtin_roles(db: &Database) -> BoxFuture<'_, Result<(), DbErr
 /// contenerla, e un binario precedente non saprebbe leggere nessun documento
 /// con la variante. Dopo il rollback nessun ruolo nomina `Stato`.
 fn revoke_stato_from_all_roles(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
-    Box::pin(async move {
-        db.collection::<Role>("roles")
-            .update_many(
-                mongodb::bson::doc! { "grants.module": "Stato" },
-                mongodb::bson::doc! { "$pull": { "grants": { "module": "Stato" } } },
-            )
-            .await?;
-        Ok(())
-    })
+    Box::pin(revoke_modules(db, &[Module::Stato]))
 }
 
 /// Grant dei moduli di Fase 1 (`Routes`, `ActiveCalls`) per ciascun ruolo
@@ -182,42 +195,20 @@ const CALLS_GRANTS: [(&str, Module, Level); 4] = [
     ("privacy-admin", Module::ActiveCalls, Level::Nessuno),
 ];
 
-/// Moduli introdotti dalla versione 3, come sono salvati su MongoDB.
-const CALLS_MODULES: [&str; 2] = ["Routes", "ActiveCalls"];
+/// Moduli introdotti dalla versione 3.
+const CALLS_MODULES: [Module; 2] = [Module::Routes, Module::ActiveCalls];
 
 /// Aggiunge le grant di `Routes` e `ActiveCalls` ai ruoli built-in che non
 /// ne hanno una per quel modulo; una grant già presente resta com'è
 /// (idempotente, come la versione 2).
 fn grant_calls_to_builtin_roles(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
-    Box::pin(async move {
-        let coll = db.collection::<Role>("roles");
-        for (slug, module, level) in CALLS_GRANTS {
-            let module_name = mongodb::bson::to_bson(&module)
-                .map_err(|error| DbError::Connection(error.into()))?;
-            let grant = mongodb::bson::to_bson(&GrantEntry { module, level })
-                .map_err(|error| DbError::Connection(error.into()))?;
-            coll.update_one(
-                mongodb::bson::doc! { "_id": slug, "grants.module": { "$ne": module_name } },
-                mongodb::bson::doc! { "$push": { "grants": grant } },
-            )
-            .await?;
-        }
-        Ok(())
-    })
+    Box::pin(grant_modules(db, &CALLS_GRANTS))
 }
 
 /// Toglie le grant di `Routes` e `ActiveCalls` da TUTTI i ruoli del tenant
 /// (stesso motivo di `revoke_stato_from_all_roles`).
 fn revoke_calls_from_all_roles(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
-    Box::pin(async move {
-        db.collection::<Role>("roles")
-            .update_many(
-                mongodb::bson::doc! { "grants.module": { "$in": CALLS_MODULES.to_vec() } },
-                mongodb::bson::doc! { "$pull": { "grants": { "module": { "$in": CALLS_MODULES.to_vec() } } } },
-            )
-            .await?;
-        Ok(())
-    })
+    Box::pin(revoke_modules(db, &CALLS_MODULES))
 }
 
 /// Grant dei moduli delle applicazioni di chiamata per ciascun ruolo
@@ -232,41 +223,19 @@ const CALL_APPS_GRANTS: [(&str, Module, Level); 6] = [
     ("privacy-admin", Module::RingGroups, Level::Nessuno),
 ];
 
-/// Moduli introdotti dalla versione 4, come sono salvati su MongoDB.
-const CALL_APPS_MODULES: [&str; 3] = ["Sounds", "Ivr", "RingGroups"];
+/// Moduli introdotti dalla versione 4.
+const CALL_APPS_MODULES: [Module; 3] = [Module::Sounds, Module::Ivr, Module::RingGroups];
 
 /// Aggiunge le grant dei moduli nuovi ai ruoli built-in che non ne hanno una
 /// per quel modulo; una grant già presente resta com'è (idempotente).
 fn grant_call_apps_to_builtin_roles(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
-    Box::pin(async move {
-        let coll = db.collection::<Role>("roles");
-        for (slug, module, level) in CALL_APPS_GRANTS {
-            let module_name = mongodb::bson::to_bson(&module)
-                .map_err(|error| DbError::Connection(error.into()))?;
-            let grant = mongodb::bson::to_bson(&GrantEntry { module, level })
-                .map_err(|error| DbError::Connection(error.into()))?;
-            coll.update_one(
-                mongodb::bson::doc! { "_id": slug, "grants.module": { "$ne": module_name } },
-                mongodb::bson::doc! { "$push": { "grants": grant } },
-            )
-            .await?;
-        }
-        Ok(())
-    })
+    Box::pin(grant_modules(db, &CALL_APPS_GRANTS))
 }
 
 /// Toglie le grant dei moduli nuovi da TUTTI i ruoli del tenant (stesso
 /// motivo di `revoke_stato_from_all_roles`).
 fn revoke_call_apps_from_all_roles(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
-    Box::pin(async move {
-        db.collection::<Role>("roles")
-            .update_many(
-                mongodb::bson::doc! { "grants.module": { "$in": CALL_APPS_MODULES.to_vec() } },
-                mongodb::bson::doc! { "$pull": { "grants": { "module": { "$in": CALL_APPS_MODULES.to_vec() } } } },
-            )
-            .await?;
-        Ok(())
-    })
+    Box::pin(revoke_modules(db, &CALL_APPS_MODULES))
 }
 
 /// Grant dei moduli di parcheggio e paging per ciascun ruolo built-in,
@@ -278,40 +247,18 @@ const CALL_SERVICES_GRANTS: [(&str, Module, Level); 4] = [
     ("privacy-admin", Module::Paging, Level::Nessuno),
 ];
 
-/// Moduli introdotti dalla versione 5, come sono salvati su MongoDB.
-const CALL_SERVICES_MODULES: [&str; 2] = ["Parking", "Paging"];
+/// Moduli introdotti dalla versione 5.
+const CALL_SERVICES_MODULES: [Module; 2] = [Module::Parking, Module::Paging];
 
 /// Aggiunge le grant dei moduli nuovi ai ruoli built-in che non ne hanno una
 /// per quel modulo (idempotente).
 fn grant_call_services_to_builtin_roles(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
-    Box::pin(async move {
-        let coll = db.collection::<Role>("roles");
-        for (slug, module, level) in CALL_SERVICES_GRANTS {
-            let module_name = mongodb::bson::to_bson(&module)
-                .map_err(|error| DbError::Connection(error.into()))?;
-            let grant = mongodb::bson::to_bson(&GrantEntry { module, level })
-                .map_err(|error| DbError::Connection(error.into()))?;
-            coll.update_one(
-                mongodb::bson::doc! { "_id": slug, "grants.module": { "$ne": module_name } },
-                mongodb::bson::doc! { "$push": { "grants": grant } },
-            )
-            .await?;
-        }
-        Ok(())
-    })
+    Box::pin(grant_modules(db, &CALL_SERVICES_GRANTS))
 }
 
 /// Toglie le grant dei moduli nuovi da TUTTI i ruoli del tenant.
 fn revoke_call_services_from_all_roles(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
-    Box::pin(async move {
-        db.collection::<Role>("roles")
-            .update_many(
-                mongodb::bson::doc! { "grants.module": { "$in": CALL_SERVICES_MODULES.to_vec() } },
-                mongodb::bson::doc! { "$pull": { "grants": { "module": { "$in": CALL_SERVICES_MODULES.to_vec() } } } },
-            )
-            .await?;
-        Ok(())
-    })
+    Box::pin(revoke_modules(db, &CALL_SERVICES_MODULES))
 }
 
 /// Grant dei moduli di segreteria e conferenze per ciascun ruolo built-in,
@@ -323,40 +270,18 @@ const VOICEMAIL_CONF_GRANTS: [(&str, Module, Level); 4] = [
     ("privacy-admin", Module::Conferences, Level::Nessuno),
 ];
 
-/// Moduli introdotti dalla versione 6, come sono salvati su MongoDB.
-const VOICEMAIL_CONF_MODULES: [&str; 2] = ["Voicemail", "Conferences"];
+/// Moduli introdotti dalla versione 6.
+const VOICEMAIL_CONF_MODULES: [Module; 2] = [Module::Voicemail, Module::Conferences];
 
 /// Aggiunge le grant dei moduli nuovi ai ruoli built-in che non ne hanno una
 /// per quel modulo (idempotente).
 fn grant_voicemail_conf_to_builtin_roles(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
-    Box::pin(async move {
-        let coll = db.collection::<Role>("roles");
-        for (slug, module, level) in VOICEMAIL_CONF_GRANTS {
-            let module_name = mongodb::bson::to_bson(&module)
-                .map_err(|error| DbError::Connection(error.into()))?;
-            let grant = mongodb::bson::to_bson(&GrantEntry { module, level })
-                .map_err(|error| DbError::Connection(error.into()))?;
-            coll.update_one(
-                mongodb::bson::doc! { "_id": slug, "grants.module": { "$ne": module_name } },
-                mongodb::bson::doc! { "$push": { "grants": grant } },
-            )
-            .await?;
-        }
-        Ok(())
-    })
+    Box::pin(grant_modules(db, &VOICEMAIL_CONF_GRANTS))
 }
 
 /// Toglie le grant dei moduli nuovi da TUTTI i ruoli del tenant.
 fn revoke_voicemail_conf_from_all_roles(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
-    Box::pin(async move {
-        db.collection::<Role>("roles")
-            .update_many(
-                mongodb::bson::doc! { "grants.module": { "$in": VOICEMAIL_CONF_MODULES.to_vec() } },
-                mongodb::bson::doc! { "$pull": { "grants": { "module": { "$in": VOICEMAIL_CONF_MODULES.to_vec() } } } },
-            )
-            .await?;
-        Ok(())
-    })
+    Box::pin(revoke_modules(db, &VOICEMAIL_CONF_MODULES))
 }
 
 /// Grant del modulo Phones per ciascun ruolo built-in, aggiunte dalla
@@ -366,40 +291,18 @@ const PHONES_GRANTS: [(&str, Module, Level); 2] = [
     ("privacy-admin", Module::Phones, Level::Nessuno),
 ];
 
-/// Moduli introdotti dalla versione 7, come sono salvati su MongoDB.
-const PHONES_MODULES: [&str; 1] = ["Phones"];
+/// Moduli introdotti dalla versione 7.
+const PHONES_MODULES: [Module; 1] = [Module::Phones];
 
 /// Aggiunge la grant di Phones ai ruoli built-in che non ne hanno una
 /// (idempotente).
 fn grant_phones_to_builtin_roles(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
-    Box::pin(async move {
-        let coll = db.collection::<Role>("roles");
-        for (slug, module, level) in PHONES_GRANTS {
-            let module_name = mongodb::bson::to_bson(&module)
-                .map_err(|error| DbError::Connection(error.into()))?;
-            let grant = mongodb::bson::to_bson(&GrantEntry { module, level })
-                .map_err(|error| DbError::Connection(error.into()))?;
-            coll.update_one(
-                mongodb::bson::doc! { "_id": slug, "grants.module": { "$ne": module_name } },
-                mongodb::bson::doc! { "$push": { "grants": grant } },
-            )
-            .await?;
-        }
-        Ok(())
-    })
+    Box::pin(grant_modules(db, &PHONES_GRANTS))
 }
 
 /// Toglie la grant di Phones da TUTTI i ruoli del tenant.
 fn revoke_phones_from_all_roles(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
-    Box::pin(async move {
-        db.collection::<Role>("roles")
-            .update_many(
-                mongodb::bson::doc! { "grants.module": { "$in": PHONES_MODULES.to_vec() } },
-                mongodb::bson::doc! { "$pull": { "grants": { "module": { "$in": PHONES_MODULES.to_vec() } } } },
-            )
-            .await?;
-        Ok(())
-    })
+    Box::pin(revoke_modules(db, &PHONES_MODULES))
 }
 
 /// Grant del modulo Contacts per ciascun ruolo built-in, aggiunte dalla
@@ -409,40 +312,18 @@ const CONTACTS_GRANTS: [(&str, Module, Level); 2] = [
     ("privacy-admin", Module::Contacts, Level::Nessuno),
 ];
 
-/// Moduli introdotti dalla versione 8, come sono salvati su MongoDB.
-const CONTACTS_MODULES: [&str; 1] = ["Contacts"];
+/// Moduli introdotti dalla versione 8.
+const CONTACTS_MODULES: [Module; 1] = [Module::Contacts];
 
 /// Aggiunge la grant di Contacts ai ruoli built-in che non ne hanno una
 /// (idempotente).
 fn grant_contacts_to_builtin_roles(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
-    Box::pin(async move {
-        let coll = db.collection::<Role>("roles");
-        for (slug, module, level) in CONTACTS_GRANTS {
-            let module_name = mongodb::bson::to_bson(&module)
-                .map_err(|error| DbError::Connection(error.into()))?;
-            let grant = mongodb::bson::to_bson(&GrantEntry { module, level })
-                .map_err(|error| DbError::Connection(error.into()))?;
-            coll.update_one(
-                mongodb::bson::doc! { "_id": slug, "grants.module": { "$ne": module_name } },
-                mongodb::bson::doc! { "$push": { "grants": grant } },
-            )
-            .await?;
-        }
-        Ok(())
-    })
+    Box::pin(grant_modules(db, &CONTACTS_GRANTS))
 }
 
 /// Toglie la grant di Contacts da TUTTI i ruoli del tenant.
 fn revoke_contacts_from_all_roles(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
-    Box::pin(async move {
-        db.collection::<Role>("roles")
-            .update_many(
-                mongodb::bson::doc! { "grants.module": { "$in": CONTACTS_MODULES.to_vec() } },
-                mongodb::bson::doc! { "$pull": { "grants": { "module": { "$in": CONTACTS_MODULES.to_vec() } } } },
-            )
-            .await?;
-        Ok(())
-    })
+    Box::pin(revoke_modules(db, &CONTACTS_MODULES))
 }
 
 /// Grant del modulo Users (utenti e ruoli) per ciascun ruolo built-in,
@@ -452,8 +333,8 @@ const USERS_GRANTS: [(&str, Module, Level); 2] = [
     ("privacy-admin", Module::Users, Level::Nessuno),
 ];
 
-/// Moduli introdotti dalla versione 9, come sono salvati su MongoDB.
-const USERS_MODULES: [&str; 1] = ["Users"];
+/// Moduli introdotti dalla versione 9.
+const USERS_MODULES: [Module; 1] = [Module::Users];
 
 /// Nome dell'indice unico sul nome dei ruoli (versione 9).
 const ROLE_NAME_INDEX: &str = "name_1";
@@ -464,30 +345,20 @@ const ROLE_NAME_INDEX: &str = "name_1";
 /// distingue nelle interfacce.
 fn grant_users_to_builtin_roles(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
     Box::pin(async move {
-        let coll = db.collection::<Role>("roles");
-        for (slug, module, level) in USERS_GRANTS {
-            let module_name = mongodb::bson::to_bson(&module)
-                .map_err(|error| DbError::Connection(error.into()))?;
-            let grant = mongodb::bson::to_bson(&GrantEntry { module, level })
-                .map_err(|error| DbError::Connection(error.into()))?;
-            coll.update_one(
-                mongodb::bson::doc! { "_id": slug, "grants.module": { "$ne": module_name } },
-                mongodb::bson::doc! { "$push": { "grants": grant } },
+        grant_modules(db, &USERS_GRANTS).await?;
+        db.collection::<Role>("roles")
+            .create_index(
+                mongodb::IndexModel::builder()
+                    .keys(mongodb::bson::doc! { "name": 1 })
+                    .options(
+                        mongodb::options::IndexOptions::builder()
+                            .name(ROLE_NAME_INDEX.to_string())
+                            .unique(true)
+                            .build(),
+                    )
+                    .build(),
             )
             .await?;
-        }
-        coll.create_index(
-            mongodb::IndexModel::builder()
-                .keys(mongodb::bson::doc! { "name": 1 })
-                .options(
-                    mongodb::options::IndexOptions::builder()
-                        .name(ROLE_NAME_INDEX.to_string())
-                        .unique(true)
-                        .build(),
-                )
-                .build(),
-        )
-        .await?;
         Ok(())
     })
 }
@@ -496,13 +367,10 @@ fn grant_users_to_builtin_roles(db: &Database) -> BoxFuture<'_, Result<(), DbErr
 /// nome.
 fn revoke_users_from_all_roles(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
     Box::pin(async move {
-        let coll = db.collection::<Role>("roles");
-        coll.update_many(
-            mongodb::bson::doc! { "grants.module": { "$in": USERS_MODULES.to_vec() } },
-            mongodb::bson::doc! { "$pull": { "grants": { "module": { "$in": USERS_MODULES.to_vec() } } } },
-        )
-        .await?;
-        coll.drop_index(ROLE_NAME_INDEX).await?;
+        revoke_modules(db, &USERS_MODULES).await?;
+        db.collection::<Role>("roles")
+            .drop_index(ROLE_NAME_INDEX)
+            .await?;
         Ok(())
     })
 }
@@ -514,40 +382,18 @@ const APPLICATIONS_GRANTS: [(&str, Module, Level); 2] = [
     ("privacy-admin", Module::Applications, Level::Nessuno),
 ];
 
-/// Moduli introdotti dalla versione 10, come sono salvati su MongoDB.
-const APPLICATIONS_MODULES: [&str; 1] = ["Applications"];
+/// Moduli introdotti dalla versione 10.
+const APPLICATIONS_MODULES: [Module; 1] = [Module::Applications];
 
 /// Aggiunge la grant di Applications ai ruoli built-in che non ne hanno una
 /// (idempotente).
 fn grant_applications_to_builtin_roles(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
-    Box::pin(async move {
-        let coll = db.collection::<Role>("roles");
-        for (slug, module, level) in APPLICATIONS_GRANTS {
-            let module_name = mongodb::bson::to_bson(&module)
-                .map_err(|error| DbError::Connection(error.into()))?;
-            let grant = mongodb::bson::to_bson(&GrantEntry { module, level })
-                .map_err(|error| DbError::Connection(error.into()))?;
-            coll.update_one(
-                mongodb::bson::doc! { "_id": slug, "grants.module": { "$ne": module_name } },
-                mongodb::bson::doc! { "$push": { "grants": grant } },
-            )
-            .await?;
-        }
-        Ok(())
-    })
+    Box::pin(grant_modules(db, &APPLICATIONS_GRANTS))
 }
 
 /// Toglie la grant di Applications da TUTTI i ruoli del tenant.
 fn revoke_applications_from_all_roles(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
-    Box::pin(async move {
-        db.collection::<Role>("roles")
-            .update_many(
-                mongodb::bson::doc! { "grants.module": { "$in": APPLICATIONS_MODULES.to_vec() } },
-                mongodb::bson::doc! { "$pull": { "grants": { "module": { "$in": APPLICATIONS_MODULES.to_vec() } } } },
-            )
-            .await?;
-        Ok(())
-    })
+    Box::pin(revoke_modules(db, &APPLICATIONS_MODULES))
 }
 
 /// Grant del modulo CallControl per ciascun ruolo built-in, aggiunte dalla
@@ -557,40 +403,18 @@ const CALL_CONTROL_GRANTS: [(&str, Module, Level); 2] = [
     ("privacy-admin", Module::CallControl, Level::Nessuno),
 ];
 
-/// Moduli introdotti dalla versione 11, come sono salvati su MongoDB.
-const CALL_CONTROL_MODULES: [&str; 1] = ["CallControl"];
+/// Moduli introdotti dalla versione 11.
+const CALL_CONTROL_MODULES: [Module; 1] = [Module::CallControl];
 
 /// Aggiunge la grant di CallControl ai ruoli built-in che non ne hanno una
 /// (idempotente).
 fn grant_call_control_to_builtin_roles(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
-    Box::pin(async move {
-        let coll = db.collection::<Role>("roles");
-        for (slug, module, level) in CALL_CONTROL_GRANTS {
-            let module_name = mongodb::bson::to_bson(&module)
-                .map_err(|error| DbError::Connection(error.into()))?;
-            let grant = mongodb::bson::to_bson(&GrantEntry { module, level })
-                .map_err(|error| DbError::Connection(error.into()))?;
-            coll.update_one(
-                mongodb::bson::doc! { "_id": slug, "grants.module": { "$ne": module_name } },
-                mongodb::bson::doc! { "$push": { "grants": grant } },
-            )
-            .await?;
-        }
-        Ok(())
-    })
+    Box::pin(grant_modules(db, &CALL_CONTROL_GRANTS))
 }
 
 /// Toglie la grant di CallControl da TUTTI i ruoli del tenant.
 fn revoke_call_control_from_all_roles(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
-    Box::pin(async move {
-        db.collection::<Role>("roles")
-            .update_many(
-                mongodb::bson::doc! { "grants.module": { "$in": CALL_CONTROL_MODULES.to_vec() } },
-                mongodb::bson::doc! { "$pull": { "grants": { "module": { "$in": CALL_CONTROL_MODULES.to_vec() } } } },
-            )
-            .await?;
-        Ok(())
-    })
+    Box::pin(revoke_modules(db, &CALL_CONTROL_MODULES))
 }
 
 /// Grant del modulo Presence per ciascun ruolo built-in, aggiunte dalla
@@ -600,40 +424,18 @@ const PRESENCE_GRANTS: [(&str, Module, Level); 2] = [
     ("privacy-admin", Module::Presence, Level::Nessuno),
 ];
 
-/// Moduli introdotti dalla versione 12, come sono salvati su MongoDB.
-const PRESENCE_MODULES: [&str; 1] = ["Presence"];
+/// Moduli introdotti dalla versione 12.
+const PRESENCE_MODULES: [Module; 1] = [Module::Presence];
 
 /// Aggiunge la grant di Presence ai ruoli built-in che non ne hanno una
 /// (idempotente).
 fn grant_presence_to_builtin_roles(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
-    Box::pin(async move {
-        let coll = db.collection::<Role>("roles");
-        for (slug, module, level) in PRESENCE_GRANTS {
-            let module_name = mongodb::bson::to_bson(&module)
-                .map_err(|error| DbError::Connection(error.into()))?;
-            let grant = mongodb::bson::to_bson(&GrantEntry { module, level })
-                .map_err(|error| DbError::Connection(error.into()))?;
-            coll.update_one(
-                mongodb::bson::doc! { "_id": slug, "grants.module": { "$ne": module_name } },
-                mongodb::bson::doc! { "$push": { "grants": grant } },
-            )
-            .await?;
-        }
-        Ok(())
-    })
+    Box::pin(grant_modules(db, &PRESENCE_GRANTS))
 }
 
 /// Toglie la grant di Presence da TUTTI i ruoli del tenant.
 fn revoke_presence_from_all_roles(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
-    Box::pin(async move {
-        db.collection::<Role>("roles")
-            .update_many(
-                mongodb::bson::doc! { "grants.module": { "$in": PRESENCE_MODULES.to_vec() } },
-                mongodb::bson::doc! { "$pull": { "grants": { "module": { "$in": PRESENCE_MODULES.to_vec() } } } },
-            )
-            .await?;
-        Ok(())
-    })
+    Box::pin(revoke_modules(db, &PRESENCE_MODULES))
 }
 
 /// Grant del modulo PersonalTokens per ciascun ruolo built-in, aggiunte dalla
@@ -643,40 +445,18 @@ const PERSONAL_TOKENS_GRANTS: [(&str, Module, Level); 2] = [
     ("privacy-admin", Module::PersonalTokens, Level::Nessuno),
 ];
 
-/// Moduli introdotti dalla versione 13, come sono salvati su MongoDB.
-const PERSONAL_TOKENS_MODULES: [&str; 1] = ["PersonalTokens"];
+/// Moduli introdotti dalla versione 13.
+const PERSONAL_TOKENS_MODULES: [Module; 1] = [Module::PersonalTokens];
 
 /// Aggiunge la grant di PersonalTokens ai ruoli built-in che non ne hanno una
 /// (idempotente).
 fn grant_personal_tokens_to_builtin_roles(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
-    Box::pin(async move {
-        let coll = db.collection::<Role>("roles");
-        for (slug, module, level) in PERSONAL_TOKENS_GRANTS {
-            let module_name = mongodb::bson::to_bson(&module)
-                .map_err(|error| DbError::Connection(error.into()))?;
-            let grant = mongodb::bson::to_bson(&GrantEntry { module, level })
-                .map_err(|error| DbError::Connection(error.into()))?;
-            coll.update_one(
-                mongodb::bson::doc! { "_id": slug, "grants.module": { "$ne": module_name } },
-                mongodb::bson::doc! { "$push": { "grants": grant } },
-            )
-            .await?;
-        }
-        Ok(())
-    })
+    Box::pin(grant_modules(db, &PERSONAL_TOKENS_GRANTS))
 }
 
 /// Toglie la grant di PersonalTokens da TUTTI i ruoli del tenant.
 fn revoke_personal_tokens_from_all_roles(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
-    Box::pin(async move {
-        db.collection::<Role>("roles")
-            .update_many(
-                mongodb::bson::doc! { "grants.module": { "$in": PERSONAL_TOKENS_MODULES.to_vec() } },
-                mongodb::bson::doc! { "$pull": { "grants": { "module": { "$in": PERSONAL_TOKENS_MODULES.to_vec() } } } },
-            )
-            .await?;
-        Ok(())
-    })
+    Box::pin(revoke_modules(db, &PERSONAL_TOKENS_MODULES))
 }
 
 /// Grant del modulo WebCti per ciascun ruolo built-in, aggiunte dalla
@@ -686,40 +466,18 @@ const WEB_CTI_GRANTS: [(&str, Module, Level); 2] = [
     ("privacy-admin", Module::WebCti, Level::Nessuno),
 ];
 
-/// Moduli introdotti dalla versione 14, come sono salvati su MongoDB.
-const WEB_CTI_MODULES: [&str; 1] = ["WebCti"];
+/// Moduli introdotti dalla versione 14.
+const WEB_CTI_MODULES: [Module; 1] = [Module::WebCti];
 
 /// Aggiunge la grant di WebCti ai ruoli built-in che non ne hanno una
 /// (idempotente).
 fn grant_web_cti_to_builtin_roles(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
-    Box::pin(async move {
-        let coll = db.collection::<Role>("roles");
-        for (slug, module, level) in WEB_CTI_GRANTS {
-            let module_name = mongodb::bson::to_bson(&module)
-                .map_err(|error| DbError::Connection(error.into()))?;
-            let grant = mongodb::bson::to_bson(&GrantEntry { module, level })
-                .map_err(|error| DbError::Connection(error.into()))?;
-            coll.update_one(
-                mongodb::bson::doc! { "_id": slug, "grants.module": { "$ne": module_name } },
-                mongodb::bson::doc! { "$push": { "grants": grant } },
-            )
-            .await?;
-        }
-        Ok(())
-    })
+    Box::pin(grant_modules(db, &WEB_CTI_GRANTS))
 }
 
 /// Toglie la grant di WebCti da TUTTI i ruoli del tenant.
 fn revoke_web_cti_from_all_roles(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
-    Box::pin(async move {
-        db.collection::<Role>("roles")
-            .update_many(
-                mongodb::bson::doc! { "grants.module": { "$in": WEB_CTI_MODULES.to_vec() } },
-                mongodb::bson::doc! { "$pull": { "grants": { "module": { "$in": WEB_CTI_MODULES.to_vec() } } } },
-            )
-            .await?;
-        Ok(())
-    })
+    Box::pin(revoke_modules(db, &WEB_CTI_MODULES))
 }
 
 pub const SEED_MIGRATIONS: MigrationSet = MigrationSet {

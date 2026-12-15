@@ -66,13 +66,14 @@
 //! `__YGG_REC_TRUNK=1`: la regola «in entrata» di un interno suona allora
 //! l'avviso a chi chiama, che è esterno (§11.9).
 
-use super::{DIALER_VAR, context_name, exten_block};
+use super::{DIALER_VAR, context_name, exten_block_into};
 use crate::extension::Extension;
 use crate::queue::Queue;
 use crate::recording::{ExtensionRecordMode, RecordOption};
 use crate::route::{InboundRoute, OutboundRoute};
 use crate::validation::validate_identifier;
 use std::collections::{HashMap, HashSet};
+use std::fmt::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
@@ -434,10 +435,10 @@ impl<'a> TenantRecording<'a> {
                 ExtensionRecordMode::Outbound | ExtensionRecordMode::All
             )
         {
-            vars.push_str(&format!("set_var = YGG_REC_OUT={}\n", extension.number));
+            let _ = writeln!(vars, "set_var = YGG_REC_OUT={}", extension.number);
         }
         if extension.record_on_demand {
-            vars.push_str(&format!("set_var = YGG_OD={}\n", extension.number));
+            let _ = writeln!(vars, "set_var = YGG_OD={}", extension.number);
         }
         vars
     }
@@ -461,8 +462,9 @@ impl<'a> TenantRecording<'a> {
             let mixmonitor = mixmonitor_line(root);
             let push = format!("Set(CHANNEL(hangup_handler_push)={hh},s,1(${{ARG1}},${{ARG2}}))");
             let callee = self.context("reccallee");
-            text.push_str(&format!("[{}]\n", self.context("recstart")));
-            text.push_str(&exten_block(
+            let _ = writeln!(text, "[{}]", self.context("recstart"));
+            exten_block_into(
+                &mut text,
                 "s",
                 &[
                     "GotoIf($[\"${YGG_REC}\"=\"1\"]?done)".to_string(),
@@ -489,9 +491,10 @@ impl<'a> TenantRecording<'a> {
                     ),
                     "(done)Return()".to_string(),
                 ],
-            ));
-            text.push_str(&format!("\n[{callee}]\n"));
-            text.push_str(&exten_block(
+            );
+            let _ = writeln!(text, "\n[{callee}]");
+            exten_block_into(
+                &mut text,
                 "s",
                 &[
                     "Set(YGG_REC_START=${EPOCH})".to_string(),
@@ -500,13 +503,14 @@ impl<'a> TenantRecording<'a> {
                     push,
                     "Return()".to_string(),
                 ],
-            ));
+            );
             if self.extension_in {
                 // Regola «in entrata» di un interno che risponde da membro
                 // (`ARG1` l'interno, `ARG2` l'avviso, poi la subroutine di
                 // risposta del membro e i suoi argomenti).
-                text.push_str(&format!("\n[{}]\n", self.context("recanswer")));
-                text.push_str(&exten_block(
+                let _ = writeln!(text, "\n[{}]", self.context("recanswer"));
+                exten_block_into(
+                    &mut text,
                     "s",
                     &[
                         "GotoIf($[\"${ARG3}\"=\"\"]?rec)".to_string(),
@@ -536,23 +540,22 @@ impl<'a> TenantRecording<'a> {
                         format!("Set(CHANNEL(hangup_handler_push)={hh},s,1(extension,${{ARG1}}))"),
                         "(done)Return()".to_string(),
                     ],
-                ));
+                );
             }
-            text.push_str(&format!("\n[{hh}]\n"));
-            text.push_str(&exten_block(
-                "s",
+            let _ = writeln!(text, "\n[{hh}]");
+            exten_block_into(&mut text, "s",
                 &[
                     "UserEvent(YggStep,kind: recording,origin: ${ARG1},subject: ${ARG2},file: ${YGG_REC_FILE},start: ${YGG_REC_START},end: ${EPOCH})".to_string(),
                     "Return()".to_string(),
-                ],
-            ));
+                ]);
             text.push('\n');
         }
         if self.on_demand {
             let od_hh = self.context("odhh");
             let od_callee = self.context("odcallee");
-            text.push_str(&format!("[{}]\n", self.context("odsetup")));
-            text.push_str(&exten_block(
+            let _ = writeln!(text, "[{}]", self.context("odsetup"));
+            exten_block_into(
+                &mut text,
                 "s",
                 &[
                     "Set(YGG_OD_DIAL=)".to_string(),
@@ -570,23 +573,22 @@ impl<'a> TenantRecording<'a> {
                     format!("Set(YGG_OD_DIAL=${{YGG_OD_DIAL}}xU({od_callee}^${{ARG1}}))"),
                     "(done)Return()".to_string(),
                 ],
-            ));
-            text.push_str(&format!("\n[{od_callee}]\n"));
-            text.push_str(&exten_block(
+            );
+            let _ = writeln!(text, "\n[{od_callee}]");
+            exten_block_into(
+                &mut text,
                 "s",
                 &[
                     format!("Set(CHANNEL(hangup_handler_push)={od_hh},s,1(${{ARG1}}))"),
                     "Return()".to_string(),
                 ],
-            ));
-            text.push_str(&format!("\n[{od_hh}]\n"));
-            text.push_str(&exten_block(
-                "s",
+            );
+            let _ = writeln!(text, "\n[{od_hh}]");
+            exten_block_into(&mut text, "s",
                 &[
                     "UserEvent(YggStep,kind: recording,origin: on_demand,subject: ${ARG1},linkedid: ${TOUCH_MIXMONITOR_PREFIX},last: ${TOUCH_MIXMONITOR_OUTPUT},end: ${EPOCH})".to_string(),
                     "Return()".to_string(),
-                ],
-            ));
+                ]);
             text.push('\n');
         }
         text

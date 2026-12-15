@@ -46,6 +46,20 @@ async fn tenant_db(mongo: &common::TestMongo) -> Database {
     db
 }
 
+/// Nomi dei trunk del gruppo in ordine di costo per `number`: i nomi del
+/// gruppo che non sono in `trunks` sono tolti, poi [`order_by_cost`].
+pub(crate) fn names_by_cost(group: &TrunkGroup, trunks: &[Trunk], number: &str) -> Vec<String> {
+    let resolved: Vec<&Trunk> = group
+        .trunks
+        .iter()
+        .filter_map(|name| trunks.iter().find(|trunk| &trunk.name == name))
+        .collect();
+    order_by_cost(&resolved, number)
+        .into_iter()
+        .map(|index| resolved[index].name.clone())
+        .collect()
+}
+
 fn group(trunks: &[&str], strategy: TrunkStrategy) -> TrunkGroup {
     TrunkGroup {
         trunks: trunks.iter().map(|trunk| trunk.to_string()).collect(),
@@ -831,12 +845,12 @@ fn order_by_cost_is_deterministic() {
         TrunkStrategy::Cost,
     );
     assert_eq!(
-        order_by_cost(&cost, &trunks, "39061234"),
+        names_by_cost(&cost, &trunks, "39061234"),
         ["senza", "scatto", "pari_b", "pari_a", "caro"]
     );
     // Nessuna riga corrispondente: tutti a costo 0, ordine dell'elenco.
     assert_eq!(
-        order_by_cost(&cost, &trunks, "0044123"),
+        names_by_cost(&cost, &trunks, "0044123"),
         ["caro", "pari_b", "pari_a", "scatto", "senza"]
     );
 }

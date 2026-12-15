@@ -15,12 +15,14 @@
 mod context;
 mod error;
 mod migration;
+mod query;
 mod slug;
 mod tenant;
 
 pub use context::MongoContext;
 pub use error::{DbError, is_duplicate_key_error};
 pub use migration::{MigrationSet, MigrationStep, apply_pending, rollback_to};
+pub use query::collect_sorted;
 pub use slug::{RESERVED_TENANT_SLUGS, TenantSlug};
 pub use tenant::{
     TenantDocument, TenantStatus, default_tenant, first_registered_tenant, get_tenant,

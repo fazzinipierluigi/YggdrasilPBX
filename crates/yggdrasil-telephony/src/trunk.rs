@@ -3,12 +3,11 @@ use crate::sip_tls::{Encryption, TrunkTransport};
 use crate::validation::{
     validate_caller_id, validate_config_value, validate_host, validate_name, validate_number_prefix,
 };
-use futures::stream::TryStreamExt;
 use mongodb::Database;
 use mongodb::bson::{DateTime, Document, doc};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use yggdrasil_db::{MongoContext, TenantSlug, is_duplicate_key_error};
+use yggdrasil_db::{MongoContext, TenantSlug, collect_sorted, is_duplicate_key_error};
 
 pub const TRUNKS_COLLECTION: &str = "trunks";
 
@@ -233,28 +232,19 @@ pub fn trunk_cost(trunk: &Trunk, number: &str) -> (u32, u32) {
         .map_or((0, 0), |line| (line.per_minute, line.setup))
 }
 
-/// Trunk del gruppo dal più economico per `number` ([`trunk_cost`]: prezzo
-/// al minuto, poi scatto), a parità nell'ordine dell'elenco. La strategia
-/// del gruppo non conta. I trunk del gruppo che non sono in `trunks` (per
-/// esempio cancellati o non utilizzabili) sono tolti.
-pub fn order_by_cost(
-    group: &crate::route::TrunkGroup,
-    trunks: &[Trunk],
-    number: &str,
-) -> Vec<String> {
-    let mut found: Vec<(&String, (u32, u32))> = group
-        .trunks
+/// Indici in `trunks` (i trunk di un gruppo, nell'ordine dell'elenco) dal
+/// più economico per `number` ([`trunk_cost`]: prezzo al minuto, poi
+/// scatto), a parità nell'ordine dell'elenco. La strategia del gruppo non
+/// conta.
+pub fn order_by_cost(trunks: &[&Trunk], number: &str) -> Vec<usize> {
+    let mut found: Vec<(usize, (u32, u32))> = trunks
         .iter()
-        .filter_map(|name| {
-            trunks
-                .iter()
-                .find(|trunk| &trunk.name == name)
-                .map(|trunk| (name, trunk_cost(trunk, number)))
-        })
+        .map(|trunk| trunk_cost(trunk, number))
+        .enumerate()
         .collect();
     // Ordinamento stabile: a parità resta l'ordine dell'elenco.
     found.sort_by_key(|(_, cost)| *cost);
-    found.into_iter().map(|(name, _)| name.clone()).collect()
+    found.into_iter().map(|(index, _)| index).collect()
 }
 
 /// Campi del trunk introdotti in Fase 1. `TrunkOptions::default()` è il
@@ -444,18 +434,14 @@ pub async fn find_trunk(db: &Database, name: &str) -> Result<Option<Trunk>, Tele
 }
 
 pub async fn list_trunks(db: &Database) -> Result<Vec<Trunk>, TelephonyError> {
-    let mut cursor = db
-        .collection::<Trunk>(TRUNKS_COLLECTION)
-        .find(doc! {})
-        // Ordine stabile: la generazione della configurazione non dipende
-        // dall\'ordine naturale di MongoDB (che un ripristino cambia).
-        .sort(doc! { "_id": 1 })
-        .await?;
-    let mut result = Vec::new();
-    while let Some(trunk) = cursor.try_next().await? {
-        result.push(trunk);
-    }
-    Ok(result)
+    // Ordine stabile: la generazione della configurazione non dipende
+    // dall\'ordine naturale di MongoDB (che un ripristino cambia).
+    Ok(collect_sorted(
+        &db.collection::<Trunk>(TRUNKS_COLLECTION),
+        doc! {},
+        doc! { "_id": 1 },
+    )
+    .await?)
 }
 
 #[allow(clippy::too_many_arguments)]

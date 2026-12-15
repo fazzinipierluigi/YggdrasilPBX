@@ -4754,8 +4754,7 @@ mod outbound {
     };
     use yggdrasil_telephony::schedule::{ScheduleRule, create_schedule};
     use yggdrasil_telephony::trunk::{
-        TariffLine, create_trunk_with_options, list_trunks, order_by_cost, set_trunk_limit,
-        set_trunk_tariff,
+        TariffLine, create_trunk_with_options, list_trunks, set_trunk_limit, set_trunk_tariff,
     };
 
     // Interprete del dialplan: `tests/dialplan/mod.rs`.
@@ -5172,7 +5171,7 @@ mod outbound {
             for number in numbers {
                 let out = format!("+{}", &number[2..]);
                 let expected: Vec<String> =
-                    order_by_cost(&group(list, TrunkStrategy::Cost), &trunks, &out)
+                    crate::routing::names_by_cost(&group(list, TrunkStrategy::Cost), &trunks, &out)
                         .iter()
                         .map(|t| format!("acme-{t}"))
                         .collect();

@@ -10,10 +10,9 @@
 use crate::sip_tls::Srtp;
 use std::fmt::Write;
 
-use super::snom::xml_escape;
+use super::tz::offsets_jan_jul;
+use super::xml::xml_text as value;
 use super::{CommonProfile, GeneratedFile, ModelInfo, PhoneProfile, Transport};
-
-const CONTENT_TYPE: &str = "application/xml; charset=utf-8";
 
 /// Fusi accettati dalla base così come sono (`_VALID_TZ_GIGASET` di wazo).
 const ZONES: &[&str] = &[
@@ -126,16 +125,7 @@ const FALLBACK: &[(i32, &str)] = &[
 
 /// Scarto standard in secondi: il minore fra metà gennaio e metà luglio.
 fn standard_offset(zone: &str) -> Option<i32> {
-    let tz = jiff::tz::TimeZone::get(zone).ok()?;
-    let year = jiff::Zoned::now().year();
-    let at = |month: i8| -> Option<i32> {
-        let utc = jiff::civil::date(year, month, 15)
-            .at(12, 0, 0, 0)
-            .to_zoned(jiff::tz::TimeZone::UTC)
-            .ok()?;
-        Some(tz.to_offset(utc.timestamp()).seconds())
-    };
-    Some(at(1)?.min(at(7)?))
+    offsets_jan_jul(zone).map(|(jan, jul)| jan.min(jul))
 }
 
 /// Fuso della base: il nome IANA se è nell'elenco, `Greenwich` per UTC,
@@ -155,11 +145,6 @@ fn timezone(zone: &str) -> Option<&'static str> {
         .iter()
         .find(|(h, _)| *h == secs / 3600)
         .map(|(_, z)| *z)
-}
-
-/// Valore di un attributo: via i caratteri di controllo, poi l'escape.
-fn value(text: &str) -> String {
-    xml_escape(&text.chars().filter(|c| !c.is_control()).collect::<String>())
 }
 
 fn param(out: &mut String, name: &str, val: &str) {
@@ -245,17 +230,11 @@ pub fn mac_file(profile: &PhoneProfile) -> GeneratedFile {
         param(&mut out, &format!("{p}.DisplayName"), &a.display_name);
     }
     out.push_str("    </nvm>\n</provisioning>\n");
-    GeneratedFile {
-        body: out.into_bytes(),
-        content_type: CONTENT_TYPE,
-    }
+    GeneratedFile::xml(out)
 }
 
 /// Gigaset non ha file comune (`common_file: None` nel catalogo): mai
 /// chiamato; corpo vuoto per completezza.
 pub fn common_file(_model: &'static ModelInfo, _common: &CommonProfile) -> GeneratedFile {
-    GeneratedFile {
-        body: Vec::new(),
-        content_type: CONTENT_TYPE,
-    }
+    GeneratedFile::xml(String::new())
 }

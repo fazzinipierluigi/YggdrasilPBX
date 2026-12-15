@@ -334,7 +334,7 @@ async fn sync_queue(
     if !read.exists {
         return Ok(());
     }
-    let pause_family = format!("ygg/{slug}/qpause/{number}");
+    let pause_family = yggdrasil_telephony::astdb::family_qpause(slug, number);
     let known: BTreeSet<String> = astdb
         .tree(&pause_family)
         .await?
@@ -439,7 +439,7 @@ pub(crate) async fn forget_queue(astdb: &dyn AstDb, slug: &str, queue: &Queue) {
         Err(error) => tracing::warn!("tenant {slug}: coda {number} non letta: {error}"),
     }
     // Dopo i `Remove`, che scrivono la chiave della pausa.
-    let family = format!("ygg/{slug}/qpause/{number}");
+    let family = yggdrasil_telephony::astdb::family_qpause(slug, number);
     match astdb.tree(&family).await {
         Ok(keys) => {
             for (key, _) in keys {

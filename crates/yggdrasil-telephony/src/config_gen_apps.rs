@@ -70,9 +70,11 @@
 //! verso un elemento inesistente riagganciano; sempre con un `warn`.
 
 use super::{
-    DIAL_HANGUP, RoutePlan, WEB_DIAL, allowed_routes, contacts_steps, context_name, desk_steps,
-    dial_step, dialplan_name, exten_block, pattern_matches, web_dial_steps,
+    DIAL_HANGUP, RoutePlan, WEB_DIAL, allowed_routes, contacts_steps, context_name,
+    desk_check_steps, desk_steps, dial_step, dialplan_name, exten_block, exten_block_into,
+    pattern_matches, web_dial_steps,
 };
+use crate::astdb;
 use crate::conference::ConferenceRoom;
 use crate::extension::{Extension, MobileMode};
 use crate::follow_me::{FollowMe, INITIAL_RING_RANGE, STEP_RING_RANGE, validate_follow_me};
@@ -92,6 +94,7 @@ use crate::validation::{
 use crate::voicemail::{Greeting, VoicemailBox};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::fmt::Write;
 use std::path::Path;
 
 /// Salti automatici (IVR, ring group) ammessi in una chiamata.
@@ -189,7 +192,17 @@ pub(super) fn desk_device(slug: &str, extension: &str) -> String {
 /// la pausa dei soli membri dinamici: per i fissi si perde al riavvio
 /// (provato su 22.11) e torna da qui.
 fn pause_key(slug: &str, queue: &str, extension: &str) -> String {
-    format!("ygg/{slug}/qpause/{queue}/{extension}")
+    astdb::key(&astdb::family_qpause(slug, queue), extension)
+}
+
+/// Chiave AstDB del follow-me dell'interno (`1` attivo, `0` spento).
+fn followme_key(slug: &str, number: &str) -> String {
+    astdb::key(&astdb::family_followme(slug), number)
+}
+
+/// Chiave AstDB dell'ultimo membro che ha risposto nel ring group `name`.
+fn rg_key(slug: &str, name: &str) -> String {
+    astdb::key(&astdb::family_rg(slug), name)
 }
 
 /// `AddQueueMember` dell'operatore con il suo [`agent_state`]: un operatore
@@ -705,11 +718,8 @@ impl<'a> AppTargets<'a> {
             }
         }
         start.push(format!("WaitExten({timeout})"));
-        let mut text = format!(
-            "[{}]\n{}",
-            ivr_context(slug, name),
-            exten_block("s", &start)
-        );
+        let mut text = format!("[{}]\n", ivr_context(slug, name));
+        exten_block_into(&mut text, "s", &start);
 
         let mut keys: HashSet<&str> = HashSet::new();
         for (key, destination) in &ivr.options {
@@ -737,7 +747,7 @@ impl<'a> AppTargets<'a> {
                 "Set(YGG_HOPS=0)".to_string(),
             ];
             steps.extend(self.steps(&owner, destination, class));
-            text.push_str(&exten_block(key, &steps));
+            exten_block_into(&mut text, key, &steps);
         }
         if ivr.direct_dial {
             let mut numbers: Vec<&str> = self
@@ -758,7 +768,7 @@ impl<'a> AppTargets<'a> {
                     "Set(YGG_HOPS=0)".to_string(),
                     destination_goto(slug, &destination),
                 ];
-                text.push_str(&exten_block(extension, &steps));
+                exten_block_into(&mut text, extension, &steps);
             }
         }
 
@@ -770,7 +780,7 @@ impl<'a> AppTargets<'a> {
             format!("(out){marker},result: no_input,{})", target(&no_input)),
         ];
         steps.extend(self.steps(&owner, &no_input, class));
-        text.push_str(&exten_block("t", &steps));
+        exten_block_into(&mut text, "t", &steps);
 
         let invalid_sound = match &ivr.invalid_sound {
             None => SYSTEM_INVALID_SOUND.to_string(),
@@ -794,7 +804,7 @@ impl<'a> AppTargets<'a> {
             format!("(out){marker},result: invalid,{})", target(&invalid)),
         ];
         steps.extend(self.steps(&owner, &invalid, class));
-        text.push_str(&exten_block("i", &steps));
+        exten_block_into(&mut text, "i", &steps);
         text.push('\n');
         text
     }
@@ -906,7 +916,10 @@ impl<'a> AppTargets<'a> {
                 RingStrategy::Memory => {
                     // Dal successivo dell'ultimo che ha risposto, in giro.
                     steps.extend([
-                        format!("Set(YGG_RG_S=${{FILTER(0-9,${{DB(ygg/{slug}/rg/{name})}})}})"),
+                        format!(
+                            "Set(YGG_RG_S=${{FILTER(0-9,${{DB({})}})}})",
+                            rg_key(slug, name)
+                        ),
                         "Set(YGG_RG_K=0)".to_string(),
                         format!("(next)GotoIf($[${{YGG_RG_K}} >= {count}]?none)"),
                         format!("Set(YGG_RG_I=$[(0${{YGG_RG_S}} + ${{YGG_RG_K}}) % {count} + 1])"),
@@ -934,9 +947,10 @@ impl<'a> AppTargets<'a> {
         ));
         steps.extend(self.steps(&owner, &no_answer, group.external_class.as_deref()));
 
-        let mut text = format!("[{context}]\n{}", exten_block("s", &steps));
+        let mut text = format!("[{context}]\n");
+        exten_block_into(&mut text, "s", &steps);
         for (index, member) in members.iter().enumerate() {
-            text.push_str(&exten_block(&format!("m{}", index + 1), member));
+            exten_block_into(&mut text, &format!("m{}", index + 1), member);
         }
         text.push('\n');
 
@@ -944,24 +958,19 @@ impl<'a> AppTargets<'a> {
         // ARG3 1 se serve la conferma.
         let mut answered = Vec::new();
         if confirms {
-            answered.extend([
-                "GotoIf($[\"${ARG3}\"!=\"1\"]?ok)".to_string(),
-                format!("Set(CHANNEL(language)={})", self.language),
-                format!("Read(YGG_OK,{CONFIRM_SOUND},1,,2,5)"),
-                "GotoIf($[\"${YGG_OK}\"=\"1\"]?ok)".to_string(),
-                "Set(GOSUB_RESULT=ABORT)".to_string(),
-                "Return()".to_string(),
-            ]);
+            answered.extend(self.confirm_steps("ARG3"));
         }
         let label = if confirms { "(ok)" } else { "" };
         answered.push(format!(
             "{label}{marker},result: answered,member: ${{ARG1}})"
         ));
         if group.strategy == RingStrategy::Memory {
-            answered.push(format!("Set(DB(ygg/{slug}/rg/{name})=${{ARG2}})"));
+            answered.push(format!("Set(DB({})=${{ARG2}})", rg_key(slug, name)));
         }
         answered.push("Return()".to_string());
-        text.push_str(&format!("[{answer}]\n{}\n", exten_block("s", &answered)));
+        let _ = writeln!(text, "[{answer}]");
+        exten_block_into(&mut text, "s", &answered);
+        text.push('\n');
         text
     }
 
@@ -1139,7 +1148,7 @@ impl<'a> AppTargets<'a> {
                     moh.push_str("sort = random\n");
                 }
                 for path in entries {
-                    moh.push_str(&format!("entry = {path}\n"));
+                    let _ = writeln!(moh, "entry = {path}");
                 }
                 moh.push('\n');
             }
@@ -1165,9 +1174,12 @@ impl<'a> AppTargets<'a> {
         );
         if let Some(sound) = &queue.periodic_sound {
             match self.sounds.get(sound.as_str()) {
-                Some(path) if every != 0 => text.push_str(&format!(
-                    "periodic-announce = {path}\nperiodic-announce-frequency = {every}\n"
-                )),
+                Some(path) if every != 0 => {
+                    let _ = writeln!(
+                        text,
+                        "periodic-announce = {path}\nperiodic-announce-frequency = {every}"
+                    );
+                }
                 Some(_) => {}
                 None => tracing::warn!(
                     "tenant {slug}: {owner} ha il messaggio periodico {}, inesistente o da registrare; saltato",
@@ -1184,7 +1196,7 @@ impl<'a> AppTargets<'a> {
                 &MAX_LEN_RANGE,
                 1,
             );
-            text.push_str(&format!("maxlen = {length}\n"));
+            let _ = writeln!(text, "maxlen = {length}");
         }
         if queue.on_no_agents.is_some() {
             text.push_str(
@@ -1196,11 +1208,12 @@ impl<'a> AppTargets<'a> {
             if validate_identifier(member).is_ok()
                 && self.extension_numbers.contains(member.as_str())
             {
-                text.push_str(&format!(
-                    "member => {},0,{member},{}\n",
+                let _ = writeln!(
+                    text,
+                    "member => {},0,{member},{}",
                     agent_interface(slug, member),
                     agent_state(slug, member)
-                ));
+                );
             } else {
                 tracing::warn!(
                     "tenant {slug}: {owner} ha l'operatore {}, inesistente o non valido; saltato",
@@ -1308,11 +1321,10 @@ impl<'a> AppTargets<'a> {
             ));
             steps.extend(self.steps(&owner, destination, None));
         }
-        format!(
-            "[{}]\n{}\n",
-            queue_context(slug, number),
-            exten_block("s", &steps)
-        )
+        let mut out = format!("[{}]\n", queue_context(slug, number));
+        exten_block_into(&mut out, "s", &steps);
+        out.push('\n');
+        out
     }
 
     /// Passi prima di `Queue`, così `joinempty` decide sullo stato vero:
@@ -1337,13 +1349,12 @@ impl<'a> AppTargets<'a> {
             .collect();
         let mut steps = Vec::new();
         for (index, agent) in agents.into_iter().enumerate() {
+            // `YGG_DS` vale `UNAVAILABLE` subito dopo la lettura di `YGG_AT`,
+            // prima dei salti del controllo.
+            let mut check = desk_check_steps(slug, agent, &format!("d{index}"));
+            check.insert(1, "Set(YGG_DS=UNAVAILABLE)".to_string());
+            steps.extend(check);
             steps.extend([
-                format!("Set(YGG_AT=${{FILTER(0-9a-zA-Z_,${{DB(ygg/{slug}/at/{agent})}})}})"),
-                "Set(YGG_DS=UNAVAILABLE)".to_string(),
-                format!("GotoIf($[\"${{YGG_AT}}\"=\"\"]?d{index})"),
-                format!(
-                    "GotoIf($[\"${{FILTER(0-9a-zA-Z_,${{DB(ygg/{slug}/hotdesk/${{YGG_AT}})}})}}\"!=\"{agent}\"]?d{index})"
-                ),
                 format!("GotoIf($[! ${{DIALPLAN_EXISTS(tenant-{slug}-desk_${{YGG_AT}})}}]?d{index})"),
                 format!("Set(YGG_DS=${{DEVICE_STATE(PJSIP/{slug}-${{YGG_AT}})}})"),
                 format!(
@@ -1447,7 +1458,7 @@ impl<'a> AppTargets<'a> {
                 continue;
             }
             let context = queue_agents_context(slug, number);
-            internal.push_str(&exten_block(&format!("*45{number}"), &route(&context)));
+            exten_block_into(&mut internal, &format!("*45{number}"), &route(&context));
             let mut text = format!("[{context}]\n");
             for agent in agents {
                 let mut steps = prologue();
@@ -1464,7 +1475,7 @@ impl<'a> AppTargets<'a> {
                 steps.push(format!("Set(DB({})=0)", pause_key(slug, number, agent)));
                 steps.push(format!("Playback({AGENT_OUT_SOUND})"));
                 steps.push(DIAL_HANGUP.to_string());
-                text.push_str(&exten_block(agent, &steps));
+                exten_block_into(&mut text, agent, &steps);
             }
             text.push('\n');
             contexts.push_str(&text);
@@ -1472,7 +1483,7 @@ impl<'a> AppTargets<'a> {
 
         if !self.queues.is_empty() {
             let context = format!("tenant-{slug}-sys_qall");
-            internal.push_str(&exten_block("*45", &route(&context)));
+            exten_block_into(&mut internal, "*45", &route(&context));
             let mut text = format!("[{context}]\n");
             for (agent, queues) in &all {
                 let mut steps = prologue();
@@ -1508,13 +1519,13 @@ impl<'a> AppTargets<'a> {
                 }
                 steps.push(format!("Playback({AGENT_OUT_SOUND})"));
                 steps.push(DIAL_HANGUP.to_string());
-                text.push_str(&exten_block(agent, &steps));
+                exten_block_into(&mut text, agent, &steps);
             }
             text.push('\n');
             contexts.push_str(&text);
 
             let context = format!("tenant-{slug}-sys_qpause");
-            internal.push_str(&exten_block("*46", &route(&context)));
+            exten_block_into(&mut internal, "*46", &route(&context));
             let mut text = format!("[{context}]\n");
             for (agent, queues) in &everywhere {
                 let interface = agent_interface(slug, agent);
@@ -1550,7 +1561,7 @@ impl<'a> AppTargets<'a> {
                 }
                 steps.push(format!("Playback({PAUSED_SOUND})"));
                 steps.push(DIAL_HANGUP.to_string());
-                text.push_str(&exten_block(agent, &steps));
+                exten_block_into(&mut text, agent, &steps);
             }
             text.push('\n');
             contexts.push_str(&text);
@@ -1562,11 +1573,11 @@ impl<'a> AppTargets<'a> {
             .collect();
         if !followers.is_empty() {
             let context = format!("tenant-{slug}-sys_fm");
-            internal.push_str(&exten_block("*21", &route(&context)));
+            exten_block_into(&mut internal, "*21", &route(&context));
             let mut text = format!("[{context}]\n");
             for extension in followers {
                 let number = extension.number.as_str();
-                let key = format!("ygg/{slug}/followme/{number}");
+                let key = followme_key(slug, number);
                 let mut steps = prologue();
                 steps.extend([
                     format!(
@@ -1580,7 +1591,7 @@ impl<'a> AppTargets<'a> {
                     format!("Playback({FOLLOW_ME_OFF_SOUND})"),
                     DIAL_HANGUP.to_string(),
                 ]);
-                text.push_str(&exten_block(number, &steps));
+                exten_block_into(&mut text, number, &steps);
             }
             text.push('\n');
             contexts.push_str(&text);
@@ -1605,10 +1616,10 @@ impl<'a> AppTargets<'a> {
                 format!("Stasis({RECORD_APP},{slug},${{YGG_CODE}})"),
                 DIAL_HANGUP.to_string(),
             ]);
-            internal.push_str(&exten_block(super::SOUND_RECORD_PATTERN, &steps));
+            exten_block_into(&mut internal, super::SOUND_RECORD_PATTERN, &steps);
             let mut text = format!("[{context}]\n");
             for number in recorders {
-                text.push_str(&format!("exten => {number},1,NoOp()\n"));
+                let _ = writeln!(text, "exten => {number},1,NoOp()");
             }
             text.push('\n');
             contexts.push_str(&text);
@@ -1618,7 +1629,9 @@ impl<'a> AppTargets<'a> {
             let mut steps = prologue();
             steps.push(format!("Playback({DENIED_SOUND})"));
             steps.push(DIAL_HANGUP.to_string());
-            contexts.push_str(&format!("[{codes}]\n{}\n", exten_block("denied", &steps)));
+            let _ = writeln!(contexts, "[{codes}]");
+            exten_block_into(&mut contexts, "denied", &steps);
+            contexts.push('\n');
         }
         (internal, contexts)
     }
@@ -1667,26 +1680,27 @@ impl<'a> AppTargets<'a> {
             if guarded {
                 steps.push(super::dnd::dnd_busy_step());
             }
-            text.push_str(&exten_block(number, &steps));
+            exten_block_into(&mut text, number, &steps);
             let mut device = if self.web_numbers.contains(number) {
                 format!("&PJSIP/{}", yggdrasil_ari::web_endpoint(self.slug, number))
             } else {
                 String::new()
             };
             if desk {
-                device.push_str(&format!("&{}", desk_device(self.slug, number)));
+                let _ = write!(device, "&{}", desk_device(self.slug, number));
             }
             if guarded {
                 // In non disturbare lo stato combinato è `INUSE`: con
                 // `ringinuse = no` la coda salta l'operatore. Spento vale
                 // `UNAVAILABLE` e non copre un telefono non registrato:
                 // il device della coda, non la spia (`NOT_INUSE` da spenta).
-                device.push_str(&format!("&{}", super::dnd_queue_device(self.slug, number)));
+                let _ = write!(device, "&{}", super::dnd_queue_device(self.slug, number));
             }
-            text.push_str(&format!(
-                "exten => {number},hint,PJSIP/{}-{number}{device}\n",
+            let _ = writeln!(
+                text,
+                "exten => {number},hint,PJSIP/{}-{number}{device}",
                 self.slug
-            ));
+            );
         }
         text.push('\n');
         text
@@ -1861,26 +1875,38 @@ impl<'a> AppTargets<'a> {
             None => steps.push(DIAL_HANGUP.to_string()),
         }
 
-        let mut text = format!("[{context}]\n{}", exten_block("s", &steps));
+        let mut text = format!("[{context}]\n");
+        exten_block_into(&mut text, "s", &steps);
         for (leg, leg_steps) in &legs {
-            text.push_str(&exten_block(leg, leg_steps));
+            exten_block_into(&mut text, leg, leg_steps);
         }
         text.push('\n');
 
         // Subroutine sul canale che risponde: ARG1 il passo, ARG2 1 se serve
         // la conferma.
-        let answered = [
-            "GotoIf($[\"${ARG2}\"!=\"1\"]?ok)".to_string(),
+        let mut answered = self.confirm_steps("ARG2").to_vec();
+        answered.extend([
+            format!("(ok){marker},result: answered,step: ${{ARG1}})"),
+            "Return()".to_string(),
+        ]);
+        let _ = writeln!(text, "[{answer}]");
+        exten_block_into(&mut text, "s", &answered);
+        text.push('\n');
+        text
+    }
+
+    /// Conferma «premi 1» sul canale che risponde (ring group e follow-me):
+    /// con `${arg}` diverso da `1` salta a `ok`; altrimenti chiede il tasto e
+    /// senza `1` rifiuta la chiamata (`GOSUB_RESULT=ABORT`).
+    fn confirm_steps(&self, arg: &str) -> [String; 6] {
+        [
+            format!("GotoIf($[\"${{{arg}}}\"!=\"1\"]?ok)"),
             format!("Set(CHANNEL(language)={})", self.language),
             format!("Read(YGG_OK,{CONFIRM_SOUND},1,,2,5)"),
             "GotoIf($[\"${YGG_OK}\"=\"1\"]?ok)".to_string(),
             "Set(GOSUB_RESULT=ABORT)".to_string(),
             "Return()".to_string(),
-            format!("(ok){marker},result: answered,step: ${{ARG1}})"),
-            "Return()".to_string(),
-        ];
-        text.push_str(&format!("[{answer}]\n{}\n", exten_block("s", &answered)));
-        text
+        ]
     }
 
     /// Come [`AppTargets::want_external`], per un passo di un follow-me.
@@ -1935,11 +1961,9 @@ impl<'a> AppTargets<'a> {
                     format!("Playback({path})"),
                     DIAL_HANGUP.to_string(),
                 ];
-                text.push_str(&format!(
-                    "[{}]\n{}\n",
-                    sound_context(slug, name),
-                    exten_block("s", &steps)
-                ));
+                let _ = writeln!(text, "[{}]", sound_context(slug, name));
+                exten_block_into(&mut text, "s", &steps);
+                text.push('\n');
             }
         }
         if used.voicemail_main {
@@ -1950,14 +1974,12 @@ impl<'a> AppTargets<'a> {
                 "UserEvent(YggStep,kind: hangup)".to_string(),
                 DIAL_HANGUP.to_string(),
             ];
-            text.push_str(&format!(
-                "[{}]\n{}\n",
-                hangup_context(slug),
-                exten_block("s", &steps)
-            ));
+            let _ = writeln!(text, "[{}]", hangup_context(slug));
+            exten_block_into(&mut text, "s", &steps);
+            text.push('\n');
         }
         if !used.external.is_empty() {
-            text.push_str(&format!("[{}]\n", external_context(slug)));
+            let _ = writeln!(text, "[{}]", external_context(slug));
             for (number, requests) in &used.external {
                 text.push_str(&self.external_exten(
                     number,
@@ -2262,7 +2284,7 @@ pub(super) fn follow_me_on_test(key: &str, active_copy: bool) -> String {
 pub(super) fn follow_me_check(slug: &str, number: &str, active_copy: bool) -> String {
     format!(
         "GotoIf($[{}]?{},s,1)",
-        follow_me_on_test(&format!("ygg/{slug}/followme/{number}"), active_copy),
+        follow_me_on_test(&followme_key(slug, number), active_copy),
         follow_me_context(slug, number)
     )
 }

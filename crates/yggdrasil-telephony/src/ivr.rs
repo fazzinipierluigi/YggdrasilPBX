@@ -13,13 +13,12 @@ use crate::error::TelephonyError;
 use crate::references::{CallStep, Ref, StepKind, ensure_number_free, reject_cycle};
 use crate::route::{Destination, check_destinations, validate_destination};
 use crate::validation::{validate_identifier, validate_name};
-use futures::stream::TryStreamExt;
 use mongodb::Database;
 use mongodb::bson::{DateTime, doc};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
-use yggdrasil_db::is_duplicate_key_error;
+use yggdrasil_db::{collect_sorted, is_duplicate_key_error};
 
 pub const IVRS_COLLECTION: &str = "ivrs";
 
@@ -239,16 +238,12 @@ pub async fn find_ivr(db: &Database, name: &str) -> Result<Option<Ivr>, Telephon
 
 /// IVR in ordine alfabetico di nome.
 pub async fn list_ivrs(db: &Database) -> Result<Vec<Ivr>, TelephonyError> {
-    let mut cursor = db
-        .collection::<Ivr>(IVRS_COLLECTION)
-        .find(doc! {})
-        .sort(doc! { "_id": 1 })
-        .await?;
-    let mut result = Vec::new();
-    while let Some(ivr) = cursor.try_next().await? {
-        result.push(ivr);
-    }
-    Ok(result)
+    Ok(collect_sorted(
+        &db.collection::<Ivr>(IVRS_COLLECTION),
+        doc! {},
+        doc! { "_id": 1 },
+    )
+    .await?)
 }
 
 /// Sostituisce tutti i campi dell'IVR `ivr.name` tranne `created_at`, con i

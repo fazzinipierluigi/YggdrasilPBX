@@ -6,15 +6,13 @@ use crate::sip_tls::Encryption;
 use crate::validation::{
     validate_caller_id, validate_identifier, validate_mobile_number, validate_name, validate_pin,
 };
-use base64::Engine;
-use futures::stream::TryStreamExt;
 use mongodb::Database;
 use mongodb::bson::{DateTime, doc};
 use mongodb::options::ReturnDocument;
-use rand::{Rng, RngCore};
+use rand::Rng;
 use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
-use yggdrasil_db::is_duplicate_key_error;
+use yggdrasil_db::{collect_sorted, is_duplicate_key_error};
 
 pub const EXTENSIONS_COLLECTION: &str = "extensions";
 
@@ -450,9 +448,7 @@ pub fn validate_extension_options(extension: &Extension) -> Result<(), Telephony
 }
 
 pub(crate) fn generate_sip_password() -> String {
-    let mut bytes = [0u8; 24];
-    rand::rngs::OsRng.fill_bytes(&mut bytes);
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+    yggdrasil_tools::random_token(24)
 }
 
 pub async fn create_extension(
@@ -534,18 +530,14 @@ pub async fn find_extension(
 }
 
 pub async fn list_extensions(db: &Database) -> Result<Vec<Extension>, TelephonyError> {
-    let mut cursor = db
-        .collection::<Extension>(EXTENSIONS_COLLECTION)
-        .find(doc! {})
-        // Ordine stabile: la generazione della configurazione non dipende
-        // dall\'ordine naturale di MongoDB (che un ripristino cambia).
-        .sort(doc! { "_id": 1 })
-        .await?;
-    let mut result = Vec::new();
-    while let Some(extension) = cursor.try_next().await? {
-        result.push(extension);
-    }
-    Ok(result)
+    // Ordine stabile: la generazione della configurazione non dipende
+    // dall\'ordine naturale di MongoDB (che un ripristino cambia).
+    Ok(collect_sorted(
+        &db.collection::<Extension>(EXTENSIONS_COLLECTION),
+        doc! {},
+        doc! { "_id": 1 },
+    )
+    .await?)
 }
 
 pub async fn update_extension(

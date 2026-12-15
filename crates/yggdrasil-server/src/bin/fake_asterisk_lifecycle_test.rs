@@ -1,8 +1,8 @@
 //! Binario di test: simula un processo Asterisk minimale per i test di
 //! `tests/lifecycle.rs` in questo crate. Non fa parte dell'API pubblica del
-//! crate. Duplica intenzionalmente lo stesso fixture già esistente in
-//! `yggdrasil-asterisk-supervisor` — un `[[bin]]` di test deve vivere nel
-//! crate che lo consuma tramite `env!("CARGO_BIN_EXE_...")`.
+//! crate. Un `[[bin]]` di test deve vivere nel crate che lo consuma tramite
+//! `env!("CARGO_BIN_EXE_...")`; il parsing della configurazione è quello del
+//! fake di `yggdrasil-asterisk-supervisor`, incluso con `#[path]`.
 //!
 //! Legge porta e credenziali dalla directory che contiene il file passato
 //! con `-C`: `bindport = N` in `http.conf`, prima sezione diversa da
@@ -18,54 +18,13 @@ use axum::{
     routing::get,
 };
 use base64::Engine;
-use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::net::TcpListener;
 
-/// Directory di configurazione: quella che contiene il file passato con `-C`.
-fn config_dir() -> Option<PathBuf> {
-    let mut args = std::env::args();
-    while let Some(arg) = args.next() {
-        if arg == "-C" {
-            let config_file = PathBuf::from(args.next()?);
-            return config_file.parent().map(|dir| dir.to_path_buf());
-        }
-    }
-    None
-}
+#[path = "../../../yggdrasil-asterisk-supervisor/src/bin/fake_asterisk/conf.rs"]
+mod conf;
 
-/// Valore della prima riga `chiave = valore`. Divide sulla prima `=`.
-fn conf_value(contents: &str, key: &str) -> Option<String> {
-    contents.lines().find_map(|line| {
-        let (found_key, value) = line.split_once('=')?;
-        (found_key.trim() == key).then(|| value.trim().to_string())
-    })
-}
-
-/// Utente e password ARI: prima sezione diversa da `[general]` e la sua
-/// riga `password = ...`.
-fn ari_credentials(contents: &str) -> Option<(String, String)> {
-    let mut user: Option<String> = None;
-    for line in contents.lines() {
-        let line = line.trim();
-        if let Some(name) = line
-            .strip_prefix('[')
-            .and_then(|rest| rest.strip_suffix(']'))
-        {
-            if name != "general" && user.is_none() {
-                user = Some(name.to_string());
-            }
-            continue;
-        }
-        if let Some(user) = &user
-            && let Some((key, value)) = line.split_once('=')
-            && key.trim() == "password"
-        {
-            return Some((user.clone(), value.trim().to_string()));
-        }
-    }
-    None
-}
+use conf::{ari_credentials, conf_value, config_dir};
 
 struct Creds {
     expected_auth_header: String,

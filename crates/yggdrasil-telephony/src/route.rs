@@ -21,7 +21,7 @@ use mongodb::Database;
 use mongodb::bson::{DateTime, Document, doc};
 use serde::{Deserialize, Serialize};
 use std::ops::RangeInclusive;
-use yggdrasil_db::is_duplicate_key_error;
+use yggdrasil_db::{collect_sorted, is_duplicate_key_error};
 
 pub const OUTBOUND_ROUTES_COLLECTION: &str = "outbound_routes";
 pub const INBOUND_ROUTES_COLLECTION: &str = "inbound_routes";
@@ -760,16 +760,12 @@ pub async fn find_outbound_route(
 
 /// Rotte in uscita in ordine di priorità crescente (ordine di valutazione).
 pub async fn list_outbound_routes(db: &Database) -> Result<Vec<OutboundRoute>, TelephonyError> {
-    let mut cursor = db
-        .collection::<OutboundRoute>(OUTBOUND_ROUTES_COLLECTION)
-        .find(doc! {})
-        .sort(doc! { "priority": 1 })
-        .await?;
-    let mut result = Vec::new();
-    while let Some(route) = cursor.try_next().await? {
-        result.push(route);
-    }
-    Ok(result)
+    Ok(collect_sorted(
+        &db.collection::<OutboundRoute>(OUTBOUND_ROUTES_COLLECTION),
+        doc! {},
+        doc! { "priority": 1 },
+    )
+    .await?)
 }
 
 /// `false` se la rotta non esiste. Priorità già usata da un'altra rotta →
@@ -1079,16 +1075,12 @@ pub async fn find_inbound_route(
 
 /// Rotte in entrata ordinate per trunk e DID.
 pub async fn list_inbound_routes(db: &Database) -> Result<Vec<InboundRoute>, TelephonyError> {
-    let mut cursor = db
-        .collection::<InboundRoute>(INBOUND_ROUTES_COLLECTION)
-        .find(doc! {})
-        .sort(doc! { "trunk": 1, "did": 1 })
-        .await?;
-    let mut result = Vec::new();
-    while let Some(route) = cursor.try_next().await? {
-        result.push(route);
-    }
-    Ok(result)
+    Ok(collect_sorted(
+        &db.collection::<InboundRoute>(INBOUND_ROUTES_COLLECTION),
+        doc! {},
+        doc! { "trunk": 1, "did": 1 },
+    )
+    .await?)
 }
 
 fn destination_to_bson(destination: &Destination) -> Result<mongodb::bson::Bson, TelephonyError> {
@@ -1358,21 +1350,21 @@ pub(crate) async fn destination_in_use(
 /// Nomi (ordinati, senza ripetizioni) delle rotte in uscita e in entrata
 /// che usano il trunk: sono quelle che ne bloccano la cancellazione.
 pub async fn routes_using_trunk(db: &Database, trunk: &str) -> Result<Vec<String>, TelephonyError> {
-    let mut names = Vec::new();
-    let mut outbound = db
+    let mut names: Vec<String> = db
         .collection::<OutboundRoute>(OUTBOUND_ROUTES_COLLECTION)
         .find(outbound_trunk_filter(trunk))
+        .await?
+        .map_ok(|route| route.name)
+        .try_collect()
         .await?;
-    while let Some(route) = outbound.try_next().await? {
-        names.push(route.name);
-    }
-    let mut inbound = db
+    let inbound: Vec<String> = db
         .collection::<InboundRoute>(INBOUND_ROUTES_COLLECTION)
         .find(doc! { "trunk": trunk })
+        .await?
+        .map_ok(|route| route.name)
+        .try_collect()
         .await?;
-    while let Some(route) = inbound.try_next().await? {
-        names.push(route.name);
-    }
+    names.extend(inbound);
     names.sort();
     names.dedup();
     Ok(names)
@@ -1384,21 +1376,21 @@ pub async fn routes_using_schedule(
     db: &Database,
     schedule: &str,
 ) -> Result<Vec<String>, TelephonyError> {
-    let mut names = Vec::new();
-    let mut outbound = db
+    let mut names: Vec<String> = db
         .collection::<OutboundRoute>(OUTBOUND_ROUTES_COLLECTION)
         .find(doc! { "rules.conditions.schedule": schedule })
+        .await?
+        .map_ok(|route| route.name)
+        .try_collect()
         .await?;
-    while let Some(route) = outbound.try_next().await? {
-        names.push(route.name);
-    }
-    let mut inbound = db
+    let inbound: Vec<String> = db
         .collection::<InboundRoute>(INBOUND_ROUTES_COLLECTION)
         .find(doc! { "rules.schedule": schedule })
+        .await?
+        .map_ok(|route| route.name)
+        .try_collect()
         .await?;
-    while let Some(route) = inbound.try_next().await? {
-        names.push(route.name);
-    }
+    names.extend(inbound);
     names.sort();
     names.dedup();
     Ok(names)
@@ -1411,16 +1403,14 @@ pub async fn routes_with_destination(
     kind: DestinationKind,
     number: &str,
 ) -> Result<Vec<String>, TelephonyError> {
-    let mut cursor = db
+    Ok(db
         .collection::<InboundRoute>(INBOUND_ROUTES_COLLECTION)
         .find(destination_filter(kind, number))
         .sort(doc! { "_id": 1 })
-        .await?;
-    let mut names = Vec::new();
-    while let Some(route) = cursor.try_next().await? {
-        names.push(route.name);
-    }
-    Ok(names)
+        .await?
+        .map_ok(|route| route.name)
+        .try_collect()
+        .await?)
 }
 
 #[cfg(test)]

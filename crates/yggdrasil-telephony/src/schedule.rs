@@ -25,7 +25,7 @@ use mongodb::bson::{DateTime, Document, doc, to_bson};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::ops::RangeInclusive;
-use yggdrasil_db::is_duplicate_key_error;
+use yggdrasil_db::{collect_sorted, is_duplicate_key_error};
 
 pub const SCHEDULES_COLLECTION: &str = "schedules";
 
@@ -719,16 +719,12 @@ pub async fn find_schedule(db: &Database, name: &str) -> Result<Option<Schedule>
 
 /// Orari in ordine alfabetico di nome.
 pub async fn list_schedules(db: &Database) -> Result<Vec<Schedule>, TelephonyError> {
-    let mut cursor = db
-        .collection::<Schedule>(SCHEDULES_COLLECTION)
-        .find(doc! {})
-        .sort(doc! { "_id": 1 })
-        .await?;
-    let mut result = Vec::new();
-    while let Some(schedule) = cursor.try_next().await? {
-        result.push(schedule);
-    }
-    Ok(result)
+    Ok(collect_sorted(
+        &db.collection::<Schedule>(SCHEDULES_COLLECTION),
+        doc! {},
+        doc! { "_id": 1 },
+    )
+    .await?)
 }
 
 /// Sostituisce descrizione e regole; il nome non cambia. Stessi controlli di

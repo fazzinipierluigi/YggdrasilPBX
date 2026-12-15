@@ -9,28 +9,7 @@ use super::{
     ResolvedKey, Transport,
 };
 
-const CONTENT_TYPE: &str = "application/xml; charset=utf-8";
-
-/// Escape XML di testo e attributi.
-pub fn xml_escape(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&apos;"),
-            c => out.push(c),
-        }
-    }
-    out
-}
-
-/// Testo di un elemento: via i caratteri di controllo (non ammessi in XML 1.0), poi l'escape.
-fn value(text: &str) -> String {
-    xml_escape(&text.chars().filter(|c| !c.is_control()).collect::<String>())
-}
+use super::xml::xml_text as value;
 
 /// Fuso IANA e codice Snom (Task 1, §2). UTC e fusi fuori tabella: nessun `timezone`.
 const ZONES: &[(&str, &str)] = &[
@@ -100,10 +79,7 @@ fn end(mut out: String, keys: Option<String>, tbook: Option<&str>) -> GeneratedF
         out.push_str("  </setting-files>\n");
     }
     out.push_str("</settings>\n");
-    GeneratedFile {
-        body: out.into_bytes(),
-        content_type: CONTENT_TYPE,
-    }
+    GeneratedFile::xml(out)
 }
 
 /// `firmware_status`: URL del file di stato `snom<modello>-firmware.htm`, solo
@@ -353,8 +329,5 @@ pub fn firmware_status_file(_model: &'static ModelInfo, firmware: &FirmwareRef) 
         value(&firmware.url)
     );
     out.push_str("</firmware-settings>\n");
-    GeneratedFile {
-        body: out.into_bytes(),
-        content_type: CONTENT_TYPE,
-    }
+    GeneratedFile::xml(out)
 }
