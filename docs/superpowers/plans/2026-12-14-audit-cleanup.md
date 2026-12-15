@@ -213,12 +213,12 @@
 - U-15: un `Memo<HashMap<id, bool>>` condiviso.
 - U-07: **in attesa della decisione 2.** Raccomandazione: rimuovere solo `use_theme_mode.rs`, con la sua riga in `rust-ui.lock`. `data_grid.rs`, `use_virtual_scroll.rs` e `use_cell_edit.rs` restano come vengono dal registro.
 
-- [ ] **Passo 1:** U-02, U-03, U-12 (helper e dialoghi).
-- [ ] **Passo 2:** U-01 (`RowList`).
-- [ ] **Passo 3:** U-04, U-05, U-06.
-- [ ] **Passo 4:** U-09, U-10, U-11.
-- [ ] **Passo 5:** U-14, U-15, U-07.
-- [ ] **Passo 6:** `test.sh -p yggdrasil-ui`, `-p yggdrasil-server ui_extensions` e `no_raw_controls`, `rust_ui_lock`, verdi. Fmt, clippy e commit per passo.
+- [x] **Passo 1:** U-02, U-03, U-12 (helper e dialoghi).
+- [x] **Passo 2:** U-01 (`RowList`).
+- [x] **Passo 3:** U-04, U-05, U-06.
+- [x] **Passo 4:** U-09, U-10, U-11.
+- [x] **Passo 5:** U-14, U-15, U-07.
+- [x] **Passo 6:** `test.sh -p yggdrasil-ui`, `-p yggdrasil-server ui_extensions` e `no_raw_controls`, `rust_ui_lock`, verdi. Fmt, clippy e commit per passo.
 
 ### Task 10: Inventario dei permessi (S1-04)
 
