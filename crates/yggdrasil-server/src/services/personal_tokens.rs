@@ -640,7 +640,8 @@ pub async fn create_token(
             .await
             .map_err(ServiceError::internal)?;
         if mine >= MAX_ACTIVE_PER_USER {
-            return Err(ServiceError::LimitReached {
+            return Err(ServiceError::TokenLimit {
+                per_tenant: false,
                 message: format!(
                     "al massimo {MAX_ACTIVE_PER_USER} token personali attivi: revocarne uno"
                 ),
@@ -651,7 +652,8 @@ pub async fn create_token(
             .await
             .map_err(ServiceError::internal)?;
         if all >= MAX_ACTIVE_PER_TENANT {
-            return Err(ServiceError::LimitReached {
+            return Err(ServiceError::TokenLimit {
+                per_tenant: true,
                 message: format!(
                     "al massimo {MAX_ACTIVE_PER_TENANT} token personali attivi per tenant"
                 ),

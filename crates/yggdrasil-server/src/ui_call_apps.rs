@@ -98,6 +98,12 @@ pub(crate) fn app_error(error: ServiceError, cycle_field: &'static str) -> Manag
                 ManageError::at(field, ui::INVALID_CALL_APP)
             }
         }
+        ServiceError::ExternalClassRequired { field } if *field == "external_class" => {
+            ManageError::at(field, ui::EXTERNAL_CLASS_REQUIRED)
+        }
+        ServiceError::ExternalClassRequired { field } => {
+            ManageError::at(field, ui::INVALID_CALL_APP)
+        }
         ServiceError::ReferenceMissing { field, .. } => {
             ManageError::at(field, ui::MISSING_APP_REFERENCE)
         }
@@ -305,7 +311,10 @@ pub fn route_error(error: ServiceError) -> ManageError {
         {
             app_error(error, "destinations")
         }
-        ServiceError::ReferenceMissing { field, .. } if *field == "external_class" => {
+        ServiceError::ReferenceMissing { field, .. }
+        | ServiceError::ExternalClassRequired { field }
+            if *field == "external_class" =>
+        {
             app_error(error, "external_class")
         }
         _ => fail(error, Entity::InboundRoute),
@@ -479,9 +488,8 @@ async fn used_by(
 /// Errore delle regole di una rotta: la classe mancante con il suo
 /// messaggio, sul campo delle regole; il resto come sempre.
 pub fn rules_error(error: ServiceError) -> ManageError {
-    let required = yggdrasil_telephony::TelephonyError::ExternalClassRequired.to_string();
     match &error {
-        ServiceError::Invalid { message, .. } if *message == required => with_status(
+        ServiceError::ExternalClassRequired { .. } => with_status(
             error.status(),
             ManageError::at("rules", ui::EXTERNAL_CLASS_REQUIRED),
         ),

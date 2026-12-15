@@ -740,6 +740,38 @@ async fn new_error_codes() {
     assert_eq!(api.status, StatusCode::CONFLICT);
     assert_eq!(api.code, "limit_reached");
     assert_eq!(api.message, "troppi");
+    // Le varianti dedicate (S1-13) rispondono come prima del confronto sul
+    // testo: `Invalid` sul campo e `LimitReached`.
+    let same = |error: ServiceError, invalid: ServiceError| {
+        let (got, want) = (ApiError::from(error), ApiError::from(invalid));
+        assert_eq!(
+            (got.status, got.code, got.message, got.field),
+            (want.status, want.code, want.message, want.field)
+        );
+    };
+    same(
+        ServiceError::PasswordUnchanged,
+        ServiceError::Invalid {
+            field: "new_password",
+            message: "la nuova password deve essere diversa da quella attuale".to_string(),
+        },
+    );
+    same(
+        ServiceError::ExternalClassRequired { field: "rules" },
+        ServiceError::Invalid {
+            field: "rules",
+            message: "serve la classe di servizio per le uscite esterne".to_string(),
+        },
+    );
+    same(
+        ServiceError::TokenLimit {
+            per_tenant: true,
+            message: "troppi".to_string(),
+        },
+        ServiceError::LimitReached {
+            message: "troppi".to_string(),
+        },
+    );
     assert_eq!(ApiError::user_required().code, "user_required");
     assert_eq!(ApiError::token_expired().code, "token_expired");
     assert_eq!(ApiError::token_revoked().code, "token_revoked");

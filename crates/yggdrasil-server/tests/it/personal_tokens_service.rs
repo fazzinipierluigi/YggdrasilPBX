@@ -436,13 +436,16 @@ async fn limits() {
     }
     match personal_tokens::create_token(&fx.state, &fx.tenant, &mario, new_token(None, None)).await
     {
-        Err(ServiceError::LimitReached { message }) => {
+        Err(ServiceError::TokenLimit {
+            per_tenant: false,
+            message,
+        }) => {
             assert_eq!(
                 message,
                 "al massimo 10 token personali attivi: revocarne uno"
             );
         }
-        other => panic!("atteso LimitReached, trovato {other:?}"),
+        other => panic!("atteso TokenLimit, trovato {other:?}"),
     }
     // Revocandone uno si può crearne un altro.
     personal_tokens::revoke_own(&fx.state, &fx.tenant, &mario, &created[0].token.id)
@@ -476,7 +479,10 @@ async fn tenant_limit_is_500() {
     tokens(&fx).insert_many(docs).await.unwrap();
     assert!(matches!(
         personal_tokens::create_token(&fx.state, &fx.tenant, &mario, new_token(None, None)).await,
-        Err(ServiceError::LimitReached { .. })
+        Err(ServiceError::TokenLimit {
+            per_tenant: true,
+            ..
+        })
     ));
     // Revocandone uno del tenant, torna possibile.
     set_token(
@@ -499,7 +505,7 @@ async fn concurrent_creations_respect_limit() {
     let ok = results.iter().filter(|result| result.is_ok()).count();
     let limited = results
         .iter()
-        .filter(|result| matches!(result, Err(ServiceError::LimitReached { .. })))
+        .filter(|result| matches!(result, Err(ServiceError::TokenLimit { .. })))
         .count();
     assert_eq!((ok, limited), (10, 2), "{results:?}");
     assert_eq!(

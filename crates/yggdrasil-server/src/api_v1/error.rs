@@ -3,6 +3,7 @@
 //! `WWW-Authenticate: Bearer`, un 429 `Retry-After`. Il solo punto in cui un [`ServiceError`]
 //! diventa una risposta v1 è `From<ServiceError> for ApiError`.
 
+use crate::services::PASSWORD_UNCHANGED;
 use crate::services::ServiceError;
 use crate::services::call_control::ScopeDenied;
 use axum::Json;
@@ -369,6 +370,15 @@ impl From<ServiceError> for ApiError {
             | ServiceError::TooLarge { field, message } => {
                 Self::new(status, "validation", message).with_field(field)
             }
+            ServiceError::PasswordUnchanged => {
+                Self::new(status, "validation", PASSWORD_UNCHANGED).with_field("new_password")
+            }
+            ServiceError::ExternalClassRequired { field } => Self::new(
+                status,
+                "validation",
+                yggdrasil_telephony::TelephonyError::ExternalClassRequired.to_string(),
+            )
+            .with_field(field),
             ServiceError::TooMany { message } => Self::new(status, "validation", message),
             // Il dettaglio per tasto e per riga sta in `rows` (spec 8a §19),
             // con i campi di oggi; il messaggio resta generico.
@@ -427,7 +437,9 @@ impl From<ServiceError> for ApiError {
                 "Il tenant resterebbe senza utenti attivi che gestiscono utenti e ruoli.",
             ),
             ServiceError::PasswordChangeRequired => Self::password_change_required(),
-            ServiceError::LimitReached { message } => Self::new(status, "limit_reached", message),
+            ServiceError::LimitReached { message } | ServiceError::TokenLimit { message, .. } => {
+                Self::new(status, "limit_reached", message)
+            }
             ServiceError::CallRefused { code, message, .. } => Self::new(status, code, message),
             ServiceError::UnsupportedAuthSource => Self::new(
                 status,

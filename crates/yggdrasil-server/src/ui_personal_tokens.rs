@@ -95,7 +95,8 @@ pub(crate) fn manage_error(error: ServiceError) -> ManageError {
         ),
         ServiceError::NotFound => ManageError::general(texts::NOT_FOUND),
         ServiceError::Forbidden => ManageError::general(texts::FORBIDDEN),
-        ServiceError::LimitReached { message } => ManageError::general(limit_text(&message)),
+        ServiceError::TokenLimit { per_tenant, .. } => ManageError::general(limit_text(per_tenant)),
+        ServiceError::LimitReached { .. } => ManageError::general(limit_text(false)),
         ServiceError::Busy { .. } | ServiceError::Modified => {
             ManageError::general(yggdrasil_ui::users::BUSY)
         }
@@ -103,10 +104,10 @@ pub(crate) fn manage_error(error: ServiceError) -> ManageError {
     }
 }
 
-/// Testo del limite raggiunto: quello del tenant se il messaggio del
-/// servizio nomina il tetto per tenant, altrimenti quello per utente.
-fn limit_text(message: &str) -> &'static str {
-    if message.contains(&format!("{} ", personal_tokens::MAX_ACTIVE_PER_TENANT)) {
+/// Testo del limite raggiunto: quello del tenant se il servizio dice che
+/// il tetto è per tenant, altrimenti quello per utente.
+fn limit_text(per_tenant: bool) -> &'static str {
+    if per_tenant {
         texts::LIMIT_TENANT
     } else {
         texts::LIMIT_USER
@@ -592,27 +593,28 @@ mod tests {
     /// I due limiti, con i messaggi come li scrive il servizio (costruiti dalle
     /// sue costanti).
     #[test]
-    fn limit_text_follows_the_service_messages() {
-        use crate::services::personal_tokens::{MAX_ACTIVE_PER_TENANT, MAX_ACTIVE_PER_USER};
-        let user =
-            format!("al massimo {MAX_ACTIVE_PER_USER} token personali attivi: revocarne uno");
-        let tenant =
-            format!("al massimo {MAX_ACTIVE_PER_TENANT} token personali attivi per tenant");
-        assert_eq!(limit_text(&user), texts::LIMIT_USER);
-        assert_eq!(limit_text(&tenant), texts::LIMIT_TENANT);
+    fn limit_text_follows_the_service_scope() {
+        assert_eq!(limit_text(false), texts::LIMIT_USER);
+        assert_eq!(limit_text(true), texts::LIMIT_TENANT);
         assert_eq!(
-            manage_error(ServiceError::LimitReached { message: tenant }).message,
+            manage_error(ServiceError::TokenLimit {
+                per_tenant: true,
+                message: String::new(),
+            })
+            .message,
             texts::LIMIT_TENANT
         );
     }
 
     #[test]
     fn errors_use_our_texts() {
-        let limit = manage_error(ServiceError::LimitReached {
+        let limit = manage_error(ServiceError::TokenLimit {
+            per_tenant: false,
             message: "al massimo 10 token personali attivi: revocarne uno".to_string(),
         });
         assert_eq!(limit.message, texts::LIMIT_USER);
-        let tenant = manage_error(ServiceError::LimitReached {
+        let tenant = manage_error(ServiceError::TokenLimit {
+            per_tenant: true,
             message: "al massimo 500 token personali attivi per tenant".to_string(),
         });
         assert_eq!(tenant.message, texts::LIMIT_TENANT);

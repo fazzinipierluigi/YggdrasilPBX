@@ -71,7 +71,9 @@ fn missing<'a>(names: impl Iterator<Item = &'a String>, existing: &HashSet<Strin
 fn reorder_failed(error: ServiceError, entity: Entity) -> ManageError {
     let changed = matches!(
         error,
-        ServiceError::Modified | ServiceError::Invalid { field: "rules", .. }
+        ServiceError::Modified
+            | ServiceError::Invalid { field: "rules", .. }
+            | ServiceError::ExternalClassRequired { field: "rules" }
     );
     let status = error.status();
     let error = fail(error, entity);

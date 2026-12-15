@@ -62,7 +62,7 @@ pub mod users;
 pub mod voicemail;
 pub mod webhooks;
 
-pub use error::ServiceError;
+pub use error::{PASSWORD_UNCHANGED, ServiceError};
 
 use crate::tenant::AppState;
 use yggdrasil_telephony::TelephonyError;

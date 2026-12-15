@@ -787,10 +787,7 @@ async fn change_own_password_keeps_current_session() {
             &keep
         )
         .await,
-        Err(ServiceError::Invalid {
-            field: "new_password",
-            ..
-        })
+        Err(ServiceError::PasswordUnchanged)
     ));
     assert!(matches!(
         users::change_own_password(state, tenant, &id, "vecchia-password", "corta", &keep).await,

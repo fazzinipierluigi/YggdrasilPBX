@@ -1196,10 +1196,7 @@ pub async fn change_own_password(
     }
     validate_password("new_password", new)?;
     if new == current {
-        return Err(ServiceError::invalid(
-            "new_password",
-            "la nuova password deve essere diversa da quella attuale",
-        ));
+        return Err(ServiceError::PasswordUnchanged);
     }
     let password_hash = hash(new)?;
     tenant
