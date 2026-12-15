@@ -2691,7 +2691,7 @@ mod ui_twins {
             ),
             (
                 "directory_url_ui",
-                pretty(&ui::DirectoryUrlRow {
+                pretty(&ui::DirectoryUrlView {
                     name: "directory.json".into(),
                     url: "https://pbx.example/d/<token>/directory.json".into(),
                 }),
@@ -2707,7 +2707,7 @@ mod ui_twins {
             ),
             (
                 "extra_line_ui",
-                pretty(&ui::ExtraLineRow {
+                pretty(&ui::ExtraLine {
                     line: 2,
                     extension: "204".into(),
                 }),
@@ -2715,7 +2715,7 @@ mod ui_twins {
             ),
             (
                 "extra_line_default_ui",
-                pretty(&ui::ExtraLineRow::default()),
+                pretty(&ui::ExtraLine::default()),
                 "{\n  \"line\": 0,\n  \"extension\": \"\"\n}",
             ),
             (
@@ -2947,7 +2947,7 @@ mod ui_twins {
             ),
             (
                 "template_error_ui",
-                pretty(&ui::TemplateErrorRow {
+                pretty(&ui::TemplateError {
                     line: Some(4),
                     message: "variabile sconosciuta".into(),
                 }),
@@ -2963,7 +2963,7 @@ mod ui_twins {
             ),
             (
                 "template_error_none_ui",
-                pretty(&ui::TemplateErrorRow {
+                pretty(&ui::TemplateError {
                     line: None,
                     message: "template vuoto".into(),
                 }),

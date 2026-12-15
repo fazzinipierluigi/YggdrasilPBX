@@ -62,7 +62,7 @@ use crate::phones::{
     settings_notes, time_format_label, warning_label,
 };
 use crate::server::{
-    AccessLevel, DirectorySettingsView, ExtensionSlot, ExtraLineRow, FileTemplateRowView,
+    AccessLevel, DirectorySettingsView, ExtensionSlot, ExtraLine, FileTemplateRowView,
     FirmwareRowView, KeyErrorRow, KeyTemplateRow, KeyWarningRow, ManageError, ModelView,
     OverridesForm, PhoneCreate, PhoneDelete, PhoneDetailView, PhoneFormOptions, PhoneKeysView,
     PhoneRow, PhoneUnknownDelete, PhoneUpdate, PhonesView, ProvisioningRotate,
@@ -1108,7 +1108,7 @@ pub struct PhoneValues {
     pub extension: String,
     pub transport: String,
     pub label: String,
-    pub extra_lines: Vec<ExtraLineRow>,
+    pub extra_lines: Vec<ExtraLine>,
     pub expansion_modules: u8,
     pub overrides: OverridesForm,
 }
@@ -1215,11 +1215,11 @@ fn ExtraLinesField(
     let max = model.lines;
     let dect = model.dect;
     let payload = move || {
-        let rows: Vec<ExtraLineRow> = rows
+        let rows: Vec<ExtraLine> = rows
             .get()
             .iter()
             .filter(|(line, _)| *line <= max)
-            .map(|(line, extension)| ExtraLineRow {
+            .map(|(line, extension)| ExtraLine {
                 line: *line,
                 extension: extension.get(),
             })

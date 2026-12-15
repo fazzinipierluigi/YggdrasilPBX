@@ -88,7 +88,7 @@ crate::wire_names!(RefusedReason {
 /// Linea in più di un telefono: la linea 2… del modello con il suo interno
 /// (per una base DECT, il portatile N).
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ExtraLine {
     pub line: u8,
     pub extension: String,

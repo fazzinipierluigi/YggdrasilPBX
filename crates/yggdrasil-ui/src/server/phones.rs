@@ -97,7 +97,7 @@ pub struct PhoneDetailView {
     pub preview: String,
     /// Linee oltre la prima, con il loro interno (mai la password).
     #[serde(default)]
-    pub extra_lines: Vec<ExtraLineRow>,
+    pub extra_lines: Vec<ExtraLine>,
     /// Moduli di espansione montati.
     #[serde(default)]
     pub expansion_modules: u8,
@@ -135,7 +135,7 @@ pub struct PhoneDetailView {
     /// URL della rubrica serviti al telefono, con il token `<token>`;
     /// `None` con la rubrica spenta o un modello senza rubrica remota.
     #[serde(default)]
-    pub directory_urls: Option<Vec<DirectoryUrlRow>>,
+    pub directory_urls: Option<Vec<DirectoryUrlView>>,
 }
 
 /// Ultimo scaricamento della rubrica di un telefono (pezzo 8).
@@ -156,24 +156,11 @@ pub struct DirectoryFetchRow {
     pub unchanged: bool,
 }
 
-/// Un URL della rubrica servito al telefono (token `<token>`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DirectoryUrlRow {
-    /// Nome del file (`yealink-rubrica.xml`, `directory.json`…).
-    pub name: String,
-    pub url: String,
-}
+pub use yggdrasil_wire::phone_files::TemplateError;
+pub use yggdrasil_wire::phones::{DirectoryUrlView, ExtraLine};
 
 fn no_file_template() -> String {
     "none".to_string()
-}
-
-/// Linea in più del telefono: `line` da 2; `extension` vuoto nel modulo
-/// vuol dire nessuna linea.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub struct ExtraLineRow {
-    pub line: u8,
-    pub extension: String,
 }
 
 /// Override del telefono (campi del modulo e della pagina): ogni valore
@@ -375,13 +362,6 @@ pub struct TemplateFailureRow {
     pub message: String,
 }
 
-/// Errore della sorgente con la riga (messaggio del motore già ripulito).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TemplateErrorRow {
-    pub line: Option<u32>,
-    pub message: String,
-}
-
 /// L'editor del file personalizzato (solo con `Phones: Scrittura`).
 /// `Debug` scritto a mano: la sorgente può contenere segreti scritti a mano.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -417,7 +397,7 @@ impl std::fmt::Debug for FileTemplateEditorView {
 /// Poly). Vuoto: salvato senza avvisi.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct TemplateSaveOutcome {
-    pub errors: Vec<TemplateErrorRow>,
+    pub errors: Vec<TemplateError>,
     pub warnings: Vec<String>,
 }
 
@@ -427,7 +407,7 @@ pub struct TemplateSaveOutcome {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct TemplatePreviewView {
     pub text: String,
-    pub errors: Vec<TemplateErrorRow>,
+    pub errors: Vec<TemplateError>,
     pub warnings: Vec<String>,
 }
 
@@ -514,7 +494,7 @@ pub struct PhoneForm {
     pub label: String,
     /// `None`: tiene le linee salvate (nessuna per un telefono nuovo).
     #[serde(default)]
-    pub extra_lines: Option<Vec<ExtraLineRow>>,
+    pub extra_lines: Option<Vec<ExtraLine>>,
     /// Numero di moduli; `None`: tiene il valore salvato (0 per uno nuovo).
     #[serde(default)]
     pub expansion_modules: Option<String>,
@@ -1270,7 +1250,7 @@ impl PhoneExtras {
 }
 
 /// Linee in più dal campo `extra_lines` (`2=101,3=102`; vuoto: nessuna).
-pub fn parse_extra_lines(text: &str) -> Result<Vec<ExtraLineRow>, ManageError> {
+pub fn parse_extra_lines(text: &str) -> Result<Vec<ExtraLine>, ManageError> {
     let invalid = || ManageError::at("extra_lines", crate::phones::INVALID_EXTRA_LINES);
     text.split(',')
         .map(str::trim)
@@ -1278,7 +1258,7 @@ pub fn parse_extra_lines(text: &str) -> Result<Vec<ExtraLineRow>, ManageError> {
         .map(|part| {
             let (line, extension) = part.split_once('=').ok_or_else(invalid)?;
             let line = line.trim().parse::<u8>().map_err(|_| invalid())?;
-            Ok(ExtraLineRow {
+            Ok(ExtraLine {
                 line,
                 extension: extension.trim().to_string(),
             })
@@ -1287,7 +1267,7 @@ pub fn parse_extra_lines(text: &str) -> Result<Vec<ExtraLineRow>, ManageError> {
 }
 
 /// Il campo `extra_lines` delle righe (l'inverso di [`parse_extra_lines`]).
-pub fn format_extra_lines(rows: &[ExtraLineRow]) -> String {
+pub fn format_extra_lines(rows: &[ExtraLine]) -> String {
     rows.iter()
         .map(|row| format!("{}={}", row.line, row.extension.trim()))
         .collect::<Vec<_>>()
@@ -1446,15 +1426,15 @@ mod tests {
         assert_eq!(
             rows,
             vec![
-                ExtraLineRow {
+                ExtraLine {
                     line: 2,
                     extension: "101".into()
                 },
-                ExtraLineRow {
+                ExtraLine {
                     line: 3,
                     extension: String::new()
                 },
-                ExtraLineRow {
+                ExtraLine {
                     line: 4,
                     extension: "102".into()
                 },

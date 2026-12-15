@@ -4743,7 +4743,7 @@ async fn phone_keys_ops_run_the_shared_service_with_its_permissions_and_messages
     // Base DECT con «Portatile 2» e impostazioni proprie; un client che non
     // manda i campi nuovi non li azzera.
     let mut w70b = phone_form("80:5e:c0:aa:16:02", "W70B", "103");
-    w70b.extra_lines = Some(vec![ui::ExtraLineRow {
+    w70b.extra_lines = Some(vec![ui::ExtraLine {
         line: 2,
         extension: "104".into(),
     }]);

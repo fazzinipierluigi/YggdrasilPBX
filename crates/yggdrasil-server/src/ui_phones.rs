@@ -21,7 +21,7 @@ use crate::ui_manage::{
     tenant_guard,
 };
 use yggdrasil_acl::{Level, Module, RequiredPermission};
-use yggdrasil_telephony::provisioning::custom::{TemplateError, TemplateMode};
+use yggdrasil_telephony::provisioning::custom::TemplateMode;
 use yggdrasil_telephony::provisioning::{
     DeviceKind, EffectiveSettings, ExtraLine, Key, KeyAction, KeyContext, KeyError, KeyKind,
     KeyWarning, MODELS, ModelInfo, PhoneInput, PhoneOverrides, PlatformProvisioning, ProvLanguage,
@@ -35,15 +35,14 @@ use yggdrasil_ui::phones::{
 };
 use yggdrasil_ui::server::{
     DhcpHintView, DirectoryFetchRow, DirectoryForm, DirectoryFormatRow, DirectorySettingsView,
-    DirectoryUrlRow, EffectiveKeyRow, EffectiveLineRow, EffectiveSettingsView, ExpansionView,
-    ExtensionSlot, ExtraLineRow, FetchRow, FileTemplateEditorView, FileTemplateRowView,
-    FirmwareRowView, KeyChoices, KeyErrorRow, KeyExtension, KeyRow, KeyTemplateRow,
-    KeyTemplateView, KeyWarningRow, KeysForm, ListenerStatusView, ManageError, ManageFuture,
-    ModelView, OverridesForm, PhoneDetailView, PhoneFirmwareView, PhoneForm, PhoneFormOptions,
-    PhoneKeysView, PhoneRow, PhonesBackend, PhonesView, PlatformProvisioningForm,
-    PlatformProvisioningView, ProvisioningForm, ProvisioningSettingsView, RefusedRow,
-    TemplateErrorRow, TemplateFailureRow, TemplatePreviewView, TemplateSaveOutcome, TftpForm,
-    TftpSettingsView, UnknownPhoneRow,
+    EffectiveKeyRow, EffectiveLineRow, EffectiveSettingsView, ExpansionView, ExtensionSlot,
+    FetchRow, FileTemplateEditorView, FileTemplateRowView, FirmwareRowView, KeyChoices,
+    KeyErrorRow, KeyExtension, KeyRow, KeyTemplateRow, KeyTemplateView, KeyWarningRow, KeysForm,
+    ListenerStatusView, ManageError, ManageFuture, ModelView, OverridesForm, PhoneDetailView,
+    PhoneFirmwareView, PhoneForm, PhoneFormOptions, PhoneKeysView, PhoneRow, PhonesBackend,
+    PhonesView, PlatformProvisioningForm, PlatformProvisioningView, ProvisioningForm,
+    ProvisioningSettingsView, RefusedRow, TemplateFailureRow, TemplatePreviewView,
+    TemplateSaveOutcome, TftpForm, TftpSettingsView, UnknownPhoneRow,
 };
 
 pub const PHONES_ELENCO: RequiredPermission = RequiredPermission {
@@ -315,14 +314,7 @@ fn detail_view(detail: PhoneDetail, preview: String, with_template: bool) -> Pho
             })
             .collect(),
         preview,
-        extra_lines: detail
-            .extra_lines
-            .into_iter()
-            .map(|line| ExtraLineRow {
-                line: line.line,
-                extension: line.extension,
-            })
-            .collect(),
+        extra_lines: detail.extra_lines,
         expansion_modules: detail.expansion_modules,
         overrides: overrides_form(&detail.overrides),
         effective: effective_view(&detail.effective),
@@ -371,16 +363,7 @@ fn detail_view(detail: PhoneDetail, preview: String, with_template: bool) -> Pho
             search: last.search,
             unchanged: last.unchanged,
         }),
-        directory_urls: detail.directory.map(|directory| {
-            directory
-                .formats
-                .into_iter()
-                .map(|format| DirectoryUrlRow {
-                    name: format.name,
-                    url: format.url,
-                })
-                .collect()
-        }),
+        directory_urls: detail.directory.map(|directory| directory.formats),
     }
 }
 
@@ -1577,16 +1560,6 @@ fn parse_file_mode(text: &str) -> Result<TemplateMode, ManageError> {
         .map_err(|_| rejected_field("mode", texts::INVALID_FILE_MODE))
 }
 
-fn template_error_rows(errors: &[TemplateError]) -> Vec<TemplateErrorRow> {
-    errors
-        .iter()
-        .map(|error| TemplateErrorRow {
-            line: error.line,
-            message: error.message.clone(),
-        })
-        .collect()
-}
-
 /// Esito del servizio dei file personalizzati: un modello fuori catalogo
 /// con il testo condiviso, il resto come gli altri telefoni.
 fn files_fail(error: ServiceError) -> ManageError {
@@ -1715,7 +1688,7 @@ fn file_save(
                 warnings: saved.warnings,
             }),
             Err(ServiceError::TemplateErrors(errors)) => Ok(TemplateSaveOutcome {
-                errors: template_error_rows(&errors),
+                errors,
                 warnings: Vec::new(),
             }),
             Err(error) => Err(files_fail(error)),
@@ -1749,7 +1722,7 @@ fn file_preview(
         match service::preview_file_template(&state, &context, &vendor, &model, input, mac).await {
             Ok(preview) => Ok(TemplatePreviewView {
                 text: preview.text,
-                errors: template_error_rows(&preview.errors),
+                errors: preview.errors,
                 warnings: preview.warnings,
             }),
             Err(ServiceError::NotFound) => Err(crate::ui_manage::with_status(

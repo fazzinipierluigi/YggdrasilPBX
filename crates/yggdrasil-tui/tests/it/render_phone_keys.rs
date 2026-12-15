@@ -20,7 +20,7 @@ use yggdrasil_ui::phones::{
     key_warning_text, line_label, position_label,
 };
 use yggdrasil_ui::server::{
-    AccessLevel, ExtraLineRow, KeyRow, KeysForm, OverridesForm, PhoneForm, ProvisioningForm,
+    AccessLevel, ExtraLine, KeyRow, KeysForm, OverridesForm, PhoneForm, ProvisioningForm,
 };
 
 fn tenant() -> App {
@@ -440,7 +440,7 @@ fn w70b_form_has_the_handset_lines_and_keeps_what_it_does_not_show() {
                 extension: "103".into(),
                 transport: "udp".into(),
                 label: String::new(),
-                extra_lines: Some(vec![ExtraLineRow {
+                extra_lines: Some(vec![ExtraLine {
                     line: 2,
                     extension: "104".into(),
                 }]),

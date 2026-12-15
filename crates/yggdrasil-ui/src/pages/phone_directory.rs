@@ -37,7 +37,7 @@ use crate::phones::{
 };
 use crate::server::{
     DirectoryFetchRow, DirectoryFormatRow, DirectorySettingsSave, DirectorySettingsView,
-    DirectoryUrlRow,
+    DirectoryUrlView,
 };
 use leptos::form::ActionForm;
 use leptos::prelude::*;
@@ -295,7 +295,7 @@ fn DirectoryFormats(formats: Vec<DirectoryFormatRow>, masked: bool) -> impl Into
 #[component]
 pub fn DirectoryPhoneCard(
     last: Option<DirectoryFetchRow>,
-    urls: Option<Vec<DirectoryUrlRow>>,
+    urls: Option<Vec<DirectoryUrlView>>,
 ) -> impl IntoView {
     let fetch = match last {
         Some(last) => {

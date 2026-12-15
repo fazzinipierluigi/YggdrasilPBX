@@ -64,7 +64,7 @@ use yggdrasil_ui::phones::{
     directory_vendor_label,
 };
 use yggdrasil_ui::server::{
-    AccessLevel, DirectoryForm, DirectorySettingsView, ExtraLineRow, ManageError, OverridesForm,
+    AccessLevel, DirectoryForm, DirectorySettingsView, ExtraLine, ManageError, OverridesForm,
     PhoneForm, ProvisioningForm,
 };
 
@@ -1554,7 +1554,7 @@ pub fn phone_op(save: &PhoneSave, form: &Form) -> Result<Op, ManageError> {
         (2..=100u8)
             .filter_map(|line| {
                 let value = form.field(line_field(line)?)?.value.trim();
-                (!value.is_empty()).then(|| ExtraLineRow {
+                (!value.is_empty()).then(|| ExtraLine {
                     line,
                     extension: value.to_string(),
                 })
