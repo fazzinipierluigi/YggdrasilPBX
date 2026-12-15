@@ -41,7 +41,7 @@ async fn tenant_of(state: &AppState, slug: &str) -> Result<TenantContext, ApiErr
 }
 
 fn tenant_not_found() -> ApiError {
-    ApiError::new(StatusCode::NOT_FOUND, "not_found", "Tenant non trovato.")
+    ApiError::not_found("Tenant non trovato.")
 }
 
 /// Elenco degli utenti di un tenant.

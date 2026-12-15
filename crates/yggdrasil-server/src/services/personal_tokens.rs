@@ -214,13 +214,6 @@ pub fn can_create(actor: &Actor) -> bool {
     }
 }
 
-fn invalid(field: &'static str, message: &str) -> ServiceError {
-    ServiceError::Invalid {
-        field,
-        message: message.to_string(),
-    }
-}
-
 /// Scadenza nel futuro e al più [`MAX_LIFETIME_DAYS`] giorni dopo `now`
 /// (§8.4).
 pub fn validate_expires_at(expires_at: DateTime, now: DateTime) -> Result<DateTime, ServiceError> {
@@ -228,9 +221,12 @@ pub fn validate_expires_at(expires_at: DateTime, now: DateTime) -> Result<DateTi
         .timestamp_millis()
         .saturating_add(MAX_LIFETIME_DAYS * 86_400_000);
     if expires_at <= now {
-        Err(invalid("expires_at", "la scadenza deve essere nel futuro"))
+        Err(ServiceError::invalid(
+            "expires_at",
+            "la scadenza deve essere nel futuro",
+        ))
     } else if expires_at.timestamp_millis() > limit {
-        Err(invalid(
+        Err(ServiceError::invalid(
             "expires_at",
             "la scadenza non può superare i 366 giorni",
         ))
@@ -256,20 +252,20 @@ pub fn validate_grants(
     for grant in &grants {
         let label = grant.module.label_it();
         if !grantable_to_personal_tokens(grant.module) {
-            return Err(invalid(
+            return Err(ServiceError::invalid(
                 "grants",
                 &format!("{label}: modulo non concedibile a un token personale"),
             ));
         }
         if seen.contains(&grant.module) {
-            return Err(invalid(
+            return Err(ServiceError::invalid(
                 "grants",
                 &format!("{label}: un solo livello per modulo"),
             ));
         }
         seen.push(grant.module);
         if grant.level > level_of(own, grant.module) {
-            return Err(invalid(
+            return Err(ServiceError::invalid(
                 "grants",
                 &format!("{label}: livello sopra i tuoi permessi"),
             ));
@@ -285,7 +281,7 @@ pub fn validate_grants(
         })
         .collect();
     if useful.is_empty() && !me_access {
-        return Err(invalid(
+        return Err(ServiceError::invalid(
             "grants",
             "il token non aprirebbe niente: scegliere almeno un permesso o i dati personali",
         ));
@@ -388,7 +384,7 @@ fn status_filter(status: Option<&str>, now: DateTime) -> Result<Option<Document>
         Some("expired") => Some(doc! { "revoked_at": null, "expires_at": { "$lte": now } }),
         Some("revoked") => Some(doc! { "revoked_at": { "$ne": null } }),
         Some(_) => {
-            return Err(invalid(
+            return Err(ServiceError::invalid(
                 "status",
                 "stato non valido: active, expired o revoked",
             ));
@@ -416,24 +412,22 @@ async fn list_page(
             { "created_at": created, "_id": { "$lt": id } },
         ] });
     }
-    let limit = request.limit.max(1) as usize;
-    let mut docs: Vec<PersonalTokenDoc> = collection(&tenant.db)
+    let limit = request.limit.max(1);
+    let docs: Vec<PersonalTokenDoc> = collection(&tenant.db)
         .find(doc! { "$and": conditions })
         .sort(doc! { "created_at": -1, "_id": -1 })
-        .limit(i64::try_from(limit + 1).unwrap_or(i64::MAX))
+        .limit(i64::from(limit) + 1)
         .await
         .map_err(ServiceError::internal)?
         .try_collect()
         .await
         .map_err(ServiceError::internal)?;
-    let more = docs.len() > limit;
-    docs.truncate(limit);
-    let next_after = if more {
-        docs.last()
-            .map(|token| join_key(&token.created_at.timestamp_millis().to_string(), &token.id))
-    } else {
-        None
-    };
+    let Page {
+        items: docs,
+        next_after,
+    } = Page::from_overfetch(docs, limit, |token| {
+        join_key(&token.created_at.timestamp_millis().to_string(), &token.id)
+    });
     let owners = owners_of(&tenant.db, &docs).await?;
     let items = docs
         .into_iter()

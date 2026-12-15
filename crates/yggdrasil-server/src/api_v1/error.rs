@@ -241,6 +241,20 @@ impl ApiError {
         error
     }
 
+    /// 404 `not_found` con il messaggio dell'elemento che manca.
+    pub fn not_found(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::NOT_FOUND, "not_found", message)
+    }
+
+    /// `NotFound` del servizio come 404 con `message`; ogni altro errore
+    /// come `From<ServiceError>`.
+    pub fn or_not_found(error: ServiceError, message: &str) -> Self {
+        match error {
+            ServiceError::NotFound => Self::not_found(message),
+            error => error.into(),
+        }
+    }
+
     /// 404: percorso sconosciuto sotto `/api/v1`.
     pub fn route_not_found() -> Self {
         Self::new(StatusCode::NOT_FOUND, "not_found", "Percorso sconosciuto.")

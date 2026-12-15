@@ -214,27 +214,20 @@ pub fn max_grantable(actor: &Actor, module: Module) -> Level {
 // Validazione (spec §7.1, §8.2-§8.3)
 // ---------------------------------------------------------------------------
 
-fn invalid(field: &'static str, message: &str) -> ServiceError {
-    ServiceError::Invalid {
-        field,
-        message: message.to_string(),
-    }
-}
-
 /// Nome: 1-60 caratteri, senza spazi ai lati.
 fn validate_name(name: &str) -> Result<String, ServiceError> {
     let trimmed = name.trim();
     if (1..=MAX_NAME).contains(&trimmed.chars().count()) {
         Ok(trimmed.to_string())
     } else {
-        Err(invalid("name", "nome di 1-60 caratteri"))
+        Err(ServiceError::invalid("name", "nome di 1-60 caratteri"))
     }
 }
 
 /// Descrizione facoltativa (vuota vale assente), al più 200 caratteri.
 fn validate_description(description: Option<String>) -> Result<Option<String>, ServiceError> {
     match super::non_empty(description.map(|text| text.trim().to_string())) {
-        Some(text) if text.chars().count() > MAX_DESCRIPTION => Err(invalid(
+        Some(text) if text.chars().count() > MAX_DESCRIPTION => Err(ServiceError::invalid(
             "description",
             "descrizione di al più 200 caratteri",
         )),
@@ -248,13 +241,16 @@ fn validate_grants(grants: Vec<GrantEntry>) -> Result<Vec<GrantEntry>, ServiceEr
     let mut seen = HashSet::new();
     for grant in &grants {
         if !grantable_to_applications(grant.module) {
-            return Err(invalid(
+            return Err(ServiceError::invalid(
                 "grants",
                 "Utenti e ruoli e Applicazioni non si concedono a un'applicazione",
             ));
         }
         if !seen.insert(grant.module) {
-            return Err(invalid("grants", "un solo livello per modulo"));
+            return Err(ServiceError::invalid(
+                "grants",
+                "un solo livello per modulo",
+            ));
         }
     }
     Ok(grants
@@ -266,9 +262,10 @@ fn validate_grants(grants: Vec<GrantEntry>) -> Result<Vec<GrantEntry>, ServiceEr
 /// Scadenza facoltativa, nel futuro.
 fn validate_expires_at(expires_at: Option<DateTime>) -> Result<Option<DateTime>, ServiceError> {
     match expires_at {
-        Some(at) if at <= DateTime::now() => {
-            Err(invalid("expires_at", "la scadenza deve essere nel futuro"))
-        }
+        Some(at) if at <= DateTime::now() => Err(ServiceError::invalid(
+            "expires_at",
+            "la scadenza deve essere nel futuro",
+        )),
         expires_at => Ok(expires_at),
     }
 }
@@ -481,7 +478,7 @@ pub async fn list_applications(
         query.insert("name", doc! { "$gt": after });
     }
     let limit = page.limit.max(1);
-    let mut apps: Vec<ApplicationDoc> = applications(&tenant.db)
+    let apps: Vec<ApplicationDoc> = applications(&tenant.db)
         .find(query)
         .sort(doc! { "name": 1 })
         .limit(i64::from(limit) + 1)
@@ -490,13 +487,10 @@ pub async fn list_applications(
         .try_collect()
         .await
         .map_err(ServiceError::internal)?;
-    let more = apps.len() > limit as usize;
-    apps.truncate(limit as usize);
-    let next_after = if more {
-        apps.last().map(|app| app.name.clone())
-    } else {
-        None
-    };
+    let Page {
+        items: apps,
+        next_after,
+    } = Page::from_overfetch(apps, limit, |app| app.name.clone());
     let ids: Vec<String> = apps.iter().map(|app| app.id.clone()).collect();
     let counts = token_counts(&tenant.db, &ids).await?;
     let items = apps

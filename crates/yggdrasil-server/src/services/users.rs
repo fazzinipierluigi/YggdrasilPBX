@@ -426,13 +426,6 @@ fn platform_action(action: &str) -> Option<&'static str> {
 // Validazione (spec §7.1, Valori)
 // ---------------------------------------------------------------------------
 
-fn invalid(field: &'static str, message: &str) -> ServiceError {
-    ServiceError::Invalid {
-        field,
-        message: message.to_string(),
-    }
-}
-
 /// `^[a-z0-9][a-z0-9._-]{2,63}$`.
 fn validate_username(username: &str) -> Result<(), ServiceError> {
     let mut chars = username.chars();
@@ -443,7 +436,7 @@ fn validate_username(username: &str) -> Result<(), ServiceError> {
     if first_ok && rest_ok && (3..=64).contains(&username.len()) {
         Ok(())
     } else {
-        Err(invalid(
+        Err(ServiceError::invalid(
             "username",
             "nome utente di 3-64 caratteri fra a-z, 0-9, punto, trattino e trattino basso, \
              che inizia con una lettera o una cifra",
@@ -458,7 +451,10 @@ fn validate_display_name(display_name: &str) -> Result<String, ServiceError> {
     if (1..=100).contains(&count) {
         Ok(trimmed.to_string())
     } else {
-        Err(invalid("display_name", "nome di 1-100 caratteri"))
+        Err(ServiceError::invalid(
+            "display_name",
+            "nome di 1-100 caratteri",
+        ))
     }
 }
 
@@ -481,7 +477,7 @@ fn validate_email(email: Option<String>) -> Result<Option<String>, ServiceError>
     if valid {
         Ok(Some(email))
     } else {
-        Err(invalid("email", "indirizzo email non valido"))
+        Err(ServiceError::invalid("email", "indirizzo email non valido"))
     }
 }
 
@@ -489,7 +485,10 @@ fn validate_password(field: &'static str, password: &str) -> Result<(), ServiceE
     if password.chars().count() >= MIN_PASSWORD_LEN {
         Ok(())
     } else {
-        Err(invalid(field, "password troppo corta (minimo 8 caratteri)"))
+        Err(ServiceError::invalid(
+            field,
+            "password troppo corta (minimo 8 caratteri)",
+        ))
     }
 }
 
@@ -516,7 +515,7 @@ fn resolve_roles(
     let mut unique = Vec::new();
     for slug in slugs {
         if !roles.contains_key(&slug) {
-            return Err(invalid("roles", "ruolo inesistente"));
+            return Err(ServiceError::invalid("roles", "ruolo inesistente"));
         }
         if seen.insert(slug.clone()) {
             unique.push(slug);
@@ -677,7 +676,7 @@ pub async fn list_users(
         query.insert("username", doc! { "$gt": after });
     }
     let limit = page.limit.max(1);
-    let mut users: Vec<User> = tenant
+    let users: Vec<User> = tenant
         .db
         .collection::<User>(USERS_COLLECTION)
         .find(query)
@@ -688,13 +687,10 @@ pub async fn list_users(
         .try_collect()
         .await
         .map_err(ServiceError::internal)?;
-    let more = users.len() > limit as usize;
-    users.truncate(limit as usize);
-    let next_after = if more {
-        users.last().map(|user| user.username.clone())
-    } else {
-        None
-    };
+    let Page {
+        items: users,
+        next_after,
+    } = Page::from_overfetch(users, limit, |user| user.username.clone());
     Ok(Page {
         items: views(&tenant.db, users).await?,
         next_after,
@@ -1193,11 +1189,14 @@ pub async fn change_own_password(
     let matches = yggdrasil_auth::verify_password(current, &user.password_hash)
         .map_err(ServiceError::internal)?;
     if !matches {
-        return Err(invalid("current_password", "password attuale errata"));
+        return Err(ServiceError::invalid(
+            "current_password",
+            "password attuale errata",
+        ));
     }
     validate_password("new_password", new)?;
     if new == current {
-        return Err(invalid(
+        return Err(ServiceError::invalid(
             "new_password",
             "la nuova password deve essere diversa da quella attuale",
         ));

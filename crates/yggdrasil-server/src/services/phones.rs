@@ -630,12 +630,7 @@ async fn refresh_index(state: &AppState, tenant: &TenantContext) {
     }
 }
 
-/// Audit del tenant dopo una modifica già applicata.
-async fn record(tenant: &TenantContext, user: &str, action: &str, subject: &str) {
-    if let Err(error) = audit::record(&tenant.db, user, action, subject).await {
-        tracing::warn!("audit del tenant non scritto ({action}, utente {user}): {error:?}");
-    }
-}
+use audit::record_or_warn as record;
 
 /// Input senza campi vuoti: interno ed etichetta vuoti valgono `None`.
 fn cleaned(mut input: PhoneInput) -> PhoneInput {

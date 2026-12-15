@@ -288,10 +288,7 @@ pub async fn list_files(
         .into_iter()
         .filter(|row| vendor.is_none_or(|vendor| row.vendor == vendor))
         .collect();
-    let page = ListQuery {
-        limit: query.limit,
-        cursor: query.cursor,
-    };
+    let page = ListQuery::new(query.limit, query.cursor);
     Ok(axum::Json(paginate_in_order(items, page)?))
 }
 
@@ -474,10 +471,7 @@ pub async fn list_firmware(
         .filter(|row| vendor.is_none_or(|vendor| row.vendor == vendor))
         .filter(|row| outdated.is_none_or(|outdated| (row.outdated > 0) == outdated))
         .collect();
-    let page = ListQuery {
-        limit: query.limit,
-        cursor: query.cursor,
-    };
+    let page = ListQuery::new(query.limit, query.cursor);
     Ok(axum::Json(paginate_in_order(items, page)?))
 }
 

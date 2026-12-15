@@ -15,6 +15,7 @@ use super::error::ApiError;
 use crate::auth::{AuthRejection, SESSION_COOKIE_NAME, TenantPrincipal, password_change_route};
 use crate::platform_auth::PlatformAdminId;
 use crate::services::applications::{self, AppPrincipal, TokenRejection};
+use crate::services::config_audit::{self, ConfigAction};
 use crate::services::personal_tokens::{
     self, PersonalPrincipal, PersonalTokenRejection, limit_key,
 };
@@ -112,6 +113,14 @@ impl V1Caller {
 pub struct V1Tenant {
     pub ctx: TenantContext,
     pub caller: V1Caller,
+}
+
+impl V1Tenant {
+    /// Voce d'audit di configurazione di una scrittura riuscita, con chi
+    /// chiama come attore ([`V1Caller::audit_name`]).
+    pub async fn audit(&self, action: ConfigAction, subject: &str) {
+        config_audit::record(&self.ctx, &self.caller.audit_name(), action, subject).await;
+    }
 }
 
 /// Solo l'utente con la sessione del pannello: cambio della password,

@@ -319,17 +319,10 @@ pub struct EventBus {
     inner: Arc<Inner>,
 }
 
-/// Istante attuale in millisecondi Unix.
-pub(crate) fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
-}
+pub(crate) use crate::util::now_ms;
 
 fn rfc3339(at_ms: i64) -> String {
-    mongodb::bson::DateTime::from_millis(at_ms)
-        .try_to_rfc3339_string()
-        .unwrap_or_default()
+    crate::api_v1::users::rfc3339(mongodb::bson::DateTime::from_millis(at_ms))
 }
 
 fn envelope(id: &str, event: &TenantEvent, at: &str, data: Value) -> Arc<str> {

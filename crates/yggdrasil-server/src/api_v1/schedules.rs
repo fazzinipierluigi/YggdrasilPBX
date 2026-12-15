@@ -20,7 +20,7 @@ use super::page::{ListQuery, ListResponse, paginate};
 use super::users::double_option;
 use super::{ApiError, V1Route, v1_permission};
 use crate::services::ServiceError;
-use crate::services::config_audit::{self, ConfigAction};
+use crate::services::config_audit::ConfigAction;
 use crate::services::schedules::{
     self as service, NewSchedule, ScheduleInfo, SchedulePatch, V1_PREVIEW_DAYS,
 };
@@ -225,12 +225,7 @@ pub struct SchedulePreviewDay {
 
 /// `NotFound` del servizio con il messaggio dell'orario.
 fn schedule_not_found(error: ServiceError) -> ApiError {
-    match error {
-        ServiceError::NotFound => {
-            ApiError::new(StatusCode::NOT_FOUND, "not_found", "L'orario non esiste.")
-        }
-        error => error.into(),
-    }
+    ApiError::or_not_found(error, "L'orario non esiste.")
 }
 
 // --- Handler ---
@@ -268,10 +263,7 @@ pub async fn list(
         })
         .collect();
     items.sort_by(|a, b| a.name.cmp(&b.name));
-    let page = ListQuery {
-        limit: query.limit,
-        cursor: query.cursor,
-    };
+    let page = ListQuery::new(query.limit, query.cursor);
     Ok(Json(paginate(items, |item| item.name.clone(), page)?))
 }
 
@@ -301,7 +293,9 @@ pub async fn create(
         rules: body.rules,
     };
     let created = service::create(&state, &session.ctx, input).await?;
-    record(&session, ConfigAction::ScheduleCreate, &created.name).await;
+    session
+        .audit(ConfigAction::ScheduleCreate, &created.name)
+        .await;
     Ok((StatusCode::CREATED, Json(created)))
 }
 
@@ -327,7 +321,9 @@ pub async fn create_italian_holidays(
     V1Json(body): V1Json<ItalianHolidaysBody>,
 ) -> Result<(StatusCode, Json<ScheduleInfo>), ApiError> {
     let created = service::create_italian_holidays(&state, &session.ctx, &body.name).await?;
-    record(&session, ConfigAction::ScheduleCreate, &created.name).await;
+    session
+        .audit(ConfigAction::ScheduleCreate, &created.name)
+        .await;
     Ok((StatusCode::CREATED, Json(created)))
 }
 
@@ -449,7 +445,7 @@ pub async fn patch_one(
     let info = service::patch(&state, &session.ctx, &name, changes)
         .await
         .map_err(schedule_not_found)?;
-    record(&session, ConfigAction::ScheduleUpdate, &name).await;
+    session.audit(ConfigAction::ScheduleUpdate, &name).await;
     Ok(Json(info))
 }
 
@@ -476,10 +472,6 @@ pub async fn delete_one(
     service::delete(&state, &session.ctx, &name)
         .await
         .map_err(schedule_not_found)?;
-    record(&session, ConfigAction::ScheduleDelete, &name).await;
+    session.audit(ConfigAction::ScheduleDelete, &name).await;
     Ok(StatusCode::NO_CONTENT)
-}
-
-async fn record(session: &V1Tenant, action: ConfigAction, subject: &str) {
-    config_audit::record(&session.ctx, &session.caller.audit_name(), action, subject).await;
 }

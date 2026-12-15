@@ -324,11 +324,7 @@ async fn settle_regeneration(state: AppState, pending: PendingRegeneration) {
         (true, None) => true,
         (true, Some(target)) => reload_reached(&state, target).await,
     };
-    let at_unix = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |elapsed| {
-            i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
-        });
+    let at_unix = crate::ui_calls::now_unix();
     state.regeneration.finish(
         pending,
         RegenerationOutcome {

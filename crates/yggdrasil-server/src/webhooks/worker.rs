@@ -51,9 +51,7 @@ pub struct DeliveryQueue {
     wake: Arc<Notify>,
 }
 
-fn now_ms() -> i64 {
-    DateTime::now().timestamp_millis()
-}
+use crate::util::now_ms;
 
 fn after(wait: Duration) -> i64 {
     now_ms().saturating_add(i64::try_from(wait.as_millis()).unwrap_or(i64::MAX))

@@ -213,6 +213,19 @@ pub async fn record(
     Ok(())
 }
 
+/// Voce d'audit del tenant dopo una modifica già applicata: un errore è
+/// solo un avviso nel log.
+pub(crate) async fn record_or_warn(
+    tenant: &crate::tenant::TenantContext,
+    user: &str,
+    action: &str,
+    subject: &str,
+) {
+    if let Err(error) = record(&tenant.db, user, action, subject).await {
+        tracing::warn!("audit del tenant non scritto ({action}, utente {user}): {error:?}");
+    }
+}
+
 /// Le voci, dalla più vecchia.
 pub async fn list(db: &Database) -> Result<Vec<AuditEntry>, ServiceError> {
     let mut cursor = db

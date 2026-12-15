@@ -21,7 +21,7 @@ use super::page::{ListQuery, ListResponse, paginate};
 use super::users::double_option;
 use super::{ApiError, V1Route, v1_permission};
 use crate::services::ServiceError;
-use crate::services::config_audit::{self, ConfigAction};
+use crate::services::config_audit::ConfigAction;
 use crate::services::extensions::{self as service, ExtensionInfo, ExtensionPatch, NewExtension};
 use crate::services::{follow_me, hotdesk, secretary};
 use crate::tenant::{AppState, TenantContext};
@@ -765,16 +765,9 @@ fn bool_filter(field: &'static str, value: Option<&str>) -> Result<Option<bool>,
     }
 }
 
-fn not_found(message: &str) -> ApiError {
-    ApiError::new(StatusCode::NOT_FOUND, "not_found", message)
-}
-
 /// `NotFound` del servizio con il messaggio dell'interno.
 fn extension_not_found(error: ServiceError) -> ApiError {
-    match error {
-        ServiceError::NotFound => not_found("L'interno non esiste."),
-        error => error.into(),
-    }
+    ApiError::or_not_found(error, "L'interno non esiste.")
 }
 
 // --- Interni ---
@@ -828,10 +821,7 @@ pub async fn list(
         .map(Extension::from)
         .collect();
     items.sort_by(|a, b| a.number.cmp(&b.number));
-    let page = ListQuery {
-        limit: query.limit,
-        cursor: query.cursor,
-    };
+    let page = ListQuery::new(query.limit, query.cursor);
     Ok(Json(paginate(items, |item| item.number.clone(), page)?))
 }
 
@@ -864,13 +854,12 @@ pub async fn create(
     let created =
         service::create_extension_full(&state, &session.ctx, input, body.encryption, webrtc)
             .await?;
-    config_audit::record(
-        &session.ctx,
-        &session.caller.audit_name(),
-        ConfigAction::ExtensionCreate,
-        &webrtc_subject(&created.number, webrtc.then_some(true)),
-    )
-    .await;
+    session
+        .audit(
+            ConfigAction::ExtensionCreate,
+            &webrtc_subject(&created.number, webrtc.then_some(true)),
+        )
+        .await;
     let extension = service::get_extension(&state, &session.ctx, &created.number).await?;
     Ok((
         StatusCode::CREATED,
@@ -955,13 +944,12 @@ pub async fn patch_one(
     let info = service::patch(&state, &session.ctx, &number, changes)
         .await
         .map_err(extension_not_found)?;
-    config_audit::record(
-        &session.ctx,
-        &session.caller.audit_name(),
-        ConfigAction::ExtensionUpdate,
-        &webrtc_subject(&number, webrtc),
-    )
-    .await;
+    session
+        .audit(
+            ConfigAction::ExtensionUpdate,
+            &webrtc_subject(&number, webrtc),
+        )
+        .await;
     Ok(Json(info.into()))
 }
 
@@ -988,13 +976,7 @@ pub async fn delete_one(
     service::delete_extension(&state, &session.ctx, &number)
         .await
         .map_err(extension_not_found)?;
-    config_audit::record(
-        &session.ctx,
-        &session.caller.audit_name(),
-        ConfigAction::ExtensionDelete,
-        &number,
-    )
-    .await;
+    session.audit(ConfigAction::ExtensionDelete, &number).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1023,13 +1005,7 @@ pub async fn set_pin(
     service::set_pin(&state, &session.ctx, &number, &body.pin)
         .await
         .map_err(extension_not_found)?;
-    config_audit::record(
-        &session.ctx,
-        &session.caller.audit_name(),
-        ConfigAction::ExtensionPinSet,
-        &number,
-    )
-    .await;
+    session.audit(ConfigAction::ExtensionPinSet, &number).await;
     let info = service::get_extension(&state, &session.ctx, &number)
         .await
         .map_err(extension_not_found)?;
@@ -1057,13 +1033,9 @@ pub async fn clear_pin(
     service::clear_pin(&state, &session.ctx, &number)
         .await
         .map_err(extension_not_found)?;
-    config_audit::record(
-        &session.ctx,
-        &session.caller.audit_name(),
-        ConfigAction::ExtensionPinClear,
-        &number,
-    )
-    .await;
+    session
+        .audit(ConfigAction::ExtensionPinClear, &number)
+        .await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1089,13 +1061,9 @@ pub async fn sip_password(
     let created = service::regenerate_sip_password(&state, &session.ctx, &number)
         .await
         .map_err(extension_not_found)?;
-    config_audit::record(
-        &session.ctx,
-        &session.caller.audit_name(),
-        ConfigAction::ExtensionSipPassword,
-        &number,
-    )
-    .await;
+    session
+        .audit(ConfigAction::ExtensionSipPassword, &number)
+        .await;
     Ok(Json(SipPassword {
         sip_password: created.sip_password,
     }))
@@ -1192,7 +1160,7 @@ async fn follow_me_view(
     let found = follow_me::get(state, ctx, number)
         .await
         .map_err(extension_not_found)?
-        .ok_or_else(|| not_found("L'interno non ha un follow-me."))?;
+        .ok_or_else(|| ApiError::not_found("L'interno non ha un follow-me."))?;
     let active = follow_me::active(state, ctx, number).await?;
     Ok(FollowMe {
         initial_ring_s: found.initial_ring_s,
@@ -1254,13 +1222,9 @@ pub async fn put_follow_me(
     follow_me::set(&state, &session.ctx, &number, Some(body.into()))
         .await
         .map_err(extension_not_found)?;
-    config_audit::record(
-        &session.ctx,
-        &session.caller.audit_name(),
-        ConfigAction::ExtensionFollowMe,
-        &number,
-    )
-    .await;
+    session
+        .audit(ConfigAction::ExtensionFollowMe, &number)
+        .await;
     Ok(Json(follow_me_view(&state, &session.ctx, &number).await?))
 }
 
@@ -1292,13 +1256,12 @@ pub async fn patch_follow_me(
     follow_me::set_active(&state, &session.ctx, &number, body.active)
         .await
         .map_err(extension_not_found)?;
-    config_audit::record(
-        &session.ctx,
-        &session.caller.audit_name(),
-        ConfigAction::ExtensionFollowMeActive,
-        &on_off(&number, body.active),
-    )
-    .await;
+    session
+        .audit(
+            ConfigAction::ExtensionFollowMeActive,
+            &on_off(&number, body.active),
+        )
+        .await;
     Ok(Json(follow_me_view(&state, &session.ctx, &number).await?))
 }
 
@@ -1323,13 +1286,9 @@ pub async fn delete_follow_me(
     follow_me::set(&state, &session.ctx, &number, None)
         .await
         .map_err(extension_not_found)?;
-    config_audit::record(
-        &session.ctx,
-        &session.caller.audit_name(),
-        ConfigAction::ExtensionFollowMeDelete,
-        &number,
-    )
-    .await;
+    session
+        .audit(ConfigAction::ExtensionFollowMeDelete, &number)
+        .await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1345,7 +1304,7 @@ async fn filter_view(
         .await
         .map_err(extension_not_found)?
         .map(SecretaryFilterView::from)
-        .ok_or_else(|| not_found("L'interno non ha un filtro segretaria."))
+        .ok_or_else(|| ApiError::not_found("L'interno non ha un filtro segretaria."))
 }
 
 /// Filtro segretaria dell'interno; i numeri di `pass_numbers` sono
@@ -1398,13 +1357,9 @@ pub async fn put_secretary_filter(
     secretary::set(&state, &session.ctx, &number, Some(filter))
         .await
         .map_err(extension_not_found)?;
-    config_audit::record(
-        &session.ctx,
-        &session.caller.audit_name(),
-        ConfigAction::ExtensionSecretaryFilter,
-        &number,
-    )
-    .await;
+    session
+        .audit(ConfigAction::ExtensionSecretaryFilter, &number)
+        .await;
     Ok(Json(filter_view(&state, &session, &number).await?))
 }
 
@@ -1436,13 +1391,12 @@ pub async fn patch_secretary_filter(
     secretary::toggle(&state, &session.ctx, &number, body.active)
         .await
         .map_err(extension_not_found)?;
-    config_audit::record(
-        &session.ctx,
-        &session.caller.audit_name(),
-        ConfigAction::ExtensionSecretaryFilterActive,
-        &on_off(&number, body.active),
-    )
-    .await;
+    session
+        .audit(
+            ConfigAction::ExtensionSecretaryFilterActive,
+            &on_off(&number, body.active),
+        )
+        .await;
     Ok(Json(filter_view(&state, &session, &number).await?))
 }
 
@@ -1468,13 +1422,9 @@ pub async fn delete_secretary_filter(
     secretary::set(&state, &session.ctx, &number, None)
         .await
         .map_err(extension_not_found)?;
-    config_audit::record(
-        &session.ctx,
-        &session.caller.audit_name(),
-        ConfigAction::ExtensionSecretaryFilterDelete,
-        &number,
-    )
-    .await;
+    session
+        .audit(ConfigAction::ExtensionSecretaryFilterDelete, &number)
+        .await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1486,7 +1436,7 @@ async fn desk(state: &AppState, ctx: &TenantContext, desk: &str) -> Result<HotDe
         .into_iter()
         .find(|status| status.desk == desk)
         .map(HotDesk::from)
-        .ok_or_else(|| not_found("La postazione non esiste."))
+        .ok_or_else(|| ApiError::not_found("La postazione non esiste."))
 }
 
 /// Gli errori di `hotdesk::login` sul campo del corpo v1 (`extension`, non
@@ -1509,7 +1459,7 @@ fn login_error(error: ServiceError) -> ApiError {
             message,
         }
         .into(),
-        ServiceError::NotFound => not_found("La postazione non esiste."),
+        ServiceError::NotFound => ApiError::not_found("La postazione non esiste."),
         error => error.into(),
     }
 }
@@ -1541,10 +1491,7 @@ pub async fn list_desks(
         .map(HotDesk::from)
         .collect();
     items.sort_by(|a, b| a.desk.cmp(&b.desk));
-    let page = ListQuery {
-        limit: query.limit,
-        cursor: query.cursor,
-    };
+    let page = ListQuery::new(query.limit, query.cursor);
     Ok(Json(paginate(items, |item| item.desk.clone(), page)?))
 }
 
@@ -1595,13 +1542,12 @@ pub async fn set_occupant(
     hotdesk::login(&state, &session.ctx, &number, &body.extension)
         .await
         .map_err(login_error)?;
-    config_audit::record(
-        &session.ctx,
-        &session.caller.audit_name(),
-        ConfigAction::HotDeskLogin,
-        &format!("{number} ← {}", body.extension),
-    )
-    .await;
+    session
+        .audit(
+            ConfigAction::HotDeskLogin,
+            &format!("{number} ← {}", body.extension),
+        )
+        .await;
     Ok(Json(desk(&state, &session.ctx, &number).await?))
 }
 
@@ -1628,13 +1574,7 @@ pub async fn free_desk(
     hotdesk::logout(&state, &session.ctx, &number)
         .await
         .map_err(login_error)?;
-    config_audit::record(
-        &session.ctx,
-        &session.caller.audit_name(),
-        ConfigAction::HotDeskLogout,
-        &number,
-    )
-    .await;
+    session.audit(ConfigAction::HotDeskLogout, &number).await;
     Ok(StatusCode::NO_CONTENT)
 }
 

@@ -325,25 +325,18 @@ struct CdrExportQuery {
     outcome: String,
 }
 
-fn invalid(field: &'static str, message: &str) -> ServiceError {
-    ServiceError::Invalid {
-        field,
-        message: message.to_string(),
-    }
-}
-
 /// Filtro dai parametri del pannello; il Paese e il permesso sui numeri li
 /// mette il servizio.
 fn cdr_filter(query: &CdrExportQuery) -> Result<CdrFilter, ServiceError> {
     let number = query.number.trim();
     let from = day_start(&query.from, false)
-        .map_err(|()| invalid("from", "data non valida (AAAA-MM-GG)"))?;
+        .map_err(|()| ServiceError::invalid("from", "data non valida (AAAA-MM-GG)"))?;
     let to =
-        day_start(&query.to, true).map_err(|()| invalid("to", "data non valida (AAAA-MM-GG)"))?;
+        day_start(&query.to, true).map_err(|()| ServiceError::invalid("to", "data non valida (AAAA-MM-GG)"))?;
     let direction = choice(&query.direction, &DIRECTIONS, |d| d.as_storage_str())
-        .map_err(|()| invalid("direction", "direzione non valida"))?;
+        .map_err(|()| ServiceError::invalid("direction", "direzione non valida"))?;
     let outcome = choice(&query.outcome, &OUTCOMES, |o| o.as_storage_str())
-        .map_err(|()| invalid("outcome", "esito non valido"))?;
+        .map_err(|()| ServiceError::invalid("outcome", "esito non valido"))?;
     Ok(CdrFilter {
         number: (!number.is_empty()).then(|| number.to_string()),
         numbers_allowed: false,

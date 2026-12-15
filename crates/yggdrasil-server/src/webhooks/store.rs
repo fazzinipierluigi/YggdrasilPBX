@@ -191,7 +191,7 @@ pub async fn list_deliveries(
         );
     }
     let limit = page.limit.max(1);
-    let mut items: Vec<DeliveryDoc> = deliveries(db)
+    let items: Vec<DeliveryDoc> = deliveries(db)
         .find(filter)
         .sort(doc! { "created_at": -1, "_id": -1 })
         .limit(i64::from(limit) + 1)
@@ -200,16 +200,9 @@ pub async fn list_deliveries(
         .try_collect()
         .await
         .map_err(ServiceError::internal)?;
-    let more = items.len() > limit as usize;
-    items.truncate(limit as usize);
-    let next_after = if more {
-        items
-            .last()
-            .map(|last| join_key(&last.created_at.timestamp_millis().to_string(), &last.id))
-    } else {
-        None
-    };
-    Ok(Page { items, next_after })
+    Ok(Page::from_overfetch(items, limit, |last| {
+        join_key(&last.created_at.timestamp_millis().to_string(), &last.id)
+    }))
 }
 
 /// La consegna `delivery_id` del webhook; `NotFound` se non c'è o è di un

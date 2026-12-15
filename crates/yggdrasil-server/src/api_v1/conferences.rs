@@ -24,7 +24,7 @@ use crate::services::conferences::{
     self as service, ConferenceLive, LiveParticipant, ParticipantCommand, RoomCommand, RoomInput,
     RoomPatch,
 };
-use crate::services::config_audit::{self, ConfigAction};
+use crate::services::config_audit::ConfigAction;
 use crate::tenant::AppState;
 use axum::Json;
 use axum::extract::{Path, State};
@@ -332,11 +332,7 @@ pub struct RoomListQuery {
 /// `trunk_reachable` (il servizio del pannello lo dà su `user_pin`).
 fn room_error(error: ServiceError) -> ApiError {
     match error {
-        ServiceError::NotFound => ApiError::new(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "La sala di conferenza non esiste.",
-        ),
+        ServiceError::NotFound => ApiError::not_found("La sala di conferenza non esiste."),
         ServiceError::Invalid {
             field: "user_pin",
             message,
@@ -384,7 +380,7 @@ fn room_write_error(
 /// col testo nostro (quello di ARI nel log).
 fn command_error(error: ServiceError, not_found: &str) -> ApiError {
     match error {
-        ServiceError::NotFound => ApiError::new(StatusCode::NOT_FOUND, "not_found", not_found),
+        ServiceError::NotFound => ApiError::not_found(not_found),
         ServiceError::Unavailable { message } => {
             tracing::warn!("v1: comando di conferenza non eseguito: {message}");
             ApiError::new(
@@ -431,10 +427,7 @@ pub async fn list(
         })
         .collect();
     items.sort_by(|a, b| a.number.cmp(&b.number));
-    let page = ListQuery {
-        limit: query.limit,
-        cursor: query.cursor,
-    };
+    let page = ListQuery::new(query.limit, query.cursor);
     Ok(Json(paginate(items, |item| item.number.clone(), page)?))
 }
 
@@ -477,12 +470,9 @@ pub async fn create(
     let created = service::create(&state, &session.ctx, &body.number, input)
         .await
         .map_err(|error| room_write_error(error, Some(&body.number), music_class.as_deref()))?;
-    record(
-        &session,
-        ConfigAction::ConferenceRoomCreate,
-        &created.number,
-    )
-    .await;
+    session
+        .audit(ConfigAction::ConferenceRoomCreate, &created.number)
+        .await;
     Ok((StatusCode::CREATED, Json(created)))
 }
 
@@ -573,7 +563,9 @@ pub async fn patch_one(
     let room = service::patch(&state, &session.ctx, &number, changes)
         .await
         .map_err(|error| room_write_error(error, None, music_class.as_deref()))?;
-    record(&session, ConfigAction::ConferenceRoomUpdate, &number).await;
+    session
+        .audit(ConfigAction::ConferenceRoomUpdate, &number)
+        .await;
     Ok(Json(room))
 }
 
@@ -599,7 +591,9 @@ pub async fn delete_one(
     service::delete(&state, &session.ctx, &number)
         .await
         .map_err(room_error)?;
-    record(&session, ConfigAction::ConferenceRoomDelete, &number).await;
+    session
+        .audit(ConfigAction::ConferenceRoomDelete, &number)
+        .await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -615,7 +609,9 @@ async fn participant(
     service::participant_command(state, &session.ctx, number, channel, command)
         .await
         .map_err(|error| command_error(error, PARTICIPANT_NOT_FOUND))?;
-    record(session, action, &format!("{number} ← {channel}")).await;
+    session
+        .audit(action, &format!("{number} ← {channel}"))
+        .await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -630,7 +626,7 @@ async fn room(
     service::room_command(state, &session.ctx, number, command)
         .await
         .map_err(|error| command_error(error, ROOM_NOT_OPEN))?;
-    record(session, action, number).await;
+    session.audit(action, number).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -821,8 +817,4 @@ pub async fn end(
         ConfigAction::ConferenceRoomEnd,
     )
     .await
-}
-
-async fn record(session: &V1Tenant, action: ConfigAction, subject: &str) {
-    config_audit::record(&session.ctx, &session.caller.audit_name(), action, subject).await;
 }

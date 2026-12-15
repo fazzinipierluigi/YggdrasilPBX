@@ -132,13 +132,7 @@ fn invalid_field(fields: &ContactFields) -> &'static str {
         .map_or("numbers", |e| e.field)
 }
 
-/// Voce d'audit del tenant con `user` come attore: un errore è solo un
-/// avviso nel log.
-pub(crate) async fn record(tenant: &TenantContext, user: &str, action: &str, subject: &str) {
-    if let Err(error) = audit::record(&tenant.db, user, action, subject).await {
-        tracing::warn!("audit del tenant non scritto ({action}, utente {user}): {error:?}");
-    }
-}
+pub(crate) use audit::record_or_warn as record;
 
 /// Rigenera solo se l'archivio è passato da vuoto a pieno o viceversa.
 async fn regenerate_on_crossing(

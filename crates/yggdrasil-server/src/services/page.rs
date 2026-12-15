@@ -22,6 +22,19 @@ pub struct Page<T> {
     pub next_after: Option<String>,
 }
 
+impl<T> Page<T> {
+    /// Pagina da una lettura di al più `limit + 1` voci: la voce in più dice
+    /// che ce ne sono altre e non si restituisce; `next_after` è allora la
+    /// chiave `key` dell'ultima voce restituita.
+    pub fn from_overfetch(mut items: Vec<T>, limit: u32, key: impl Fn(&T) -> String) -> Self {
+        let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+        let more = items.len() > limit;
+        items.truncate(limit);
+        let next_after = if more { items.last().map(key) } else { None };
+        Page { items, next_after }
+    }
+}
+
 /// Chiave composta da due parti.
 pub fn join_key(a: &str, b: &str) -> String {
     format!("{a}{KEY_SEPARATOR}{b}")
@@ -44,6 +57,16 @@ pub(crate) fn invalid_cursor() -> super::ServiceError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn from_overfetch_cuts_the_extra_item() {
+        let page = Page::from_overfetch(vec![1, 2, 3], 2, |n| n.to_string());
+        assert_eq!(page.items, vec![1, 2]);
+        assert_eq!(page.next_after.as_deref(), Some("2"));
+        let last = Page::from_overfetch(vec![1, 2], 2, |n| n.to_string());
+        assert_eq!(last.items, vec![1, 2]);
+        assert_eq!(last.next_after, None);
+    }
 
     #[test]
     fn join_and_split_roundtrip() {

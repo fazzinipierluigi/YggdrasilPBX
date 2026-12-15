@@ -359,11 +359,7 @@ fn vendor_name(vendor: Vendor) -> String {
 }
 
 fn firmware_not_found() -> ApiError {
-    ApiError::new(
-        StatusCode::NOT_FOUND,
-        "not_found",
-        "Il firmware non esiste.",
-    )
+    ApiError::not_found("Il firmware non esiste.")
 }
 
 /// Errore del servizio dei firmware: un file oltre il limite è 413 su `file`
@@ -576,10 +572,7 @@ pub async fn list_firmware(
         })
         .collect();
     entries.sort_by_key(entry_key);
-    let page = ListQuery {
-        limit: query.limit,
-        cursor: query.cursor,
-    };
+    let page = ListQuery::new(query.limit, query.cursor);
     let page = paginate(entries, entry_key, page)?;
     Ok(Json(ListResponse {
         items: page.items.into_iter().map(Into::into).collect(),

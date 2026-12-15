@@ -233,11 +233,7 @@ pub async fn list(
     session: V1User,
     V1Query(query): V1Query<ApplicationListQuery>,
 ) -> Result<Json<ListResponse<ApplicationBody>>, ApiError> {
-    let page = ListQuery {
-        limit: query.limit,
-        cursor: query.cursor,
-    }
-    .to_page_request()?;
+    let page = ListQuery::page(query.limit, query.cursor)?;
     let filter = ApplicationFilter {
         q: query.q,
         active: query.active,

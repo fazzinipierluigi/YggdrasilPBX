@@ -20,7 +20,7 @@ use super::page::{ListQuery, ListResponse};
 use super::users::{double_option, rfc3339};
 use super::{ApiError, V1Route, v1_permission};
 use crate::services::ServiceError;
-use crate::services::config_audit::{self, ConfigAction};
+use crate::services::config_audit::ConfigAction;
 use crate::services::page::Page;
 use crate::services::recordings::{
     self as service, RecordingSettings, RecordingView as ServiceRecordingView,
@@ -310,14 +310,7 @@ fn numbers_visible(session: &V1Tenant) -> bool {
 }
 
 fn recording_not_found(error: ServiceError) -> ApiError {
-    match error {
-        ServiceError::NotFound => ApiError::new(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "La registrazione non esiste.",
-        ),
-        error => error.into(),
-    }
+    ApiError::or_not_found(error, "La registrazione non esiste.")
 }
 
 // --- Handler ---
@@ -350,11 +343,7 @@ pub async fn list(
         extension: text(query.extension),
         origin: origin_filter(query.origin.as_deref())?,
     };
-    let page = ListQuery {
-        limit: query.limit,
-        cursor: query.cursor,
-    }
-    .to_page_request()?;
+    let page = ListQuery::page(query.limit, query.cursor)?;
     let found = service::search(
         &state,
         &session.ctx,
@@ -511,13 +500,9 @@ pub async fn patch_settings(
     }
     let fields = changes.changed_fields().join(", ");
     let settings = service::patch_settings(&state, &session.ctx, changes).await?;
-    config_audit::record(
-        &session.ctx,
-        &session.caller.audit_name(),
-        ConfigAction::SettingsRecordings,
-        &fields,
-    )
-    .await;
+    session
+        .audit(ConfigAction::SettingsRecordings, &fields)
+        .await;
     let used = service::used_bytes(&state, &session.ctx).await?;
     Ok(Json(RecordingsSettings::new(settings, used)))
 }

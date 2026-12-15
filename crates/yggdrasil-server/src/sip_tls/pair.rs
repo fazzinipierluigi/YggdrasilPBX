@@ -103,10 +103,7 @@ pub fn display_date(at: DateTime) -> String {
 
 /// SHA-256 del DER, esadecimale minuscolo.
 fn fingerprint(der: &[u8]) -> String {
-    Sha256::digest(der)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    crate::util::hex(&Sha256::digest(der))
 }
 
 fn ip_from_bytes(bytes: &[u8]) -> Option<IpAddr> {

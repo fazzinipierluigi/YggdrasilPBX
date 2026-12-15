@@ -789,11 +789,7 @@ pub async fn deliveries(
     Path((id, webhook_id)): Path<(String, String)>,
     V1Query(query): V1Query<DeliveryListQuery>,
 ) -> Result<Json<ListResponse<DeliveryBody>>, ApiError> {
-    let page = ListQuery {
-        limit: query.limit,
-        cursor: query.cursor,
-    }
-    .to_page_request()?;
+    let page = ListQuery::page(query.limit, query.cursor)?;
     let page = service::list_deliveries(
         &state,
         &session.ctx,

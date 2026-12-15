@@ -548,15 +548,11 @@ async fn all_networks(state: &AppState) -> Result<Vec<NetworkView>, ApiError> {
 }
 
 fn network_not_found() -> ApiError {
-    ApiError::new(
-        StatusCode::NOT_FOUND,
-        "not_found",
-        "La rete non è nell'elenco.",
-    )
+    ApiError::not_found("La rete non è nell'elenco.")
 }
 
 fn ban_not_found() -> ApiError {
-    ApiError::new(StatusCode::NOT_FOUND, "not_found", "Il blocco non esiste.")
+    ApiError::not_found("Il blocco non esiste.")
 }
 
 /// Chiave dell'elenco dei blocchi: dal più recente (inizio decrescente),
@@ -608,10 +604,7 @@ pub async fn list_networks(
                 && implicit.is_none_or(|implicit| view.implicit == implicit)
         })
         .collect();
-    let page = ListQuery {
-        limit: query.limit,
-        cursor: query.cursor,
-    };
+    let page = ListQuery::new(query.limit, query.cursor);
     let page = paginate(rows, |(key, _)| key.clone(), page)?;
     Ok(Json(ListResponse {
         items: page.items.into_iter().map(|(_, view)| view).collect(),
@@ -810,10 +803,7 @@ pub async fn list_bans(
         .filter(|ban| scope.is_none_or(|scope| ban.scope == scope))
         .collect();
     bans.sort_by_key(ban_key);
-    let page = ListQuery {
-        limit: query.limit,
-        cursor: query.cursor,
-    };
+    let page = ListQuery::new(query.limit, query.cursor);
     let page = paginate(bans, ban_key, page)?;
     let now = DateTime::now();
     Ok(Json(ListResponse {
@@ -931,11 +921,7 @@ pub async fn list_events(
     _platform: V1Platform,
     V1Query(query): V1Query<EventListQuery>,
 ) -> Result<Json<ListResponse<SecurityEventView>>, ApiError> {
-    let page = ListQuery {
-        limit: query.limit,
-        cursor: query.cursor,
-    }
-    .to_page_request()?;
+    let page = ListQuery::page(query.limit, query.cursor)?;
     let before = page
         .after
         .as_deref()

@@ -135,13 +135,6 @@ const DEFAULT_PRIORITY: u8 = 10;
 /// Priorità massima.
 const MAX_PRIORITY: u8 = 99;
 
-fn invalid(field: &'static str, message: &str) -> ServiceError {
-    ServiceError::Invalid {
-        field,
-        message: message.to_string(),
-    }
-}
-
 /// `^[a-z0-9][a-z0-9-]{2,39}$`, diverso dagli slug di sistema.
 fn validate_slug(slug: &str) -> Result<(), ServiceError> {
     let mut chars = slug.chars();
@@ -152,7 +145,7 @@ fn validate_slug(slug: &str) -> Result<(), ServiceError> {
     if first_ok && rest_ok && (3..=40).contains(&slug.len()) && !RESERVED_SLUGS.contains(&slug) {
         Ok(())
     } else {
-        Err(invalid(
+        Err(ServiceError::invalid(
             "slug",
             "identificatore di 3-40 caratteri fra a-z, 0-9 e trattino, che inizia con una \
              lettera o una cifra, diverso da tenant-admin e privacy-admin",
@@ -166,7 +159,7 @@ fn validate_name(name: &str) -> Result<String, ServiceError> {
     if (1..=60).contains(&trimmed.chars().count()) {
         Ok(trimmed.to_string())
     } else {
-        Err(invalid("name", "nome di 1-60 caratteri"))
+        Err(ServiceError::invalid("name", "nome di 1-60 caratteri"))
     }
 }
 
@@ -174,7 +167,7 @@ fn validate_name(name: &str) -> Result<String, ServiceError> {
 fn validate_description(description: Option<String>) -> Result<Option<String>, ServiceError> {
     let description = super::non_empty(description.map(|text| text.trim().to_string()));
     match description {
-        Some(text) if text.chars().count() > 200 => Err(invalid(
+        Some(text) if text.chars().count() > 200 => Err(ServiceError::invalid(
             "description",
             "descrizione di al più 200 caratteri",
         )),
@@ -186,7 +179,7 @@ fn validate_priority(priority: u8) -> Result<u8, ServiceError> {
     if priority <= MAX_PRIORITY {
         Ok(priority)
     } else {
-        Err(invalid("priority", "priorità fra 0 e 99"))
+        Err(ServiceError::invalid("priority", "priorità fra 0 e 99"))
     }
 }
 
@@ -195,7 +188,10 @@ fn validate_grants(grants: Vec<GrantEntry>) -> Result<Vec<GrantEntry>, ServiceEr
     let mut seen = HashSet::new();
     for grant in &grants {
         if !seen.insert(grant.module) {
-            return Err(invalid("grants", "un solo livello per modulo"));
+            return Err(ServiceError::invalid(
+                "grants",
+                "un solo livello per modulo",
+            ));
         }
     }
     Ok(grants)
@@ -312,7 +308,7 @@ pub async fn list_roles(
         None => doc! {},
     };
     let limit = page.limit.max(1);
-    let mut roles: Vec<Role> = tenant
+    let roles: Vec<Role> = tenant
         .db
         .collection::<Role>(ROLES_COLLECTION)
         .find(query)
@@ -323,13 +319,10 @@ pub async fn list_roles(
         .try_collect()
         .await
         .map_err(ServiceError::internal)?;
-    let more = roles.len() > limit as usize;
-    roles.truncate(limit as usize);
-    let next_after = if more {
-        roles.last().map(|role| role.slug.clone())
-    } else {
-        None
-    };
+    let Page {
+        items: roles,
+        next_after,
+    } = Page::from_overfetch(roles, limit, |role| role.slug.clone());
     let mut items = Vec::with_capacity(roles.len());
     for role in roles {
         items.push(view(&tenant.db, role).await?);
