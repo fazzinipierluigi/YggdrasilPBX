@@ -29,7 +29,7 @@ use tokio_util::sync::CancellationToken;
 use utoipa::ToSchema;
 
 pub use super::bus::ProtocolTimings;
-use super::bus::{ConnectionGuard, PendingGuard, PublishedEvent, now_ms};
+use super::bus::{ConnectionGuard, Envelope, PendingGuard, PublishedEvent, now_ms};
 use super::catalog::{self, CATALOG};
 use super::model::{CallEventView, EventEnvelope, ExtensionStateData, PresenceStateData};
 use super::presence::PRESENCE_CHANGED;
@@ -200,7 +200,7 @@ pub struct ConnView<'a> {
 /// uguale, mai un prefisso), tipo sottoscritto, `seq` oltre l'ultimo
 /// esaminato e oltre l'istantanea del tipo; vista `full` o `masked` secondo
 /// i permessi della connessione.
-pub fn deliverable<'a>(conn: &ConnView<'_>, event: &'a PublishedEvent) -> Option<&'a str> {
+pub fn deliverable<'a>(conn: &ConnView<'_>, event: &'a PublishedEvent) -> Option<&'a Envelope> {
     let covered = *conn.subscribed.get(event.kind)?;
     if event.tenant != conn.tenant || event.seq <= conn.last_seq.max(covered) {
         return None;
@@ -210,12 +210,6 @@ pub fn deliverable<'a>(conn: &ConnView<'_>, event: &'a PublishedEvent) -> Option
     } else {
         &event.masked
     })
-}
-
-/// Il messaggio `{"type": "event", "event": <busta>}` dalla busta già
-/// serializzata dal bus (la stessa forma di [`ServerMessage::Event`]).
-fn event_frame(envelope: &str) -> String {
-    format!(r#"{{"type":"event","event":{envelope}}}"#)
 }
 
 /// Chiave della credenziale per i limiti delle connessioni: `token:<id>`
@@ -735,10 +729,13 @@ impl Connection {
             numbers_visible: self.numbers_visible,
             last_seq: self.last_seq,
         };
-        let frame = deliverable(&view, event).map(event_frame);
+        // Il messaggio `{"type": "event", "event": <busta>}` (la forma di
+        // [`ServerMessage::Event`]) è già pronto nel bus, uguale per tutte
+        // le connessioni.
+        let frame = deliverable(&view, event).map(Envelope::frame);
         self.last_seq = self.last_seq.max(event.seq);
         match frame {
-            Some(frame) => send_text(socket, frame, self.timings.write).await,
+            Some(frame) => write(socket, Message::Text(frame), self.timings.write).await,
             None => Ok(()),
         }
     }
@@ -800,12 +797,18 @@ mod tests {
             last_seq: 5,
         };
         let ok = event(6, "acme", "call.started");
-        assert_eq!(deliverable(&conn, &ok), Some(r#"{"v":"masked-6"}"#));
+        assert_eq!(
+            deliverable(&conn, &ok).map(|e| &**e),
+            Some(r#"{"v":"masked-6"}"#)
+        );
         let full = ConnView {
             numbers_visible: true,
             ..conn
         };
-        assert_eq!(deliverable(&full, &ok), Some(r#"{"v":"full-6"}"#));
+        assert_eq!(
+            deliverable(&full, &ok).map(|e| &**e),
+            Some(r#"{"v":"full-6"}"#)
+        );
         for other in ["acme-100", "acm", "ACME", ""] {
             assert_eq!(deliverable(&conn, &event(7, other, "call.started")), None);
         }
@@ -842,7 +845,8 @@ mod tests {
             data: json!({"call": {"id": "1.1"}}),
         };
         let raw = serde_json::to_string(&envelope).unwrap();
-        let framed: serde_json::Value = serde_json::from_str(&event_frame(&raw)).unwrap();
+        let framed: serde_json::Value =
+            serde_json::from_str(Envelope::from(raw).frame().as_str()).unwrap();
         let typed = serde_json::to_value(ServerMessage::Event { event: envelope }).unwrap();
         assert_eq!(framed, typed);
         assert_eq!(
