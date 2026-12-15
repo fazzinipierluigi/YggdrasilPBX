@@ -23,6 +23,7 @@ pub mod security;
 pub mod sip_tls;
 pub mod status;
 mod timestamp;
+pub mod users;
 pub mod voicemail;
 pub mod wire_name;
 

@@ -21,18 +21,7 @@ use serde::{Deserialize, Serialize};
 
 // ------------------------------------------------------------- utenti ----
 
-/// Azioni che chi guarda può fare su un utente (calcolate dal servizio con
-/// le regole di §6.3-§6.6): le altre non compaiono.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Hash)]
-pub struct UserActionsView {
-    /// Nome ed email.
-    pub edit: bool,
-    /// Disattivazione o riattivazione.
-    pub toggle_active: bool,
-    pub delete: bool,
-    pub reset_password: bool,
-    pub set_roles: bool,
-}
+pub use yggdrasil_wire::users::UserActionsView;
 
 /// Un utente del tenant come lo mostrano elenco e TUI.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]

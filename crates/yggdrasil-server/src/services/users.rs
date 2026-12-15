@@ -705,19 +705,7 @@ pub async fn get_user(
     view_of(&tenant.db, id).await
 }
 
-/// Azioni che chi agisce può fare su un utente, con le stesse regole delle
-/// scritture (§6.3-§6.6): pannello e TUI mostrano solo queste. Non dice
-/// nulla dell'ultimo gestore (§6.5), che si controlla solo scrivendo.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct UserActions {
-    /// Nome ed email.
-    pub edit: bool,
-    /// Disattivazione e riattivazione.
-    pub toggle_active: bool,
-    pub delete: bool,
-    pub reset_password: bool,
-    pub set_roles: bool,
-}
+pub use yggdrasil_wire::users::UserActionsView;
 
 /// `actor` può scrivere utenti e ruoli (`Users: Scrittura` propria; la
 /// piattaforma sì, con le sue eccezioni).
@@ -725,15 +713,15 @@ pub fn can_write(actor: &Actor) -> bool {
     require_writer(actor).is_ok()
 }
 
-/// [`UserActions`] di `actor` su ogni utente di `users`, nello stesso
+/// [`UserActionsView`] di `actor` su ogni utente di `users`, nello stesso
 /// ordine.
 pub async fn user_actions(
     tenant: &TenantContext,
     actor: &Actor,
     users: &[UserView],
-) -> Result<Vec<UserActions>, ServiceError> {
+) -> Result<Vec<UserActionsView>, ServiceError> {
     if !can_write(actor) {
-        return Ok(vec![UserActions::default(); users.len()]);
+        return Ok(vec![UserActionsView::default(); users.len()]);
     }
     let roles = all_roles(&tenant.db).await?;
     let tenant_actor = matches!(actor, Actor::Tenant { .. });
@@ -742,7 +730,7 @@ pub async fn user_actions(
         .map(|user| {
             let within = require_within(actor, &levels_of(&user.roles, &roles)).is_ok();
             let other = forbid_self(actor, &user.id).is_ok();
-            UserActions {
+            UserActionsView {
                 edit: within && tenant_actor,
                 toggle_active: within && other && tenant_actor,
                 delete: within && other && tenant_actor,

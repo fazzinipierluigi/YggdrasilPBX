@@ -2364,7 +2364,7 @@ mod ui_twins {
     use yggdrasil_server::services::queue_agents::{AgentLive, QueueLive};
     use yggdrasil_server::services::security::ImplicitRow;
     use yggdrasil_server::services::settings::SmtpTestView;
-    use yggdrasil_server::services::users::UserActions;
+    use yggdrasil_server::services::users::UserActionsView;
     use yggdrasil_server::services::voicemail::VoicemailBoxRow;
     use yggdrasil_server::services::webhooks::WebhookNetworkRow;
     use yggdrasil_server::voicemail::spool::Greetings;
@@ -2599,7 +2599,7 @@ mod ui_twins {
             ok: true,
             reloaded: false,
         };
-        let actions = UserActions {
+        let actions = UserActionsView {
             edit: true,
             toggle_active: false,
             delete: true,
