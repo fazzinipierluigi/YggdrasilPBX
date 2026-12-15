@@ -2727,7 +2727,7 @@ async fn platform(c: &mut Contract, admin: &mut Client, root: &mut Client, f: &F
     .await;
 
     // Sicurezza.
-    let rule = ui::RuleView {
+    let rule = ui::RuleSettings {
         enabled: true,
         threshold: 5,
         window_min: 10,

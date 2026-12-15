@@ -3428,8 +3428,8 @@ async fn dispatch_enforces_permissions_for_recordings() {
 // --- Sicurezza di piattaforma (Fase 2, pezzo 7, Task 9) ---------------------
 
 fn security_ops() -> Vec<Op> {
-    use yggdrasil_ui::server::{AccessView, DetectionSettings, NetworkInput, RuleView};
-    let rule = RuleView {
+    use yggdrasil_ui::server::{AccessView, DetectionSettings, NetworkInput, RuleSettings};
+    let rule = RuleSettings {
         enabled: true,
         threshold: 5,
         window_min: 10,

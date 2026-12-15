@@ -26,7 +26,7 @@ use yggdrasil_ui::security::{
 };
 use yggdrasil_ui::server::{
     AccessView, BanRow, BansView, CheckRow, DetectionSettings, EventView, INVALID_VALUE,
-    ManageError, NetworkInput, NetworkRow, NetworksView, RuleView, WebhookNetworkRow,
+    ManageError, NetworkInput, NetworkRow, NetworksView, RuleSettings, WebhookNetworkRow,
 };
 use yggdrasil_ui::webhooks as webhook_texts;
 
@@ -922,7 +922,7 @@ const RULE_FIELDS: [(&str, [&str; 3]); 4] = [
     ),
 ];
 
-fn rule_view<'a>(settings: &'a DetectionSettings, rule: &str) -> &'a RuleView {
+fn rule_view<'a>(settings: &'a DetectionSettings, rule: &str) -> &'a RuleSettings {
     match rule {
         "sip_password" => &settings.sip_password,
         "sip_scan" => &settings.sip_scan,
@@ -988,9 +988,9 @@ fn seconds_of(form: &Form, name: &'static str) -> Result<u64, ManageError> {
 }
 
 pub fn settings_op(form: &Form) -> Result<Op, ManageError> {
-    let rule = |index: usize| -> Result<RuleView, ManageError> {
+    let rule = |index: usize| -> Result<RuleSettings, ManageError> {
         let [on, threshold, window] = RULE_FIELDS[index].1;
-        Ok(RuleView {
+        Ok(RuleSettings {
             enabled: form.value(on) == "true",
             threshold: number(form, threshold)?,
             window_min: number(form, window)?,

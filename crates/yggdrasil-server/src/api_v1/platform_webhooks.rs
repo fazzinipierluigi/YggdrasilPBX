@@ -11,7 +11,7 @@ use super::error::ErrorBody;
 use super::extract::{V1Json, V1Platform};
 use super::{ApiError, V1Route};
 use crate::ClientAddr;
-use crate::services::webhooks::{self as service, WebhookNetwork};
+use crate::services::webhooks::{self as service, WebhookNetworkRow};
 use crate::tenant::AppState;
 use axum::Json;
 use axum::extract::{Extension, State};
@@ -64,8 +64,8 @@ pub struct WebhookNetworksBody {
     pub networks: Vec<WebhookNetworkBody>,
 }
 
-impl From<WebhookNetwork> for WebhookNetworkBody {
-    fn from(network: WebhookNetwork) -> Self {
+impl From<WebhookNetworkRow> for WebhookNetworkBody {
+    fn from(network: WebhookNetworkRow) -> Self {
         Self {
             network: network.network,
             tenants: network.tenants,
@@ -73,7 +73,7 @@ impl From<WebhookNetwork> for WebhookNetworkBody {
     }
 }
 
-fn body_of(networks: Vec<WebhookNetwork>) -> WebhookNetworksBody {
+fn body_of(networks: Vec<WebhookNetworkRow>) -> WebhookNetworksBody {
     WebhookNetworksBody {
         networks: networks.into_iter().map(WebhookNetworkBody::from).collect(),
     }
@@ -121,7 +121,7 @@ pub async fn put_networks(
     let networks = body
         .networks
         .into_iter()
-        .map(|entry| WebhookNetwork {
+        .map(|entry| WebhookNetworkRow {
             network: entry.network,
             tenants: entry.tenants,
         })

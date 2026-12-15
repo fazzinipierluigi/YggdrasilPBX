@@ -2362,11 +2362,11 @@ mod ui_twins {
     use yggdrasil_server::services::cti::{CtiConsultationView, CtiPartyView};
     use yggdrasil_server::services::extensions::LinkedUser;
     use yggdrasil_server::services::queue_agents::{AgentLive, QueueLive};
-    use yggdrasil_server::services::security::ImplicitNetwork;
+    use yggdrasil_server::services::security::ImplicitRow;
     use yggdrasil_server::services::settings::SmtpTestOutcome;
     use yggdrasil_server::services::users::UserActions;
     use yggdrasil_server::services::voicemail::BoxSummary;
-    use yggdrasil_server::services::webhooks::WebhookNetwork;
+    use yggdrasil_server::services::webhooks::WebhookNetworkRow;
     use yggdrasil_server::voicemail::spool::Greetings;
     use yggdrasil_telephony::contacts::{LinkableUser, LinkedExtension};
     use yggdrasil_telephony::security::RuleSettings;
@@ -2607,11 +2607,11 @@ mod ui_twins {
             set_roles: true,
         };
         let networks = [
-            WebhookNetwork {
+            WebhookNetworkRow {
                 network: "192.168.1.0/24".into(),
                 tenants: Some(vec!["acme".into()]),
             },
-            WebhookNetwork {
+            WebhookNetworkRow {
                 network: "10.1.0.0/16".into(),
                 tenants: None,
             },
@@ -2720,7 +2720,7 @@ mod ui_twins {
             ),
             (
                 "implicit",
-                pretty(&ImplicitNetwork {
+                pretty(&ImplicitRow {
                     network: "10.0.0.0/8".into(),
                     reason: "rete del container".into(),
                 }),
@@ -2878,7 +2878,7 @@ mod ui_twins {
             ),
             (
                 "rule_ui",
-                pretty(&ui::RuleView {
+                pretty(&ui::RuleSettings {
                     enabled: true,
                     threshold: 5,
                     window_min: 10,

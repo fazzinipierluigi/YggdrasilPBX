@@ -198,13 +198,7 @@ impl std::fmt::Debug for DeliveryDetail {
     }
 }
 
-/// Rete interna aperta, come la vedono API, pannello e TUI.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WebhookNetwork {
-    pub network: String,
-    /// `None`: tutti i tenant.
-    pub tenants: Option<Vec<String>>,
-}
+pub use yggdrasil_wire::security::WebhookNetworkRow;
 
 // ---------------------------------------------------------------------------
 // Validazione (spec §8.2, §8.3, §13)
@@ -1151,11 +1145,11 @@ pub async fn retry_delivery(
 // ---------------------------------------------------------------------------
 
 /// Reti interne aperte dalla piattaforma.
-pub async fn webhook_networks(state: &AppState) -> Result<Vec<WebhookNetwork>, ServiceError> {
+pub async fn webhook_networks(state: &AppState) -> Result<Vec<WebhookNetworkRow>, ServiceError> {
     Ok(store::load_networks(&state.mongo.control())
         .await?
         .into_iter()
-        .map(|open| WebhookNetwork {
+        .map(|open| WebhookNetworkRow {
             network: open.network.to_string(),
             tenants: open.tenants,
         })
@@ -1227,8 +1221,8 @@ static NETWORKS_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(())
 pub async fn set_webhook_networks(
     state: &AppState,
     ctx: &super::security::PlatformCtx,
-    networks: Vec<WebhookNetwork>,
-) -> Result<Vec<WebhookNetwork>, ServiceError> {
+    networks: Vec<WebhookNetworkRow>,
+) -> Result<Vec<WebhookNetworkRow>, ServiceError> {
     if networks.len() > MAX_NETWORKS {
         return Err(ServiceError::invalid("networks", "al più 50 reti"));
     }

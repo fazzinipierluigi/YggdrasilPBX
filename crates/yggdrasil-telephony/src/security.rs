@@ -273,23 +273,14 @@ crate::wire_name::wire_names!(RuleId {
     ProvScan => "prov_scan",
 });
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-pub struct RuleSettings {
-    pub enabled: bool,
-    /// Eventi (o account distinti, per `sip_scan`) che fanno scattare il blocco.
-    pub threshold: u32,
-    /// Finestra di conteggio, in minuti.
-    pub window_min: u32,
-}
+pub use yggdrasil_wire::security::RuleSettings;
 
-impl RuleSettings {
-    const fn on(threshold: u32) -> Self {
-        Self {
-            enabled: true,
-            threshold,
-            window_min: 10,
-        }
+/// Regola attiva con soglia `threshold` in 10 minuti.
+const fn rule_on(threshold: u32) -> RuleSettings {
+    RuleSettings {
+        enabled: true,
+        threshold,
+        window_min: 10,
     }
 }
 
@@ -351,10 +342,10 @@ impl Default for SecuritySettings {
         Self {
             networks: Vec::new(),
             access: ServiceAccess::default(),
-            sip_password: RuleSettings::on(5),
-            sip_scan: RuleSettings::on(3),
-            web_login: RuleSettings::on(10),
-            prov_scan: RuleSettings::on(10),
+            sip_password: rule_on(5),
+            sip_scan: rule_on(3),
+            web_login: rule_on(10),
+            prov_scan: rule_on(10),
             ban_base_s: 3600,
             ban_max_s: 7 * 86_400,
             recidive_s: 86_400,

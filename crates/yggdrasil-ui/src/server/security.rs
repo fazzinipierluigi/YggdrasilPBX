@@ -21,12 +21,7 @@ pub struct NetworkRow {
     pub note: String,
 }
 
-/// Una zona implicita, in sola lettura, con il motivo.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
-pub struct ImplicitRow {
-    pub network: String,
-    pub reason: String,
-}
+pub use yggdrasil_wire::security::{ImplicitRow, RuleSettings, WebhookNetworkRow};
 
 /// Chi può usare i quattro servizi: `tutti` o `solo_fidate`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,33 +67,14 @@ pub struct BansView {
     pub settings: DetectionSettings,
 }
 
-/// Una regola di rilevamento.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RuleView {
-    pub enabled: bool,
-    pub threshold: u32,
-    pub window_min: u32,
-}
-
-impl Default for RuleView {
-    /// Come le regole nuove della piattaforma: attiva, 10 eventi in 10 minuti.
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            threshold: 10,
-            window_min: 10,
-        }
-    }
-}
-
 /// Impostazioni del rilevamento (nella scheda «Blocchi»).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DetectionSettings {
-    pub sip_password: RuleView,
-    pub sip_scan: RuleView,
-    pub web_login: RuleView,
+    pub sip_password: RuleSettings,
+    pub sip_scan: RuleSettings,
+    pub web_login: RuleSettings,
     #[serde(default)]
-    pub prov_scan: RuleView,
+    pub prov_scan: RuleSettings,
     pub ban_base_s: u64,
     pub ban_max_s: u64,
     pub recidive_s: u64,
@@ -143,14 +119,6 @@ pub struct BanInput {
     pub ip: String,
     pub duration_s: String,
     pub scope: String,
-}
-
-/// Una rete interna aperta ai webhook (Fase 4, pezzo 9): `tenants` a `None`
-/// vale per tutti i tenant.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
-pub struct WebhookNetworkRow {
-    pub network: String,
-    pub tenants: Option<Vec<String>>,
 }
 
 /// Elenco delle reti, zone implicite e accesso. Accesso dichiarato: sessione

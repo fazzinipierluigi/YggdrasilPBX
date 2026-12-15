@@ -16,6 +16,7 @@ pub mod phone_keys;
 pub mod phones;
 pub mod provisioning;
 pub mod recordings;
+pub mod security;
 mod timestamp;
 pub mod voicemail;
 pub mod wire_name;

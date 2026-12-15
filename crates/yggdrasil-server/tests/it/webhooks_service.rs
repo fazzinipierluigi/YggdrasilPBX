@@ -18,7 +18,7 @@ use yggdrasil_server::services::applications::{self, ApplicationPatch};
 use yggdrasil_server::services::page::PageRequest;
 use yggdrasil_server::services::security::PlatformCtx;
 use yggdrasil_server::services::webhooks::{
-    self, NewWebhook, WebhookNetwork, WebhookPatch, WebhookStatus,
+    self, NewWebhook, WebhookNetworkRow, WebhookPatch, WebhookStatus,
 };
 use yggdrasil_server::services::{ServiceError, audit, platform_audit};
 
@@ -181,8 +181,8 @@ fn ctx() -> PlatformCtx {
     }
 }
 
-fn net(network: &str, tenants: Option<&[&str]>) -> WebhookNetwork {
-    WebhookNetwork {
+fn net(network: &str, tenants: Option<&[&str]>) -> WebhookNetworkRow {
+    WebhookNetworkRow {
         network: network.to_string(),
         tenants: tenants.map(names),
     }
@@ -1055,7 +1055,7 @@ async fn delete_cascades() {
 // Reti della piattaforma
 // ---------------------------------------------------------------------------
 
-async fn network_error(fx: &Fx, networks: Vec<WebhookNetwork>) -> String {
+async fn network_error(fx: &Fx, networks: Vec<WebhookNetworkRow>) -> String {
     match webhooks::set_webhook_networks(&fx.state, &ctx(), networks).await {
         Err(ServiceError::Invalid { field, message }) => {
             assert_eq!(field, "networks");
@@ -1125,7 +1125,7 @@ async fn networks_validation() {
             .await
             .contains("10.0.0.0/8")
     );
-    let many: Vec<WebhookNetwork> = (0..51)
+    let many: Vec<WebhookNetworkRow> = (0..51)
         .map(|n| net(&format!("10.0.{n}.0/24"), None))
         .collect();
     assert!(network_error(&fx, many).await.contains("50"));

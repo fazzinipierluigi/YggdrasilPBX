@@ -1810,7 +1810,7 @@ impl fmt::Debug for ServerMsg {
 mod tests {
     use super::*;
     use tokio::io::BufReader;
-    use yggdrasil_ui::server::RuleView;
+    use yggdrasil_ui::server::RuleSettings;
 
     fn ext() -> ExtensionInput {
         ExtensionInput {
@@ -2274,22 +2274,22 @@ mod tests {
             Op::PlatformSecurityEvents,
             Op::PlatformSecuritySettingsSet {
                 input: DetectionSettings {
-                    sip_password: RuleView {
+                    sip_password: RuleSettings {
                         enabled: true,
                         threshold: 5,
                         window_min: 10,
                     },
-                    sip_scan: RuleView {
+                    sip_scan: RuleSettings {
                         enabled: true,
                         threshold: 10,
                         window_min: 10,
                     },
-                    web_login: RuleView {
+                    web_login: RuleSettings {
                         enabled: false,
                         threshold: 8,
                         window_min: 10,
                     },
-                    prov_scan: RuleView::default(),
+                    prov_scan: RuleSettings::default(),
                     ban_base_s: 3600,
                     ban_max_s: 86_400,
                     recidive_s: 604_800,
