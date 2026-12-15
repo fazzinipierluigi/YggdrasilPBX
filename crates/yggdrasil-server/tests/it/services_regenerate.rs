@@ -139,11 +139,12 @@ async fn concurrent_requests_coalesce() {
     );
 }
 
-/// Un supervisore finto in `Running`: a ogni notifica di reload conta un
+/// Un supervisore finto ancora in `Starting` (come prima del primo health
+/// check, quando i reload arrivano già): a ogni notifica di reload conta un
 /// reload riuscito.
 fn fake_supervisor(state: &AppState) -> tokio::sync::watch::Sender<AsteriskStatus> {
     let (status, _) = yggdrasil_asterisk_supervisor::status_channel();
-    status.send_modify(|current| current.state = AsteriskState::Running);
+    assert_eq!(status.borrow().state, AsteriskState::Starting);
     let reload = state.asterisk_reload.clone();
     let publisher = status.clone();
     tokio::spawn(async move {

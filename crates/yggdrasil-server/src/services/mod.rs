@@ -330,15 +330,20 @@ async fn settle_regeneration(state: AppState, pending: PendingRegeneration) {
     );
 }
 
-/// Il supervisore ha contato `target` reload e l'ultimo è riuscito. Con
-/// Asterisk non in `Running` il reload non arriva: `false` subito.
+/// Il supervisore ha contato `target` reload e l'ultimo è riuscito. Il
+/// reload arriva solo con il processo vivo (`Starting`, prima del primo
+/// health check, o `Running`): negli altri stati `false` subito.
 async fn reload_reached(state: &AppState, target: u32) -> bool {
     use yggdrasil_asterisk_supervisor::AsteriskState;
     let mut status = state.asterisk_status.clone();
     let settled = tokio::time::timeout(
         RELOAD_SETTLE_TIMEOUT,
         status.wait_for(|current| {
-            current.reloads >= target || current.state != AsteriskState::Running
+            current.reloads >= target
+                || !matches!(
+                    current.state,
+                    AsteriskState::Starting | AsteriskState::Running
+                )
         }),
     )
     .await;
