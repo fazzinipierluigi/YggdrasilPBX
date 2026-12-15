@@ -18,6 +18,7 @@ members = [
     "crates/yggdrasil-shared",
     "crates/yggdrasil-auth",
     "crates/yggdrasil-testkit",
+    "crates/yggdrasil-wire",
     "muspell",
 ]
 
@@ -43,6 +44,7 @@ yggdrasil-updater = { path = "crates/yggdrasil-updater" }
 yggdrasil-ui = { path = "crates/yggdrasil-ui" }
 yggdrasil-tui = { path = "crates/yggdrasil-tui" }
 yggdrasil-testkit = { path = "crates/yggdrasil-testkit" }
+yggdrasil-wire = { path = "crates/yggdrasil-wire" }
 mongodb = "3.9.1"
 serde = { version = "1.0.229", features = ["derive"] }
 thiserror = "2.0.20"
@@ -108,6 +110,9 @@ base64 = "0.23.1"
 utoipa = "5"
 percent-encoding = "2.3.2"
 serde_json = "1.0.151"
+# Date: `Date` del date_picker della UI, RFC 3339 di `yggdrasil_wire::Timestamp`.
+# Senza feature predefinite: ogni crate attiva solo quelle che usa.
+time = { version = "0.3.55", default-features = false }
 inventory = "0.3.24"
 # Client WebSocket degli eventi ARI: stessa versione già nel Cargo.lock tramite
 # axum (`cargo tree -i tokio-tungstenite`), solo `ws://` in loopback (nessun TLS).

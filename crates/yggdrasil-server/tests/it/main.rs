@@ -172,6 +172,7 @@ mod webhooks_delivery;
 mod webhooks_net;
 mod webhooks_service;
 mod webrtc_proxy;
+mod wire_invariance;
 
 /// File di `tests/` compilati come binari separati (`[[test]]` in Cargo.toml).
 const SEPARATE_BINARIES: &[&str] = &["ui_server_fn_access", "ui_server_fn_undeclared"];

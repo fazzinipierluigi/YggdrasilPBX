@@ -10,18 +10,17 @@ pub struct Mac(String);
 impl Mac {
     /// Accetta 12 cifre esadecimali, con separatori `:`, `-` o `.` e
     /// maiuscole; norma in minuscolo senza separatori.
+    /// Nessun `trim`: il provisioning (nomi di file, user agent) rifiuta un
+    /// MAC con spazi; chi lo riceve da un utente li toglie prima.
     pub fn parse(text: &str) -> Result<Mac, TelephonyError> {
-        let digits: String = text
-            .chars()
-            .filter(|c| !matches!(c, ':' | '-' | '.'))
-            .collect();
-        if digits.len() != 12 || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err(TelephonyError::InvalidValue(format!(
-                "MAC non valido: {}",
-                crate::provisioning::clean_user_agent(text)
-            )));
-        }
-        Ok(Mac(digits.to_ascii_lowercase()))
+        yggdrasil_wire::mac::mac_digits(text)
+            .map(Mac)
+            .ok_or_else(|| {
+                TelephonyError::InvalidValue(format!(
+                    "MAC non valido: {}",
+                    crate::provisioning::clean_user_agent(text)
+                ))
+            })
     }
 
     /// 12 cifre minuscole.
@@ -75,6 +74,14 @@ mod tests {
         ] {
             assert!(Mac::parse(text).is_err(), "{text}");
         }
+    }
+
+    /// Il provisioning (nomi di file, user agent) non toglie gli spazi: un
+    /// MAC con spazi resta rifiutato come prima (Task 11, W1).
+    #[test]
+    fn mac_parse_does_not_trim() {
+        assert!(Mac::parse(" 805ec0aa1601").is_err());
+        assert!(Mac::parse("805ec0aa1601 ").is_err());
     }
 
     #[test]

@@ -1407,16 +1407,11 @@ pub fn directory_vendor_label(vendor: Option<&str>) -> String {
 
 // ------------------------------------------------------- validazioni ----
 
-/// Le 12 cifre esadecimali minuscole del MAC, se il testo è un MAC (come
-/// `Mac::parse`: separatori `:`, `-`, `.` e maiuscole ammessi).
+/// Le 12 cifre esadecimali minuscole del MAC, se il testo è un MAC (lo
+/// stesso nucleo di `Mac::parse`: separatori `:`, `-`, `.` e maiuscole
+/// ammessi). Il modulo toglie prima gli spazi ai bordi.
 fn mac_digits(text: &str) -> Option<String> {
-    let digits: String = text
-        .trim()
-        .chars()
-        .filter(|c| !matches!(c, ':' | '-' | '.'))
-        .collect();
-    (digits.len() == 12 && digits.bytes().all(|b| b.is_ascii_hexdigit()))
-        .then(|| digits.to_ascii_lowercase())
+    yggdrasil_wire::mac::mac_digits(text.trim())
 }
 
 fn with_colons(digits: &str) -> String {
@@ -1557,6 +1552,11 @@ mod tests {
             assert_eq!(parse_mac(text), Err(INVALID_MAC), "{text}");
         }
         assert_eq!(format_mac(" boh "), "boh");
+        // Il modulo toglie gli spazi ai bordi (il nucleo comune no).
+        assert_eq!(
+            parse_mac(" 80-5E-C0-AA-16-01 "),
+            Ok("80:5e:c0:aa:16:01".to_string())
+        );
     }
 
     #[test]

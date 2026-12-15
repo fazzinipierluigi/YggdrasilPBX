@@ -41,7 +41,9 @@ serde_json.workspace = true
 web-sys = { workspace = true, features = ["Blob", "CloseEvent", "DomRect", "DragEvent", "File", "FileList", "FormData", "History", "HtmlAudioElement", "HtmlInputElement", "HtmlMediaElement", "Location", "MediaQueryList", "MessageEvent", "NodeList", "ProgressEvent", "Storage", "UrlSearchParams", "WebSocket", "XmlHttpRequest", "XmlHttpRequestEventTarget", "XmlHttpRequestUpload"] }
 js-sys.workspace = true
 # Solo `Date` per il componente date_picker; senza feature predefinite.
-time = { version = "0.3.55", default-features = false }
+time.workspace = true
+# `parse_mac` e i tipi condivisi con server e TUI.
+yggdrasil-wire.workspace = true
 
 [dev-dependencies]
 yggdrasil-testkit = { workspace = true }

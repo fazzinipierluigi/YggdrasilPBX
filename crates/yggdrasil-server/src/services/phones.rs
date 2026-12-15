@@ -546,9 +546,10 @@ fn internal(error: TelephonyError) -> ServiceError {
     ServiceError::internal(error)
 }
 
-/// MAC del percorso: uno non valido non indica nessun telefono (404).
+/// MAC del percorso: uno non valido non indica nessun telefono (404). Gli
+/// spazi ai bordi, scritti da un utente (REST, TUI, UI), non contano.
 fn path_mac(mac: &str) -> Result<Mac, ServiceError> {
-    Mac::parse(mac).map_err(|_| ServiceError::NotFound)
+    Mac::parse(mac.trim()).map_err(|_| ServiceError::NotFound)
 }
 
 /// Controlli di forma dell'input, con il campo responsabile.
@@ -634,6 +635,8 @@ use audit::record_or_warn as record;
 
 /// Input senza campi vuoti: interno ed etichetta vuoti valgono `None`.
 fn cleaned(mut input: PhoneInput) -> PhoneInput {
+    // MAC scritto da un utente (REST, TUI, UI): spazi ai bordi tolti.
+    input.mac = input.mac.trim().to_string();
     input.extension = non_empty(input.extension.map(|e| e.trim().to_string()));
     input
 }
