@@ -23,6 +23,7 @@ use crate::security::{
 use jiff::Timestamp;
 use mongodb::bson::DateTime;
 use std::collections::BTreeSet;
+use std::fmt::Write;
 use std::net::IpAddr;
 use std::time::Duration;
 use yggdrasil_db::MongoContext;
@@ -146,7 +147,7 @@ pub fn render_firewall_acl(input: &AclInput) -> (String, AclStats) {
     let mut text = format!("[{FIREWALL_ACL}]\ntype = acl\n");
     for (cidr, permit) in rules {
         let verb = if permit { "permit" } else { "deny" };
-        text.push_str(&format!("{verb} = {cidr}\n"));
+        let _ = writeln!(text, "{verb} = {cidr}");
     }
     text.push('\n');
     (text, stats)
@@ -169,7 +170,7 @@ pub fn endpoint_acl_lines(networks: &[Cidr]) -> String {
     }
     let mut text = "deny = 0.0.0.0/0.0.0.0\ndeny = ::/0\n".to_string();
     for network in networks {
-        text.push_str(&format!("permit = {network}\n"));
+        let _ = writeln!(text, "permit = {network}");
     }
     text
 }

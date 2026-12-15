@@ -5,6 +5,9 @@
 //! fuori scope qui. Vedi
 //! `docs/superpowers/specs/2026-09-27-telephony-domain-entities-design.md`.
 
+// `write!` sul buffer invece di `push_str(&format!(…))` (T-10).
+#![warn(clippy::format_push_string)]
+
 pub mod astdb;
 pub mod cdr;
 pub mod class_of_service;

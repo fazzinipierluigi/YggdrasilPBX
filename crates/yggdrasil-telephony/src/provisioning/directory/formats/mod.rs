@@ -14,6 +14,7 @@ use super::{
     DialNumber, DirectoryEntry, DirectoryFormat, DirectoryList, DirectoryQuery, NumberKind,
 };
 use crate::provisioning::GeneratedFile;
+use std::fmt::Write;
 
 /// Contesto del rendering: URL della directory del telefono
 /// (`{public_url}/_prov/{token}/dir/{mac}`, per i collegamenti del
@@ -100,7 +101,7 @@ pub(crate) fn query_value(value: &str) -> String {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
             out.push(char::from(byte));
         } else {
-            out.push_str(&format!("%{byte:02X}"));
+            let _ = write!(out, "%{byte:02X}");
         }
     }
     out

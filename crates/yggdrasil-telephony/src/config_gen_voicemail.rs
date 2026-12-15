@@ -54,7 +54,7 @@
 //! `kind: voicemail_access,mailbox: {casella}` ([`access_marker`], vuota per
 //! `*98` e `voicemail_main`) prima di `VoiceMailMain`.
 
-use super::{DIAL_HANGUP, context_name, dialplan_name, exten_block};
+use super::{DIAL_HANGUP, context_name, dialplan_name, exten_block_into};
 use crate::error::TelephonyError;
 use crate::extension::{Extension, is_numeric_number};
 use crate::voicemail::{
@@ -62,6 +62,7 @@ use crate::voicemail::{
     stored_box_validation, written_pin_hash, written_pin_hashes,
 };
 use std::collections::{BTreeMap, HashMap};
+use std::fmt::Write;
 use std::path::Path;
 use yggdrasil_db::{MongoContext, TenantSlug};
 
@@ -147,20 +148,21 @@ pub fn render_voicemail_conf(tenants: &[TenantVoicemail]) -> String {
                     minpassword = 4\n\n"
         .to_string();
     for tenant in tenants {
-        text.push_str(&format!("[{}]\n", voicemail_context(&tenant.slug)));
+        let _ = writeln!(text, "[{}]", voicemail_context(&tenant.slug));
         for entry in &tenant.boxes {
             let mailbox = &entry.mailbox;
             if !usable(mailbox) {
                 continue;
             }
-            text.push_str(&format!(
-                "{} => {},{},,,attach=no|maxmsg={}|maxsecs={}\n",
+            let _ = writeln!(
+                text,
+                "{} => {},{},,,attach=no|maxmsg={}|maxsecs={}",
                 mailbox.extension,
                 mailbox.pin.expose(),
                 dialplan_name(&entry.name),
                 mailbox.max_messages,
                 mailbox.max_seconds
-            ));
+            );
         }
         text.push('\n');
     }
@@ -376,7 +378,8 @@ pub(super) fn box_dialplan(
     let mut text = format!("[{context}]\n");
     for greeting in [Greeting::Unavailable, Greeting::Busy, Greeting::None] {
         let flag = greeting.flag();
-        text.push_str(&exten_block(
+        exten_block_into(
+            &mut text,
             flag,
             &[
                 format!("Set(CHANNEL(language)={language})"),
@@ -385,15 +388,16 @@ pub(super) fn box_dialplan(
                 format!("VoiceMail({number}@{},{flag})", voicemail_context(slug)),
                 DIAL_HANGUP.to_string(),
             ],
-        ));
+        );
     }
-    text.push_str(&exten_block(
+    exten_block_into(
+        &mut text,
         VOICEMAIL_END_EXTEN,
         &[
             "UserEvent(YggStep,kind: voicemail_end,status: ${VMSTATUS})".to_string(),
             "Return()".to_string(),
         ],
-    ));
+    );
     text.push('\n');
     text
 }
@@ -413,19 +417,19 @@ pub(super) fn access_marker(mailbox: &str) -> String {
 /// Context [`main_context`]: `VoiceMailMain` chiede numero e PIN; dopo
 /// tre PIN sbagliati la chiamata si chiude (`maxlogins = 3`).
 pub(super) fn main_dialplan(slug: &str, language: &str) -> String {
-    format!(
-        "[{}]\n{}\n",
-        main_context(slug),
-        exten_block(
-            "s",
-            &[
-                format!("Set(CHANNEL(language)={language})"),
-                access_marker(""),
-                format!("VoiceMailMain(@{})", voicemail_context(slug)),
-                DIAL_HANGUP.to_string(),
-            ],
-        )
-    )
+    let mut out = format!("[{}]\n", main_context(slug));
+    exten_block_into(
+        &mut out,
+        "s",
+        &[
+            format!("Set(CHANNEL(language)={language})"),
+            access_marker(""),
+            format!("VoiceMailMain(@{})", voicemail_context(slug)),
+            DIAL_HANGUP.to_string(),
+        ],
+    );
+    out.push('\n');
+    out
 }
 
 /// Secondi di squillo predefiniti dell'interno prima della casella, con

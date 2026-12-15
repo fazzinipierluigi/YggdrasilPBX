@@ -28,13 +28,14 @@ use super::{
     DIAL_HANGUP, DND_CONTROL_CONTEXT, DND_DESK_EVENT, DND_EVENT, DND_OFF_CODE, DND_ON_CODE,
     DND_TOGGLE_CODE, MARKER_DND, STEP_EVENT, desk_check_steps, desk_occupant_crossed_step,
     desk_occupant_step, dnd_context, dnd_device, dnd_key, dnd_queue_device, dnd_set_context,
-    exten_block,
+    exten_block_into,
 };
 use crate::astdb;
 use crate::extension::Extension;
 use crate::follow_me::FollowMe;
 use crate::route::DestinationKind;
 use crate::voicemail::Greeting;
+use std::fmt::Write;
 
 /// Etichetta dell'uscita del non disturbare, in ogni exten con il controllo.
 const DND_LABEL: &str = "dnd";
@@ -151,7 +152,7 @@ pub(super) fn dnd_dialplan(
         ));
         steps.push(format!("Goto({sys_dnd},${{YGG_AGENT}},1)"));
         steps.extend(refuse_steps(language));
-        internal.push_str(&exten_block(code, &steps));
+        exten_block_into(&mut internal, code, &steps);
     }
     // `*76{n}`: solo l'interno `n` stesso (anche da una postazione che
     // occupa); è anche l'exten dell'hint della spia.
@@ -164,11 +165,12 @@ pub(super) fn dnd_dialplan(
         ));
         steps.push(format!("Goto({sys_dnd},{number},1)"));
         steps.extend(refuse_steps(language));
-        internal.push_str(&exten_block(&exten, &steps));
-        internal.push_str(&format!(
-            "exten => {exten},hint,{}\n",
+        exten_block_into(&mut internal, &exten, &steps);
+        let _ = writeln!(
+            internal,
+            "exten => {exten},hint,{}",
             dnd_device(slug, number)
-        ));
+        );
     }
     // `*76{p}`: il tasto del telefono della postazione inverte il non
     // disturbare dell'occupante; rifiuto se è libera o se chi chiama non è
@@ -186,17 +188,15 @@ pub(super) fn dnd_dialplan(
             format!("Goto({sys_dnd},${{YGG_U}},1)"),
         ]);
         steps.extend(refuse_steps(language));
-        internal.push_str(&exten_block(&exten, &steps));
-        internal.push_str(&format!(
-            "exten => {exten},hint,{}\n",
-            dnd_device(slug, desk)
-        ));
+        exten_block_into(&mut internal, &exten, &steps);
+        let _ = writeln!(internal, "exten => {exten},hint,{}", dnd_device(slug, desk));
     }
 
     let mut contexts = format!("[{sys_dnd}]\n");
     for number in numbers {
         let key = dnd_key(slug, number);
-        contexts.push_str(&exten_block(
+        exten_block_into(
+            &mut contexts,
             number,
             &[
                 "Answer()".to_string(),
@@ -209,14 +209,14 @@ pub(super) fn dnd_dialplan(
                     .to_string(),
                 "Hangup(16)".to_string(),
             ],
-        ));
+        );
     }
     contexts.push('\n');
 
     // Subroutine: `ARG1` il valore, `ARG2` l'origine, `ARG3` il `req`.
     // `YGG_PREV` si legge prima della scrittura; la postazione occupata
     // dall'interno copia la sua spia (§7).
-    contexts.push_str(&format!("[{sys_dndset}]\n"));
+    let _ = writeln!(contexts, "[{sys_dndset}]");
     for number in numbers {
         let key = dnd_key(slug, number);
         let mut steps = vec![
@@ -245,7 +245,7 @@ pub(super) fn dnd_dialplan(
             ),
             "Return()".to_string(),
         ]);
-        contexts.push_str(&exten_block(number, &steps));
+        exten_block_into(&mut contexts, number, &steps);
     }
     contexts.push('\n');
     (internal, contexts)

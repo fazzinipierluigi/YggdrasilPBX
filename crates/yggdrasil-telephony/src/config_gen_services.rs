@@ -153,7 +153,7 @@ use super::apps::{
     logged_target,
 };
 use super::{
-    CALLER_NUMBER, DIAL_HANGUP, FILTER_PASS_PATTERN, context_name, dial_step, exten_block,
+    CALLER_NUMBER, DIAL_HANGUP, FILTER_PASS_PATTERN, context_name, dial_step, exten_block_into,
 };
 use crate::astdb;
 use crate::conference::ConferenceRoom;
@@ -168,6 +168,7 @@ use crate::secretary_filter::{
 };
 use crate::validation::validate_identifier;
 use std::collections::{BTreeMap, HashSet};
+use std::fmt::Write;
 
 /// Applicazione ARI dei servizi di chiamata.
 pub const SERVICES_APP: &str = "yggdrasil-services";
@@ -623,11 +624,12 @@ pub(super) fn services_dialplan(
             limit,
             &format!("park,{slug},{name},,${{{PARK_MODE_VAR}}}"),
         ));
-        text.push_str(&exten_block("park", &steps));
-        out.internal.push_str(&format!(
-            "exten => {number},1,Goto({context},park,1)\n",
+        exten_block_into(&mut text, "park", &steps);
+        let _ = writeln!(
+            out.internal,
+            "exten => {number},1,Goto({context},park,1)",
             number = lot.number
-        ));
+        );
         out.numbers.push(lot.number.clone());
         used.insert(lot.number.clone());
         for slot in lot.slots() {
@@ -650,12 +652,13 @@ pub(super) fn services_dialplan(
                 None,
                 &format!("retrieve,{slug},{name},{slot}"),
             ));
-            text.push_str(&exten_block(&slot.to_string(), &steps));
-            out.internal.push_str(&format!(
+            exten_block_into(&mut text, &slot.to_string(), &steps);
+            let _ = writeln!(
+                out.internal,
                 "exten => {slot},1,Goto({context},{slot},1)\n\
-                 exten => {slot},hint,{}\n",
+                 exten => {slot},hint,{}",
                 slot_device(slug, slot)
-            ));
+            );
             out.numbers.push(slot.to_string());
             used.insert(slot.to_string());
         }
@@ -663,7 +666,7 @@ pub(super) fn services_dialplan(
         // alla destinazione di riserva.
         let mut steps = vec!["Set(TIMEOUT(absolute)=0)".to_string()];
         steps.extend(apps.steps(&owner, &lot.fallback, None));
-        text.push_str(&exten_block(PARK_FALLBACK_EXTEN, &steps));
+        exten_block_into(&mut text, PARK_FALLBACK_EXTEN, &steps);
         // Uscita al timeout, senza limite assoluto.
         let mut steps = vec!["Set(TIMEOUT(absolute)=0)".to_string()];
         match &lot.on_timeout {
@@ -682,7 +685,7 @@ pub(super) fn services_dialplan(
                 steps.push(format!("Goto({fallback})"));
             }
         }
-        text.push_str(&exten_block(PARK_TIMEOUT_EXTEN, &steps));
+        exten_block_into(&mut text, PARK_TIMEOUT_EXTEN, &steps);
         // Ritorno a chi ha parcheggiato: solo un interno del tenant.
         let steps = [
             "Set(TIMEOUT(absolute)=0)".to_string(),
@@ -698,7 +701,7 @@ pub(super) fn services_dialplan(
             ),
             format!("Goto({fallback})"),
         ];
-        text.push_str(&exten_block(PARK_RETURN_EXTEN, &steps));
+        exten_block_into(&mut text, PARK_RETURN_EXTEN, &steps);
         text.push('\n');
         out.contexts.push_str(&text);
     }
@@ -765,18 +768,19 @@ pub(super) fn services_dialplan(
             Some(seconds + PAGE_LIMIT_MARGIN_S),
             &format!("page,{slug},{name}"),
         ));
-        let mut text = format!("[{context}]\n{}\n", exten_block("s", &steps));
-        text.push_str(&format!("[{authorized}]\n"));
+        let mut text = format!("[{context}]\n");
+        exten_block_into(&mut text, "s", &steps);
+        text.push('\n');
+        let _ = writeln!(text, "[{authorized}]");
         for extension in &callers {
             let class = extension.class_of_service.as_deref();
             if everyone || class.is_some_and(|class| allowed.contains(&class)) {
-                text.push_str(&format!("exten => {},1,NoOp()\n", extension.number));
+                let _ = writeln!(text, "exten => {},1,NoOp()", extension.number);
             }
         }
         text.push('\n');
         out.contexts.push_str(&text);
-        out.internal
-            .push_str(&format!("exten => {number},1,Goto({context},s,1)\n"));
+        let _ = writeln!(out.internal, "exten => {number},1,Goto({context},s,1)");
         out.numbers.push(number.to_string());
         used.insert(number.to_string());
     }
@@ -793,15 +797,17 @@ pub(super) fn services_dialplan(
 
     if !out.numbers.is_empty() || !filters.is_empty() || voicemail {
         let mut text = format!("[{services}]\n");
-        text.push_str(&exten_block(
+        exten_block_into(
+            &mut text,
             "busy",
             &[
                 "Set(TIMEOUT(absolute)=0)".to_string(),
                 format!("Busy({BUSY_TONE_S})"),
                 DIAL_HANGUP.to_string(),
             ],
-        ));
-        text.push_str(&exten_block(
+        );
+        exten_block_into(
+            &mut text,
             "denied",
             &[
                 "Answer()".to_string(),
@@ -809,17 +815,17 @@ pub(super) fn services_dialplan(
                 format!("Playback({DENIED_SOUND})"),
                 DIAL_HANGUP.to_string(),
             ],
-        ));
-        text.push_str(&format!("\n[{internal_callers}]\n"));
+        );
+        let _ = writeln!(text, "\n[{internal_callers}]");
         for extension in &callers {
-            text.push_str(&format!("exten => {},1,NoOp()\n", extension.number));
+            let _ = writeln!(text, "exten => {},1,NoOp()", extension.number);
         }
-        text.push_str(&format!("\n[{}]\n", ring_context(slug)));
+        let _ = writeln!(text, "\n[{}]", ring_context(slug));
         for extension in &callers {
             let number = extension.number.as_str();
             let mut steps = apps.phone_steps(number, "", &PARK_RETURN_RING_S.to_string(), "");
             steps.push(DIAL_HANGUP.to_string());
-            text.push_str(&exten_block(number, &steps));
+            exten_block_into(&mut text, number, &steps);
         }
         text.push('\n');
         out.contexts.push_str(&text);
@@ -899,7 +905,8 @@ fn filters_dialplan(
             None,
             &format!("filter,{slug},{number}"),
         ));
-        let mut text = format!("[{context}]\n{}", exten_block("s", &steps));
+        let mut text = format!("[{context}]\n");
+        exten_block_into(&mut text, "s", &steps);
 
         // Ramo di riserva: le eccezioni di `filter_decision`. La `x` davanti
         // confronta testi: `$[0102 = 102]` sarebbe vero.
@@ -945,7 +952,7 @@ fn filters_dialplan(
                     continue;
                 }
                 if written.insert(entry) {
-                    extens.push_str(&format!("exten => {entry},1,NoOp()\n"));
+                    let _ = writeln!(extens, "exten => {entry},1,NoOp()");
                 }
             }
             if extens.is_empty() {
@@ -957,16 +964,17 @@ fn filters_dialplan(
             } else {
                 format!("GotoIf($[{exists}]?{pass})")
             });
-            list_contexts.push_str(&format!("[{list}]\n{extens}\n"));
+            let _ = writeln!(list_contexts, "[{list}]\n{extens}");
         }
         steps.push(goto(FILTER_SCREEN_EXTEN));
-        text.push_str(&exten_block(FILTER_FALLBACK_EXTEN, &steps));
+        exten_block_into(&mut text, FILTER_FALLBACK_EXTEN, &steps);
 
         // Chi passa: il flusso normale, follow-me compreso, senza filtro.
-        text.push_str(&exten_block(
+        exten_block_into(
+            &mut text,
             FILTER_PASS_EXTEN,
             &[marker.clone(), target.clone()],
-        ));
+        );
 
         // Le segretarie, poi l'uscita.
         // Il marcatore del registro chiamate dice che la chiamata è filtrata.
@@ -991,11 +999,11 @@ fn filters_dialplan(
             }
         }
         steps.push(goto(FILTER_EXIT_EXTEN));
-        text.push_str(&exten_block(FILTER_SCREEN_EXTEN, &steps));
+        exten_block_into(&mut text, FILTER_SCREEN_EXTEN, &steps);
         for (index, secretary) in secretaries.iter().enumerate() {
             // Una segretaria in non disturbare non squilla.
             let steps = apps.guarded_phone_steps(secretary, "", "", "");
-            text.push_str(&exten_block(&format!("m{}", index + 1), &steps));
+            exten_block_into(&mut text, &format!("m{}", index + 1), &steps);
         }
 
         // «Nessuna risposta».
@@ -1011,14 +1019,15 @@ fn filters_dialplan(
                 steps.extend(apps.steps(&owner, &hangup, None));
             }
         }
-        text.push_str(&exten_block(FILTER_EXIT_EXTEN, &steps));
+        exten_block_into(&mut text, FILTER_EXIT_EXTEN, &steps);
         text.push('\n');
         text.push_str(&list_contexts);
         out.contexts.push_str(&text);
 
         // `*47` dal telefono dell'interno.
         let key = filter_key(slug, number);
-        toggle_text.push_str(&exten_block(
+        exten_block_into(
+            &mut toggle_text,
             number,
             &[
                 "Answer()".to_string(),
@@ -1034,10 +1043,11 @@ fn filters_dialplan(
                 format!("Playback({FOLLOW_ME_OFF_SOUND})"),
                 DIAL_HANGUP.to_string(),
             ],
-        ));
+        );
 
         // `*48`: chi trasferisce (`YGG_AGENT`) è una segretaria?
-        bypass_text.push_str(&exten_block(
+        exten_block_into(
+            &mut bypass_text,
             number,
             &[
                 format!(
@@ -1051,7 +1061,7 @@ fn filters_dialplan(
                 ),
                 format!("Goto({pass})"),
             ],
-        ));
+        );
     }
     toggle_text.push('\n');
     bypass_text.push('\n');
@@ -1059,8 +1069,11 @@ fn filters_dialplan(
     out.contexts.push_str(&bypass_text);
 
     let label = format!("{toggle},${{YGG_AGENT}},1");
-    out.internal
-        .push_str(&exten_block("*47", &caller_check(slug, &toggle, &label)));
+    exten_block_into(
+        &mut out.internal,
+        "*47",
+        &caller_check(slug, &toggle, &label),
+    );
 
     // `*48{interno}`: chi trasferisce alla cieca (endpoint da
     // `BLINDTRANSFER`, `PJSIP/{slug}-{interno}-{id}`), altrimenti chi chiama.
@@ -1090,8 +1103,7 @@ fn filters_dialplan(
         ),
         denied,
     ]);
-    out.internal
-        .push_str(&exten_block(FILTER_PASS_PATTERN, &steps));
+    exten_block_into(&mut out.internal, FILTER_PASS_PATTERN, &steps);
 }
 
 /// `*97` e `*98` nel context interno e il context di `*97` (vedi il
@@ -1107,8 +1119,9 @@ fn voicemail_codes(apps: &AppTargets<'_>, out: &mut Services) {
         ),
         format!("Goto({})", denied_target(slug)),
     ]);
-    out.internal.push_str(&exten_block("*97", &steps));
-    out.internal.push_str(&exten_block(
+    exten_block_into(&mut out.internal, "*97", &steps);
+    exten_block_into(
+        &mut out.internal,
         "*98",
         &[
             format!("Set(CHANNEL(language)={})", apps.language),
@@ -1116,7 +1129,7 @@ fn voicemail_codes(apps: &AppTargets<'_>, out: &mut Services) {
             format!("VoiceMailMain(@{mailboxes})"),
             DIAL_HANGUP.to_string(),
         ],
-    ));
+    );
     let mut text = format!("[{context}]\n");
     for (number, mailbox) in &apps.boxes {
         let skip = if mailbox.skip_pin_on_own_phone {
@@ -1124,7 +1137,8 @@ fn voicemail_codes(apps: &AppTargets<'_>, out: &mut Services) {
         } else {
             ""
         };
-        text.push_str(&exten_block(
+        exten_block_into(
+            &mut text,
             number,
             &[
                 format!(
@@ -1135,7 +1149,7 @@ fn voicemail_codes(apps: &AppTargets<'_>, out: &mut Services) {
                 format!("VoiceMailMain({number}@{mailboxes}{skip})"),
                 DIAL_HANGUP.to_string(),
             ],
-        ));
+        );
     }
     text.push('\n');
     out.contexts.push_str(&text);
@@ -1171,9 +1185,10 @@ fn conferences_dialplan(
             Some(CONF_LIMIT_S),
             &format!("conf,{slug},{number}"),
         ));
-        text.push_str(&exten_block("s", &steps));
+        exten_block_into(&mut text, "s", &steps);
         if room.record {
-            text.push_str(&exten_block(
+            exten_block_into(
+                &mut text,
                 CONF_RECORDING_EXTEN,
                 &[
                     format!("GotoIf($[\"${{{CONF_RECORDED_VAR}}}\"!=\"1\"]?done)"),
@@ -1182,9 +1197,10 @@ fn conferences_dialplan(
                     ),
                     "(done)Return()".to_string(),
                 ],
-            ));
+            );
         }
-        text.push_str(&exten_block(
+        exten_block_into(
+            &mut text,
             CONF_FALLBACK_EXTEN,
             &[
                 "Set(TIMEOUT(absolute)=0)".to_string(),
@@ -1193,7 +1209,7 @@ fn conferences_dialplan(
                 format!("Playback({DENIED_SOUND})"),
                 DIAL_HANGUP.to_string(),
             ],
-        ));
+        );
         text.push('\n');
         out.contexts.push_str(&text);
         if taken.contains(number) || used.contains(number) {
@@ -1202,8 +1218,7 @@ fn conferences_dialplan(
             );
             continue;
         }
-        out.internal
-            .push_str(&format!("exten => {number},1,Goto({context},s,1)\n"));
+        let _ = writeln!(out.internal, "exten => {number},1,Goto({context},s,1)");
         out.numbers.push(number.to_string());
         used.insert(number.to_string());
     }
