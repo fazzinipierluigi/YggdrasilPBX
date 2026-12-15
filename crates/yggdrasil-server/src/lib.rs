@@ -39,6 +39,7 @@ pub mod auth;
 pub mod backup;
 pub mod call_services;
 pub mod calls;
+mod calls_common;
 pub mod cdr;
 mod config;
 pub mod contacts;

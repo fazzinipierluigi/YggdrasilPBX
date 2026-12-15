@@ -51,10 +51,11 @@ pub mod runner;
 pub mod session;
 
 use crate::call_services::ServicesAri;
+use crate::calls_common::{SessionRegistry, retry_with_backoff};
 use crate::services::astdb::AstDb;
 use std::collections::HashMap;
 use std::future::Future;
-use std::sync::{Arc, Mutex, MutexGuard, RwLock};
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::oneshot;
@@ -266,21 +267,16 @@ pub(crate) struct Shared {
 /// canali entrati con un trasferimento.
 #[derive(Clone)]
 pub struct CallSessions {
-    map: Arc<Mutex<HashMap<String, Sender>>>,
+    map: SessionRegistry<CallEvent>,
     shared: Arc<Shared>,
 }
 
 impl CallSessions {
     fn new(shared: Shared) -> Self {
         Self {
-            map: Arc::default(),
+            map: SessionRegistry::default(),
             shared: Arc::new(shared),
         }
-    }
-
-    fn lock(&self) -> MutexGuard<'_, HashMap<String, Sender>> {
-        // Nessuna sezione critica può lasciare la mappa a metà.
-        crate::util::lock_unpoisoned(&self.map)
     }
 
     pub(crate) fn shared(&self) -> &Shared {
@@ -289,41 +285,30 @@ impl CallSessions {
 
     /// Una sessione viva possiede `key` (canale o bridge).
     pub fn is_live(&self, key: &str) -> bool {
-        self.get(key).is_some()
+        self.map.is_live(key)
     }
 
     fn get(&self, key: &str) -> Option<Sender> {
-        self.lock()
-            .get(key)
-            .filter(|sender| !sender.is_closed())
-            .cloned()
+        self.map.get(key)
     }
 
     pub(crate) fn bind(&self, key: &str, sender: &Sender) {
-        self.lock().insert(key.to_string(), sender.clone());
+        self.map.bind(key, sender);
     }
 
     /// Scioglie i legami della sessione di `sender`, e solo i suoi: un
     /// canale può già essere di una sessione nuova (due `Dial` in fila).
     pub(crate) fn release(&self, sender: &Sender) {
-        self.lock().retain(|_, owner| !owner.same_channel(sender));
+        self.map.release(sender);
     }
 
     fn send(&self, key: &str, event: CallEvent) -> bool {
-        self.get(key)
-            .is_some_and(|sender| sender.send(event).is_ok())
+        self.map.send(key, event)
     }
 
     /// Una coda per ogni sessione viva.
     fn senders(&self) -> Vec<Sender> {
-        let map = self.lock();
-        let mut unique: Vec<Sender> = Vec::new();
-        for sender in map.values() {
-            if !sender.is_closed() && !unique.iter().any(|seen| seen.same_channel(sender)) {
-                unique.push(sender.clone());
-            }
-        }
-        unique
+        self.map.senders()
     }
 
     /// Apre la sessione di `caller` e le passa `start`.
@@ -373,7 +358,7 @@ impl CallSessions {
 
     /// Toglie ogni legame: le sessioni senza più code escono.
     fn clear(&self) {
-        self.lock().clear();
+        self.map.clear();
     }
 }
 
@@ -560,25 +545,23 @@ const RECONCILE_RETRY_MAX: Duration = Duration::from_secs(30);
 /// Riconcilia finché non riesce, con attese crescenti; alla fine ogni
 /// sessione viva riceve [`CallEvent::Reconnected`].
 async fn reconcile_until_done(sessions: CallSessions) {
-    let mut wait = RECONCILE_RETRY_START;
     let ari = sessions.shared().ari.clone();
     let registry = sessions.shared().registry.clone();
-    loop {
-        match reconcile(ari.as_ref(), &registry, &sessions).await {
-            Ok(report) => {
-                tracing::info!(?report, "chiamate riconciliate");
-                break;
-            }
+    let (ari, registry, live) = (ari.as_ref(), &registry, &sessions);
+    let report = retry_with_backoff(RECONCILE_RETRY_START, RECONCILE_RETRY_MAX, || async move {
+        match reconcile(ari, registry, live).await {
+            Ok(report) => Some(report),
             Err(error) => {
                 tracing::warn!(
                     "chiamate: riconciliazione non riuscita ({}); nuovo tentativo",
                     error.without_url()
                 );
-                tokio::time::sleep(wait).await;
-                wait = (wait * 2).min(RECONCILE_RETRY_MAX);
+                None
             }
         }
-    }
+    })
+    .await;
+    tracing::info!(?report, "chiamate riconciliate");
     for sender in sessions.senders() {
         let _ = sender.send(CallEvent::Reconnected);
     }
