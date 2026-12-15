@@ -168,13 +168,13 @@
 - S1-13: varianti `ServiceError::PasswordUnchanged`, `TokenLimit`, `ExternalClassRequired` al posto del confronto sul testo.
 - S1-14: un handler `embedded_asset(prefix)` per i 5 di `ui.rs`.
 
-- [ ] **Passo 1:** S2-02 contatti. `it::contacts*` e `it::personal_contacts*` restano verdi.
-- [ ] **Passo 2:** S2-03 token, con il test `empty_label_rejected_for_both`. È un'eccezione dichiarata: cambia la risposta delle applicazioni con `label: ""`.
-- [ ] **Passo 3:** S2-05, S2-06, S2-07.
-- [ ] **Passo 4:** S2-08 bus. I test `it::events_*` restano verdi.
-- [ ] **Passo 5:** S3-05, S3-09, S3-11, S3-12.
-- [ ] **Passo 6:** S1-09, S1-11, S1-12 (helper rimasti), S1-13, S1-14.
-- [ ] **Passo 7:** test filtrati per ogni modulo toccato, fmt, clippy e commit per passo.
+- [x] **Passo 1:** S2-02 contatti. `it::contacts*` e `it::personal_contacts*` restano verdi.
+- [x] **Passo 2:** S2-03 token, con il test `empty_label_rejected_for_both`. È un'eccezione dichiarata: cambia la risposta delle applicazioni con `label: ""`.
+- [x] **Passo 3:** S2-05, S2-06, S2-07.
+- [x] **Passo 4:** S2-08 bus. I test `it::events_*` restano verdi.
+- [x] **Passo 5:** S3-05, S3-09, S3-11, S3-12.
+- [x] **Passo 6:** S1-09, S1-11, S1-12 (helper rimasti), S1-13, S1-14.
+- [x] **Passo 7:** test filtrati per ogni modulo toccato, fmt, clippy e commit per passo.
 
 ### Task 8: Duplicazione in telephony (T-03…T-11, T-18)
 
