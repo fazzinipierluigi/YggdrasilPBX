@@ -66,7 +66,7 @@ fn service_error(error: ServiceError) -> ManageError {
 }
 
 fn json_of<T: Serialize>(value: T) -> Result<Value, ManageError> {
-    serde_json::to_value(value).map_err(|_| ManageError::general(SERVICE_UNAVAILABLE))
+    super::json(value, "risposta della rubrica")
 }
 
 /// Livello vero di chi chiede sul modulo (la chiamata ha già verificato

@@ -36,8 +36,10 @@ fn service_error(error: ServiceError) -> ManageError {
 }
 
 fn json<T: Serialize>(result: Result<T, ServiceError>) -> Result<Value, ManageError> {
-    let value = result.map_err(service_error)?;
-    serde_json::to_value(value).map_err(|_| ManageError::general(SERVICE_UNAVAILABLE))
+    super::json(
+        result.map_err(service_error)?,
+        "risposta delle caselle vocali",
+    )
 }
 
 fn folder(folder: MailFolder) -> Folder {

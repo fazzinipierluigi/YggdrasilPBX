@@ -3352,10 +3352,7 @@ pub(crate) async fn tenant_request(
         check_permission(&principal.roles, principal.elevated, required)
             .map_err(|_| server_fn_rejection(UiAuthError::Forbidden, login))?;
     }
-    let context = TenantContext {
-        db: state.mongo.tenant(&user.tenant),
-        slug: user.tenant,
-    };
+    let context = TenantContext::new(&state, user.tenant);
     Ok((state, jar, context, principal))
 }
 

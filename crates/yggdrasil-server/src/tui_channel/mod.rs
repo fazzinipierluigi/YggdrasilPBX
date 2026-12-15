@@ -37,6 +37,19 @@ use std::path::PathBuf;
 use yggdrasil_tui::LogPaths;
 
 pub use contacts::{export_contacts_file, import_contacts_file};
+
+/// Il valore di una risposta del canale locale in JSON; se non si
+/// serializza, `SERVICE_UNAVAILABLE` e un errore nel log con `what` (per
+/// esempio «risposta dei backup»).
+fn json<T: serde::Serialize>(
+    value: T,
+    what: &str,
+) -> Result<serde_json::Value, yggdrasil_ui::server::ManageError> {
+    serde_json::to_value(value).map_err(|_| {
+        tracing::error!("{what} non serializzabile");
+        yggdrasil_ui::server::ManageError::general(yggdrasil_ui::server::SERVICE_UNAVAILABLE)
+    })
+}
 pub use listener::serve_local_channel;
 
 /// Connessioni contemporanee al più; le altre vengono chiuse subito.

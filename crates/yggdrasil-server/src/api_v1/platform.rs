@@ -36,8 +36,7 @@ async fn tenant_of(state: &AppState, slug: &str) -> Result<TenantContext, ApiErr
     if found.is_none() {
         return Err(tenant_not_found());
     }
-    let db = state.mongo.tenant(&slug);
-    Ok(TenantContext { slug, db })
+    Ok(TenantContext::new(state, slug))
 }
 
 fn tenant_not_found() -> ApiError {

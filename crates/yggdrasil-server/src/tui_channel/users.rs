@@ -47,7 +47,7 @@ fn unavailable() -> ManageError {
 }
 
 fn json_of<T: Serialize>(value: T) -> Result<Value, ManageError> {
-    serde_json::to_value(value).map_err(|_| unavailable())
+    super::json(value, "risposta degli utenti")
 }
 
 fn user_error(error: ServiceError) -> ManageError {
@@ -149,10 +149,7 @@ async fn platform_caller(slug: &str) -> Result<Caller, ManageError> {
     }
     Ok(Caller {
         actor: Actor::Platform { admin_id: admin.0 },
-        tenant: TenantContext {
-            db: state.mongo.tenant(&slug),
-            slug,
-        },
+        tenant: TenantContext::new(&state, slug),
         state,
     })
 }

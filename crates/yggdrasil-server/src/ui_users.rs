@@ -98,8 +98,7 @@ async fn tenant_of(state: &AppState, slug: &str) -> Result<TenantContext, Manage
             return Err(unavailable());
         }
     }
-    let db = state.mongo.tenant(&slug);
-    Ok(TenantContext { slug, db })
+    Ok(TenantContext::new(state, slug))
 }
 
 fn unavailable() -> ManageError {

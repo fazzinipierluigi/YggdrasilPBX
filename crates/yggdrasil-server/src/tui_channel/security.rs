@@ -20,10 +20,7 @@ use yggdrasil_ui::security::INVALID_SETTINGS;
 use yggdrasil_ui::server::{BanInput, BansView, DetectionSettings, RuleView, SettingsForm};
 
 fn json<T: Serialize>(value: T) -> Result<Value, ManageError> {
-    serde_json::to_value(value).map_err(|_| {
-        tracing::error!("risposta della sicurezza non serializzabile");
-        ManageError::general(yggdrasil_ui::server::SERVICE_UNAVAILABLE)
-    })
+    super::json(value, "risposta della sicurezza")
 }
 
 /// Con `history` anche lo storico dei 30 giorni, senza i blocchi attivi (il

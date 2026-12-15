@@ -13,12 +13,7 @@ use yggdrasil_tui::{ManageError, Op};
 use yggdrasil_ui::server::SERVICE_UNAVAILABLE;
 
 fn json<T: Serialize>(result: Result<T, ManageError>) -> Result<Value, ManageError> {
-    result.and_then(|value| {
-        serde_json::to_value(value).map_err(|_| {
-            tracing::error!("risposta delle applicazioni non serializzabile");
-            ManageError::general(SERVICE_UNAVAILABLE)
-        })
-    })
+    super::json(result?, "risposta delle applicazioni")
 }
 
 /// `t`: il tenant della sessione.

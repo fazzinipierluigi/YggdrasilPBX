@@ -65,12 +65,7 @@ fn synthetic_parts(
 }
 
 fn json<T: Serialize>(result: Result<T, ManageError>) -> Result<Value, ManageError> {
-    result.and_then(|value| {
-        serde_json::to_value(value).map_err(|_| {
-            tracing::error!("risposta del canale locale non serializzabile");
-            ManageError::general(SERVICE_UNAVAILABLE)
-        })
-    })
+    super::json(result?, "risposta del canale locale")
 }
 
 /// Avvio o arresto di Asterisk: sessione di piattaforma (come
