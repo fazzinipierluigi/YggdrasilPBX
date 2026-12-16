@@ -1241,7 +1241,7 @@ pub fn OutboundRouteNewPage() -> impl IntoView {
     let tenant = path_param("tenant");
     let options = {
         let tenant = tenant.clone();
-        OnceResource::new(outbound_route_options(tenant.clone()))
+        OnceResource::new(outbound_route_options(tenant))
     };
     view! {
         <TenantShell>
@@ -1360,19 +1360,19 @@ pub fn OutboundRouteDetailPage() -> impl IntoView {
     let title = format!("Rotta in uscita {name}");
     let detail = {
         let (tenant, name) = (tenant.clone(), name.clone());
-        OnceResource::new(outbound_route_get(tenant.clone(), name.clone()))
+        OnceResource::new(outbound_route_get(tenant, name))
     };
     let options = can_write.then(|| {
         let tenant = tenant.clone();
-        OnceResource::new(outbound_route_options(tenant.clone()))
+        OnceResource::new(outbound_route_options(tenant))
     });
     let rules = {
         let (tenant, name) = (tenant.clone(), name.clone());
-        OnceResource::new(outbound_route_rules(tenant.clone(), name.clone()))
+        OnceResource::new(outbound_route_rules(tenant, name))
     };
     let schedules = can_write.then(|| {
         let tenant = tenant.clone();
-        OnceResource::new(schedules_list(tenant.clone()))
+        OnceResource::new(schedules_list(tenant))
     });
     view! {
         <TenantShell>

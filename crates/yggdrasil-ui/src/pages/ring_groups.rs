@@ -53,7 +53,7 @@ pub fn RingGroupsPage() -> impl IntoView {
     let deleted = notice_identifier(query.get("eliminato"));
     let data = {
         let tenant = tenant.clone();
-        OnceResource::new(ring_groups_list(tenant.clone()))
+        OnceResource::new(ring_groups_list(tenant))
     };
     let new_href = format!("/{tenant}/admin/ring-groups/new");
     let actions = can_write
@@ -101,7 +101,7 @@ pub fn RingGroupNewPage() -> impl IntoView {
     let tenant = path_param("tenant");
     let options = {
         let tenant = tenant.clone();
-        OnceResource::new(ring_group_options(tenant.clone()))
+        OnceResource::new(ring_group_options(tenant))
     };
     view! {
         <TenantShell>
@@ -132,11 +132,11 @@ pub fn RingGroupDetailPage() -> impl IntoView {
     let saved = use_query_map().read_untracked().get("salvato").is_some();
     let detail = {
         let (tenant, name) = (tenant.clone(), name.clone());
-        OnceResource::new(ring_group_get(tenant.clone(), name.clone()))
+        OnceResource::new(ring_group_get(tenant, name))
     };
     let options = can_write.then(|| {
         let tenant = tenant.clone();
-        OnceResource::new(ring_group_options(tenant.clone()))
+        OnceResource::new(ring_group_options(tenant))
     });
     view! {
         <TenantShell>

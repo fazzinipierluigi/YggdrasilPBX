@@ -57,7 +57,7 @@ pub fn LinkedUserCard(
     }
     let users = {
         let tenant = tenant.clone();
-        OnceResource::new(extension_linkable_users(tenant.clone()))
+        OnceResource::new(extension_linkable_users(tenant))
     };
     let current = user.map(|user| user.id).unwrap_or_default();
     view! {

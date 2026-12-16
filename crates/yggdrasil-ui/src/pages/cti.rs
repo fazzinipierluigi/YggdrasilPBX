@@ -249,7 +249,6 @@ pub fn CtiPage() -> impl IntoView {
     let data = {
         let tenant = tenant.clone();
         OnceResource::new({
-            let tenant = tenant.clone();
             async move {
                 let overview = ui_cti_overview(tenant.clone()).await?;
                 let phone = ui_webrtc_config(tenant).await?;

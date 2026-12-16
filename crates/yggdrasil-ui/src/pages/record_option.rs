@@ -98,7 +98,7 @@ pub fn RecordOptionCard(
 ) -> impl IntoView {
     let data = {
         let (tenant, name) = (tenant.clone(), name.clone());
-        OnceResource::new(load(kind, tenant.clone(), name.clone()))
+        OnceResource::new(load(kind, tenant, name))
     };
     view! {
         <div data-name="RecordOption">

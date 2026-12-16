@@ -119,7 +119,7 @@ pub fn MyTokensPage() -> impl IntoView {
     let after = query.get("dopo").unwrap_or_default();
     let data = {
         let tenant = tenant.clone();
-        OnceResource::new(ui_my_tokens(tenant.clone(), after.clone()))
+        OnceResource::new(ui_my_tokens(tenant, after))
     };
     view! {
         <TenantShell>
@@ -545,9 +545,7 @@ pub fn PersonalTokensPage() -> impl IntoView {
     let filters = (user.clone(), status.clone());
     let data = {
         let tenant = tenant.clone();
-        OnceResource::new({
-            ui_personal_tokens(tenant.clone(), user.clone(), status.clone(), after.clone())
-        })
+        OnceResource::new({ ui_personal_tokens(tenant, user, status, after) })
     };
     view! {
         <TenantShell>

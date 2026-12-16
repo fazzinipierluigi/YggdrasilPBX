@@ -335,7 +335,7 @@ pub fn FileEditorPage() -> impl IntoView {
     let title = file_editor_title(&model_label(&vendor, &model));
     let data = {
         let (tenant, vendor, model) = (tenant.clone(), vendor.clone(), model.clone());
-        OnceResource::new(phone_file(tenant.clone(), vendor.clone(), model.clone()))
+        OnceResource::new(phone_file(tenant, vendor, model))
     };
     let back = format!("/{tenant}/admin/phones?scheda=file");
     view! {
