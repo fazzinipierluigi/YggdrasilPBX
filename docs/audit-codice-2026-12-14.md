@@ -1,6 +1,6 @@
 # Audit del codice: duplicato, obsoleto, ridondante, non ottimizzato
 
-Data: 2026-12-14. Base: `develop` @ `dfc133c`. Stato: **da approvare**, nessun file di codice modificato.
+Data: 2026-12-14. Base: `develop` @ `dfc133c`. Stato: **approvato il 2026-12-14** e applicato dal piano `docs/superpowers/plans/2026-12-14-audit-cleanup.md`. Tutti i task sono uniti in `develop` al 2026-12-16 (ultimo merge: `eccbab5`, Task 11). Lo stato di ogni finding è nel §9.
 
 ## Metodo
 
@@ -164,13 +164,29 @@ Sintesi: il codice morto è poco. Non ci sono `TODO`/`FIXME` di progetto e gli `
 ## 6. Decisioni che spettano a te
 
 1. **Crate segnaposto** (T-16). `bifrost`, `heimdall`, `sandbox` e `vault` sono previsti vuoti dalla roadmap fino alle Fasi 5-6. `yggdrasil-shared` invece non compare in nessuna fase. Proposta: rimuovere `yggdrasil-shared` e la dipendenza di `muspell` da esso; per gli altri quattro togliere solo le voci inutili da `[workspace.dependencies]`, oppure lasciarli come sono.
+
+   *Decisione: nessun intervento. Crate, voci di `[workspace.dependencies]` e dipendenza di `muspell` da `yggdrasil-shared` restano come sono.*
 2. **Registro rust-ui come vendor** (U-07). Se `components/ui` va trattato come codice importato, si lascia stare: un `ui add` futuro reintrodurrebbe le parti rimosse.
+
+   *Decisione: in attesa di risposta. Applicata la raccomandazione del piano: rimosso solo `use_theme_mode.rs`, il resto del registro resta (Task 9).*
 3. **Doppia autenticazione sulle server function di piattaforma** (S1-06). Oggi la guardia e `require_platform` autenticano due volte, per difesa in profondità dichiarata (`ui_auth.rs:73`). Si può tenere, oppure far leggere a `require_platform` il `PlatformAdminId` già verificato.
+
+   *Decisione: ridurre. `require_platform` riusa il `PlatformAdminId` messo dalla guardia (Task 1).*
 4. **Rotte form di login e logout** (S1-12b): sono API pubblica o si possono rimuovere?
+
+   *Decisione: rimuovere. Le rotte form sono usate solo da test e install-test, l'API usa token Bearer (Task 6).*
 5. **Due Collector sullo stesso flusso di eventi** (S3-06). La separazione è voluta, perché un panico negli eventi live non deve toccare il CDR, ma raddoppia il lavoro. Proposta: lasciare com'è e passare a `Arc<CallEvent>` solo per eliminare il clone ×4 (`events/pipeline.rs:49`).
+
+   *Decisione: i due Collector restano. Gli eventi passano come `Arc<CallEvent>` (Task 2 e Task 4).*
 6. **Etichetta vuota dei token**: è un errore per i token personali e diventa `None` per le applicazioni (S2-03). La divergenza è voluta?
+
+   *Decisione: la divergenza non è voluta. Vale una regola sola, quella dei token personali: etichetta vuota, 422 `validation` (Task 7).*
 7. **DTO della TUI** (V-01): un test di contratto (minimo) oppure tipi condivisi (pieno)?
+
+   *Decisione: tipi condivisi, nel crate nuovo `yggdrasil-wire` e non in `yggdrasil-shared` (Task 11).*
 8. **DTO della UI rispetto al server** (U-13): sono 298 struct speculari, separate per scelta, perché il WASM non deve dipendere dal server. Proposta: nessun intervento, salvo allineare `parse_mac` (la UI fa `trim`, il server no).
+
+   *Decisione: unire dove possibile, nello stesso crate `yggdrasil-wire` (Task 11).*
 
 ## 7. Verificati e senza problemi
 
@@ -203,3 +219,113 @@ Ogni lotto è un branch con i test filtrati via `packaging/dev/test.sh`. I lotti
 10. **Inventario dei permessi**: S1-04 (macro). Rischio medio, va fatto da solo.
 11. **Contratto della TUI**: V-01, secondo la decisione 7 della §6.
 12. **Script e CI**: V-03, V-04, V-07, V-08, V-10.
+
+## 9. Stato dei finding dopo la revisione
+
+Stati: fatto, parziale, saltato, rimandato, non richiesto, da verificare. «Task» è il task del piano che ha chiuso il finding.
+
+| ID | Stato | Task | Note |
+|---|---|---|---|
+| S1-01 | fatto | 1 | `TenantGuard`: `also_allowed` è un controllo puro, test `ivr_get_authenticates_once`. |
+| S1-02 | fatto | 1 | `username` in `TenantPrincipal`, una sola lettura dell'utente. |
+| S1-03 | fatto | 2 | Istantanea dei trunk e `host_holders` pura, con test di equivalenza. |
+| S1-04 | fatto | 10 | Macro `ui_server_fns!` sull'intera tabella; −740 righe, 534 dichiarazioni identiche. |
+| S1-05 | fatto | 1 | `tenant_guard` unico al posto delle varianti `require_tenant_*`; restano `require_web_cti` e `require_tenant_self_session`. |
+| S1-07 | fatto | 1 | `tenant::active_tenant` unica. |
+| S1-08 | parziale | 2 | Conteggi e `join!` fatti; gli interni restano letti per intero (un test attende l'errore di deserializzazione). |
+| S1-09 | fatto | 7 | Macro `wire_names!` su 16 enum, `as_str`/`FromStr` con test `as_str_matches_serde`. |
+| S1-10 | fatto | 1 | Helper unici in `ui_manage`; i due `cursor` restano separati per semantica diversa. |
+| S1-11 | fatto | 7 | `cdr_filter` e costante unici. |
+| S1-12 | fatto | 1, 7 | `login::end_session` comune; `platform_request` estrae stato e cookie una volta. |
+| S1-13 | fatto | 7 | Varianti `PasswordUnchanged`, `TokenLimit`, `ExternalClassRequired`; il riconoscimento di `Cycle` resta sul testo. |
+| S1-14 | fatto | 7 | Un solo `embedded_asset(prefix)`. |
+| S1-12b | fatto | 6 | Rotte form rimosse (decisione 4); test e install-test passano alle server function. |
+| S2-01 | fatto | 2 | Indice `(webhook_id, status)` nella migrazione 5 e `count_pending_many`; sui DB già migrati l'indice manca. |
+| S2-02 | fatto | 7 | `trait ContactScope` con due impl; CRUD e `import_csv` generici. |
+| S2-03 | fatto | 7 | `authenticate_bearer`, `touch_last_used`, `validate_label`; etichetta vuota ora 422 anche per le applicazioni. |
+| S2-04 | fatto | 5 | `AppState::for_tests` in 169 punti; restano 2 letterali di produzione in `main.rs`. |
+| S2-05 | fatto | 7 | `list_tenant_slugs`/`list_active_tenants` in `tenant_migrations` e `personal_contacts`. |
+| S2-06 | parziale | 7 | Fatto per paging, ring group, IVR, orari e classi; sounds escluso, il dominio scrive `updated_at`. |
+| S2-07 | fatto | 7 | Helper unificati; restano alcuni `ServiceError::Invalid` letterali e 13 match `ApiError` con rami in più. |
+| S2-08 | fatto | 7 | `Envelope` con `Utf8Bytes`, serializzazione fuori dal lock, frame identici byte per byte. |
+| S2-09 | fatto | 2 | Proiezione `{_id: 1}` in `security/check.rs`. |
+| S2-10 | fatto | 2 | `application_grants` al posto di `get_application`, senza leggere i token. |
+| S3-01 | fatto | 4 | `version` in `OpenCall` e salto di `peek`; test `peek_skipped_signals_equal` su 79 fixture. |
+| S3-02 | parziale | 4 | `context_names` unico per i context a nome accorciato; il context dei trunk in `OpenCall::attach` resta (vedi sotto). |
+| S3-03 | fatto | 2 | `TenantNumbers` condiviso; cache con TTL non fatta, per scelta del piano. |
+| S3-04 | fatto | 2 | `find {$in}` per casella, scansione mirata su inotify. |
+| S3-05 | parziale | 7 | Unificati registro delle sessioni e backoff; lo scheletro abort/hangup/start diverge troppo. |
+| S3-07 | fatto | 2 | Purge a lotti da 500, file rimossi in `spawn_blocking`. |
+| S3-08 | fatto | 6 | `wait_reply` rimosso, i test usano `reply_within`. |
+| S3-09 | fatto | 7 | `tui_channel::json` e `TenantContext::new`; le destrutturazioni restano. |
+| S3-10 | fatto | 4 | `StepKind`/`StepOutcome`, documenti Mongo invariati. |
+| S3-11 | fatto | 7 | `SEEN`/`LOCKS` limitati a 4096 (`SEEN` si svuota, non è un LRU); `allow_open` pota la voce dell'utente. |
+| S3-12 | fatto | 7 | `lock_unpoisoned` per i Mutex (gli RwLock no), MAC con `Mac::parse`, un solo `Mutex` in `sip_tls`. |
+| CDR struttura | fatto | 4 | Test in `collector/tests.rs`, parser in `names.rs`, marcatori in `markers.rs`. |
+| T-01 | fatto | 3 | (a) letture concorrenti, (b) scrittura e reload solo se cambia, (c) single-flight. Il reload condizionato ha richiesto `last_regeneration` in `/status` per l'E2E. |
+| T-02 | fatto | 3 | Fase di scrittura in un solo `spawn_blocking`. |
+| T-03 | fatto | 8 | `xml_text` unico in `provisioning/xml.rs`. |
+| T-04 | fatto | 8 | `grant_modules`/`revoke_modules`; test `seed_versions_unchanged` scritto prima. |
+| T-05 | fatto | 8 | `collect_sorted` e `try_collect`; restano i cicli che non sono un `push` semplice. |
+| T-06 | fatto | 8 | `desk_check_steps` e modulo `astdb`; restano letterali i context statici del dialplan. |
+| T-07 | fatto | 8 | `provisioning/tz.rs`. |
+| T-08 | fatto | 8 | `GeneratedFile::xml`/`text`; le rubriche tengono `file()` per il content-type. |
+| T-09 | fatto | 8 | `order_by_cost` restituisce indici, senza clone dei trunk. |
+| T-10 | fatto | 8 | `write!` e `exten_block_into`, lint `format_push_string` attivo nel crate. |
+| T-11 | fatto | 8 | `collect_uses` con `try_join!`; le rotte in entrata non si leggono più per `destination_users`. |
+| T-12 | fatto | 3 | Un solo `AriClient` e un solo URL degli eventi. |
+| T-13 | fatto | 6 | `poly::master_file` rimosso. |
+| T-17 | fatto | 8 | Parsing dei due `fake_asterisk` condiviso con `#[path]`, nonostante il report lo desse per voluto. |
+| T-18 | fatto | 8 | `random_token`, `random_bytes` e `hex` in `yggdrasil-tools`; segreto dei webhook resta base64 STANDARD. |
+| U-01 | fatto | 9 | `RowList` e `RepeatableRows` in 8 pagine. |
+| U-02 | fatto | 9 | `ConfirmActionDialog`, `go` e `ActionError` comuni. |
+| U-03 | fatto | 9 | `TextInput` unico (la variante di `destination` tenuta, HTML diverso). |
+| U-04 | parziale | 9 | `Polled::current` in extensions e trunks; restano letture fresh-or-`last_valid` in 6 pagine. |
+| U-05 | fatto | 9 | Server function `extension_status` per il poll, una sola chiamata al caricamento. |
+| U-06 | fatto | 9 | Chiave da `Hash` invece di `Debug`; la paginazione lato server è fuori dal piano. |
+| U-07 | parziale | 9 | Rimosso solo `use_theme_mode.rs`; decisione 2 mai chiarita, `data_grid` e gli hook restano. |
+| U-08 | fatto | 6 | Le 15 voci rimosse dopo grep di nomi e valori. |
+| U-09 | fatto | 9 | `WarningAlert`/`DestructiveAlert` sulla variante `/60`; i Badge `/50` restano. |
+| U-10 | parziale | 9 | 9 contenitori su 17 convertiti a `Card`; gli altri 8 sono `pre`, `li`, `fieldset` o righe trascinabili. |
+| U-11 | fatto | 9 | `utils::clock`: `h:mm:ss` oltre l'ora, eccezione dichiarata. |
+| U-12 | fatto | 9 | Helper unificati; i badge con classi diverse e `platform_notice`/`backup_notice` dinamici restano. |
+| U-13 | fatto | 11 | 21 gemelli e 1 involucro uniti in `yggdrasil-wire`; `CtiDevicesView` e altri 5 vicini non uniti. |
+| U-14 | fatto | 9 | 120 `Resource::new` su 38 file convertiti in `OnceResource`; escluso `layout.rs`. |
+| U-15 | fatto | 9 | `Memo<HashMap>` condiviso per `MessageRow`. |
+| V-01 | fatto | 11 | Tipi condivisi in `yggdrasil-wire` e test di contratto su ogni `Op` (128 decodificate, 118 senza payload, 5 non eseguibili). |
+| V-02 | fatto | 5 | `common/ui.rs` e `free_port` nel testkit; restano le varianti con firma o semantica diversa. |
+| V-03 | fatto | 12 | `v_get`, `v_login`, `v_v1`, `v_call`, `v_dial`; restano `f4j_get` e `f4h_call` (sequenze diverse). |
+| V-03b | fatto | 6 | `vk_count`, `tr_closed_section`, `f4c_code` rimosse. |
+| V-04 | saltato | 12 | Nessun `sleep` rimosso: tutti gli 86 sono attese negative o assestamenti di Asterisk; i ~240 s non si recuperano. |
+| V-05 | fatto | 5 | `tests/it/common.rs` della TUI usato da 16 file; `render.rs` tiene `press` proprio. |
+| V-06 | parziale | 5 | Guardia spostata nel testkit; `TestMongo` resta duplicato per il ciclo con `yggdrasil-db`. |
+| V-07 | fatto | 6 | 8 spike rimossi; un solo `Dockerfile.spike` per i tre rimasti (non rilanciati, solo `bash -n`). |
+| V-08 | fatto | 12 | Cache di cargo con action fissata per SHA, nextest `0.9.151` in `versions.env`. |
+| V-09 | fatto | 13 | Mancava nel piano; ogni riga tiene la forma minuscola calcolata all'arrivo (commit `6e21e5f`). |
+| V-10 | parziale | 5 | Solo `call_services_conference` (`pause`/`advance`); `voicemail_notify` attende I/O reale. |
+| V-11 | fatto | 5 | 12 commenti corretti; `adopt-loose-tests.py` e `.gitkeep` restano come previsto. |
+| §5 dipendenze | parziale | 6 | Tolte `http` (acl) e `leptos_axum` (ui); crate segnaposto, voci workspace e `muspell` restano (decisione 1). |
+| §5 versioni | fatto | 6 | `asterisk-supervisor`, `tokio` dev, `tower` e `rustix` con `workspace = true`. |
+| §5 Cargo.lock | non richiesto | — | Duplicati da dipendenze esterne, nessun intervento utile. |
+| §5 clippy | parziale | 6, 13 | `redundant_clone` 181→3 voluti, `implicit_clone` 1→0, `unnecessary_wraps` 5 del report corretti, `needless_collect` lasciati (necessari). Rilancio finale: Task 13, passo 2. |
+
+### Esito della revisione finale
+
+Revisione dell'intero lavoro (`78e703f..f9fab66`): pronto con correzioni, poi tutte confermate da una seconda revisione.
+
+**Corretti nel Task 13**
+- `events/bus.rs`: `envelope_tail` non va più in panic con una stringa vuota (`29a2670`).
+- `-cnam` nei nomi dei context: un tenant con slug che finisce in `-cnam` perdeva l'interno di origine nei CDR. Regressione del Task 4, corretta in `24237bd`.
+- Indice TTL dei CDR: i test con date fisse inserivano record che MongoDB cancellava a metà test. Corretti `api_v1_cdr`, `ui_cdr`, `resource_pages`, `tui_channel`, `tui_contract` (`c10f515`, `7ed9b3c`).
+- Test instabile in `in-container-test.sh:9750` (verso 185, una volta su debian-12): annotato nel JOURNAL (`f9fab66`).
+- Link di documentazione superati e blocchi `OnceResource` ridondanti (`7c01809`, `9591716`).
+- 207 `redundant_clone` reintrodotti nelle pagine della UI dal Task 9 (`b52a5a0`).
+
+**Restano, valutati non bloccanti**
+- `tenant_migrations.rs:28,54`: un `_id` non stringa fa fallire tutto `list_tenant_slugs`. Oggi non può accadere.
+- `yggdrasil-telephony` e `yggdrasil-auth` dipendono da `yggdrasil-tools` solo per `random_token` e `hex`. Possibile spostamento in un crate foglia.
+- Nomi di trunk oltre 35 caratteri: il CDR salva l'hash del context come soggetto. Difetto preesistente, da decidere (vedi S3-02).
+- Copie campo per campo ormai morte in `tui_channel` (`link.rs:47`, `contacts.rs:238`, `sip_tls.rs:65`).
+- `CtiDevicesView` non unito per conflitto di nome con `ExtensionDevices`. Scelta per l'utente.
+- Enum gemelli fra UI e server non valutati. Possibile lavoro futuro.
+- Prova di idratazione nel browser sulle pagine toccate da U-14 e dai clone tolti: da fare sulla demo.
