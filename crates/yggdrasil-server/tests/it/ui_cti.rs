@@ -1528,7 +1528,15 @@ async fn page_renders_for_web_cti() {
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
     let html = &reply.body;
     assert!(html.contains(text::PAGE_TITLE), "{html}");
-    assert!(html.contains("href=\"/acme/admin/me/phone\""), "{html}");
+    // «Il mio telefono» non ha la sidebar (e7e5d68): la voce di menu si
+    // controlla su un'altra pagina personale.
+    let contacts = page(&env, "/acme/admin/me/contacts", &cookie).await;
+    assert_eq!(contacts.status, StatusCode::OK, "{}", contacts.body);
+    assert!(
+        contacts.body.contains("href=\"/acme/admin/me/phone\""),
+        "{}",
+        contacts.body
+    );
     assert!(html.contains(text::NO_EXTENSION_TITLE), "{html}");
     let description = text::NO_EXTENSION_DESCRIPTION.replace('\'', "&#x27;");
     assert!(
