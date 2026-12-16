@@ -284,6 +284,12 @@ durante il backup può comparire in una collezione e non in un'altra. Un MongoDB
 negasse `renameCollection` fra database farebbe fallire il ripristino di un tenant prima di
 toccarlo.
 
+Il portafoglio credenziali (Fase 5) tiene i valori cifrati in `vault_secrets` di ogni tenant e
+la chiave maestra fuori da MongoDB, in `/var/lib/yggdrasil/vault/master.key`. Un `mongodump` o
+uno snapshot del solo database **non** contiene la chiave: senza, le credenziali non si
+leggono. I backup interni la includono nell'archivio: chi ha l'archivio e la chiave di
+recupero ha anche i segreti. Con un backup esterno copia anche quel file (modo 0600).
+
 In ogni caso `/etc/yggdrasil/yggdrasil.env` e `/etc/yggdrasil/config.toml` vanno salvati a
 parte, in un luogo protetto: non stanno nei backup interni, e `yggdrasil.env` contiene l'URI
 con la password e la chiave di sessione.

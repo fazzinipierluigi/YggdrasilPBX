@@ -252,6 +252,9 @@ pub struct FullRestoreReport {
     pub orphan_tenant_dbs: Vec<String>,
     /// L'identità di `--chiave` è stata aggiunta in cima al file delle chiavi.
     pub identity_added: bool,
+    /// Segreti del portafoglio che la chiave dell'archivio non decifra: sono
+    /// rimasti com'erano (spec §10).
+    pub vault_undecryptable: u64,
 }
 
 /// Errori del ripristino completo. Nessun segreto nei messaggi.
@@ -419,6 +422,10 @@ fn read_members(
             let mut bytes = Vec::new();
             reader.read_to_end(&mut bytes)?;
             collections.insert((db.to_string(), name.to_string()), bytes);
+            return Ok(());
+        }
+        if member == super::vault::KEY_MEMBER {
+            extract_to(&staging.join("vault"), "master.key", reader)?;
             return Ok(());
         }
         for (prefix, kind) in [
@@ -741,6 +748,19 @@ async fn apply(
     blocking(|| place_files(manifest, staging, &data_dir))
         .map_err(|e| FullRestoreError::Partial(format!("estrazione dei file: {e}")))?;
 
+    // Portafoglio credenziali (§10): la chiave dell'archivio si riconcilia con
+    // quella della macchina; il servizio è fermo, scrivere il file basta.
+    let staged_key = staging.join("vault").join("master.key");
+    let vault_undecryptable = if staged_key.is_file() {
+        let slugs = tenants_of(manifest);
+        let local = yggdrasil_vault::keyfile::key_path(&data_dir);
+        super::vault::reconcile(&ctx.mongo, &slugs, &staged_key, &local, None)
+            .await
+            .map_err(|e| FullRestoreError::Partial(format!("portafoglio credenziali: {e}")))?
+    } else {
+        0
+    };
+
     // Passo 5: l'identità usata in cima al file delle chiavi.
     let identity_added = match identity {
         Some(identity) => KeyRing::add_front(&ctx.dir, &identity).map_err(|e| {
@@ -767,6 +787,7 @@ async fn apply(
     Ok(FullRestoreReport {
         orphan_tenant_dbs,
         identity_added,
+        vault_undecryptable,
     })
 }
 
@@ -968,6 +989,12 @@ pub async fn restore_main(args: &[String]) -> u8 {
                 eprintln!(
                     "Avviso: database di tenant non presenti nel backup, lasciati al loro posto e non più registrati: {}",
                     report.orphan_tenant_dbs.join(", ")
+                );
+            }
+            if report.vault_undecryptable > 0 {
+                eprintln!(
+                    "Avviso: {}; restano com'erano, sostituisci il loro valore.",
+                    super::vault::undecryptable_message(report.vault_undecryptable)
                 );
             }
             if report.identity_added {

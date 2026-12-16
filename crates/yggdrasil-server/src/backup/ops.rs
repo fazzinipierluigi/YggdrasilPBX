@@ -611,6 +611,7 @@ async fn fill(
         let db = ctx.mongo.tenant(&parsed);
         databases.push(dump_one(&db, DbKind::Tenant, Some(slug.clone()), writer).await?);
     }
+    blocking(|| super::vault::add_key(writer, &ctx.data_dir))?;
     for slug in &slugs {
         let sounds = ctx.sounds_dir(slug);
         blocking(|| add_tree(writer, &sounds, &format!("files/sounds/{slug}")))?;
@@ -896,9 +897,19 @@ pub type RegenFuture<'a> = Pin<Box<dyn Future<Output = Result<(), String>> + Sen
 /// vuoti: l'import da `voicemail.conf` non tocca le sue caselle.
 pub trait Regenerate: Send + Sync {
     fn regenerate_after_restore<'a>(&'a self, slug: &'a str) -> RegenFuture<'a>;
+
+    /// Il portafoglio del servizio in esecuzione, se c'è: il ripristino gli
+    /// consegna la chiave dell'archivio quando la macchina non ne ha una.
+    fn vault(&self) -> Option<&yggdrasil_vault::Vault> {
+        None
+    }
 }
 
 impl Regenerate for crate::tenant::AppState {
+    fn vault(&self) -> Option<&yggdrasil_vault::Vault> {
+        Some(&self.vault)
+    }
+
     fn regenerate_after_restore<'a>(&'a self, slug: &'a str) -> RegenFuture<'a> {
         Box::pin(async move {
             let parsed = TenantSlug::parse(slug).map_err(|e| e.to_string())?;
@@ -923,6 +934,9 @@ pub struct RestoreReport {
     /// Avvisi per l'amministratore: il ripristino è riuscito, ma qualcosa va
     /// sistemato (per esempio [`TLS_OFF_WARNING`]).
     pub warnings: Vec<String>,
+    /// Segreti del portafoglio che la chiave dell'archivio non decifra: sono
+    /// rimasti com'erano (spec §10).
+    pub vault_undecryptable: u64,
 }
 
 /// Avviso del ripristino di un tenant che usa il SIP cifrato su una
@@ -968,6 +982,47 @@ struct Staged {
     tenant_doc: Option<TenantDocument>,
     /// Le segreterie sono nel backup (e quindi si scambiano).
     voicemail: bool,
+}
+
+/// Cartella (0700) dove il ripristino estrae la chiave del portafoglio
+/// dell'archivio; si cancella a fine ripristino.
+fn vault_stage_dir(ctx: &BackupCtx) -> PathBuf {
+    ctx.dir.join(".vault.ripristino")
+}
+
+/// Riconcilia la chiave del portafoglio dell'archivio con quella della
+/// macchina (spec §10) dopo un ripristino riuscito. Un errore non annulla il
+/// ripristino: va negli avvisi, senza segreti.
+async fn restore_vault(
+    ctx: &BackupCtx,
+    regen: &dyn Regenerate,
+    slug: &TenantSlug,
+    warnings: &mut Vec<String>,
+) -> u64 {
+    let staged = vault_stage_dir(ctx).join("master.key");
+    if !staged.is_file() {
+        return 0;
+    }
+    let local = match regen.vault() {
+        Some(vault) => vault.key_path().to_path_buf(),
+        None => yggdrasil_vault::keyfile::key_path(&ctx.data_dir),
+    };
+    let slugs = [slug.as_str().to_string()];
+    match super::vault::reconcile(&ctx.mongo, &slugs, &staged, &local, regen.vault()).await {
+        Ok(0) => 0,
+        Ok(count) => {
+            warnings.push(super::vault::undecryptable_message(count));
+            count
+        }
+        Err(error) => {
+            tracing::error!(
+                tenant = slug.as_str(),
+                "ripristino del portafoglio: {error}"
+            );
+            warnings.push(format!("Portafoglio credenziali non riconciliato: {error}"));
+            0
+        }
+    }
 }
 
 /// Database temporaneo del ripristino: `tenant_<slug>__ripristino`.
@@ -1030,12 +1085,14 @@ async fn stage(
     let tenants_member = "mongo/yggdrasil_control/tenants.bson";
     let sounds_prefix = format!("files/sounds/{}/", slug.as_str());
     let voicemail_prefix = format!("files/voicemail/{}/", slug.as_str());
+    let vault_dir = vault_stage_dir(ctx);
 
     let mut collections: HashMap<String, Vec<u8>> = HashMap::new();
     let mut tenants_bytes: Vec<u8> = Vec::new();
     blocking(|| -> Result<(), String> {
         remove_dir_if_exists(&sounds).map_err(|e| e.to_string())?;
         remove_dir_if_exists(&voicemail).map_err(|e| e.to_string())?;
+        remove_dir_if_exists(&vault_dir).map_err(|e| e.to_string())?;
         std::fs::create_dir_all(&sounds).map_err(|e| e.to_string())?;
         if manifest.segreterie {
             std::fs::create_dir_all(&voicemail).map_err(|e| e.to_string())?;
@@ -1051,6 +1108,12 @@ async fn stage(
                 }
             } else if member == tenants_member {
                 reader.read_to_end(&mut tenants_bytes)?;
+            } else if member == super::vault::KEY_MEMBER {
+                std::fs::DirBuilder::new()
+                    .recursive(true)
+                    .mode(0o700)
+                    .create(&vault_dir)?;
+                extract_to(&vault_dir, "master.key", reader)?;
             } else if let Some(rel) = member.strip_prefix(&sounds_prefix) {
                 extract_to(&sounds, rel, reader)?;
             } else if let Some(rel) = member.strip_prefix(&voicemail_prefix)
@@ -1239,6 +1302,9 @@ async fn after_swap(
 
 /// Passo 10 e pulizia: database temporaneo e cartelle di appoggio.
 async fn cleanup(ctx: &BackupCtx, slug: &TenantSlug) {
+    if let Err(error) = remove_dir_if_exists(&vault_stage_dir(ctx)) {
+        tracing::warn!("cartella della chiave del ripristino non cancellata: {error}");
+    }
     let client = ctx.mongo.control().client().clone();
     if let Err(error) = drop_temp_database(&client, &temp_db_name(ctx, slug)).await {
         tracing::warn!("database temporaneo del ripristino non cancellato: {error}");
@@ -1367,9 +1433,12 @@ pub async fn restore_tenant(
     let outcome = match result {
         Ok(()) => {
             tracing::info!(tenant = slug.as_str(), file = name, "tenant ripristinato");
+            let mut warnings = restore_warnings(ctx, &slug).await;
+            let vault_undecryptable = restore_vault(ctx, regen, &slug, &mut warnings).await;
             Ok(RestoreReport {
                 safety_backup: safety,
-                warnings: restore_warnings(ctx, &slug).await,
+                warnings,
+                vault_undecryptable,
             })
         }
         Err(ApplyError::Untouched(cause)) => Err(RestoreError::Failed(cause)),

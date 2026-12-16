@@ -117,6 +117,8 @@ pub struct CheckInput {
     pub sip_tls: SipTlsCheckInput,
     /// TFTP integrato (controllo 17).
     pub tftp: TftpCheckInput,
+    /// Portafoglio credenziali (controllo 18).
+    pub vault: VaultCheckInput,
     /// Ora del controllo (per l'età della lettura di `security.log`).
     pub now: jiff::Timestamp,
 }
@@ -222,6 +224,29 @@ pub struct TftpCheckInput {
     pub encrypted_phones: Vec<(String, u32)>,
 }
 
+/// Quello che serve al controllo del portafoglio credenziali (spec §13).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct VaultCheckInput {
+    /// File della chiave maestra; `None` se non c'è.
+    pub key: Option<VaultKeyFile>,
+    /// Il file c'è ma non si legge come chiave (formato o versione sconosciuti).
+    pub key_invalid: bool,
+    /// (tenant, segreti, segreti non decifrabili), in ordine di slug. Mai
+    /// nomi di segreti.
+    pub tenants: Vec<(String, u32, u32)>,
+}
+
+/// Stato su disco del file della chiave maestra.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VaultKeyFile {
+    /// Modo del file (`& 0o777`).
+    pub mode: u32,
+    /// Appartiene all'utente che esegue il processo.
+    pub owned_by_process: bool,
+    /// Ultima modifica del file (la sua creazione, salvo un ripristino).
+    pub modified: Option<jiff::Timestamp>,
+}
+
 fn text(id: u8) -> (&'static str, &'static str) {
     CHECK_TEXTS
         .iter()
@@ -286,6 +311,7 @@ pub fn run_checks(input: &CheckInput) -> Vec<CheckResult> {
         check_firmware(input),
         check_sip_tls(input),
         check_tftp(input),
+        check_vault(input),
     ];
     for (id, reason) in &input.unverifiable {
         if let Some(slot) = results.iter_mut().find(|check| check.id == *id) {
@@ -787,6 +813,79 @@ fn tls_uses_label(references: &[yggdrasil_telephony::sip_tls::TenantTlsUse]) -> 
         .join(", ")
 }
 
+/// Controllo 18 «Portafoglio credenziali» (spec §13): `ok` senza segreti o
+/// con chiave 0600 dell'utente del servizio e tutti i segreti decifrabili;
+/// errore con chiave mancante, file non valido, permessi o proprietario
+/// sbagliati, segreti non decifrabili; avviso se nessun backup riuscito è
+/// più recente della chiave. Nei dettagli solo slug e numeri.
+pub fn check_vault(input: &CheckInput) -> CheckResult {
+    let vault = &input.vault;
+    let secrets: u32 = vault.tenants.iter().map(|(_, total, _)| total).sum();
+    if secrets == 0 {
+        return result(18, CheckLevel::Ok, None);
+    }
+    let mut errors = Vec::new();
+    let mut warnings = Vec::new();
+    match &vault.key {
+        None => errors.push(format!(
+            "Chiave del portafoglio mancante con {secrets} credenziali salvate"
+        )),
+        Some(key) => {
+            if vault.key_invalid {
+                errors.push("Il file della chiave del portafoglio non è valido".to_string());
+            }
+            if key.mode != 0o600 {
+                errors.push(format!(
+                    "Il file della chiave del portafoglio ha modo {:04o}",
+                    key.mode
+                ));
+            }
+            if !key.owned_by_process {
+                errors.push(
+                    "Il file della chiave del portafoglio ha un proprietario diverso dall'utente del servizio"
+                        .to_string(),
+                );
+            }
+            let saved = match (input.backup.last_success, key.modified) {
+                (Some(backup), Some(created)) => backup >= created,
+                (None, _) => false,
+                (Some(_), None) => true,
+            };
+            if !saved {
+                warnings
+                    .push("La chiave del portafoglio non è ancora in nessun backup".to_string());
+            }
+        }
+    }
+    if vault.key.is_some() && !vault.key_invalid {
+        let broken: Vec<String> = vault
+            .tenants
+            .iter()
+            .filter(|(_, _, undecryptable)| *undecryptable > 0)
+            .map(|(slug, _, undecryptable)| format!("{slug}: {undecryptable}"))
+            .collect();
+        if !broken.is_empty() {
+            errors.push(format!(
+                "Credenziali non decifrabili ({})",
+                broken.join(", ")
+            ));
+        }
+    }
+    let level = if !errors.is_empty() {
+        CheckLevel::Error
+    } else if !warnings.is_empty() {
+        CheckLevel::Warning
+    } else {
+        CheckLevel::Ok
+    };
+    let details: Vec<String> = errors.into_iter().chain(warnings).collect();
+    result(
+        18,
+        level,
+        Some(details.join("; ")).filter(|d| !d.is_empty()),
+    )
+}
+
 /// Controllo 16 «SIP cifrato» (spec del SIP su TLS, §19): `ok` se il TLS è
 /// spento e nessun tenant lo usa.
 pub fn check_sip_tls(input: &CheckInput) -> CheckResult {
@@ -1060,6 +1159,7 @@ async fn gather_common(
     asterisk_config_dir: Option<&Path>,
     backup_dir: &Path,
     firmware: (&Path, u64),
+    data_dir: Option<&Path>,
 ) -> CheckInput {
     // Una lettura fallita non vale mai «ok» né un valore predefinito: il
     // controllo che ne dipende diventa un avviso «non verificabile». Il
@@ -1119,6 +1219,19 @@ async fn gather_common(
             TftpCheckInput::default()
         }
     };
+    let vault = match data_dir {
+        Some(dir) => match gather_vault(mongo, dir).await {
+            Ok(vault) => vault,
+            Err(reason) => {
+                unverifiable.push((18, reason.to_string()));
+                VaultCheckInput::default()
+            }
+        },
+        None => {
+            unverifiable.push((18, "cartella dei dati non nota".to_string()));
+            VaultCheckInput::default()
+        }
+    };
     let (weak, weak_failed) = weak_passwords(mongo).await;
     if weak_failed {
         unverifiable.push((7, READ_FAILED.to_string()));
@@ -1173,6 +1286,7 @@ async fn gather_common(
         firmware,
         sip_tls,
         tftp,
+        vault,
         now: jiff::Timestamp::now(),
     }
 }
@@ -1457,6 +1571,97 @@ async fn gather_backup(mongo: &MongoContext, dir: &Path) -> Result<BackupCheckIn
     })
 }
 
+/// Stato del portafoglio: file della chiave in `<data_dir>/vault/master.key`
+/// e, per tenant, segreti e segreti che la chiave non decifra. Un file che
+/// questo utente non può leggere rende il controllo «non verificabile».
+pub async fn gather_vault(
+    mongo: &MongoContext,
+    data_dir: &Path,
+) -> Result<VaultCheckInput, &'static str> {
+    use std::os::unix::fs::MetadataExt;
+    use yggdrasil_vault::VaultError;
+    use yggdrasil_vault::crypto::open;
+    use yggdrasil_vault::store::StoredValue;
+
+    const READ_FAILED: &str = "lettura del portafoglio non riuscita";
+    let path = yggdrasil_vault::keyfile::key_path(data_dir);
+    let (master, key_invalid) = match yggdrasil_vault::keyfile::read_key(&path) {
+        Ok(master) => (master, false),
+        Err(VaultError::KeyFileInvalid) => (None, true),
+        Err(error) => {
+            tracing::warn!("controllo sicurezza: file della chiave del portafoglio: {error}");
+            return Err("file della chiave del portafoglio non leggibile");
+        }
+    };
+    let key = match std::fs::metadata(&path) {
+        Ok(meta) => Some(VaultKeyFile {
+            mode: meta.mode() & 0o777,
+            owned_by_process: meta.uid() == rustix::process::geteuid().as_raw(),
+            modified: meta
+                .modified()
+                .ok()
+                .and_then(|time| jiff::Timestamp::try_from(time).ok()),
+        }),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => {
+            tracing::warn!("controllo sicurezza: file della chiave del portafoglio: {error}");
+            return Err("file della chiave del portafoglio non leggibile");
+        }
+    };
+    let mut slugs = yggdrasil_db::list_tenant_slugs(mongo)
+        .await
+        .map_err(|error| {
+            tracing::warn!("controllo sicurezza: tenant non letti: {error}");
+            READ_FAILED
+        })?;
+    slugs.sort();
+    let mut tenants = Vec::new();
+    for slug in slugs {
+        let parsed = TenantSlug::parse(&slug).map_err(|_| READ_FAILED)?;
+        let mut cursor = mongo
+            .tenant(&parsed)
+            .collection::<Document>(yggdrasil_vault::VAULT_SECRETS_COLLECTION)
+            .find(doc! {})
+            .projection(doc! { "value": 1 })
+            .await
+            .map_err(|error| {
+                tracing::warn!("controllo sicurezza: segreti di {slug} non letti: {error}");
+                READ_FAILED
+            })?;
+        let (mut total, mut undecryptable) = (0u32, 0u32);
+        while cursor.advance().await.map_err(|error| {
+            tracing::warn!("controllo sicurezza: segreti di {slug} non letti: {error}");
+            READ_FAILED
+        })? {
+            let document: Document = cursor.deserialize_current().map_err(|_| READ_FAILED)?;
+            total += 1;
+            let opened = master.as_ref().is_some_and(|master| {
+                let id = document.get_object_id("_id").map(|id| id.to_hex());
+                let value = document
+                    .get_document("value")
+                    .ok()
+                    .and_then(|value| {
+                        mongodb::bson::from_document::<StoredValue>(value.clone()).ok()
+                    })
+                    .and_then(|stored| stored.to_sealed());
+                match (id, value) {
+                    (Ok(id), Some(sealed)) => open(master, &slug, &id, &sealed).is_ok(),
+                    _ => false,
+                }
+            });
+            if !opened {
+                undecryptable += 1;
+            }
+        }
+        tenants.push((slug, total, undecryptable));
+    }
+    Ok(VaultCheckInput {
+        key,
+        key_invalid,
+        tenants,
+    })
+}
+
 /// Istantanea per la pagina e la TUI: usa lo stato in memoria.
 pub async fn gather_in_process(state: &AppState, config: &Config) -> CheckInput {
     let mut input = gather_common(
@@ -1468,6 +1673,7 @@ pub async fn gather_in_process(state: &AppState, config: &Config) -> CheckInput 
             &state.provisioning.firmware_dir,
             state.provisioning.firmware_limits.max_library,
         ),
+        Some(&state.asterisk_data_dir),
     )
     .await;
     let runtime = state.security.runtime();
@@ -1600,10 +1806,11 @@ pub fn parse_runtime_doc(doc: Option<&Document>, now: DateTime) -> Option<Runtim
 /// Istantanea per la CLI: usa il documento `security_runtime`. Senza un
 /// documento recente i controlli 5, 6 e 10 sono avvisi «non verificabile».
 pub async fn gather_cli(config: &Config, mongo: &MongoContext) -> CheckInput {
-    let asterisk_config_dir = yggdrasil_asterisk_supervisor::load_config(&mongo.control())
+    let supervisor = yggdrasil_asterisk_supervisor::load_config(&mongo.control())
         .await
-        .ok()
-        .map(|supervisor| supervisor.config_dir);
+        .ok();
+    let asterisk_config_dir = supervisor.as_ref().map(|s| s.config_dir.clone());
+    let data_dir = supervisor.as_ref().map(|s| s.data_dir.clone());
     let mut input = gather_common(
         config,
         mongo,
@@ -1613,6 +1820,7 @@ pub async fn gather_cli(config: &Config, mongo: &MongoContext) -> CheckInput {
             Path::new(crate::provisioning::FIRMWARE_DIR),
             crate::provisioning::FirmwareLimits::default().max_library,
         ),
+        data_dir.as_deref(),
     )
     .await;
     let stored = mongo

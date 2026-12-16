@@ -23,7 +23,7 @@ fn texts_keep_the_values_of_the_server() {
 #[test]
 fn check_texts_have_seventeen_numbered_entries() {
     let ids: Vec<u8> = CHECK_TEXTS.iter().map(|(id, _, _)| *id).collect();
-    assert_eq!(ids, (1..=17).collect::<Vec<u8>>());
+    assert_eq!(ids, (1..=18).collect::<Vec<u8>>());
     assert!(
         CHECK_TEXTS
             .iter()
