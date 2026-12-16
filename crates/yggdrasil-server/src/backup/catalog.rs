@@ -80,6 +80,9 @@ pub const TENANT_INCLUDED: &[&str] = &[
     // Webhook, con i segreti: un ripristino li rimette in funzione con il
     // segreto che il destinatario conosce (come i token col loro hash).
     yggdrasil_auth::webhook::WEBHOOKS_COLLECTION,
+    // Portafoglio credenziali: solo il valore cifrato; la chiave sta nel
+    // file `vault/master.key` della cartella dati, non in MongoDB.
+    yggdrasil_vault::VAULT_SECRETS_COLLECTION,
     "_schema_migrations",
 ];
 
@@ -178,6 +181,18 @@ mod tests {
             assert_eq!(
                 classify(DbKind::Tenant, name),
                 Classification::Excluded,
+                "{name}"
+            );
+        }
+    }
+
+    /// I segreti del portafoglio (cifrati) entrano nel backup del tenant.
+    #[test]
+    fn vault_secrets_are_backed_up() {
+        for name in [yggdrasil_vault::VAULT_SECRETS_COLLECTION, "vault_secrets"] {
+            assert_eq!(
+                classify(DbKind::Tenant, name),
+                Classification::Included,
                 "{name}"
             );
         }

@@ -100,6 +100,7 @@ pub mod ui_sip_tls;
 pub mod ui_status;
 pub mod ui_trunks;
 pub mod ui_users;
+pub mod ui_vault;
 pub mod ui_voicemail;
 pub mod ui_webhooks;
 mod util;

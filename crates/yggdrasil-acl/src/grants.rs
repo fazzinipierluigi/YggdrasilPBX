@@ -168,7 +168,7 @@ mod tests {
     }
 
     /// Un token personale non riceve i tre moduli di identità: falso
-    /// esattamente per quelli, vero per gli altri ventuno.
+    /// esattamente per quelli, vero per gli altri ventidue.
     #[test]
     fn grantable_to_personal_tokens_excludes_identity_modules() {
         let denied = [Module::Users, Module::Applications, Module::PersonalTokens];
@@ -184,7 +184,7 @@ mod tests {
                 .iter()
                 .filter(|module| grantable_to_personal_tokens(**module))
                 .count(),
-            21
+            22
         );
     }
 
@@ -196,11 +196,13 @@ mod tests {
         assert!(grantable_to_personal_tokens(Module::WebCti));
     }
 
-    /// Ventiquattro moduli, l'ultimo è `WebCti`.
+    /// `Vault`: concedibile sia alle applicazioni sia ai token personali
+    /// (spec del portafoglio, §6, Ruling 3).
     #[test]
-    fn module_all_has_twenty_four() {
-        assert_eq!(Module::ALL.len(), 24);
-        assert_eq!(Module::ALL.last(), Some(&Module::WebCti));
+    fn vault_module_listed_and_grantable() {
+        assert!(Module::ALL.contains(&Module::Vault));
+        assert!(grantable_to_applications(Module::Vault));
+        assert!(grantable_to_personal_tokens(Module::Vault));
     }
 
     /// Un'applicazione può ricevere `Presence`, a differenza di `Users` e

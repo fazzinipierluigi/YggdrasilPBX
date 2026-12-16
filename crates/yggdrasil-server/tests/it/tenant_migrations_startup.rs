@@ -536,7 +536,7 @@ async fn seed_10_grants_applications_to_tenant_admin_only() {
             .await
             .is_empty()
     );
-    assert_eq!(SEED_MIGRATIONS.steps.len(), 14);
+    assert_eq!(SEED_MIGRATIONS.steps.len(), 15);
 
     for _ in 0..2 {
         yggdrasil_server::migrate_tenants(ctx).await.unwrap();
@@ -575,5 +575,53 @@ async fn seed_10_grants_applications_to_tenant_admin_only() {
     assert_eq!(
         module_levels(&db, "tenant-admin", Module::Users).await,
         vec![Level::Scrittura]
+    );
+}
+
+/// Il portafoglio credenziali (`VAULT_MIGRATIONS`) arriva a ogni tenant
+/// all'avvio: gli indici di `vault_secrets` ci sono, anche dopo un secondo
+/// giro, e `down` li toglie.
+#[tokio::test]
+async fn startup_applies_vault_migrations_to_every_tenant() {
+    let mongo = common::start().await;
+    let ctx = &mongo.ctx;
+    let empty = MigrationSet {
+        owner: "nessuna",
+        steps: &[],
+    };
+    let slug = TenantSlug::parse("acme").unwrap();
+    yggdrasil_db::provision_tenant(ctx, slug.clone(), "acme", &empty, &[&SEED_MIGRATIONS])
+        .await
+        .unwrap();
+    let db = ctx.tenant(&slug);
+    let secrets = db.collection::<mongodb::bson::Document>("vault_secrets");
+
+    for _ in 0..2 {
+        yggdrasil_server::migrate_tenants(ctx).await.unwrap();
+        let names = secrets.list_index_names().await.unwrap();
+        for expected in ["name_lower_1", "created_at_-1__id_-1"] {
+            assert!(names.iter().any(|name| name == expected), "{names:?}");
+        }
+    }
+
+    // Il nome è unico senza distinzione di maiuscole (`name_lower`).
+    secrets
+        .insert_one(doc! { "name_lower": "crm", "created_at": mongodb::bson::DateTime::now() })
+        .await
+        .unwrap();
+    assert!(
+        secrets
+            .insert_one(doc! { "name_lower": "crm", "created_at": mongodb::bson::DateTime::now() })
+            .await
+            .is_err()
+    );
+
+    yggdrasil_db::rollback_to(&db, &yggdrasil_vault::VAULT_MIGRATIONS, 0)
+        .await
+        .unwrap();
+    let names = secrets.list_index_names().await.unwrap();
+    assert!(
+        !names.iter().any(|name| name == "name_lower_1"),
+        "{names:?}"
     );
 }

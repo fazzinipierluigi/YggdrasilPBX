@@ -977,6 +977,9 @@ const BODY_FIELDS: &[&str] = &[
     // già).
     "expires_at",
     "me_access",
+    // Fase 5, pezzo 1: portafoglio credenziali (`name`, `description`, `kind`
+    // e `username` ci sono già).
+    "value",
 ];
 
 /// Campo a cui attribuire un corpo illeggibile: il primo segmento del

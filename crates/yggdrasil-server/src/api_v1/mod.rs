@@ -86,6 +86,7 @@ pub mod settings;
 pub mod sounds;
 pub mod trunks;
 pub mod users;
+pub mod vault;
 pub mod voicemail;
 pub mod webhooks;
 
@@ -975,6 +976,7 @@ pub fn all_routes() -> impl Iterator<Item = &'static V1Route> {
         .chain(platform_webhooks::ROUTES)
         .chain(me_tokens::ROUTES)
         .chain(personal_tokens::ROUTES)
+        .chain(vault::ROUTES)
         .chain(docs::ROUTES)
 }
 
@@ -1017,6 +1019,7 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
     document.merge(platform_webhooks::Doc::openapi());
     document.merge(me_tokens::Doc::openapi());
     document.merge(personal_tokens::Doc::openapi());
+    document.merge(vault::Doc::openapi());
     document.info.version = env!("CARGO_PKG_VERSION").to_string();
     if let Some(components) = document.components.as_mut() {
         components.add_security_scheme(

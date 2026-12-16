@@ -26,6 +26,7 @@ yggdrasil-ari = { workspace = true }
 yggdrasil-asterisk-supervisor = { workspace = true }
 yggdrasil-telephony = { workspace = true, features = ["openapi"] }
 yggdrasil-tui = { workspace = true }
+yggdrasil-vault = { workspace = true }
 yggdrasil-wire = { workspace = true, features = ["openapi"] }
 axum = { workspace = true, features = ["ws"] }
 axum-server = { workspace = true, features = ["tls-rustls"] }
@@ -73,6 +74,8 @@ md-5 = { workspace = true }
 # Password temporanee generate dal servizio degli utenti (`OsRng`).
 rand = { workspace = true }
 age = { workspace = true }
+# Valori dei segreti del portafoglio in memoria azzerata (`services::vault`).
+zeroize = { workspace = true }
 tar = { workspace = true }
 flate2 = { workspace = true }
 sha2 = { workspace = true }

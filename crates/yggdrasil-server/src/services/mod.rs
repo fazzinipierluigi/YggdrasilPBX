@@ -59,6 +59,7 @@ pub mod tftp;
 pub(crate) mod tokens_common;
 pub mod trunks;
 pub mod users;
+pub mod vault;
 pub mod voicemail;
 pub mod webhooks;
 

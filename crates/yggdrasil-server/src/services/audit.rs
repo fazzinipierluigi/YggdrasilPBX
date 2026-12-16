@@ -121,6 +121,15 @@ pub const APPLICATION_DELETE: &str = "application.delete";
 pub const APPLICATION_TOKEN_CREATE: &str = "application.token_create";
 pub const APPLICATION_TOKEN_REVOKE: &str = "application.token_revoke";
 
+/// Portafoglio credenziali (Fase 5, pezzo 1, spec §12): il soggetto è
+/// `<nome> (<tipo>)` alla creazione e il solo nome altrove; per
+/// [`VAULT_SECRET_UPDATE`] anche i nomi dei campi cambiati. Mai il valore,
+/// né il suo indizio.
+pub const VAULT_SECRET_CREATE: &str = "vault.secret.create";
+pub const VAULT_SECRET_UPDATE: &str = "vault.secret.update";
+pub const VAULT_SECRET_VALUE: &str = "vault.secret.value";
+pub const VAULT_SECRET_DELETE: &str = "vault.secret.delete";
+
 /// Webhook delle applicazioni (Fase 4, pezzo 9, spec §16): il soggetto è
 /// `<nome app>: <id webhook> (<origine dell'URL>)`; per [`WEBHOOK_UPDATE`]
 /// anche i campi cambiati. Mai l'URL intero, il segreto né il corpo di una
