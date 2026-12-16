@@ -30,7 +30,7 @@ use crate::server::{
 };
 use crate::theme_toggle::{THEME_TOGGLE_SCRIPT, ThemeScript};
 use icons::{
-    AudioLines, BellRing, Blocks, BookUser, Building2, CalendarClock, ChartNoAxesGantt,
+    ArrowLeft, AudioLines, BellRing, Blocks, BookUser, Building2, CalendarClock, ChartNoAxesGantt,
     ChevronsUpDown, DatabaseBackup, FileCog, HardDriveDownload, Headset, History, KeyRound,
     LayoutDashboard, ListOrdered, LockKeyhole, Megaphone, Mic, Moon, Network, PanelLeft, Phone,
     PhoneCall, PhoneIncoming, PhoneOutgoing, Presentation, Server, Settings, ShieldAlert,
@@ -1065,6 +1065,10 @@ fn UserMenu(
     logout: AnyView,
     path_view: Option<PathViewMenuState>,
     password_href: Option<String>,
+    /// Nell'intestazione di [`PhoneShell`]: allineato a destra, si apre
+    /// verso il basso, senza i colori della sidebar.
+    #[prop(optional)]
+    in_header: bool,
 ) -> impl IntoView {
     let name = user.unwrap_or_default();
     let initial = name
@@ -1074,8 +1078,12 @@ fn UserMenu(
         .unwrap_or_default();
     let label = name.clone();
     view! {
-        <DropdownMenu align=DropdownMenuAlign::Start>
-            <DropdownMenuTrigger class="flex h-12 w-full justify-between gap-2 border-0 bg-transparent px-2 hover:bg-sidenav-accent hover:text-sidenav-accent-foreground group-data-[collapsible=Icon]:size-8 group-data-[collapsible=Icon]:p-0">
+        <DropdownMenu align=if in_header { DropdownMenuAlign::End } else { DropdownMenuAlign::Start }>
+            <DropdownMenuTrigger class=if in_header {
+                "flex h-10 justify-between gap-2 border-0 bg-transparent px-2 hover:bg-accent hover:text-accent-foreground"
+            } else {
+                "flex h-12 w-full justify-between gap-2 border-0 bg-transparent px-2 hover:bg-sidenav-accent hover:text-sidenav-accent-foreground group-data-[collapsible=Icon]:size-8 group-data-[collapsible=Icon]:p-0"
+            }>
                 <span class="flex min-w-0 items-center gap-2">
                     <Avatar class="rounded-lg">
                         <AvatarFallback class="rounded-lg">{initial}</AvatarFallback>
@@ -1095,7 +1103,10 @@ fn UserMenu(
             // riferimento al `fixed` del menu) allungava lo Sheet sotto il
             // trigger, e senza animazione d'apertura lo script del registro
             // misura l'altezza vera (con `scale-95` il menu copriva il trigger).
-            <DropdownMenuContent class="w-56 data-[state=closed]:hidden" position=DropdownMenuPosition::Top>
+            <DropdownMenuContent
+                class="w-56 data-[state=closed]:hidden"
+                position=if in_header { DropdownMenuPosition::Bottom } else { DropdownMenuPosition::Top }
+            >
                 <DropdownMenuLabel class="truncate">{label}</DropdownMenuLabel>
                 <DropdownMenuGroup>
                     <DropdownMenuItem>
@@ -1179,7 +1190,6 @@ pub fn AppShell(
     // Il contenuto dello Sheet si costruisce dentro lo Sheet, che ne
     // fornisce il contesto (`data-sheet-close` sulle voci).
     let mobile_nav = nav.clone();
-    let hydrated = crate::pages::manage::use_hydrated();
     view! {
         <div class="bg-background">
             <SidenavWrapper class="min-h-svh">
@@ -1219,31 +1229,98 @@ pub fn AppShell(
                     <main class="w-full min-w-0 flex-1 p-3 md:p-4">{children()}</main>
                 </SidenavInset>
             </SidenavWrapper>
-            // Toast di Sonner (rust-ui): il caricatore, che scarica sonner.js
-            // quando serve (vedi `Toast`), e il contenitore, una volta per
-            // pagina. Il contenitore si monta dopo l'idratazione: sonner.js vi
-            // aggiunge i toast fuori da Leptos, e un toast arrivato prima
-            // farebbe fallire l'idratazione (albero diverso da quello del server).
-            <script src="/app_components/lazy_load_sonner.js"></script>
-            {path_view.map(|state| view! { <PathViewToast state=state /> })}
-            // Composizione di `SonnerToaster` con la larghezza adattata agli
-            // schermi stretti (il registro e sonner.css la fissano a 400 px;
-            // `!` perché sonner.css sta fuori dai layer di Tailwind). L'elenco
-            // è `fixed` a 0,75rem dal bordo destro: largo lo schermo meno i
-            // due margini.
-            {move || {
-                hydrated
-                    .get()
-                    .then(|| {
-                        view! {
-                            <SonnerContainer class="right-6 bottom-6" position=SonnerPosition::BottomRight>
-                                <SonnerList position=SonnerPosition::BottomRight class="w-[calc(100vw-1.5rem)]! sm:w-[400px]!">
-                                    ""
-                                </SonnerList>
-                            </SonnerContainer>
-                        }
-                    })
-            }}
+            <ToastHost path_view=path_view />
+        </div>
+    }
+}
+
+/// Toast di sonner in fondo a ogni guscio: caricatore, toast della vista
+/// del percorso e contenitore (montato dopo l'idratazione).
+#[component]
+fn ToastHost(path_view: Option<PathViewMenuState>) -> impl IntoView {
+    let hydrated = crate::pages::manage::use_hydrated();
+    view! {
+        // Toast di Sonner (rust-ui): il caricatore, che scarica sonner.js
+        // quando serve (vedi `Toast`), e il contenitore, una volta per
+        // pagina. Il contenitore si monta dopo l'idratazione: sonner.js vi
+        // aggiunge i toast fuori da Leptos, e un toast arrivato prima
+        // farebbe fallire l'idratazione (albero diverso da quello del server).
+        <script src="/app_components/lazy_load_sonner.js"></script>
+        {path_view.map(|state| view! { <PathViewToast state=state /> })}
+        // Composizione di `SonnerToaster` con la larghezza adattata agli
+        // schermi stretti (il registro e sonner.css la fissano a 400 px;
+        // `!` perché sonner.css sta fuori dai layer di Tailwind). L'elenco
+        // è `fixed` a 0,75rem dal bordo destro: largo lo schermo meno i
+        // due margini.
+        {move || {
+            hydrated
+                .get()
+                .then(|| {
+                    view! {
+                        <SonnerContainer class="right-6 bottom-6" position=SonnerPosition::BottomRight>
+                            <SonnerList position=SonnerPosition::BottomRight class="w-[calc(100vw-1.5rem)]! sm:w-[400px]!">
+                                ""
+                            </SonnerList>
+                        </SonnerContainer>
+                    }
+                })
+        }}
+    }
+}
+
+/// La prima pagina del pannello che l'utente può aprire, diversa da «Il
+/// mio telefono»: il collegamento «Pannello» di [`PhoneShell`]. `None`
+/// senza altre pagine.
+pub fn panel_href(tenant: &str, permissions: &Permissions) -> Option<String> {
+    let phone = format!("/{tenant}/admin/me/phone");
+    tenant_nav_groups(tenant, permissions)
+        .into_iter()
+        .flat_map(|group| group.items)
+        .map(|item| item.href)
+        .find(|href| *href != phone)
+}
+
+/// Guscio di «Il mio telefono»: pagina a sé senza sidebar. Intestazione
+/// sottile con il collegamento «Pannello» (`panel_href`, se c'è) e il menu
+/// utente; contenuto centrato.
+#[component]
+pub fn PhoneShell(
+    panel_href: Option<String>,
+    #[prop(into)] logout: ViewFn,
+    password_href: Option<String>,
+    children: Children,
+) -> impl IntoView {
+    let user = current_user_name();
+    let back = panel_href.map(|href| {
+        view! {
+            <a
+                href=href
+                rel="external"
+                class=crate::pages::manage::link_button_class(ButtonVariant::Ghost)
+                data-name="PhonePanelLink"
+            >
+                <ArrowLeft />
+                {crate::cti::PANEL_LINK}
+            </a>
+        }
+    });
+    view! {
+        <div class="flex min-h-svh flex-col bg-background" data-name="PhoneShell">
+            <header class="flex h-12 shrink-0 items-center justify-between gap-2 border-b px-3 md:px-4">
+                <div class="flex min-w-0 items-center gap-2">
+                    <BrandMark class="size-6" />
+                    {back}
+                </div>
+                <UserMenu
+                    user=user
+                    logout=logout.run()
+                    path_view=None
+                    password_href=password_href
+                    in_header=true
+                />
+            </header>
+            <main class="mx-auto w-full max-w-7xl min-w-0 flex-1 p-3 md:p-4">{children()}</main>
+            <ToastHost path_view=None />
         </div>
     }
 }
@@ -1309,6 +1386,24 @@ mod nav_tests {
             super::tenant_nav("acme", &Permissions::all(AccessLevel::Scrittura))
                 .iter()
                 .all(|item| item.icon != NavIcon::MyPhone)
+        );
+    }
+
+    /// «Pannello» della pagina del telefono: la prima voce diversa dalla
+    /// pagina stessa.
+    #[test]
+    fn panel_href_skips_my_phone() {
+        assert_eq!(
+            super::panel_href("acme", &Permissions::all(AccessLevel::Scrittura)).as_deref(),
+            Some("/acme/")
+        );
+        let only_phone = Permissions {
+            web_cti: AccessLevel::Scrittura,
+            ..Permissions::default()
+        };
+        assert_eq!(
+            super::panel_href("acme", &only_phone).as_deref(),
+            Some("/acme/admin/me/contacts")
         );
     }
 }

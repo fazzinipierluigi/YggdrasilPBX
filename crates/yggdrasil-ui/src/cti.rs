@@ -102,6 +102,14 @@ pub const TRANSFER_ATTENDED: &str = "Dopo aver parlato";
 
 pub const DIAL_PLACEHOLDER: &str = "Numero o interno";
 pub const DIAL_BUTTON: &str = "Chiama";
+/// Titolo del tastierino.
+pub const CARD_DIAL: &str = "Tastierino";
+/// Tasto che cancella l'ultima cifra del display.
+pub const DIAL_DELETE: &str = "Cancella l'ultima cifra";
+/// Toni mandati durante la chiamata del browser: `{}` sono le cifre.
+pub const DTMF_SENT: &str = "Toni inviati: {}";
+/// Collegamento dal telefono al resto del pannello.
+pub const PANEL_LINK: &str = "Pannello";
 pub const DIAL_STARTED: &str = "Chiamata avviata: risponde prima il tuo telefono.";
 
 // --------------------------------------------------------- contatti ----

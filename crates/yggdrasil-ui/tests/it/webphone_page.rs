@@ -4,7 +4,10 @@
 //! nel browser e resta alla prova visiva.
 
 use leptos::prelude::*;
-use yggdrasil_ui::cti::{PHONE_LABEL, PHONE_NOT_REGISTERED, PHONE_REGISTERED};
+use yggdrasil_ui::cti::{
+    DIAL_BUTTON, PANEL_LINK, PHONE_LABEL, PHONE_NOT_REGISTERED, PHONE_REGISTERED,
+};
+use yggdrasil_ui::layout::PhoneShell;
 use yggdrasil_ui::pages::cti::CtiBody;
 use yggdrasil_ui::pages::webphone::WebPhoneCard;
 use yggdrasil_ui::server::{
@@ -183,15 +186,85 @@ async fn card_off_has_activate_button() {
     assert!(activate.contains(ACTIVATE), "{activate}");
 }
 
+/// «Il mio telefono» come un telefono: la colonna del telefono (tastierino
+/// e telefono nel browser) prima di quella con interno, presenza, chiamate e
+/// schede.
 #[tokio::test]
-async fn first_row_three_cards() {
+async fn layout_phone_column_first() {
     let html = body(overview(true, false), setup());
-    let first = element(&html, "CtiFirstRow");
-    for name in ["MyExtensionCard", "PresenceCard", "WebPhoneCard"] {
+    let layout = element(&html, "CtiLayout");
+    let phone = element(layout, "CtiPhoneColumn");
+    let side = element(layout, "CtiSideColumn");
+    for name in ["CtiDialPad", "WebPhoneCard"] {
         assert!(
-            first.contains(&format!("data-name=\"{name}\"")),
-            "{name}: {first}"
+            phone.contains(&format!("data-name=\"{name}\"")),
+            "{name}: {phone}"
         );
+    }
+    for name in ["MyExtensionCard", "PresenceCard", "CallsCard"] {
+        assert!(
+            side.contains(&format!("data-name=\"{name}\"")),
+            "{name}: {side}"
+        );
+    }
+    assert!(layout.find("CtiPhoneColumn") < layout.find("CtiSideColumn"));
+}
+
+/// Il tastierino è sempre nella pagina: display, 12 tasti in ordine e
+/// «Chiama».
+#[tokio::test]
+async fn dial_pad_keys_and_call() {
+    let html = body(overview(true, false), setup());
+    let pad = element(&html, "CtiDialPad");
+    assert!(pad.starts_with("<form"), "{pad}");
+    assert!(pad.contains("id=\"cti-dial\""), "{pad}");
+    assert!(pad.contains("inputmode=\"tel\""), "{pad}");
+    assert!(pad.contains("data-name=\"CtiDialDelete\""), "{pad}");
+    let keys: Vec<&str> = pad
+        .match_indices("data-key=\"")
+        .map(|(at, m)| &pad[at + m.len()..at + m.len() + 1])
+        .collect();
+    assert_eq!(
+        keys,
+        ["1", "2", "3", "4", "5", "6", "7", "8", "9", "*", "0", "#"],
+        "{pad}"
+    );
+    assert!(pad.contains(DIAL_BUTTON), "{pad}");
+    assert!(pad.contains("type=\"submit\""), "{pad}");
+    // Nessun tono mandato prima di una chiamata.
+    assert!(!pad.contains("data-name=\"CtiTones\""), "{pad}");
+    // La composizione non è più in «Chiamate in corso».
+    let calls = element(&html, "CallsCard");
+    assert!(!calls.contains("cti-dial"), "{calls}");
+}
+
+/// Il guscio della pagina del telefono: niente sidebar, «Pannello» solo se
+/// c'è una pagina dove tornare.
+#[tokio::test]
+async fn phone_shell_without_sidenav() {
+    for href in [Some("/acme/".to_string()), None] {
+        let _ = any_spawner::Executor::init_tokio();
+        let expected = href.clone();
+        let html = yggdrasil_ui::render_ssr(move || {
+            view! {
+                <PhoneShell panel_href=href logout=|| () password_href=None>
+                    <p>"contenuto"</p>
+                </PhoneShell>
+            }
+            .to_html()
+        });
+        let shell = element(&html, "PhoneShell");
+        assert!(shell.contains("contenuto"), "{shell}");
+        assert!(!shell.contains("data-name=\"Sidenav"), "{shell}");
+        assert!(!shell.contains("data-name=\"PhoneBar\""), "{shell}");
+        match expected {
+            Some(href) => {
+                let link = open_tag(shell, "PhonePanelLink");
+                assert!(link.contains(&format!("href=\"{href}\"")), "{link}");
+                assert!(has_text(shell, PANEL_LINK), "{shell}");
+            }
+            None => assert!(!shell.contains("PhonePanelLink"), "{shell}"),
+        }
     }
 }
 
@@ -275,7 +348,9 @@ async fn phone_bar_absent_without_web_cti() {
 }
 
 /// PF6 (Dubbio J6): la «Tastiera» è un `Popover` reso dal server con i 12
-/// tasti, nascosto fuori dalla chiamata; così anche nella barra.
+/// tasti, nascosto fuori dalla chiamata, nella barra del telefono e nella
+/// `Card` fuori dalla pagina. In «Il mio telefono» la `Card` non l'ha: i
+/// toni li manda il tastierino della pagina.
 #[tokio::test]
 async fn keypad_server_rendered() {
     let card_html = card(setup());
@@ -300,6 +375,13 @@ async fn keypad_server_rendered() {
             "{keypad}"
         );
     }
+    let page = body(overview(true, false), setup());
+    let page_card = element(&page, "WebPhoneCard");
+    assert!(
+        page_card.contains("data-name=\"WebPhoneControls\""),
+        "{page_card}"
+    );
+    assert!(!page_card.contains("WebPhoneKeypad"), "{page_card}");
 }
 
 #[tokio::test]
