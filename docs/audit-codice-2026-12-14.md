@@ -328,4 +328,4 @@ Revisione dell'intero lavoro (`78e703f..f9fab66`): pronto con correzioni, poi tu
 - Copie campo per campo ormai morte in `tui_channel` (`link.rs:47`, `contacts.rs:238`, `sip_tls.rs:65`).
 - `CtiDevicesView` non unito per conflitto di nome con `ExtensionDevices`. Scelta per l'utente.
 - Enum gemelli fra UI e server non valutati. Possibile lavoro futuro.
-- Prova di idratazione nel browser sulle pagine toccate da U-14 e dai clone tolti: da fare sulla demo.
+- Prova di idratazione nel browser: fatta il 2026-12-16 sulla demo con la release di develop (188 schermate, console letta, più la CTI). Nessuna regressione della revisione. Trovato un difetto preesistente (presente anche nel binario del 13/12): blocchi dentro `AlertDescription`, che è un `<p>`, mandavano in panic l'idratazione di backup e provisioning della piattaforma; corretto in a03bc7e con il test di guardia `alert_description_inline`.
