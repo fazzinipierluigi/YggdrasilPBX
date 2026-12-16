@@ -113,8 +113,8 @@ sempre visibile, è una pagina a sé senza menu laterale e ha due colonne.
 ### Task 4: verifica
 
 - [x] Clippy `-D warnings` sulla UI. Test `-p yggdrasil-ui`.
-- [ ] Build release, binario nella demo. Sulla pagina `/demo/admin/me/phone` controllare:
+- [x] Build release, binario nella demo. Sulla pagina `/demo/admin/me/phone` controllare:
       - nessuna eccezione;
       - i tasti scrivono nel display e «⌫» cancella;
       - a 1440 px due colonne, a 390 px una sola.
-- [ ] Merge `--no-ff` su develop.
+- [x] Merge `--no-ff` su develop.
