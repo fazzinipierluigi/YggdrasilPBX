@@ -288,16 +288,16 @@ impl<T: Clone + Send + Sync + 'static> Polled<Option<T>> {
     /// Come [`Polled::current`], per i dati che possono mancare (un interno
     /// eliminato): un `None` appena arrivato non copre l'ultimo valore
     /// valido.
+    ///
+    /// Legge solo `last_valid`, mai la risorsa: serve alle pagine che
+    /// mostrano questi dati dentro la propria `Suspense`, con il valore
+    /// della pagina come ripiego (`None` sul server e prima del primo giro).
+    /// Una risorsa letta lì legherebbe a sé la `Suspense`, e ogni giro
+    /// dell'aggiornamento rimetterebbe il fallback: la pagina staccata e
+    /// riattaccata, l'altezza che crolla e lo scorrimento riportato in cima.
     pub fn current_some(&self) -> Signal<Option<T>> {
-        let (resource, last_valid) = (self.resource, self.last_valid);
-        Signal::derive(move || {
-            resource
-                .with(|outcome| match outcome {
-                    Some(Ok(Some(value))) => Some(value.clone()),
-                    _ => None,
-                })
-                .or_else(|| last_valid.get().flatten())
-        })
+        let last_valid = self.last_valid;
+        Signal::derive(move || last_valid.get().flatten())
     }
 }
 
@@ -331,6 +331,18 @@ where
     Fut: Future<Output = Result<T, ManageError>> + Send + 'static,
 {
     polled_rounds(fetch, Duration::from_secs(POLL_SECONDS))
+}
+
+/// Come [`polled_from`], con un intervallo diverso.
+pub fn polled_from_every<T, Fut>(
+    fetch: impl Fn(u32) -> Fut + Send + Sync + 'static,
+    period: Duration,
+) -> Polled<T>
+where
+    T: Clone + Send + Sync + Serialize + DeserializeOwned + 'static,
+    Fut: Future<Output = Result<T, ManageError>> + Send + 'static,
+{
+    polled_rounds(fetch, period)
 }
 
 fn polled_rounds<T, Fut>(

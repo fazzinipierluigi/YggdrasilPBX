@@ -19,7 +19,7 @@ use crate::pages::manage::{
     ListGrid, Loading, NewButton, NoScriptNotice, ReadOnlyField, RowEditButton, SearchBox,
     SectionCard, Sort, SortColumn, SuccessNotice, TextField, clear_search_href, compare_numbers,
     count_label, field_error, general_error, grid_sort, matches_search, notice_identifier,
-    polled_every, shown_label, use_hydrated,
+    polled_from_every, shown_label, use_hydrated,
 };
 use crate::pages::queue_apps::{QueueAppData, QueueAppSection};
 use crate::pages::record_option::{RecordKind, RecordOptionCard};
@@ -787,10 +787,26 @@ pub fn QueueDetailPage() -> impl IntoView {
         let (tenant, number) = (tenant.clone(), number.clone());
         OnceResource::new(queue_app_get(tenant, number))
     };
+    // Vista dal vivo: la prima lettura arriva con la pagina e la `Suspend`
+    // aspetta solo quella. L'aggiornamento periodico non va atteso lì: ogni
+    // giro rifarebbe tutta la pagina (scorrimento in cima, modifiche perse).
+    let app_live_first = {
+        let (tenant, number) = (tenant.clone(), number.clone());
+        OnceResource::new(queue_live(tenant, number))
+    };
     let app_live = {
         let (tenant, number) = (tenant.clone(), number.clone());
-        polled_every(
-            move || queue_live(tenant.clone(), number.clone()),
+        polled_from_every(
+            move |round| {
+                let (tenant, number) = (tenant.clone(), number.clone());
+                async move {
+                    if round == 0 {
+                        app_live_first.await
+                    } else {
+                        queue_live(tenant, number).await
+                    }
+                }
+            },
             Duration::from_secs(CALLS_POLL_SECONDS),
         )
     };
@@ -819,7 +835,7 @@ pub fn QueueDetailPage() -> impl IntoView {
                                     Some(choices) => Some(choices.await),
                                     None => None,
                                 },
-                                live: app_live.resource.await,
+                                live: app_live_first.await,
                                 can_write,
                                 poll: app_live,
                             };
