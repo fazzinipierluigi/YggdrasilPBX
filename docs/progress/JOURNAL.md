@@ -5544,3 +5544,22 @@ Esito e dubbi: **16s non provata** (kernel 7.3.5-arch1-1 dell'host, moduli insta
 `nft_redir` non si carica e la prova di riavvio dell'Asterisk non è affidabile); `shellcheck` non è
 installato, gli script sono controllati solo con `bash -n`; 16i, 16l e f4f instabili sotto carico, già
 note. Prossima azione: **Fase 5, in attesa dell'utente**, e la prova visiva sopra.
+
+## 2026-12-16 — Revisione del codice (audit 2026-12-14), chiusura: instabilità nuove e bomba TTL dei CDR
+
+- **Install-test, nuova instabilità nella sezione TLS** (`tr-to185`, `packaging/test/in-container-test.sh:9750`):
+  nel primo giro su debian-12 del Task 12 il controllo «la chiamata verso 185 ha avuto una risposta di
+  errore» è fallito con `codice nessuna` (`test: nessuna: integer expression expected`). Il telefono di
+  prova 187 non ha ricevuto nessuna risposta finale all'INVITE verso 185 (registrato solo su UDP) entro i
+  suoi 40 s (`RISPOSTE prima=401 finale=401 dopo=nessuna`). Il giro completo rifatto è verde: 6845
+  verifiche su debian-12, 6846 su alpine-3.22. La sezione è fuori dal diff della revisione (nessun
+  `sleep` tolto, nessun helper `tr_*`/`tp_*` cambiato): da tenere d'occhio insieme a 16i, 16l e f4f,
+  instabili sotto carico.
+- **Bomba a orologeria dei CDR con data fissa nei test** (Task 13, c10f515): l'indice TTL `ended_at_1`
+  (90 giorni, dalla migrazione della telefonia) faceva cancellare dal monitor TTL di MongoDB, che gira
+  ogni 60 s, i CDR dei test con data fissa ormai più vecchia di 90 giorni: `api_v1_cdr` instabile dal
+  2026-09-13. `common::insert_cdr` toglie l'indice prima di inserire; usato da `api_v1_cdr`, `ui_cdr` e
+  `resource_pages` (c10f515) e, dopo la revisione finale, anche da `tui_channel` e `tui_contract` (data
+  del 2026-10-30: a rischio dal 2027-01-28) e dall'inserimento in blocco di `cdr_export_over_limit_422`
+  (`common::drop_cdr_ttl_index`; data del 2026-06-15, già esposta). L'indice tolto non torna: i test della
+  conservazione (`set_retention`, `reconcile_cdr_retention`) non devono usare questi helper.
