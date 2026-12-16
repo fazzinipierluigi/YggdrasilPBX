@@ -98,10 +98,7 @@ pub fn ClassesPage() -> impl IntoView {
     let deleted = notice_identifier(query.get("eliminata"));
     // Le classi cambiano solo per mano degli utenti: nessun aggiornamento
     // periodico.
-    let data = {
-        let tenant = tenant.clone();
-        OnceResource::new(classes_list(tenant))
-    };
+    let data = OnceResource::new(classes_list(tenant.clone()));
     let new_href = format!("/{tenant}/admin/classes/new");
     let actions = can_write
         .then(|| view! { <NewButton href=new_href.clone() label="Nuova classe" /> }.into_any());
@@ -438,10 +435,7 @@ fn RoutesPicker(
 #[component]
 pub fn ClassNewPage() -> impl IntoView {
     let tenant = path_param("tenant");
-    let options = {
-        let tenant = tenant.clone();
-        OnceResource::new(class_route_options(tenant))
-    };
+    let options = OnceResource::new(class_route_options(tenant.clone()));
     view! {
         <TenantShell>
             <div class="flex flex-col gap-3">
@@ -525,10 +519,7 @@ pub fn ClassDetailPage() -> impl IntoView {
         let (tenant, name) = (tenant.clone(), name.clone());
         OnceResource::new(class_get(tenant, name))
     };
-    let options = can_write.then(|| {
-        let tenant = tenant.clone();
-        OnceResource::new(class_route_options(tenant))
-    });
+    let options = can_write.then(|| OnceResource::new(class_route_options(tenant.clone())));
     view! {
         <TenantShell>
             <div class="flex flex-col gap-3">

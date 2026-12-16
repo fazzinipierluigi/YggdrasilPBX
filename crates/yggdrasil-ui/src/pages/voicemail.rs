@@ -32,10 +32,7 @@ use std::sync::Arc;
 #[component]
 pub fn VoicemailPage() -> impl IntoView {
     let tenant = path_param("tenant");
-    let data = {
-        let tenant = tenant.clone();
-        OnceResource::new(voicemail_boxes_list(tenant))
-    };
+    let data = OnceResource::new(voicemail_boxes_list(tenant.clone()));
     view! {
         <TenantShell>
             <div class="flex flex-col gap-3">

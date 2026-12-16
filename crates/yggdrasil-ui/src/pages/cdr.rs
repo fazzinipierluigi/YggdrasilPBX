@@ -430,10 +430,7 @@ pub fn CdrRecordings(
     if !recorded || !allowed {
         return ().into_any();
     }
-    let data = {
-        let tenant = tenant.clone();
-        OnceResource::new(cdr_call_recordings(tenant, call_id))
-    };
+    let data = OnceResource::new(cdr_call_recordings(tenant.clone(), call_id));
     view! {
         <Transition fallback=|| ()>
             {move || {

@@ -563,7 +563,9 @@ pub fn WebhookDetailPage() -> impl IntoView {
     let deliveries = {
         let (tenant, app_id, webhook_id) = (tenant.clone(), app_id.clone(), webhook_id);
         let status = status.clone();
-        OnceResource::new({ ui_webhooks_deliveries(tenant, app_id, webhook_id, status, after) })
+        OnceResource::new(ui_webhooks_deliveries(
+            tenant, app_id, webhook_id, status, after,
+        ))
     };
     view! {
         <TenantShell>

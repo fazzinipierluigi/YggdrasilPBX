@@ -543,10 +543,7 @@ pub fn ApplicationDetailPage() -> impl IntoView {
     let id = path_param("id");
     let query = use_query_map().read_untracked();
     let notice = applications_notice(query.get("esito"));
-    let data = {
-        let tenant = tenant.clone();
-        OnceResource::new(ui_applications_get(tenant, id))
-    };
+    let data = OnceResource::new(ui_applications_get(tenant.clone(), id));
     view! {
         <TenantShell>
             <div class="flex w-full min-w-0 flex-col gap-3">

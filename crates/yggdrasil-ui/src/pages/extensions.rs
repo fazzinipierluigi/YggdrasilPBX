@@ -565,10 +565,7 @@ pub fn ExtensionDetailPage() -> impl IntoView {
         let (tenant, number) = (tenant.clone(), number.clone());
         OnceResource::new(extension_blockers(tenant, number))
     });
-    let form_options = can_write.then(|| {
-        let tenant = tenant.clone();
-        OnceResource::new(extension_form_options(tenant))
-    });
+    let form_options = can_write.then(|| OnceResource::new(extension_form_options(tenant.clone())));
     // Lo stato si rilegge ogni pochi secondi; il primo valore è quello del
     // dettaglio letto con la pagina, senza una seconda chiamata.
     let status = {
@@ -593,10 +590,7 @@ pub fn ExtensionDetailPage() -> impl IntoView {
         let (tenant, number) = (tenant.clone(), number.clone());
         OnceResource::new(follow_me_get(tenant, number))
     };
-    let follow_choices = can_write.then(|| {
-        let tenant = tenant.clone();
-        OnceResource::new(follow_me_options(tenant))
-    });
+    let follow_choices = can_write.then(|| OnceResource::new(follow_me_options(tenant.clone())));
     let filter_notice = match use_query_map().read_untracked().get("filtro").as_deref() {
         Some("salvato") => Some("Filtro segretaria salvato."),
         Some("tolto") => Some("Filtro segretaria tolto."),

@@ -49,10 +49,7 @@ pub fn RolesPage() -> impl IntoView {
     let tenant = path_param("tenant");
     let query = use_query_map().read_untracked();
     let notice = roles_notice(query.get("esito"));
-    let data = {
-        let tenant = tenant.clone();
-        OnceResource::new(ui_roles_list(tenant))
-    };
+    let data = OnceResource::new(ui_roles_list(tenant.clone()));
     view! {
         <TenantShell>
             <div class="flex w-full min-w-0 flex-col gap-3">
