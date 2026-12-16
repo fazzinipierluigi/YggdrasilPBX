@@ -63,7 +63,7 @@ use crate::pages::presence::PRESENCE_STATUSES;
 use crate::pages::sounds::ListenButton;
 use crate::pages::users::RowDialogKey;
 use crate::pages::webphone::WebPhoneCard;
-use crate::pages::{PageHeader, TenantShell, arm_scripts, go, path_param};
+use crate::pages::{PageHeader, TenantPhoneShell, arm_scripts, go, path_param};
 use crate::server::{
     ACCESS_DENIED, CtiCallView, CtiContactRow, CtiContactsView, CtiHistoryRowView, CtiHistoryView,
     CtiMessageView, CtiOverviewView, CtiPresenceView, CtiVoicemailView, ManageError, OUTCOMES,
@@ -73,7 +73,7 @@ use crate::server::{
     ui_cti_voicemail, ui_cti_voicemail_delete, ui_cti_voicemail_mark, ui_webrtc_config,
 };
 use crate::webphone::{self as phone_texts, PhoneState, Route, route, use_web_phone};
-use icons::{EllipsisVertical, Phone};
+use icons::{Delete, EllipsisVertical, Phone};
 use leptos::leptos_dom::helpers::{
     IntervalHandle, TimeoutHandle, request_animation_frame, set_interval_with_handle,
     set_timeout_with_handle,
@@ -257,7 +257,7 @@ pub fn CtiPage() -> impl IntoView {
         })
     };
     view! {
-        <TenantShell>
+        <TenantPhoneShell>
             <div class="flex w-full min-w-0 flex-col gap-3" data-name="CtiPage">
                 <Suspense fallback=Loading>
                     {move || {
@@ -279,7 +279,7 @@ pub fn CtiPage() -> impl IntoView {
                     }}
                 </Suspense>
             </div>
-        </TenantShell>
+        </TenantPhoneShell>
     }
     .into_any()
 }
@@ -435,13 +435,20 @@ pub fn CtiBody(
 fn CtiContent(cti: Cti, with_extension: bool, phone: WebPhoneConfigView) -> impl IntoView {
     if with_extension {
         view! {
-            <div class="grid w-full min-w-0 gap-3 lg:grid-cols-2 xl:grid-cols-3" data-name="CtiFirstRow">
-                <MyExtensionCard cti=cti />
-                <PresenceCard cti=cti />
-                <WebPhoneCard phone=phone />
+            <div class="grid w-full min-w-0 items-start gap-3 lg:grid-cols-[22rem_minmax(0,1fr)]" data-name="CtiLayout">
+                <div class="flex w-full min-w-0 flex-col gap-3" data-name="CtiPhoneColumn">
+                    <DialPad cti=cti />
+                    <WebPhoneCard phone=phone keypad=false />
+                </div>
+                <div class="flex w-full min-w-0 flex-col gap-3" data-name="CtiSideColumn">
+                    <div class="grid w-full min-w-0 gap-3 md:grid-cols-2">
+                        <MyExtensionCard cti=cti />
+                        <PresenceCard cti=cti />
+                    </div>
+                    <CallsCard cti=cti />
+                    <CtiTabs cti=cti />
+                </div>
             </div>
-            <CallsCard cti=cti />
-            <CtiTabs cti=cti />
         }
         .into_any()
     } else {
@@ -1068,54 +1075,36 @@ fn PresenceCard(cti: Cti) -> impl IntoView {
     }
 }
 
-// ---------------------------------------------------- «Chiamate in corso» ----
+// ---------------------------------------------------------- «Tastierino» ----
 
-/// Comando su una chiamata (§12.1).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Command {
-    Hangup,
-    Hold,
-    Resume,
-    Complete,
-    Cancel,
+/// I tasti del tastierino, in ordine di griglia.
+const DIAL_KEYS: [char; 12] = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '*', '0', '#'];
+
+/// Il numero dopo un tasto: la cifra in coda finché il numero ha meno di
+/// [`NUMBER_MAX`] caratteri.
+fn push_key(number: &str, key: char) -> Option<String> {
+    let max: usize = NUMBER_MAX.parse().unwrap_or(40);
+    (number.chars().count() < max).then(|| format!("{number}{key}"))
 }
 
-/// «Chiamate in corso» (§8.5) con la composizione (§8.6) in testa e il
-/// dialogo «Trasferisci la chiamata» (§12.2).
+/// «Tastierino»: display del numero, 12 tasti e «Chiama» (la composizione
+/// del §8.6, sempre visibile). Durante una chiamata del telefono nel
+/// browser i tasti mandano i toni (DTMF) e non scrivono nel display.
 #[component]
-fn CallsCard(cti: Cti) -> impl IntoView {
+fn DialPad(cti: Cti) -> impl IntoView {
     let number = RwSignal::new(String::new());
     let error = RwSignal::new(None::<ManageError>);
-    let command = Action::new(move |(command, id): &(Command, String)| {
-        let (tenant, id, command) = (cti.tenant.get_value(), id.clone(), *command);
-        async move {
-            match command {
-                Command::Hangup => ui_cti_hangup(tenant, id).await,
-                Command::Hold => ui_cti_hold(tenant, id).await,
-                Command::Resume => ui_cti_resume(tenant, id).await,
-                Command::Complete => ui_cti_transfer_complete(tenant, id).await,
-                Command::Cancel => ui_cti_transfer_cancel(tenant, id).await,
-            }
+    let tones = RwSignal::new(String::new());
+    let phone = use_web_phone();
+    let in_call = Signal::derive(move || {
+        phone.is_some_and(|phone| matches!(phone.state.get(), PhoneState::InCall { .. }))
+    });
+    // I toni si azzerano a fine chiamata.
+    Effect::new(move |_| {
+        if !in_call.get() {
+            tones.set(String::new());
         }
     });
-    let transfer = Action::new(move |(id, to, mode): &(String, String, String)| {
-        ui_cti_transfer(cti.tenant.get_value(), id.clone(), to.clone(), mode.clone())
-    });
-    let done = move |result: Option<Result<(), ManageError>>| match result {
-        Some(Ok(())) => {
-            error.set(None);
-            cti.refresh.run(());
-        }
-        Some(Err(failure)) => {
-            if !cti.session_error(&failure) {
-                error.set(Some(failure));
-            }
-            cti.refresh.run(());
-        }
-        None => {}
-    };
-    Effect::new(move |_| done(command.value().get()));
-    Effect::new(move |_| done(transfer.value().get()));
     // La composizione si svuota solo dopo una chiamata partita da lei
     // (§8.6): un click-to-call da contatti, storico o segreteria lascia il
     // numero che si stava scrivendo.
@@ -1156,6 +1145,148 @@ fn CallsCard(cti: Cti) -> impl IntoView {
             Placed::Server => {}
         }
     };
+    let press = move |key: char| {
+        if !cti.hydrated.get_untracked() {
+            return;
+        }
+        if in_call.get_untracked() {
+            if let Some(phone) = phone {
+                phone.dtmf(key);
+                tones.update(|tones| tones.push(key));
+            }
+        } else if let Some(next) = number.with_untracked(|number| push_key(number, key)) {
+            number.set(next);
+        }
+    };
+    let delete = move |_| {
+        number.update(|number| {
+            number.pop();
+        });
+    };
+    let keys = DIAL_KEYS
+        .iter()
+        .map(|key| {
+            let key = *key;
+            view! {
+                <Button
+                    variant=ButtonVariant::Outline
+                    class="h-12 w-full text-lg font-mono"
+                    attr:r#type="button"
+                    attr:data-key=key.to_string()
+                    attr:disabled=move || !cti.hydrated.get()
+                    on:click=move |_| press(key)
+                >
+                    {key.to_string()}
+                </Button>
+            }
+        })
+        .collect_view();
+    let sent = move || {
+        let tones = tones.get();
+        (!tones.is_empty()).then(|| {
+            view! {
+                <p class="font-mono text-sm text-muted-foreground" data-name="CtiTones">
+                    {fill(texts::DTMF_SENT, &[&tones])}
+                </p>
+            }
+        })
+    };
+    let alert_tenant = cti.tenant.get_value();
+    view! {
+        <SectionCard title=texts::CARD_DIAL class="w-full">
+            <form class="flex w-full min-w-0 flex-col gap-3" on:submit=submit data-name="CtiDialPad">
+                <InputGroup class="h-12">
+                    <Input
+                        class="h-12 flex-1 rounded-none border-0 bg-transparent font-mono text-lg shadow-none focus-visible:ring-0 dark:bg-transparent"
+                        attr:data-slot="input-group-control"
+                        id="cti-dial"
+                        placeholder=texts::DIAL_PLACEHOLDER
+                        autocomplete="off"
+                        bind_value=number
+                        attr:inputmode="tel"
+                        attr:maxlength=NUMBER_MAX
+                        attr:aria-label=texts::DIAL_PLACEHOLDER
+                    />
+                    <InputGroupAddon align=InputGroupAddonAlign::InlineEnd>
+                        <Button
+                            variant=ButtonVariant::Ghost
+                            size=ButtonSize::Icon
+                            attr:r#type="button"
+                            attr:aria-label=texts::DIAL_DELETE
+                            attr:title=texts::DIAL_DELETE
+                            attr:data-name="CtiDialDelete"
+                            attr:disabled=move || !cti.hydrated.get() || number.with(String::is_empty)
+                            on:click=delete
+                        >
+                            <Delete />
+                        </Button>
+                    </InputGroupAddon>
+                </InputGroup>
+                {sent}
+                <div class="grid grid-cols-3 gap-2" data-name="CtiDialKeys">{keys}</div>
+                <Button
+                    size=ButtonSize::Lg
+                    class="w-full"
+                    attr:r#type="submit"
+                    attr:disabled=move || !cti.hydrated.get() || dialing.get()
+                >
+                    {move || if dialing.get() { view! { <Spinner /> }.into_any() } else { view! { <Phone /> }.into_any() }}
+                    {texts::DIAL_BUTTON}
+                </Button>
+                {move || error.get().map(|error| view! { <ErrorAlert error=error tenant=alert_tenant.clone() /> })}
+            </form>
+        </SectionCard>
+    }
+}
+
+// ---------------------------------------------------- «Chiamate in corso» ----
+
+/// Comando su una chiamata (§12.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Command {
+    Hangup,
+    Hold,
+    Resume,
+    Complete,
+    Cancel,
+}
+
+/// «Chiamate in corso» (§8.5) con il dialogo «Trasferisci la chiamata»
+/// (§12.2). La composizione (§8.6) è nel [`DialPad`].
+#[component]
+fn CallsCard(cti: Cti) -> impl IntoView {
+    let error = RwSignal::new(None::<ManageError>);
+    let command = Action::new(move |(command, id): &(Command, String)| {
+        let (tenant, id, command) = (cti.tenant.get_value(), id.clone(), *command);
+        async move {
+            match command {
+                Command::Hangup => ui_cti_hangup(tenant, id).await,
+                Command::Hold => ui_cti_hold(tenant, id).await,
+                Command::Resume => ui_cti_resume(tenant, id).await,
+                Command::Complete => ui_cti_transfer_complete(tenant, id).await,
+                Command::Cancel => ui_cti_transfer_cancel(tenant, id).await,
+            }
+        }
+    });
+    let transfer = Action::new(move |(id, to, mode): &(String, String, String)| {
+        ui_cti_transfer(cti.tenant.get_value(), id.clone(), to.clone(), mode.clone())
+    });
+    let done = move |result: Option<Result<(), ManageError>>| match result {
+        Some(Ok(())) => {
+            error.set(None);
+            cti.refresh.run(());
+        }
+        Some(Err(failure)) => {
+            if !cti.session_error(&failure) {
+                error.set(Some(failure));
+            }
+            cti.refresh.run(());
+        }
+        None => {}
+    };
+    Effect::new(move |_| done(command.value().get()));
+    Effect::new(move |_| done(transfer.value().get()));
+    // L'errore di `ui_cti_dial` lo mostra il tastierino.
     let transfer_call = RwSignal::new(String::new());
     let busy = Signal::derive(move || command.pending().get() || transfer.pending().get());
     let rows = move || {
@@ -1196,31 +1327,6 @@ fn CallsCard(cti: Cti) -> impl IntoView {
     view! {
         <SectionCard title=texts::CARD_CALLS class="w-full">
             <div class="flex w-full min-w-0 flex-col gap-4" data-name="CallsCard">
-                <form class="w-full max-w-md" on:submit=submit data-name="CtiDial">
-                    <InputGroup>
-                        <Input
-                            class="flex-1 rounded-none border-0 bg-transparent shadow-none focus-visible:ring-0 dark:bg-transparent"
-                            attr:data-slot="input-group-control"
-                            id="cti-dial"
-                            placeholder=texts::DIAL_PLACEHOLDER
-                            autocomplete="off"
-                            bind_value=number
-                            attr:inputmode="tel"
-                            attr:maxlength=NUMBER_MAX
-                            attr:aria-label=texts::DIAL_PLACEHOLDER
-                        />
-                        <InputGroupAddon align=InputGroupAddonAlign::InlineEnd>
-                            <Button
-                                size=ButtonSize::Sm
-                                attr:r#type="submit"
-                                attr:disabled=move || !cti.hydrated.get() || dialing.get()
-                            >
-                                {move || if dialing.get() { view! { <Spinner /> }.into_any() } else { view! { <Phone /> }.into_any() }}
-                                {texts::DIAL_BUTTON}
-                            </Button>
-                        </InputGroupAddon>
-                    </InputGroup>
-                </form>
                 {move || error.get().map(|error| view! { <ErrorAlert error=error tenant=alert_tenant.clone() /> })}
                 {rows}
                 <TransferDialog cti=cti call=transfer_call transfer=transfer />
@@ -2293,5 +2399,20 @@ fn MessageRow(
                 </div>
             </TableCell>
         </TableRow>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::push_key;
+
+    /// Il display si ferma a 40 caratteri.
+    #[test]
+    fn push_key_stops_at_max() {
+        assert_eq!(push_key("", '1').as_deref(), Some("1"));
+        assert_eq!(push_key("06", '#').as_deref(), Some("06#"));
+        let full = "1".repeat(40);
+        assert_eq!(push_key(&full, '2'), None);
+        assert_eq!(push_key(&"1".repeat(39), '2').map(|n| n.len()), Some(40));
     }
 }

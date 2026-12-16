@@ -11,8 +11,24 @@ use crate::no_raw_controls::sources;
 /// Tag di blocco che un `<p>` non può contenere, più i componenti che ne
 /// renderizzano uno alla radice.
 const BLOCKS: &[&str] = &[
-    "<div", "<p>", "<p ", "<ul", "<ol", "<li", "<dl", "<form", "<ActionForm", "<table", "<pre",
-    "<section", "<h1", "<h2", "<h3", "<h4", "<h5", "<h6",
+    "<div",
+    "<p>",
+    "<p ",
+    "<ul",
+    "<ol",
+    "<li",
+    "<dl",
+    "<form",
+    "<ActionForm",
+    "<table",
+    "<pre",
+    "<section",
+    "<h1",
+    "<h2",
+    "<h3",
+    "<h4",
+    "<h5",
+    "<h6",
 ];
 
 /// Per ogni `<AlertDescription …>…</AlertDescription>` di `text`, la riga
@@ -51,7 +67,10 @@ fn alert_description_holds_only_inline_content() {
         let text = std::fs::read_to_string(&path)
             .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
         for (line, tag) in blocks_inside(&text) {
-            found.push(format!("{}:{line}: {tag} dentro AlertDescription", path.display()));
+            found.push(format!(
+                "{}:{line}: {tag} dentro AlertDescription",
+                path.display()
+            ));
         }
     }
     assert!(

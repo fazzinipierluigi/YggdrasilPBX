@@ -224,6 +224,26 @@ pub fn TenantShell(children: Children) -> impl IntoView {
     }
 }
 
+/// Guscio di «Il mio telefono»: pagina a sé senza sidebar
+/// ([`crate::layout::PhoneShell`]). Come [`TenantShell`] crea il telefono
+/// nel browser, ma senza la barra del telefono: la pagina è il telefono.
+#[component]
+pub fn TenantPhoneShell(children: Children) -> impl IntoView {
+    let tenant = path_param("tenant");
+    let permissions = current_permissions();
+    if permissions.web_cti >= AccessLevel::Scrittura {
+        crate::webphone::provide_web_phone(tenant.clone());
+    }
+    let panel_href = crate::layout::panel_href(&tenant, &permissions);
+    let password_href = Some(format!("/{tenant}/password"));
+    let logout = move || view! { <TenantLogoutForm tenant=tenant.clone() /> };
+    view! {
+        <crate::layout::PhoneShell panel_href=panel_href logout=logout password_href=password_href>
+            {children()}
+        </crate::layout::PhoneShell>
+    }
+}
+
 /// Guscio delle pagine della piattaforma.
 #[component]
 pub fn PlatformShell(children: Children) -> impl IntoView {

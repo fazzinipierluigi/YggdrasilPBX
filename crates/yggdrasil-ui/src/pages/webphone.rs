@@ -143,7 +143,13 @@ fn use_clock(state: Signal<PhoneState>) -> RwSignal<f64> {
 /// telefono». `phone` è la risposta di `ui_webrtc_config` letta con la
 /// pagina: passa al contesto con [`WebPhone::set_config`].
 #[component]
-pub fn WebPhoneCard(phone: WebPhoneConfigView) -> impl IntoView {
+pub fn WebPhoneCard(
+    phone: WebPhoneConfigView,
+    /// La «Tastiera» a comparsa fra i comandi; spenta in «Il mio telefono»,
+    /// dove i toni li manda il tastierino della pagina.
+    #[prop(default = true)]
+    keypad: bool,
+) -> impl IntoView {
     let ctx = use_web_phone();
     if let Some(ctx) = ctx {
         ctx.set_config(phone.clone());
@@ -271,7 +277,7 @@ pub fn WebPhoneCard(phone: WebPhoneConfigView) -> impl IntoView {
                 {ctx.map(|phone| view! { <PhoneNotices phone=phone hydrated=hydrated /> })}
                 {main}
                 {ctx.map(|phone| view! { <MicSelect phone=phone /> })}
-                <CallControls phone=ctx state=state hydrated=hydrated />
+                <CallControls phone=ctx state=state hydrated=hydrated keypad=keypad />
             </div>
         </SectionCard>
     }
@@ -492,6 +498,9 @@ fn CallControls(
     phone: Option<WebPhone>,
     state: Signal<PhoneState>,
     hydrated: ReadSignal<bool>,
+    /// Con la «Tastiera» a comparsa (la barra del telefono sì).
+    #[prop(default = true)]
+    keypad: bool,
 ) -> impl IntoView {
     let muted = move || matches!(state.get(), PhoneState::InCall { muted: true, .. });
     let class = move || {
@@ -516,7 +525,7 @@ fn CallControls(
             >
                 {move || if muted() { texts::UNMUTE } else { texts::MUTE }}
             </Button>
-            <Keypad phone=phone />
+            {keypad.then(|| view! { <Keypad phone=phone /> })}
             <HangupButton phone=phone hydrated=hydrated />
         </div>
     }
