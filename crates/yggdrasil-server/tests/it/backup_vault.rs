@@ -349,6 +349,47 @@ async fn restore_reports_undecryptable() {
 }
 
 #[tokio::test]
+async fn repeated_restore_is_idempotent() {
+    let env = env().await;
+    write_key(&key_path(&env.data_dir), &key(1)).unwrap();
+    let id = insert_secret(&env.mongo, "acme", &key(1), "api", "valore-uno").await;
+    let name = backup(&env).await;
+    write_key(&key_path(&env.data_dir), &key(2)).unwrap();
+    let vault = Vault::load(&env.data_dir).unwrap();
+    // Il secondo giro riparte da un tenant già ricifrato dal primo.
+    let first = restore(&env, &vault, &name, "acme").await;
+    assert_eq!(first.vault_undecryptable, 0);
+    // Simula l'interruzione: il documento torna a com'era nell'archivio
+    // solo a meta (un secondo segreto gia ricifrato).
+    let id2 = insert_secret(&env.mongo, "acme", &key(2), "gia", "valore-due").await;
+    let again = reconcile_again(&env, &name).await;
+    assert_eq!(again, 0);
+    assert_eq!(
+        resolve(&env.mongo, "acme", &key(2), id).await.as_deref(),
+        Some("valore-uno")
+    );
+    assert_eq!(
+        resolve(&env.mongo, "acme", &key(2), id2).await.as_deref(),
+        Some("valore-due")
+    );
+}
+
+/// Riconcilia di nuovo la chiave dell'archivio con la locale sui dati attuali.
+async fn reconcile_again(env: &Env, name: &str) -> u64 {
+    let keys = KeyRing::load_or_create(&env.ctx.dir).unwrap();
+    let _ = verify(&env.ctx.dir.join(name), &keys).unwrap();
+    yggdrasil_server::backup::vault::reconcile(
+        &env.mongo,
+        &["acme".to_string()],
+        &key(1),
+        &key_path(&env.data_dir),
+        None,
+    )
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
 async fn old_backup_without_vault_untouched() {
     let env = env().await;
     // Backup di prima del portafoglio: né chiave né segreti.

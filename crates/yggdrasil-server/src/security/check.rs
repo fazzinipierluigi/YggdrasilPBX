@@ -241,8 +241,8 @@ pub struct VaultCheckInput {
 pub struct VaultKeyFile {
     /// Modo del file (`& 0o777`).
     pub mode: u32,
-    /// Appartiene all'utente che esegue il processo.
-    pub owned_by_process: bool,
+    /// Uid del proprietario del file.
+    pub owner: u32,
     /// Ultima modifica del file (la sua creazione, salvo un ripristino).
     pub modified: Option<jiff::Timestamp>,
 }
@@ -840,7 +840,9 @@ pub fn check_vault(input: &CheckInput) -> CheckResult {
                     key.mode
                 ));
             }
-            if !key.owned_by_process {
+            // Senza l'uid del servizio il proprietario non si giudica (la CLI
+            // lanciata da root non lo conosce).
+            if input.uid.is_some_and(|uid| uid != key.owner) {
                 errors.push(
                     "Il file della chiave del portafoglio ha un proprietario diverso dall'utente del servizio"
                         .to_string(),
@@ -1596,7 +1598,7 @@ pub async fn gather_vault(
     let key = match std::fs::metadata(&path) {
         Ok(meta) => Some(VaultKeyFile {
             mode: meta.mode() & 0o777,
-            owned_by_process: meta.uid() == rustix::process::geteuid().as_raw(),
+            owner: meta.uid(),
             modified: meta
                 .modified()
                 .ok()

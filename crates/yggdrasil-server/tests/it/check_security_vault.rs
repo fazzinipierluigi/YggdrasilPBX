@@ -74,7 +74,7 @@ fn base(vault: VaultCheckInput) -> CheckInput {
 fn key_file(mode: u32, modified: jiff::Timestamp) -> VaultKeyFile {
     VaultKeyFile {
         mode,
-        owned_by_process: true,
+        owner: 998,
         modified: Some(modified),
     }
 }
@@ -169,7 +169,7 @@ fn error_when_mode_is_wrong() {
 fn error_when_owner_is_wrong() {
     let result = run(VaultCheckInput {
         key: Some(VaultKeyFile {
-            owned_by_process: false,
+            owner: 1000,
             ..key_file(0o600, hours_ago(5))
         }),
         key_invalid: false,
@@ -177,6 +177,30 @@ fn error_when_owner_is_wrong() {
     });
     assert_eq!(result.level, CheckLevel::Error);
     assert!(result.remedy.contains("proprietario"), "{}", result.remedy);
+}
+
+#[test]
+fn owner_is_judged_against_the_service_uid_not_the_process() {
+    // Il file è del servizio (998) e la CLI gira da root: nessun errore.
+    let vault = VaultCheckInput {
+        key: Some(key_file(0o600, hours_ago(5))),
+        key_invalid: false,
+        tenants: vec![("acme".to_string(), 1, 0)],
+    };
+    let mut input = base(vault.clone());
+    input.uid = Some(998);
+    assert_eq!(check_vault(&input).level, CheckLevel::Ok);
+    // Uid del servizio sconosciuto: il proprietario non si giudica.
+    let mut other = vault;
+    other.key = Some(VaultKeyFile {
+        owner: 1000,
+        ..key_file(0o600, hours_ago(5))
+    });
+    let mut input = base(other);
+    input.uid = None;
+    assert_eq!(check_vault(&input).level, CheckLevel::Ok);
+    input.uid = Some(998);
+    assert_eq!(check_vault(&input).level, CheckLevel::Error);
 }
 
 #[test]
@@ -261,7 +285,7 @@ async fn gather_counts_secrets_and_undecryptable_per_tenant() {
     );
     let key = input.key.unwrap();
     assert_eq!(key.mode, 0o600);
-    assert!(key.owned_by_process);
+    assert_eq!(key.owner, rustix::process::geteuid().as_raw());
     assert!(key.modified.is_some());
     assert!(!input.key_invalid);
     let result = check_vault(&base(VaultCheckInput {

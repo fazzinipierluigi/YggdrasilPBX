@@ -44,30 +44,28 @@ pub fn undecryptable_message(count: u64) -> String {
     }
 }
 
-/// I tre casi del §10 per i tenant ripristinati. `archive_key` è il file
-/// della chiave estratto dall'archivio; `local_path` quello della macchina.
+/// I tre casi del §10 per i tenant ripristinati. `from_archive` è la chiave
+/// dell'archivio, tenuta solo in memoria; `local_path` è il file della
+/// macchina.
 ///
 /// - macchina senza chiave: si scrive quella dell'archivio (e `vault`, se il
-///   servizio è in esecuzione, la tiene subito);
+///   servizio è in esecuzione e non ne ha una, la tiene subito);
 /// - stessa chiave: niente da fare;
 /// - chiave diversa: i segreti dei tenant ripristinati si decifrano con
-///   quella dell'archivio (solo in memoria) e si cifrano con quella locale,
-///   che non cambia.
+///   quella dell'archivio e si cifrano con quella locale, che non cambia.
+///   Un segreto che si apre già con la chiave locale è già ricifrato (una
+///   riconciliazione interrotta e ripetuta) e si salta.
 ///
-/// Restituisce quanti segreti non si decifrano con la chiave dell'archivio:
-/// restano come sono. Mai un nome o un valore nei messaggi d'errore.
+/// Restituisce quanti segreti non si decifrano né con la chiave dell'archivio
+/// né con quella locale: restano come sono. Mai un nome o un valore nei
+/// messaggi d'errore.
 pub async fn reconcile(
     mongo: &MongoContext,
     slugs: &[String],
-    archive_key: &Path,
+    from_archive: &MasterKey,
     local_path: &Path,
     vault: Option<&Vault>,
 ) -> Result<u64, String> {
-    let from_archive = match read_key(archive_key) {
-        Ok(Some(key)) => key,
-        Ok(None) => return Ok(0),
-        Err(_) => return Err("la chiave del portafoglio nell'archivio non è valida".to_string()),
-    };
     let local = match read_key(local_path) {
         Ok(local) => local,
         Err(VaultError::KeyFileInvalid) => {
@@ -85,9 +83,11 @@ pub async fn reconcile(
     let effective = match local {
         Some(local) => local,
         None => {
-            write_key(local_path, &from_archive)
+            write_key(local_path, from_archive)
                 .map_err(|_| "chiave del portafoglio non scritta".to_string())?;
-            if let Some(vault) = vault {
+            if let Some(vault) = vault
+                && !vault.has_key()
+            {
                 vault.install_key(from_archive.clone());
             }
             from_archive.clone()
@@ -96,7 +96,7 @@ pub async fn reconcile(
     let differs = effective.as_bytes() != from_archive.as_bytes();
     let mut undecryptable = 0u64;
     for slug in slugs {
-        undecryptable += reencrypt_tenant(mongo, slug, &from_archive, &effective, differs).await?;
+        undecryptable += reencrypt_tenant(mongo, slug, from_archive, &effective, differs).await?;
     }
     Ok(undecryptable)
 }
@@ -140,8 +140,18 @@ async fn reencrypt_tenant(
             .ok()
             .and_then(|value| mongodb::bson::from_document::<StoredValue>(value.clone()).ok())
             .and_then(|stored| stored.to_sealed());
-        let plain = sealed.and_then(|sealed| open(from_archive, slug, &id.to_hex(), &sealed).ok());
+        let Some(sealed) = sealed else {
+            undecryptable += 1;
+            tracing::warn!(tenant = slug, secret = %id, "ripristino: segreto non decifrabile");
+            continue;
+        };
+        let hex = id.to_hex();
+        let plain = open(from_archive, slug, &hex, &sealed).ok();
         let Some(plain) = plain else {
+            // Già ricifrato con la chiave locale (riconciliazione ripetuta).
+            if differs && open(effective, slug, &hex, &sealed).is_ok() {
+                continue;
+            }
             undecryptable += 1;
             tracing::warn!(tenant = slug, secret = %id, "ripristino: segreto non decifrabile");
             continue;

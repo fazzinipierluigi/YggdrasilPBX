@@ -28,7 +28,14 @@ pub fn read_key(path: &Path) -> Result<Option<MasterKey>, VaultError> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(VaultError::Io(error)),
     };
-    let text = std::str::from_utf8(&text).map_err(|_| VaultError::KeyFileInvalid)?;
+    parse_key(&text).map(Some)
+}
+
+/// Legge la chiave dal contenuto di un file (ad esempio il membro di un
+/// archivio di backup, che non passa dal disco). Formato malformato o
+/// sconosciuto: [`VaultError::KeyFileInvalid`].
+pub fn parse_key(content: &[u8]) -> Result<MasterKey, VaultError> {
+    let text = std::str::from_utf8(content).map_err(|_| VaultError::KeyFileInvalid)?;
     let mut parts = text.split_whitespace();
     let (Some(prefix), Some(format), Some(version), Some(encoded), None) = (
         parts.next(),
@@ -51,7 +58,7 @@ pub fn read_key(path: &Path) -> Result<Option<MasterKey>, VaultError> {
         .as_slice()
         .try_into()
         .map_err(|_| VaultError::KeyFileInvalid)?;
-    Ok(Some(MasterKey::from_bytes(bytes)))
+    Ok(MasterKey::from_bytes(bytes))
 }
 
 /// Scrive la chiave: cartella 0700, file temporaneo 0600 accanto alla

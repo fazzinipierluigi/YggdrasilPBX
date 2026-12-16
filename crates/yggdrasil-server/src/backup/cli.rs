@@ -15,6 +15,7 @@ use age::secrecy::ExposeSecret;
 use mongodb::Database;
 use mongodb::bson::{Document, doc};
 use yggdrasil_db::{MongoContext, TenantSlug};
+use zeroize::Zeroizing;
 
 use super::archive::{ArchiveError, KeyRing, for_each_member, verify};
 use super::manifest::{BackupKind, DbEntry, Manifest, Summary};
@@ -397,6 +398,12 @@ fn temp_name(entry: &DbEntry) -> String {
     format!("{}{TEMP_DB_SUFFIX}", entry.name)
 }
 
+/// Collezioni del backup (per database e collezione) e chiave del portafoglio.
+type Members = (
+    HashMap<(String, String), Vec<u8>>,
+    Option<Zeroizing<Vec<u8>>>,
+);
+
 /// Collezioni del backup in memoria (per database e collezione) e file
 /// estratti in `staging/sounds/<slug>/…` e `staging/voicemail/<slug>/…`.
 fn read_members(
@@ -404,8 +411,10 @@ fn read_members(
     keys: &KeyRing,
     manifest: &Manifest,
     staging: &Path,
-) -> Result<HashMap<(String, String), Vec<u8>>, String> {
+) -> Result<Members, String> {
     let mut collections = HashMap::new();
+    // La chiave del portafoglio dell'archivio resta in memoria (spec §10).
+    let mut vault_key: Option<Zeroizing<Vec<u8>>> = None;
     remove_dir_if_exists(staging).map_err(|e| e.to_string())?;
     std::fs::DirBuilder::new()
         .mode(0o700)
@@ -425,7 +434,9 @@ fn read_members(
             return Ok(());
         }
         if member == super::vault::KEY_MEMBER {
-            extract_to(&staging.join("vault"), "master.key", reader)?;
+            let mut bytes = Vec::new();
+            reader.read_to_end(&mut bytes)?;
+            vault_key = Some(Zeroizing::new(bytes));
             return Ok(());
         }
         for (prefix, kind) in [
@@ -443,7 +454,7 @@ fn read_members(
         Ok(())
     })
     .map_err(|e| e.to_string())?;
-    Ok(collections)
+    Ok((collections, vault_key))
 }
 
 /// Scrive ogni database del backup nel suo database temporaneo, con gli
@@ -673,8 +684,10 @@ async fn apply(
 
     // Tutto in appoggio prima di toccare qualsiasi cosa: errori di lettura,
     // di indice o di inserimento emergono qui.
+    let mut archive_key: Option<Zeroizing<Vec<u8>>> = None;
     let staged = async {
-        let collections = blocking(|| read_members(&args.file, keys, manifest, staging))?;
+        let (collections, key) = blocking(|| read_members(&args.file, keys, manifest, staging))?;
+        archive_key = key;
         stage_databases(&client, manifest, collections).await?;
         let temp_control = client.database(&format!("{}{TEMP_DB_SUFFIX}", control.name()));
         keep_target_platform_config(&control, &temp_control).await?;
@@ -750,15 +763,20 @@ async fn apply(
 
     // Portafoglio credenziali (§10): la chiave dell'archivio si riconcilia con
     // quella della macchina; il servizio è fermo, scrivere il file basta.
-    let staged_key = staging.join("vault").join("master.key");
-    let vault_undecryptable = if staged_key.is_file() {
-        let slugs = tenants_of(manifest);
-        let local = yggdrasil_vault::keyfile::key_path(&data_dir);
-        super::vault::reconcile(&ctx.mongo, &slugs, &staged_key, &local, None)
-            .await
-            .map_err(|e| FullRestoreError::Partial(format!("portafoglio credenziali: {e}")))?
-    } else {
-        0
+    let vault_undecryptable = match archive_key {
+        Some(bytes) => {
+            let key = yggdrasil_vault::keyfile::parse_key(&bytes).map_err(|_| {
+                FullRestoreError::Partial(
+                    "portafoglio credenziali: la chiave nell'archivio non è valida".to_string(),
+                )
+            })?;
+            let slugs = tenants_of(manifest);
+            let local = yggdrasil_vault::keyfile::key_path(&data_dir);
+            super::vault::reconcile(&ctx.mongo, &slugs, &key, &local, None)
+                .await
+                .map_err(|e| FullRestoreError::Partial(format!("portafoglio credenziali: {e}")))?
+        }
+        None => 0,
     };
 
     // Passo 5: l'identità usata in cima al file delle chiavi.
