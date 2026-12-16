@@ -218,15 +218,6 @@ pub async fn ws_silent(ws: &mut WsClient, wait: std::time::Duration) {
 #[allow(dead_code)]
 pub const PARALLEL_RING_MS: i64 = 50;
 
-/// Record del registro chiamate da confrontare fra due strade della stessa
-/// scena (chiamate in Stasis, Fase 4 pezzo 4) con [`assert_same_path`]:
-/// senza `_id` e istanti assoluti. Al posto delle durate resta il loro segno
-/// (`"positivo"`, `0`, `"negativo"` o `null`) e al posto di `answered_at` la
-/// sua presenza: due record uguali hanno durate positive negli stessi punti.
-/// `offset_ms` dei passi resta, e si confronta con una tolleranza. I passi
-/// `ring` consecutivi entro [`PARALLEL_RING_MS`] dal primo (squilli in
-/// parallelo) sono ordinati per `subject`: Asterisk non garantisce l'ordine
-/// fra canali paralleli. Un ordine invertito fra squilli lontani resta.
 #[allow(dead_code)]
 /// Inserisce un CDR con data fissa, dopo aver tolto l'indice TTL della
 /// collezione (`ended_at_1`, 90 giorni dalla migrazione). Le date fisse dei
@@ -247,6 +238,16 @@ pub async fn insert_cdr(
         .unwrap();
 }
 
+/// Record del registro chiamate da confrontare fra due strade della stessa
+/// scena (chiamate in Stasis, Fase 4 pezzo 4) con [`assert_same_path`]:
+/// senza `_id` e istanti assoluti. Al posto delle durate resta il loro segno
+/// (`"positivo"`, `0`, `"negativo"` o `null`) e al posto di `answered_at` la
+/// sua presenza: due record uguali hanno durate positive negli stessi punti.
+/// `offset_ms` dei passi resta, e si confronta con una tolleranza. I passi
+/// `ring` consecutivi entro [`PARALLEL_RING_MS`] dal primo (squilli in
+/// parallelo) sono ordinati per `subject`: Asterisk non garantisce l'ordine
+/// fra canali paralleli. Un ordine invertito fra squilli lontani resta.
+#[allow(dead_code)]
 pub fn normalized(record: &yggdrasil_telephony::cdr::record::CdrRecord) -> serde_json::Value {
     use serde_json::Value;
     fn sign(value: &Value) -> Value {
