@@ -190,22 +190,22 @@
 - Consumes: Task 4 (`VaultBackend`).
 - Produces: operazioni `VaultSecretsList`, `VaultSecretGet`, `VaultSecretCreate`, `VaultSecretUpdate`, `VaultSecretSetValue`, `VaultSecretDelete` con i tag dei Valori; schermata con elenco, dettaglio (`decryptable`, `used_by`), creazione con input mascherato, modifica, sostituzione, cancellazione con conferma.
 
-- [ ] **Step 1: Test.** `op_name_is_the_wire_tag_for_every_variant` col conteggio aggiornato; test del canale `tui_vault_never_returns_value`; test della schermata (stato iniziale, input mascherato che non mostra il valore nel buffer di rendering).
-- [ ] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-tui vault` e `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server tui_channel tui_contract`. Atteso: FAIL.
-- [ ] **Step 3: Implementare.**
-- [ ] **Step 4: Eseguire e vedere passare.** Gli stessi comandi. Atteso: PASS.
-- [ ] **Step 5: fmt e clippy puliti**
-- [ ] **Step 6: Commit.** `feat(tui): schermata Credenziali`
+- [x] **Step 1: Test.** `op_name_is_the_wire_tag_for_every_variant` col conteggio aggiornato; test del canale `tui_vault_never_returns_value`; test della schermata (stato iniziale, input mascherato che non mostra il valore nel buffer di rendering).
+- [x] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-tui vault` e `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server tui_channel tui_contract`. Atteso: FAIL.
+- [x] **Step 3: Implementare.**
+- [x] **Step 4: Eseguire e vedere passare.** Gli stessi comandi. Atteso: PASS.
+- [x] **Step 5: fmt e clippy puliti**
+- [x] **Step 6: Commit.** `feat(tui): schermata Credenziali`
 
 ### Task 7: Prova end-to-end f5a (dopo i Task 5 e 6)
 
 **Files:**
 - Modify: `packaging/test/in-container-test.sh` (sezione `f5a`, prerequisito `f4a`), eventuali helper di `packaging/test/`
 
-- [ ] **Step 1: Scrivere la sezione** con i passi del §16.2 della spec: creazione con marcatore casuale; marcatore assente da risposte, log del servizio, audit, `mongoexport` di `vault_secrets`; modi di file e cartella e proprietario; `PATCH`, `PUT …/value`, `DELETE`, 409, 403; controllo 18 `ok`; backup, chiave cancellata e servizio riavviato, controllo 18 in errore e 503 sulla sostituzione, ripristino, controllo 18 `ok` e `decryptable: true`; pulizia.
-- [ ] **Step 2: `bash -n`** sullo script.
-- [ ] **Step 3: Prova** `E2E_SECTIONS=f4a,f5a` su debian-12, poi su alpine-3.22, in sequenza. Atteso: 0 FALLITO.
-- [ ] **Step 4: Commit.** `test(e2e): sezione f5a del portafoglio credenziali`
+- [x] **Step 1: Scrivere la sezione** con i passi del §16.2 della spec: creazione con marcatore casuale; marcatore assente da risposte, log del servizio, audit, `mongoexport` di `vault_secrets`; modi di file e cartella e proprietario; `PATCH`, `PUT …/value`, `DELETE`, 409, 403; controllo 18 `ok`; backup, chiave cancellata e servizio riavviato, controllo 18 in errore e 503 sulla sostituzione, ripristino, controllo 18 `ok` e `decryptable: true`; pulizia.
+- [x] **Step 2: `bash -n`** sullo script.
+- [x] **Step 3: Prova** `E2E_SECTIONS=f4a,f5a` su debian-12, poi su alpine-3.22, in sequenza. Atteso: 0 FALLITO.
+- [x] **Step 4: Commit.** `test(e2e): sezione f5a del portafoglio credenziali`
 
 ### Task 8: Suite completa, documenti, merge (da solo, ultimo)
 
