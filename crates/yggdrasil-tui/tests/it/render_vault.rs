@@ -187,6 +187,30 @@ fn vault_detail_shows_used_by_and_decryptable() {
     assert!(out.contains(texts::NOT_DECRYPTABLE), "{out}");
 }
 
+/// Il suggerimento per il valore segue il tipo scelto: per «Utente e
+/// password» parla di password, mai di una chiave PEM.
+#[test]
+fn vault_create_hint_follows_the_kind() {
+    let mut app = opened(AccessLevel::Scrittura, true);
+    press(&mut app, KeyCode::Char('n'));
+    let Some(Overlay::Form(overlay)) = app.overlays.last_mut() else {
+        panic!("modulo atteso: {:?}", app.overlays);
+    };
+    overlay.form.focus("kind");
+    overlay.form.field_mut("kind").unwrap().value = "basic".to_string();
+    let hint = overlay.form.focused_hint().expect("suggerimento del tipo");
+    assert!(hint.contains("password"), "{hint}");
+    assert!(!hint.contains("PEM"), "{hint}");
+    overlay.form.field_mut("kind").unwrap().value = "token".to_string();
+    assert!(overlay.form.focused_hint().unwrap().contains("PEM"));
+    overlay.form.focus("value");
+    let neutral = overlay.form.focused_hint().expect("avvertenza");
+    assert!(
+        !neutral.contains("PEM") && !neutral.contains("postgres"),
+        "{neutral}"
+    );
+}
+
 /// Il valore si scrive in un campo mascherato: lo schermo e il `Debug`
 /// non lo mostrano; l'invio porta l'operazione con il valore, che il
 /// `Debug` dell'operazione oscura.

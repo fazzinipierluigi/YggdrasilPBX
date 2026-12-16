@@ -158,7 +158,7 @@ fn ui_vault_list(tenant: String, after: String) -> ManageFuture<VaultPage> {
             ctx: context,
             ..
         } = guard;
-        let page = vault::list(
+        let page = vault::list_with_status(
             &state,
             &context,
             PageRequest {
@@ -170,16 +170,12 @@ fn ui_vault_list(tenant: String, after: String) -> ManageFuture<VaultPage> {
         )
         .await
         .map_err(fail)?;
-        // «Decifrabile» si calcola qui, solo sul tenant: il servizio lo dà nel
-        // dettaglio. Un segreto sparito nel frattempo vale come non
-        // decifrabile.
-        let mut items = Vec::with_capacity(page.items.len());
-        for view in &page.items {
-            let decryptable = vault::get(&state, &context, &view.id)
-                .await
-                .is_ok_and(|detail| detail.decryptable);
-            items.push(row_of(view, decryptable));
-        }
+        // «Decifrabile» arriva dal servizio, calcolato sui documenti già letti.
+        let items: Vec<SecretRow> = page
+            .items
+            .iter()
+            .map(|listed| row_of(&listed.view, listed.decryptable))
+            .collect();
         let undecryptable = items.iter().any(|row| !row.decryptable);
         Ok(VaultPage {
             items,
@@ -248,9 +244,9 @@ fn ui_vault_update(
         let updated = vault::update(&state, &context, &actor, &id, patch)
             .await
             .map_err(fail)?;
-        let decryptable = vault::get(&state, &context, &updated.id)
+        let decryptable = vault::decryptable(&state, &context, &updated.id)
             .await
-            .is_ok_and(|detail| detail.decryptable);
+            .map_err(fail)?;
         Ok(row_of(&updated, decryptable))
     })
 }

@@ -318,6 +318,25 @@ fn escape_regex(text: &str) -> String {
 // Operazioni
 // ---------------------------------------------------------------------------
 
+/// Voce dell'elenco del pannello: la vista e se il valore si decifra con la
+/// chiave corrente.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VaultSecretListed {
+    pub view: VaultSecretView,
+    pub decryptable: bool,
+}
+
+/// Se il valore del documento si decifra con la chiave corrente: decifra e
+/// scarta subito.
+fn is_decryptable(state: &AppState, tenant: &TenantContext, secret: &SecretDoc) -> bool {
+    secret.value.to_sealed().is_some_and(|sealed| {
+        state
+            .vault
+            .open(tenant.slug.as_str(), &secret.id.to_hex(), &sealed)
+            .is_ok()
+    })
+}
+
 /// Elenco dal più recente, a cursore, con filtro per tipo e per testo
 /// (maiuscole ignorate, sul nome e sulla descrizione).
 pub async fn list(
@@ -327,6 +346,53 @@ pub async fn list(
     kind: Option<SecretKind>,
     q: Option<String>,
 ) -> Result<Page<VaultSecretView>, ServiceError> {
+    let page = list_docs(tenant, page, kind, q).await?;
+    Ok(Page {
+        items: page.items.iter().map(view_of).collect(),
+        next_after: page.next_after,
+    })
+}
+
+/// Come [`list`], con `decryptable` calcolato dai documenti già letti: nessuna
+/// lettura in più per segreto e nessun riferimento (`used_by`).
+pub async fn list_with_status(
+    state: &AppState,
+    tenant: &TenantContext,
+    page: PageRequest,
+    kind: Option<SecretKind>,
+    q: Option<String>,
+) -> Result<Page<VaultSecretListed>, ServiceError> {
+    let page = list_docs(tenant, page, kind, q).await?;
+    Ok(Page {
+        items: page
+            .items
+            .iter()
+            .map(|secret| VaultSecretListed {
+                view: view_of(secret),
+                decryptable: is_decryptable(state, tenant, secret),
+            })
+            .collect(),
+        next_after: page.next_after,
+    })
+}
+
+/// Se il valore del segreto si decifra con la chiave corrente (senza
+/// `used_by`). Un segreto che non c'è è `NotFound`.
+pub async fn decryptable(
+    state: &AppState,
+    tenant: &TenantContext,
+    id: &str,
+) -> Result<bool, ServiceError> {
+    let secret = find(tenant, &parse_id(id)?).await?;
+    Ok(is_decryptable(state, tenant, &secret))
+}
+
+async fn list_docs(
+    tenant: &TenantContext,
+    page: PageRequest,
+    kind: Option<SecretKind>,
+    q: Option<String>,
+) -> Result<Page<SecretDoc>, ServiceError> {
     let limit = page.limit.clamp(1, MAX_PAGE);
     let mut clauses: Vec<Document> = Vec::new();
     if let Some(kind) = kind {
@@ -363,14 +429,12 @@ pub async fn list(
         .try_collect()
         .await
         .map_err(ServiceError::internal)?;
-    let views = found.iter().map(view_of).collect();
-    Ok(Page::from_overfetch(
-        views,
-        limit,
-        |view: &VaultSecretView| {
-            join_key(&view.created_at.timestamp_millis().to_string(), &view.id)
-        },
-    ))
+    Ok(Page::from_overfetch(found, limit, |secret: &SecretDoc| {
+        join_key(
+            &secret.created_at.timestamp_millis().to_string(),
+            &secret.id.to_hex(),
+        )
+    }))
 }
 
 /// Dettaglio: la vista, se il valore si decifra con la chiave corrente e chi
@@ -382,12 +446,7 @@ pub async fn get(
 ) -> Result<VaultSecretDetail, ServiceError> {
     let oid = parse_id(id)?;
     let secret = find(tenant, &oid).await?;
-    let decryptable = secret.value.to_sealed().is_some_and(|sealed| {
-        state
-            .vault
-            .open(tenant.slug.as_str(), &oid.to_hex(), &sealed)
-            .is_ok()
-    });
+    let decryptable = is_decryptable(state, tenant, &secret);
     let used_by = state
         .secret_references
         .used_by(&tenant.db, &oid.to_hex())

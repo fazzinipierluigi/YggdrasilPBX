@@ -670,6 +670,26 @@ async fn missing_key_never_regenerates() {
     assert_eq!(list.items.len(), 1);
     let detail = vault::get(&state, vx.tenant(), &view.id).await.unwrap();
     assert!(!detail.decryptable);
+    // L'elenco del pannello calcola `decryptable` dai documenti già letti.
+    let listed = vault::list_with_status(&state, vx.tenant(), page(50, None), None, None)
+        .await
+        .unwrap();
+    assert_eq!(listed.items.len(), 1);
+    assert_eq!(listed.items[0].view.id, view.id);
+    assert!(!listed.items[0].decryptable);
+    assert!(
+        !vault::decryptable(&state, vx.tenant(), &view.id)
+            .await
+            .unwrap()
+    );
+    let healthy = vault::list_with_status(&vx.state, vx.tenant(), page(50, None), None, None)
+        .await
+        .unwrap();
+    assert!(healthy.items[0].decryptable);
+    assert!(matches!(
+        vault::decryptable(&vx.state, vx.tenant(), "000000000000000000000000").await,
+        Err(ServiceError::NotFound)
+    ));
     assert!(matches!(
         state.vault.resolve(&vx.tenant().db, "acme", &view.id).await,
         Err(VaultError::KeyMissing)
@@ -829,6 +849,10 @@ async fn never_logs_value() {
         .unwrap();
     assert_eq!(resolved.value.as_str(), other);
     let text = logs.text();
+    assert!(
+        text.contains("valore della credenziale sostituito: tenant acme"),
+        "la cattura dei log non vede i messaggi del servizio"
+    );
     for secret in [marker, other, "-xyz", "-abc"] {
         assert!(!text.contains(secret), "il log contiene il valore");
     }

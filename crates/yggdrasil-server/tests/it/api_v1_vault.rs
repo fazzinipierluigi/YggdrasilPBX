@@ -5,7 +5,7 @@
 //! rotta, funzione del pannello o canale della TUI risolve un segreto.
 //! Con MongoDB: sotto `flock`.
 
-use crate::config_v1::{Auth, ConfigFx, Reply, config_fixture, send};
+use crate::config_v1::{Auth, ConfigFx, Reply, capture_logs, config_fixture, send, send_raw};
 use crate::users_service::add_role;
 
 use axum::Router;
@@ -357,6 +357,7 @@ async fn crud_and_codes() {
 
 #[tokio::test]
 async fn value_never_leaves() {
+    let logs = capture_logs();
     let env = env().await;
     // Marcatore casuale, lungo abbastanza da lasciare un `value_hint`.
     let marker = format!("MARK-{}-fine", uuid::Uuid::new_v4().simple());
@@ -430,10 +431,30 @@ async fn value_never_leaves() {
         let reply = env.call(method, &uri, body).await;
         keep(&reply);
     }
+    // Corpo malformato (JSON troncato) che porta il marcatore.
+    for (method, uri) in [
+        ("POST", "/api/v1/vault/secrets".to_string()),
+        ("PUT", format!("{one}/value")),
+    ] {
+        let raw = format!("{{\"value\": \"{marker}");
+        let reply = send_raw(&env.router, method, &uri, &env.admin, &[], Some(raw)).await;
+        keep(&reply);
+    }
     for body in &bodies {
         assert!(!body.contains(&marker), "{body}");
         assert!(!body.contains(&marker2), "{body}");
         assert!(!body.contains("\"value\":"), "{body}");
+    }
+    // Nemmeno il giornale del servizio, anche con errori di validazione e
+    // corpi malformati: la cattura funziona (c'è il messaggio della
+    // creazione) e il marcatore non c'è.
+    let text = logs.text();
+    assert!(
+        text.contains("credenziale creata: tenant acme"),
+        "la cattura dei log non vede i messaggi del servizio"
+    );
+    for secret in [&marker, &marker2] {
+        assert!(!text.contains(secret.as_str()), "il log contiene il valore");
     }
     // Nemmeno l'audit.
     let audit = format!("{:?}", env.cfx.audit_all().await);

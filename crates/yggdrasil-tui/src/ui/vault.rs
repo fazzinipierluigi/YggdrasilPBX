@@ -60,6 +60,9 @@ pub enum VaultSave {
 
 // ------------------------------------------------------------- moduli ----
 
+/// Avvertenza del campo del valore alla creazione, valida per ogni tipo.
+const VALUE_ONCE_HINT: &str = "Il valore non si potrà più rileggere.";
+
 fn kind_options() -> Vec<(String, String)> {
     texts::KINDS
         .iter()
@@ -81,8 +84,22 @@ fn new_form() -> Form {
                 .max_chars(MAX_NAME_CHARS)
                 .hint(texts::FIELD_NAME_HINT),
             Field::text("description", texts::FIELD_DESCRIPTION).max_chars(MAX_DESCRIPTION_CHARS),
+            // Il suggerimento per il valore segue il tipo scelto: sta sul
+            // campo del tipo, che cambia con la scelta; il campo del valore
+            // ha solo l'avvertenza valida per tutti.
             Field::select("kind", texts::FIELD_KIND, kind_options())
-                .with_value(texts::DEFAULT_KIND),
+                .with_value(texts::DEFAULT_KIND)
+                .option_hints(
+                    texts::KINDS
+                        .iter()
+                        .map(|(code, _)| {
+                            (
+                                (*code).to_string(),
+                                texts::value_hint_text(code).to_string(),
+                            )
+                        })
+                        .collect(),
+                ),
             Field::text("username", texts::FIELD_USERNAME)
                 .max_chars(MAX_USERNAME_CHARS)
                 .hint(format!(
@@ -90,7 +107,9 @@ fn new_form() -> Form {
                     texts::FIELD_USERNAME_HINT,
                     texts::kind_label(texts::KIND_BASIC)
                 )),
-            value_field("value", texts::FIELD_VALUE, texts::DEFAULT_KIND),
+            Field::password("value", texts::FIELD_VALUE)
+                .max_chars(MAX_VALUE_CHARS)
+                .hint(VALUE_ONCE_HINT),
         ],
     )
 }
