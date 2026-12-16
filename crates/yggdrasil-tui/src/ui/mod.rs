@@ -56,6 +56,7 @@ pub mod status;
 pub mod trunk_pricing;
 pub mod trunks;
 pub mod users;
+pub mod vault;
 pub mod voicemail;
 pub mod webhooks;
 

@@ -72,6 +72,8 @@ pub enum Section {
     Roles,
     /// Applicazioni del tenant e loro token.
     Applications,
+    /// Credenziali del tenant (portafoglio dei segreti).
+    Vault,
     /// Token personali del tenant (amministratore).
     PersonalTokens,
     /// I propri token personali.
@@ -116,6 +118,7 @@ impl Section {
             Self::Users => yggdrasil_ui::users::USERS_TITLE,
             Self::Roles => yggdrasil_ui::users::ROLES_TITLE,
             Self::Applications => yggdrasil_ui::applications::TITLE,
+            Self::Vault => yggdrasil_ui::vault::TITLE,
             Self::PersonalTokens => yggdrasil_ui::personal_tokens::PAGE_TITLE_ADMIN,
             Self::MyTokens => yggdrasil_ui::personal_tokens::PAGE_TITLE_MINE,
             Self::Password => yggdrasil_ui::users::PASSWORD_TITLE,
@@ -239,6 +242,10 @@ pub(crate) fn menu_for(identity: &Identity) -> Vec<Section> {
             sections.extend(
                 (permissions.applications >= AccessLevel::Elenco).then_some(Section::Applications),
             );
+            // Le credenziali con `Vault: Elenco`, come la voce del gruppo
+            // «Automazioni» della web (la TUI non ha gruppi: sta qui, dopo
+            // le applicazioni).
+            sections.extend((permissions.vault >= AccessLevel::Elenco).then_some(Section::Vault));
             // Token personali: l'elenco del tenant con `Users: Elenco`; «I
             // miei token» sono di ogni utente (la TUI non ha il gruppo
             // «Personale»: la voce sta prima del cambio password).
@@ -349,6 +356,7 @@ impl Content {
             | Section::Users
             | Section::Roles
             | Section::Applications
+            | Section::Vault
             | Section::PersonalTokens
             | Section::MyTokens => (Self::Empty, Vec::new()),
         }

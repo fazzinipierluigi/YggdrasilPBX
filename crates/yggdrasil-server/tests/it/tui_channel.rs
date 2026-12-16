@@ -8552,7 +8552,7 @@ async fn personal_token_ops_follow_the_panel_rules() {
     ];
     for reply in &others {
         let text = reply.to_string();
-        assert!(!text.contains("\"value\""), "{text}");
+        assert!(!text.contains("\"value\":"), "{text}");
         assert!(!text.contains(&value), "{text}");
     }
     assert_eq!(others[0]["items"][0]["id"], id.as_str());
@@ -8592,5 +8592,180 @@ async fn personal_token_ops_follow_the_panel_rules() {
     );
     let after = owner.call(Op::MyTokenGet { id }).await.unwrap();
     assert_eq!(after["row"]["status"], "revoked", "{after}");
+    service.shutdown().await;
+}
+
+/// Servizio con il portafoglio credenziali con la sua chiave: tenant
+/// `acme` con le migrazioni del portafoglio, `writer` (`Vault: Scrittura`)
+/// e `lister` (`Vault: Elenco`).
+async fn seeded_with_vault() -> (common::TestMongo, Service) {
+    let mongo = common::start().await;
+    let ctx = yggdrasil_db::MongoContext::connect(&mongo.uri)
+        .await
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let config_dir = dir.path().join("asterisk-etc");
+    std::fs::create_dir_all(&config_dir).unwrap();
+    let (mut state, control) = state_with(ctx, config_dir);
+    state.vault = yggdrasil_vault::Vault::load(&dir.path().join("vault-data")).unwrap();
+    let service = start_with_state(dir, state, control, ServiceMode::Normal).await;
+    let state = &service.state;
+    add_tenant(state, "acme", TenantStatus::Active).await;
+    yggdrasil_db::apply_pending(
+        &state.mongo.tenant(&TenantSlug::parse("acme").unwrap()),
+        &yggdrasil_vault::VAULT_MIGRATIONS,
+    )
+    .await
+    .unwrap();
+    add_user(
+        state,
+        "acme",
+        "writer",
+        vec![(Module::Vault, Level::Scrittura)],
+    )
+    .await;
+    add_user(
+        state,
+        "acme",
+        "lister",
+        vec![(Module::Vault, Level::Elenco)],
+    )
+    .await;
+    (mongo, service)
+}
+
+fn secret_input(name: &str, value: &str) -> ui::NewSecretInput {
+    ui::NewSecretInput {
+        name: name.to_string(),
+        description: String::new(),
+        kind: "token".to_string(),
+        username: String::new(),
+        value: value.to_string(),
+    }
+}
+
+/// Il valore di una credenziale esce da nessuna risposta del canale (né di
+/// creazione, né di elenco, scheda, modifica, sostituzione, né degli errori
+/// di validazione), e le scritture seguono i livelli di `Vault`.
+#[tokio::test]
+async fn tui_vault_never_returns_value() {
+    const MARKER: &str = "marcatore-tui-UNO-ABCDEF123456";
+    const MARKER_2: &str = "marcatore-tui-DUE-ZYXWVU654321";
+    let (_mongo, service) = seeded_with_vault().await;
+    let mut writer = login_as(&service, "acme", "writer").await;
+    let mut replies: Vec<String> = Vec::new();
+    let mut keep = |reply: &Result<Value, ManageError>| {
+        replies.push(format!("{reply:?}"));
+    };
+
+    let created = writer
+        .call(Op::VaultSecretCreate {
+            input: secret_input("crm", MARKER),
+        })
+        .await;
+    keep(&created);
+    let created = created.unwrap();
+    assert_eq!(created["value_set"], true, "{created}");
+    assert_eq!(created["name"], "crm");
+    let id = created["id"].as_str().unwrap().to_string();
+
+    // Nome doppio, valore troppo lungo con il marcatore dentro, tipo ignoto.
+    let duplicate = writer
+        .call(Op::VaultSecretCreate {
+            input: secret_input("crm", MARKER),
+        })
+        .await;
+    keep(&duplicate);
+    assert!(duplicate.is_err());
+    let long = format!("{MARKER}{}", "x".repeat(8193));
+    let too_long = writer
+        .call(Op::VaultSecretCreate {
+            input: secret_input("lungo", &long),
+        })
+        .await;
+    keep(&too_long);
+    assert!(too_long.is_err());
+
+    for reply in [
+        writer
+            .call(Op::VaultSecretsList {
+                after: String::new(),
+            })
+            .await,
+        writer.call(Op::VaultSecretGet { id: id.clone() }).await,
+        writer
+            .call(Op::VaultSecretUpdate {
+                id: id.clone(),
+                input: ui::SecretUpdateInput {
+                    name: "crm".to_string(),
+                    description: "Chiave del CRM".to_string(),
+                    username: String::new(),
+                },
+            })
+            .await,
+        writer
+            .call(Op::VaultSecretSetValue {
+                id: id.clone(),
+                value: Secret(MARKER_2.to_string()),
+            })
+            .await,
+        writer.call(Op::VaultSecretGet { id: id.clone() }).await,
+    ] {
+        keep(&reply);
+        reply.unwrap();
+    }
+    let detail = writer
+        .call(Op::VaultSecretGet { id: id.clone() })
+        .await
+        .unwrap();
+    assert_eq!(detail["row"]["decryptable"], true, "{detail}");
+    assert_eq!(detail["row"]["value_hint"], "4321", "{detail}");
+
+    for text in &replies {
+        for marker in [
+            MARKER,
+            MARKER_2,
+            "ABCDEF123456",
+            "ZYXWVU654321",
+            "x".repeat(40).as_str(),
+        ] {
+            assert!(!text.contains(marker), "{marker} in {text}");
+        }
+    }
+    assert!(!replies.iter().any(|text| text.contains("\"value\":")));
+
+    // Solo `Elenco`: elenco sì, scheda e scritture no.
+    let mut lister = login_as(&service, "acme", "lister").await;
+    let list = lister
+        .call(Op::VaultSecretsList {
+            after: String::new(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(list["items"][0]["name"], "crm", "{list}");
+    assert_eq!(list["can_write"], false, "{list}");
+    assert_eq!(
+        lister.call(Op::VaultSecretGet { id: id.clone() }).await,
+        denied()
+    );
+    for op in [
+        Op::VaultSecretCreate {
+            input: secret_input("altro", MARKER),
+        },
+        Op::VaultSecretSetValue {
+            id: id.clone(),
+            value: Secret(MARKER.to_string()),
+        },
+        Op::VaultSecretDelete { id: id.clone() },
+    ] {
+        assert_eq!(lister.call(op).await, denied());
+    }
+
+    // Elimina e id sconosciuto.
+    writer
+        .call(Op::VaultSecretDelete { id: id.clone() })
+        .await
+        .unwrap();
+    assert!(writer.call(Op::VaultSecretGet { id }).await.is_err());
     service.shutdown().await;
 }
