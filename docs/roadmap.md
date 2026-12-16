@@ -504,7 +504,7 @@ istante; i DB di tenant assenti dal backup non si cancellano.
 | 8 | Servizi avanzati equivalenti a Kalliope | Da fare |
 | 9 | Enterprise/operatività, self-update completo con drenaggio (ADR-0004) | Da fare; esiste la primitiva `yggdrasil-updater` |
 | 10 | AI Agents v2 | Da fare |
-| 11 | Rifinitura; **chiusura di tutto il backlog** (fra cui il Plug-and-Play SIP multicast rinviato dal pezzo 5 della Fase 3); poi primo rilascio | Da fare |
+| 11 | Rifinitura; **chiusura di tutto il backlog** (fra cui il Plug-and-Play SIP multicast rinviato dal pezzo 5 della Fase 3); poi primo rilascio; **sito di documentazione docsify su GitHub Pages** (requisiti, installazione, aggiornamento, tutte le configurazioni con esempi, feature; richiesta dell'utente del 2026-12-16) | Da fare |
 
 TUI (`ratatui`, kickoff §4.5): l'MVP comprende le chiamate attive, quindi va dopo la Fase 1;
 pianificata come pezzo della Fase 1.
