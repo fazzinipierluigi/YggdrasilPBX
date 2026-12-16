@@ -481,9 +481,7 @@ pub fn CopyErrorsNotice(#[prop(into)] errors: Signal<Vec<KeyErrorRow>>) -> impl 
                     attr:data-name="CopyErrorsNotice"
                 >
                     <AlertTitle>{KEYS_COPY_FAILED}</AlertTitle>
-                    <AlertDescription>
-                        <ul class="list-disc pl-4">{items}</ul>
-                    </AlertDescription>
+                    <ul class="list-disc pl-4">{items}</ul>
                 </DestructiveAlert>
             }
         })
@@ -506,9 +504,7 @@ pub fn CopySkippedNotice(rows: Vec<KeyErrorRow>) -> impl IntoView {
                 attr:data-name="CopySkippedNotice"
             >
                 <AlertTitle>{KEYS_NOT_COPIED}</AlertTitle>
-                <AlertDescription>
-                    <ul class="list-disc pl-4">{items}</ul>
-                </AlertDescription>
+                <ul class="list-disc pl-4">{items}</ul>
             </WarningAlert>
         }
     })

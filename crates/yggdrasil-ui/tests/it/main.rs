@@ -4,6 +4,7 @@
 //! (nextest: un processo per test, quindi segnali, variabili d'ambiente e
 //! stato globale restano isolati come prima).
 
+mod alert_description_inline;
 mod call_apps_text;
 mod calls_dashboard_platform;
 mod cdr_page;

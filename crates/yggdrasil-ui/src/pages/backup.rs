@@ -423,22 +423,20 @@ fn KeyWarning() -> impl IntoView {
     report_errors(saved);
     view! {
         <WarningAlert attr:role="alert" attr:data-name="KeyNotSaved">
-            <AlertDescription>
-                <div class="flex flex-col gap-3">
-                    <p>{KEY_NOT_SAVED}</p>
-                    <ActionForm action=saved>
-                        <input type="hidden" name="salvata" value="true" />
-                        <Button
-                            variant=ButtonVariant::Outline
-                            size=ButtonSize::Sm
-                            attr:r#type="submit"
-                            attr:disabled=move || pending.get()
-                        >
-                            {KEY_SAVED_BUTTON}
-                        </Button>
-                    </ActionForm>
-                </div>
-            </AlertDescription>
+            <div class="flex flex-col gap-3">
+                <AlertDescription>{KEY_NOT_SAVED}</AlertDescription>
+                <ActionForm action=saved>
+                    <input type="hidden" name="salvata" value="true" />
+                    <Button
+                        variant=ButtonVariant::Outline
+                        size=ButtonSize::Sm
+                        attr:r#type="submit"
+                        attr:disabled=move || pending.get()
+                    >
+                        {KEY_SAVED_BUTTON}
+                    </Button>
+                </ActionForm>
+            </div>
         </WarningAlert>
     }
     .into_any()
