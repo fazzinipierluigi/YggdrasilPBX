@@ -138,12 +138,12 @@
 - Consumes: Task 2 (`services::vault::*`), estrattori e `PermissionDeclaration` come `api_v1/webhooks.rs`, `ApiError::{in_use, vault_unavailable}`.
 - Produces: le 6 rotte del §11 della spec con le operazioni dei Valori; corpi `NewVaultSecretBody { name, description?, kind, username?, value }`, `VaultSecretPatchBody { name?, description?, username? }`, `VaultSecretValueBody { value }` (tutti `deny_unknown_fields`, `Debug` a mano dove c'è `value`; `value` `writeOnly` nell'OpenAPI); risposte `VaultSecretBody` e `VaultSecretDetailBody`; tag `vault` con la descrizione del modello; `201` con `Location`.
 
-- [ ] **Step 1: Test.** `crud_and_codes` (201, 200, 204, 404 per id sconosciuto e malformato, 409 `conflict`, 422 su `kind` sconosciuto con testo nostro, 422 su `value` nel `PATCH`, 403 senza modulo e con `Vault: Elenco` sulla creazione); `value_never_leaves` (marcatore casuale: in nessun corpo di tutte le risposte della sequenza, compresi gli errori di validazione su un valore di 8193 byte che contiene il marcatore, e nemmeno nell'audit letto dal DB); `vault_unavailable_is_503` (chiave tolta come nel Task 2); `no_ui_route_calls_resolve` (inventario semplice: il sorgente di `src/api_v1/`, `src/ui_*.rs`, `src/tui_channel/` non contiene `resolve(` di `Vault`; leggere i file con `include_str!` o da `CARGO_MANIFEST_DIR`); gli inventari esistenti dell'OpenAPI e dei permessi passano.
-- [ ] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server api_v1_vault:: api_v1_inventory::`. Atteso: FAIL.
-- [ ] **Step 3: Implementare** le rotte.
-- [ ] **Step 4: Eseguire e vedere passare.** Lo stesso comando. Atteso: PASS.
-- [ ] **Step 5: fmt e clippy puliti**
-- [ ] **Step 6: Commit.** `feat: rotte v1 del portafoglio credenziali`
+- [x] **Step 1: Test.** `crud_and_codes` (201, 200, 204, 404 per id sconosciuto e malformato, 409 `conflict`, 422 su `kind` sconosciuto con testo nostro, 422 su `value` nel `PATCH`, 403 senza modulo e con `Vault: Elenco` sulla creazione); `value_never_leaves` (marcatore casuale: in nessun corpo di tutte le risposte della sequenza, compresi gli errori di validazione su un valore di 8193 byte che contiene il marcatore, e nemmeno nell'audit letto dal DB); `vault_unavailable_is_503` (chiave tolta come nel Task 2); `no_ui_route_calls_resolve` (inventario semplice: il sorgente di `src/api_v1/`, `src/ui_*.rs`, `src/tui_channel/` non contiene `resolve(` di `Vault`; leggere i file con `include_str!` o da `CARGO_MANIFEST_DIR`); gli inventari esistenti dell'OpenAPI e dei permessi passano.
+- [x] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server api_v1_vault:: api_v1_inventory::`. Atteso: FAIL.
+- [x] **Step 3: Implementare** le rotte.
+- [x] **Step 4: Eseguire e vedere passare.** Lo stesso comando. Atteso: PASS.
+- [x] **Step 5: fmt e clippy puliti**
+- [x] **Step 6: Commit.** `feat: rotte v1 del portafoglio credenziali`
 
 ### Task 4: Pannello (worktree B, dopo il Task 2, parallelo al Task 3)
 
@@ -156,12 +156,12 @@
 - Consumes: Task 2; il modello delle pagine dei webhook (pezzo 9) e dei token personali (pezzo 10).
 - Produces: `VaultBackend` (campo `vault` di `ManageBackend`) con le sei operazioni sul servizio; la pagina del §14 della spec; il gruppo «Automazioni» nella navigazione, che i pezzi 2 e 3 estenderanno.
 
-- [ ] **Step 1: Test.** `ui_vault_requires_module` (senza `Vault: Elenco` la voce non c'è e le server function rispondono 403); `ui_vault_crud_never_returns_value` (creazione, elenco, dettaglio, sostituzione, cancellazione dalle server function; il marcatore non compare nelle risposte); `ui_routes_declared` passa con le server function nuove.
-- [ ] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server ui_vault:: ui_routes`. Atteso: FAIL.
-- [ ] **Step 3: Implementare** pagina, dialoghi («Nuova credenziale», «Modifica», «Sostituisci valore», `AlertDialog` di «Elimina»), `Alert` per `vault_unavailable` e badge «Non decifrabile», con soli componenti rust-ui; campi del valore svuotati dopo ogni salvataggio.
-- [ ] **Step 4: Eseguire e vedere passare.** Lo stesso comando, più `timeout -s KILL 900 cargo check -p yggdrasil-ui --features ssr` (e `hydrate` se il target `wasm32` è installato; altrimenti scriverlo nel resoconto). Atteso: PASS.
-- [ ] **Step 5: fmt e clippy puliti**
-- [ ] **Step 6: Commit.** `feat(ui): pagina Credenziali nel gruppo Automazioni`
+- [x] **Step 1: Test.** `ui_vault_requires_module` (senza `Vault: Elenco` la voce non c'è e le server function rispondono 403); `ui_vault_crud_never_returns_value` (creazione, elenco, dettaglio, sostituzione, cancellazione dalle server function; il marcatore non compare nelle risposte); `ui_routes_declared` passa con le server function nuove.
+- [x] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server ui_vault:: ui_routes`. Atteso: FAIL.
+- [x] **Step 3: Implementare** pagina, dialoghi («Nuova credenziale», «Modifica», «Sostituisci valore», `AlertDialog` di «Elimina»), `Alert` per `vault_unavailable` e badge «Non decifrabile», con soli componenti rust-ui; campi del valore svuotati dopo ogni salvataggio.
+- [x] **Step 4: Eseguire e vedere passare.** Lo stesso comando, più `timeout -s KILL 900 cargo check -p yggdrasil-ui --features ssr` (e `hydrate` se il target `wasm32` è installato; altrimenti scriverlo nel resoconto). Atteso: PASS.
+- [x] **Step 5: fmt e clippy puliti**
+- [x] **Step 6: Commit.** `feat(ui): pagina Credenziali nel gruppo Automazioni`
 
 ### Task 5: Backup, ripristino e controllo 18 (worktree A, dopo i Task 3 e 4, parallelo al Task 6)
 
@@ -173,12 +173,12 @@
 - Consumes: Task 1 (`keyfile`, `crypto`), Task 2 (`Vault::install_key`, `has_key`).
 - Produces: `vault/master.key` nell'archivio quando esiste; nel ripristino, dopo i tenant: i tre casi del §10 della spec (assente → `write_key` e `install_key`; uguale → niente; diversa → per ogni tenant ripristinato `open` con la chiave dell'archivio e `seal` con la locale, aggiornando `value`); conteggio dei non decifrabili nel riepilogo del ripristino; `pub fn check_vault(input: &CheckInput) -> CheckResult` (controllo 18, §13), con `CheckInput` che impara quanto serve (presenza e modo del file, conteggi per tenant dei segreti e dei non decifrabili, data del file della chiave, data dell'ultimo backup riuscito).
 
-- [ ] **Step 1: Test.** In `backup_vault.rs`: `backup_contains_key_when_present` e `backup_without_key_when_absent`; `restore_on_fresh_machine_writes_key`; `restore_same_key_noop`; `restore_reencrypts_with_local_key` (chiave locale diversa con un segreto di un altro tenant: dopo il ripristino il segreto ripristinato si risolve, la chiave locale è invariata, quello dell'altro tenant si risolve ancora); `restore_reports_undecryptable` (un documento manomesso nell'archivio: ripristino riuscito, riepilogo con 1); `old_backup_without_vault_untouched`. In `check_security_vault.rs`: un caso per ogni riga del §13 (ok senza segreti, ok con tutto in ordine, avviso senza backup dopo la chiave, errore chiave mancante, errore modo 0644, errore non decifrabili con solo slug e numero nell'output).
-- [ ] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server backup_vault:: check_security_vault:: security::check`. Atteso: FAIL.
-- [ ] **Step 3: Implementare** backup, ripristino, controllo 18 e i due documenti (§10 della spec: chi ha archivio e chiave di recupero ha anche i segreti).
-- [ ] **Step 4: Eseguire e vedere passare.** Lo stesso comando, più `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server backup_`. Atteso: PASS, test esistenti invariati.
-- [ ] **Step 5: fmt e clippy puliti**
-- [ ] **Step 6: Commit.** `feat: chiave del portafoglio nel backup, ricifratura al ripristino e controllo 18`
+- [x] **Step 1: Test.** In `backup_vault.rs`: `backup_contains_key_when_present` e `backup_without_key_when_absent`; `restore_on_fresh_machine_writes_key`; `restore_same_key_noop`; `restore_reencrypts_with_local_key` (chiave locale diversa con un segreto di un altro tenant: dopo il ripristino il segreto ripristinato si risolve, la chiave locale è invariata, quello dell'altro tenant si risolve ancora); `restore_reports_undecryptable` (un documento manomesso nell'archivio: ripristino riuscito, riepilogo con 1); `old_backup_without_vault_untouched`. In `check_security_vault.rs`: un caso per ogni riga del §13 (ok senza segreti, ok con tutto in ordine, avviso senza backup dopo la chiave, errore chiave mancante, errore modo 0644, errore non decifrabili con solo slug e numero nell'output).
+- [x] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server backup_vault:: check_security_vault:: security::check`. Atteso: FAIL.
+- [x] **Step 3: Implementare** backup, ripristino, controllo 18 e i due documenti (§10 della spec: chi ha archivio e chiave di recupero ha anche i segreti).
+- [x] **Step 4: Eseguire e vedere passare.** Lo stesso comando, più `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server backup_`. Atteso: PASS, test esistenti invariati.
+- [x] **Step 5: fmt e clippy puliti**
+- [x] **Step 6: Commit.** `feat: chiave del portafoglio nel backup, ricifratura al ripristino e controllo 18`
 
 ### Task 6: TUI (worktree B, dopo i Task 3 e 4, parallelo al Task 5)
 
