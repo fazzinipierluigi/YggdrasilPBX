@@ -77,7 +77,9 @@ pub fn tenant_key(master: &MasterKey, slug: &str) -> Zeroizing<[u8; KEY_LEN]> {
     let info = format!("yggdrasil-vault/v1/{slug}");
     // `expand` fallisce solo se l'uscita supera 255 volte l'hash: con 32 byte
     // no, e in quel caso la chiave resta di zeri, che non decifra nulla.
-    let _ = Hkdf::<Sha256>::new(None, master.as_bytes()).expand(info.as_bytes(), okm.as_mut());
+    let expanded =
+        Hkdf::<Sha256>::new(None, master.as_bytes()).expand(info.as_bytes(), okm.as_mut());
+    debug_assert!(expanded.is_ok(), "HKDF: lunghezza d'uscita non valida");
     okm
 }
 
@@ -98,12 +100,14 @@ fn cipher(master: &MasterKey, slug: &str) -> XChaCha20Poly1305 {
 }
 
 /// Cifra `plaintext` per il segreto `id` del tenant `slug`, con un nonce
-/// nuovo a ogni chiamata.
-///
-/// La cifratura può fallire solo per un testo più lungo di ~256 GB: i valori
-/// sono limitati a 8192 byte a monte. Nel caso impossibile il risultato ha un
-/// testo cifrato vuoto, che [`open`] rifiuta sempre (`Undecryptable`).
-pub fn seal(master: &MasterKey, slug: &str, id: &str, plaintext: &[u8]) -> Sealed {
+/// nuovo a ogni chiamata. Fallisce con [`VaultError::Crypto`] solo se la
+/// cifratura stessa fallisce (testo di ~256 GB: mai con i limiti dei valori).
+pub fn seal(
+    master: &MasterKey,
+    slug: &str,
+    id: &str,
+    plaintext: &[u8],
+) -> Result<Sealed, VaultError> {
     let mut nonce = [0u8; NONCE_LEN];
     OsRng.fill_bytes(&mut nonce);
     let ciphertext = cipher(master, slug)
@@ -114,13 +118,13 @@ pub fn seal(master: &MasterKey, slug: &str, id: &str, plaintext: &[u8]) -> Seale
                 aad: &aad(slug, id, KEY_VERSION),
             },
         )
-        .unwrap_or_default();
-    Sealed {
+        .map_err(|_| VaultError::Crypto)?;
+    Ok(Sealed {
         v: FORMAT_VERSION,
         key_version: KEY_VERSION,
         nonce,
         ciphertext,
-    }
+    })
 }
 
 /// Decifra il valore. Una versione del formato o della chiave sconosciuta,
@@ -158,7 +162,7 @@ mod tests {
 
     #[test]
     fn seal_open_roundtrip() {
-        let sealed = seal(&master(), "acme", "id1", b"segreto-di-prova");
+        let sealed = seal(&master(), "acme", "id1", b"segreto-di-prova").unwrap();
         assert_eq!((sealed.v, sealed.key_version), (1, 1));
         let plain = open(&master(), "acme", "id1", &sealed).unwrap();
         assert_eq!(plain.as_slice(), b"segreto-di-prova");
@@ -166,15 +170,15 @@ mod tests {
 
     #[test]
     fn nonce_changes_every_seal() {
-        let a = seal(&master(), "acme", "id1", b"x");
-        let b = seal(&master(), "acme", "id1", b"x");
+        let a = seal(&master(), "acme", "id1", b"x").unwrap();
+        let b = seal(&master(), "acme", "id1", b"x").unwrap();
         assert_ne!(a.nonce, b.nonce);
         assert_ne!(a.ciphertext, b.ciphertext);
     }
 
     #[test]
     fn ciphertext_bound_to_tenant_and_id() {
-        let sealed = seal(&master(), "acme", "id1", b"x");
+        let sealed = seal(&master(), "acme", "id1", b"x").unwrap();
         assert!(matches!(
             open(&master(), "beta", "id1", &sealed),
             Err(VaultError::Undecryptable)
@@ -192,7 +196,7 @@ mod tests {
 
     #[test]
     fn tampered_ciphertext_is_undecryptable() {
-        let mut sealed = seal(&master(), "acme", "id1", b"x");
+        let mut sealed = seal(&master(), "acme", "id1", b"x").unwrap();
         sealed.ciphertext[0] ^= 1;
         assert!(matches!(
             open(&master(), "acme", "id1", &sealed),
@@ -202,7 +206,7 @@ mod tests {
 
     #[test]
     fn unknown_versions_are_undecryptable() {
-        let sealed = seal(&master(), "acme", "id1", b"x");
+        let sealed = seal(&master(), "acme", "id1", b"x").unwrap();
         let mut other_format = Sealed {
             v: 2,
             key_version: sealed.key_version,

@@ -81,7 +81,8 @@ mod tests {
             "acme",
             "id",
             MARKER.as_bytes(),
-        );
+        )
+        .unwrap();
         SecretDoc {
             id: ObjectId::new(),
             name: "crm".into(),

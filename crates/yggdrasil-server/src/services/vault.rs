@@ -16,8 +16,9 @@ pub const MAX_SECRETS_PER_TENANT: u64 = 500;
 /// Lunghezza massima del valore, in byte.
 pub const MAX_VALUE_BYTES: usize = 8192;
 
-/// Segreto come lo vedono API, pannello e TUI: mai il valore.
-#[derive(Debug, Clone, PartialEq)]
+/// Segreto come lo vedono API, pannello e TUI: mai il valore. `Debug` a
+/// mano: `value_hint` non va in un log.
+#[derive(Clone, PartialEq)]
 pub struct VaultSecretView {
     pub id: String,
     pub name: String,
@@ -32,6 +33,18 @@ pub struct VaultSecretView {
     pub value_updated_at: DateTime,
     pub created_at: DateTime,
     pub updated_at: DateTime,
+}
+
+impl std::fmt::Debug for VaultSecretView {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VaultSecretView")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("kind", &self.kind)
+            .field("value_set", &self.value_set)
+            .field("value_hint", &"***")
+            .finish_non_exhaustive()
+    }
 }
 
 /// Dettaglio: la vista più `decryptable` (il valore si decifra con la chiave
@@ -85,6 +98,30 @@ mod tests {
         };
         let text = format!("{new:?} {new:#?}");
         assert!(!text.contains("MARKER"), "{text}");
+        assert!(text.contains("crm") && text.contains("***"), "{text}");
+    }
+
+    #[test]
+    fn view_and_detail_debug_hide_the_hint() {
+        let view = VaultSecretView {
+            id: "i".into(),
+            name: "crm".into(),
+            description: String::new(),
+            kind: SecretKind::Token,
+            username: None,
+            value_set: true,
+            value_hint: "H1NT".into(),
+            value_updated_at: DateTime::now(),
+            created_at: DateTime::now(),
+            updated_at: DateTime::now(),
+        };
+        let detail = VaultSecretDetail {
+            view: view.clone(),
+            decryptable: true,
+            used_by: vec![],
+        };
+        let text = format!("{view:?} {view:#?} {detail:?} {detail:#?}");
+        assert!(!text.contains("H1NT"), "{text}");
         assert!(text.contains("crm") && text.contains("***"), "{text}");
     }
 

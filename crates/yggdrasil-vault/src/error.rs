@@ -16,6 +16,9 @@ pub enum VaultError {
     /// del formato sconosciuta.
     #[error("valore non decifrabile con la chiave corrente")]
     Undecryptable,
+    /// La cifratura è fallita (non succede con i limiti dei valori).
+    #[error("cifratura del valore non riuscita")]
+    Crypto,
     #[error("errore di lettura o scrittura del file della chiave")]
     Io(#[from] io::Error),
     #[error("errore del database")]
