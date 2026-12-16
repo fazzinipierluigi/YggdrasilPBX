@@ -385,6 +385,7 @@ async fn nav_groups_follow_permissions() {
             "Panoramica",
             "Telefonia",
             "Sistema",
+            "Automazioni",
             "Utenti e ruoli",
             "Personale"
         ],

@@ -35,7 +35,7 @@ use icons::{
     LayoutDashboard, ListOrdered, LockKeyhole, Megaphone, Mic, Moon, Network, PanelLeft, Phone,
     PhoneCall, PhoneIncoming, PhoneOutgoing, Presentation, Server, Settings, ShieldAlert,
     ShieldCheck, ShieldUser, Smartphone, SquareParking, Sun, Table as TableIcon, UserRound, Users,
-    Voicemail, Workflow,
+    Vault, Voicemail, Workflow,
 };
 use leptos::prelude::*;
 
@@ -152,6 +152,8 @@ pub enum NavIcon {
     PersonalTokens,
     /// Applicazioni del tenant e loro token (gruppo «Utenti e ruoli»).
     Applications,
+    /// Portafoglio credenziali (gruppo «Automazioni»).
+    Vault,
     /// Tenant della piattaforma e i loro utenti.
     Tenants,
 }
@@ -191,6 +193,7 @@ impl NavIcon {
             Self::Users | Self::Roles | Self::PersonalTokens | Self::Applications => {
                 crate::users::NAV_GROUP
             }
+            Self::Vault => crate::vault::NAV_GROUP,
         }
     }
 
@@ -230,6 +233,7 @@ impl NavIcon {
             Self::Users => view! { <Users /> }.into_any(),
             Self::Roles => view! { <ShieldUser /> }.into_any(),
             Self::Applications => view! { <Blocks /> }.into_any(),
+            Self::Vault => view! { <Vault /> }.into_any(),
             Self::Tenants => view! { <Building2 /> }.into_any(),
         }
     }
@@ -497,8 +501,28 @@ fn users_nav_group(tenant: &str, permissions: &Permissions) -> Option<NavGroup> 
     })
 }
 
+/// Il gruppo «Automazioni» (Fase 5): per ora «Credenziali» con `Vault:
+/// Elenco` (lo stesso permesso della pagina); gli attuatori e gli
+/// instradamenti dinamici dei pezzi successivi si aggiungono qui. Senza voci
+/// non compare; la TUI non ha i gruppi, quindi [`tenant_nav`] non cambia.
+fn automations_nav_group(tenant: &str, permissions: &Permissions) -> Option<NavGroup> {
+    let mut items = Vec::new();
+    if permissions.vault >= AccessLevel::Elenco {
+        items.push(NavItem::new(
+            format!("/{tenant}/admin/vault"),
+            crate::vault::TITLE,
+            NavIcon::Vault,
+        ));
+    }
+    (!items.is_empty()).then_some(NavGroup {
+        label: crate::vault::NAV_GROUP,
+        items,
+    })
+}
+
 /// Le voci di [`tenant_nav`] (stessi permessi) nei gruppi della sidebar
-/// web: Panoramica, Telefonia, Sistema, poi «Utenti e ruoli» con
+/// web: Panoramica, Telefonia, Sistema, poi «Automazioni» con `Vault:
+/// Elenco` e «Utenti e ruoli» con
 /// `Users: Elenco` o `Applications: Elenco`. Un gruppo senza voci non compare. In fondo il gruppo
 /// «Personale» con «I miei contatti» e «I miei token», per ogni sessione del tenant (la TUI non lo ha: [`tenant_nav`] non cambia),
 /// preceduti da «Il mio telefono» con `WebCti: Scrittura`.
@@ -516,6 +540,7 @@ pub fn tenant_nav_groups(tenant: &str, permissions: &Permissions) -> Vec<NavGrou
         })
         .filter(|group| !group.items.is_empty())
         .collect();
+    groups.extend(automations_nav_group(tenant, permissions));
     groups.extend(users_nav_group(tenant, permissions));
     groups.push(NavGroup {
         label: crate::personal_contacts::NAV_GROUP,
@@ -1386,6 +1411,32 @@ mod nav_tests {
             super::tenant_nav("acme", &Permissions::all(AccessLevel::Scrittura))
                 .iter()
                 .all(|item| item.icon != NavIcon::MyPhone)
+        );
+    }
+
+    /// Il gruppo «Automazioni» ha «Credenziali» solo con `Vault: Elenco`; la
+    /// TUI (voci piatte) non lo vede.
+    #[test]
+    fn automations_group_has_credentials_only_with_vault_list() {
+        let group = |permissions: &Permissions| {
+            tenant_nav_groups("acme", permissions)
+                .into_iter()
+                .find(|group| group.label == "Automazioni")
+        };
+        assert!(group(&Permissions::default()).is_none());
+        let permissions = Permissions {
+            vault: AccessLevel::Elenco,
+            ..Permissions::default()
+        };
+        let items = group(&permissions).unwrap().items;
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].href, "/acme/admin/vault");
+        assert_eq!(items[0].label, "Credenziali");
+        assert_eq!(items[0].icon.group(), "Automazioni");
+        assert!(
+            super::tenant_nav("acme", &Permissions::all(AccessLevel::Scrittura))
+                .iter()
+                .all(|item| item.icon != NavIcon::Vault)
         );
     }
 

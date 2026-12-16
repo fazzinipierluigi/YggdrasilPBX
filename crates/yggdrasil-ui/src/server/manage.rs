@@ -82,6 +82,9 @@ pub struct Permissions {
     /// `Scrittura` ha effetto.
     #[serde(default)]
     pub web_cti: AccessLevel,
+    /// Portafoglio credenziali (Fase 5, pezzo 1).
+    #[serde(default)]
+    pub vault: AccessLevel,
 }
 
 impl Permissions {
@@ -110,6 +113,7 @@ impl Permissions {
             personal_tokens: level,
             presence: level,
             web_cti: level,
+            vault: level,
         }
     }
 }
@@ -772,6 +776,18 @@ pub const MANAGE_MESSAGES: &[&str] = &[
     crate::webhooks::RETRY_WEBHOOK_SUSPENDED,
     crate::webhooks::RETRY_APPLICATION_OFF,
     crate::webhooks::CONFLICT,
+    // Portafoglio credenziali (Fase 5, pezzo 1): testi condivisi con la TUI.
+    crate::vault::NOT_FOUND,
+    crate::vault::INVALID_NAME,
+    crate::vault::INVALID_DESCRIPTION,
+    crate::vault::INVALID_USERNAME,
+    crate::vault::INVALID_VALUE,
+    crate::vault::INVALID_KIND,
+    crate::vault::DUPLICATE_NAME,
+    crate::vault::LIMIT_REACHED,
+    crate::vault::VAULT_UNAVAILABLE,
+    crate::vault::IN_USE_TEMPLATE,
+    crate::vault::IN_USE,
     INVALID_RECORDING_RETENTION,
     INVALID_RECORD_MODE,
     MISSING_ANNOUNCE_SOUND,
@@ -1060,6 +1076,10 @@ pub const MANAGE_FIELDS: &[&str] = &[
     // `status` ci sono già.
     "url",
     "events",
+    // Portafoglio credenziali (Fase 5, pezzo 1): `name`, `description` e
+    // `username` ci sono già.
+    "value",
+    "kind",
 ];
 
 // --- Backend --------------------------------------------------------------
@@ -1128,6 +1148,8 @@ mod backend {
         pub personal_tokens: crate::server::personal_tokens::PersonalTokensBackend,
         /// Webhook delle applicazioni (Fase 4, pezzo 9).
         pub webhooks: crate::server::webhooks::WebhooksBackend,
+        /// Portafoglio credenziali (Fase 5, pezzo 1).
+        pub vault: crate::server::vault::VaultBackend,
         /// Contatti personali dell'utente (Fase 3, pezzo 7).
         pub personal: crate::server::personal_contacts::PersonalContactsBackend,
         /// Non disturbare e stato manuale (Fase 4, pezzo 6).

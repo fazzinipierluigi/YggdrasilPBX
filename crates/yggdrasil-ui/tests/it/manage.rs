@@ -102,8 +102,8 @@ fn owned(links: &[(&str, &str)]) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Voci nell'ordine dei gruppi: Panoramica, Telefonia, Sistema, Utenti e
-/// ruoli, Personale.
+/// Voci nell'ordine dei gruppi: Panoramica, Telefonia, Sistema, Automazioni,
+/// Utenti e ruoli, Personale.
 const ADMIN_NAV: &[(&str, &str)] = &[
     ("/acme/", "Dashboard"),
     ("/acme/admin/calls", "Chiamate attive"),
@@ -126,6 +126,7 @@ const ADMIN_NAV: &[(&str, &str)] = &[
     ("/acme/admin/schedules", "Orari"),
     ("/acme/admin/classes", "Classi di servizio"),
     ("/acme/admin/settings", "Impostazioni"),
+    ("/acme/admin/vault", "Credenziali"),
     ("/acme/admin/users", "Utenti"),
     ("/acme/admin/roles", "Ruoli"),
     ("/acme/admin/personal-tokens", "Token personali"),
@@ -306,6 +307,7 @@ fn tenant_entries_are_grouped() {
                 ]
             ),
             ("Sistema", vec!["Impostazioni"]),
+            ("Automazioni", vec!["Credenziali"]),
             (
                 "Utenti e ruoli",
                 vec!["Utenti", "Ruoli", "Token personali", "Applicazioni"]
@@ -353,6 +355,7 @@ fn tenant_entries_are_grouped() {
             NavIcon::Schedules,
             NavIcon::Classes,
             NavIcon::Settings,
+            NavIcon::Vault,
             NavIcon::Users,
             NavIcon::Roles,
             NavIcon::PersonalTokens,
