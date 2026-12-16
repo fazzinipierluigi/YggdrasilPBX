@@ -105,7 +105,7 @@ pub fn PresenceCard(tenant: String, number: String) -> impl IntoView {
     let can_write = current_permissions().presence >= AccessLevel::Scrittura;
     let presence = {
         let (tenant, number) = (tenant.clone(), number.clone());
-        OnceResource::new(presence_get(tenant.clone(), number.clone()))
+        OnceResource::new(presence_get(tenant, number))
     };
     view! {
         <Suspense fallback=Loading>

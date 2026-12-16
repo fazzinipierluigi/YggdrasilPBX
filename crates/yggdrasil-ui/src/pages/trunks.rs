@@ -727,15 +727,15 @@ pub fn TrunkDetailPage() -> impl IntoView {
     let title = format!("Trunk {name}");
     let detail = {
         let (tenant, name) = (tenant.clone(), name.clone());
-        OnceResource::new(trunk_get(tenant.clone(), name.clone()))
+        OnceResource::new(trunk_get(tenant, name))
     };
     let blockers = can_write.then(|| {
         let (tenant, name) = (tenant.clone(), name.clone());
-        OnceResource::new(trunk_blockers(tenant.clone(), name.clone()))
+        OnceResource::new(trunk_blockers(tenant, name))
     });
     let pricing = {
         let (tenant, name) = (tenant.clone(), name.clone());
-        OnceResource::new(trunk_pricing(tenant.clone(), name.clone()))
+        OnceResource::new(trunk_pricing(tenant, name))
     };
     let choices = can_write.then(|| {
         let tenant = tenant.clone();

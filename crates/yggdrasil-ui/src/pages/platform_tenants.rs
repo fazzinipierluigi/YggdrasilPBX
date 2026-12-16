@@ -35,7 +35,7 @@ pub fn PlatformTenantsPage() -> impl IntoView {
     let tenants = OnceResource::new(ui_platform_tenants_list());
     let users = chosen
         .clone()
-        .map(|slug| OnceResource::new(ui_platform_tenant_users_list(slug.clone())));
+        .map(|slug| OnceResource::new(ui_platform_tenant_users_list(slug)));
     let section = users.map(|users| {
         view! {
             <Suspense fallback=Loading>

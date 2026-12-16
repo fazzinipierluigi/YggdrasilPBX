@@ -55,10 +55,7 @@ pub fn LinkedUserCard(
         }
         .into_any();
     }
-    let users = {
-        let tenant = tenant.clone();
-        OnceResource::new(extension_linkable_users(tenant.clone()))
-    };
+    let users = OnceResource::new(extension_linkable_users(tenant.clone()));
     let current = user.map(|user| user.id).unwrap_or_default();
     view! {
         <SectionCard title=texts::LINKED_USER description=texts::LINKED_USER_HINT class="w-full">

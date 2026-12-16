@@ -397,15 +397,24 @@ fn envelope_tail(kind: &str, at: &str, tenant: &str, data: &Value) -> String {
         data: &'a Value,
     }
     // Stringhe e `Value`: la serializzazione non può fallire.
-    let mut tail = serde_json::to_string(&Tail {
+    let object = serde_json::to_string(&Tail {
         kind,
         at,
         tenant,
         data,
     })
     .unwrap_or_default();
-    tail.replace_range(..1, ",");
-    tail
+    tail_of(&object)
+}
+
+/// Un oggetto JSON `{…}` con la prima graffa sostituita da una virgola.
+/// Una stringa che non apre un oggetto (anche vuota) dà una coda vuota, senza
+/// panic.
+fn tail_of(object: &str) -> String {
+    match object.strip_prefix('{') {
+        Some(rest) => format!(",{rest}"),
+        None => String::new(),
+    }
 }
 
 /// La busta con `id` e la coda di [`envelope_tail`], già nel messaggio del
@@ -716,6 +725,15 @@ mod tests {
             format!(r#"{{"type":"event","event":{expected}}}"#)
         );
         assert_eq!(Envelope::from(expected.as_str()), built);
+    }
+
+    /// La coda di un oggetto sostituisce la graffa; una stringa vuota o che
+    /// non apre un oggetto dà una coda vuota invece del panic.
+    #[test]
+    fn tail_of_empty_or_non_object_is_empty() {
+        assert_eq!(tail_of(r#"{"a":1}"#), r#","a":1}"#);
+        assert_eq!(tail_of(""), "");
+        assert_eq!(tail_of("null"), "");
     }
 
     /// Evento di `tenant` che porta solo la modifica `change`.

@@ -93,10 +93,7 @@ pub fn SchedulesPage() -> impl IntoView {
         },
     });
     let deleted = notice_identifier(query.get("eliminato"));
-    let data = {
-        let tenant = tenant.clone();
-        OnceResource::new(schedules_list(tenant.clone()))
-    };
+    let data = OnceResource::new(schedules_list(tenant.clone()));
     let new_href = format!("/{tenant}/admin/schedules/new");
     let actions = can_write
         .then(|| view! { <NewButton href=new_href.clone() label="Nuovo orario" /> }.into_any());
@@ -302,10 +299,7 @@ fn other_names(rows: &[ScheduleRow], name: &str) -> Vec<String> {
 #[component]
 pub fn ScheduleNewPage() -> impl IntoView {
     let tenant = path_param("tenant");
-    let others = {
-        let tenant = tenant.clone();
-        OnceResource::new(schedules_list(tenant.clone()))
-    };
+    let others = OnceResource::new(schedules_list(tenant.clone()));
     view! {
         <TenantShell>
             <div class="flex flex-col gap-3">
@@ -415,16 +409,13 @@ pub fn ScheduleDetailPage() -> impl IntoView {
     let title = format!("Orario {name}");
     let detail = {
         let (tenant, name) = (tenant.clone(), name.clone());
-        OnceResource::new(schedule_get(tenant.clone(), name.clone()))
+        OnceResource::new(schedule_get(tenant, name))
     };
     let preview = {
         let (tenant, name) = (tenant.clone(), name.clone());
-        OnceResource::new(schedule_preview(tenant.clone(), name.clone()))
+        OnceResource::new(schedule_preview(tenant, name))
     };
-    let others = can_write.then(|| {
-        let tenant = tenant.clone();
-        OnceResource::new(schedules_list(tenant.clone()))
-    });
+    let others = can_write.then(|| OnceResource::new(schedules_list(tenant.clone())));
     view! {
         <TenantShell>
             <div class="flex flex-col gap-3">

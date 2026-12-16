@@ -27,7 +27,6 @@ use yggdrasil_telephony::TELEPHONY_MIGRATIONS;
 use yggdrasil_telephony::cdr::record::{
     CDR_COLLECTION, CdrRecord, Direction, OutcomeKind, Party, PartyKind, Step,
 };
-use yggdrasil_telephony::cdr::store::insert_record;
 
 /// 2026-06-15 10:00 UTC.
 const JUNE_15: i64 = 1_781_517_600_000;
@@ -165,7 +164,7 @@ fn external() -> Party {
 }
 
 async fn insert(fx: &Fx, record: CdrRecord) {
-    insert_record(&fx.tenant.db, &record).await.unwrap();
+    common::insert_cdr(&fx.tenant.db, &record).await;
 }
 
 /// Un tenant in più, con le migrazioni della telefonia e dei ruoli.
@@ -659,6 +658,7 @@ async fn cdr_export_audit_actor_is_application() {
 async fn cdr_export_over_limit_422() {
     let fx = fixture().await;
     let template = record("x", JUNE_15, Direction::Inbound, external());
+    common::drop_cdr_ttl_index(&fx.tenant.db).await;
     let collection = fx.tenant.db.collection::<CdrRecord>(CDR_COLLECTION);
     for chunk in 0..11 {
         let batch: Vec<CdrRecord> = (0..10_000)

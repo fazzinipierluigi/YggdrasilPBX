@@ -54,10 +54,7 @@ pub fn ParkingPage() -> impl IntoView {
     let search = RwSignal::new(query.get("q").unwrap_or_default());
     let sort = RwSignal::new(Sort::from_query(query.get("ordine").as_deref()));
     let deleted = notice_identifier(query.get("eliminato"));
-    let data = {
-        let tenant = tenant.clone();
-        OnceResource::new(parking_lots_list(tenant.clone()))
-    };
+    let data = OnceResource::new(parking_lots_list(tenant.clone()));
     let new_href = format!("/{tenant}/admin/parking/new");
     let actions = can_write
         .then(|| view! { <NewButton href=new_href.clone() label="Nuovo lotto" /> }.into_any());
@@ -109,10 +106,7 @@ fn empty_form() -> ParkingLotForm {
 #[component]
 pub fn ParkingNewPage() -> impl IntoView {
     let tenant = path_param("tenant");
-    let options = {
-        let tenant = tenant.clone();
-        OnceResource::new(parking_lot_options(tenant.clone()))
-    };
+    let options = OnceResource::new(parking_lot_options(tenant.clone()));
     view! {
         <TenantShell>
             <div class="flex flex-col gap-3">
@@ -143,17 +137,14 @@ pub fn ParkingDetailPage() -> impl IntoView {
     let saved = use_query_map().read_untracked().get("salvato").is_some();
     let detail = {
         let (tenant, name) = (tenant.clone(), name.clone());
-        OnceResource::new(parking_lot_get(tenant.clone(), name.clone()))
+        OnceResource::new(parking_lot_get(tenant, name))
     };
-    let options = can_write.then(|| {
-        let tenant = tenant.clone();
-        OnceResource::new(parking_lot_options(tenant.clone()))
-    });
+    let options = can_write.then(|| OnceResource::new(parking_lot_options(tenant.clone())));
     // Lo stato per la pagina del server, letto una volta: la `Suspense` non
     // segue gli aggiornamenti, che arrivano solo alla griglia degli slot.
     let first_live = {
         let (tenant, name) = (tenant.clone(), name.clone());
-        OnceResource::new(parking_live(tenant.clone(), name.clone()))
+        OnceResource::new(parking_live(tenant, name))
     };
     let live = {
         let (tenant, name) = (tenant.clone(), name.clone());

@@ -144,10 +144,7 @@ pub fn QueuesPage() -> impl IntoView {
     let deleted = notice_identifier(query.get("eliminata"));
     // Le code cambiano solo per mano degli utenti: nessun aggiornamento
     // periodico.
-    let data = {
-        let tenant = tenant.clone();
-        OnceResource::new(queues_list(tenant.clone()))
-    };
+    let data = OnceResource::new(queues_list(tenant.clone()));
     let new_href = format!("/{tenant}/admin/queues/new");
     let actions = can_write
         .then(|| view! { <NewButton href=new_href.clone() label="Nuova coda" /> }.into_any());
@@ -696,10 +693,7 @@ pub fn NumberPicker(
 #[component]
 pub fn QueueNewPage() -> impl IntoView {
     let tenant = path_param("tenant");
-    let options = {
-        let tenant = tenant.clone();
-        OnceResource::new(queue_member_options(tenant.clone()))
-    };
+    let options = OnceResource::new(queue_member_options(tenant.clone()));
     view! {
         <TenantShell>
             <div class="flex flex-col gap-3">
@@ -782,19 +776,16 @@ pub fn QueueDetailPage() -> impl IntoView {
     let title = format!("Coda {number}");
     let detail = {
         let (tenant, number) = (tenant.clone(), number.clone());
-        OnceResource::new(queue_get(tenant.clone(), number.clone()))
+        OnceResource::new(queue_get(tenant, number))
     };
     let blockers = can_write.then(|| {
         let (tenant, number) = (tenant.clone(), number.clone());
-        OnceResource::new(queue_blockers(tenant.clone(), number.clone()))
+        OnceResource::new(queue_blockers(tenant, number))
     });
-    let options = can_write.then(|| {
-        let tenant = tenant.clone();
-        OnceResource::new(queue_member_options(tenant.clone()))
-    });
+    let options = can_write.then(|| OnceResource::new(queue_member_options(tenant.clone())));
     let app_form = {
         let (tenant, number) = (tenant.clone(), number.clone());
-        OnceResource::new(queue_app_get(tenant.clone(), number.clone()))
+        OnceResource::new(queue_app_get(tenant, number))
     };
     let app_live = {
         let (tenant, number) = (tenant.clone(), number.clone());
@@ -803,10 +794,7 @@ pub fn QueueDetailPage() -> impl IntoView {
             Duration::from_secs(CALLS_POLL_SECONDS),
         )
     };
-    let app_choices = can_write.then(|| {
-        let tenant = tenant.clone();
-        OnceResource::new(queue_app_options(tenant.clone()))
-    });
+    let app_choices = can_write.then(|| OnceResource::new(queue_app_options(tenant.clone())));
     view! {
         <TenantShell>
             <div class="flex flex-col gap-3">

@@ -262,34 +262,13 @@ pub fn PhonesPage() -> impl IntoView {
     let tab = tab_of(&TABS, query.get("scheda").as_deref(), |tab| {
         with_read || tab == "telefoni"
     });
-    let phones = {
-        let tenant = tenant.clone();
-        OnceResource::new(phones_list(tenant.clone()))
-    };
-    let unknown = with_read.then(|| {
-        let tenant = tenant.clone();
-        OnceResource::new(phones_unknown(tenant.clone()))
-    });
-    let settings = with_read.then(|| {
-        let tenant = tenant.clone();
-        OnceResource::new(provisioning_settings(tenant.clone()))
-    });
-    let templates = with_read.then(|| {
-        let tenant = tenant.clone();
-        OnceResource::new(phone_key_templates(tenant.clone()))
-    });
-    let directory = with_read.then(|| {
-        let tenant = tenant.clone();
-        OnceResource::new(directory_settings(tenant.clone()))
-    });
-    let files = with_read.then(|| {
-        let tenant = tenant.clone();
-        OnceResource::new(phone_files(tenant.clone()))
-    });
-    let firmware = with_read.then(|| {
-        let tenant = tenant.clone();
-        OnceResource::new(phone_firmware(tenant.clone()))
-    });
+    let phones = OnceResource::new(phones_list(tenant.clone()));
+    let unknown = with_read.then(|| OnceResource::new(phones_unknown(tenant.clone())));
+    let settings = with_read.then(|| OnceResource::new(provisioning_settings(tenant.clone())));
+    let templates = with_read.then(|| OnceResource::new(phone_key_templates(tenant.clone())));
+    let directory = with_read.then(|| OnceResource::new(directory_settings(tenant.clone())));
+    let files = with_read.then(|| OnceResource::new(phone_files(tenant.clone())));
+    let firmware = with_read.then(|| OnceResource::new(phone_firmware(tenant.clone())));
     let actions = can_write.then(|| {
         view! { <NewButton href=format!("/{tenant}/admin/phones/new") label="Nuovo telefono" /> }
             .into_any()
@@ -1536,14 +1515,8 @@ pub fn PhoneNewPage() -> impl IntoView {
     let tenant = path_param("tenant");
     let query = use_query_map().read_untracked();
     let (mac, vendor, model) = (query.get("mac"), query.get("vendor"), query.get("model"));
-    let options = {
-        let tenant = tenant.clone();
-        OnceResource::new(phone_choices(tenant.clone(), String::new()))
-    };
-    let models = {
-        let tenant = tenant.clone();
-        OnceResource::new(phone_models(tenant.clone()))
-    };
+    let options = OnceResource::new(phone_choices(tenant.clone(), String::new()));
+    let models = OnceResource::new(phone_models(tenant.clone()));
     view! {
         <TenantShell>
             <div class="flex flex-col gap-3">
@@ -1646,24 +1619,18 @@ pub fn PhoneDetailPage() -> impl IntoView {
     let title = format!("Telefono {}", format_mac(&mac));
     let detail = {
         let (tenant, mac) = (tenant.clone(), mac.clone());
-        OnceResource::new(phone_get(tenant.clone(), mac.clone()))
+        OnceResource::new(phone_get(tenant, mac))
     };
-    let url = {
-        let tenant = tenant.clone();
-        OnceResource::new(phone_connect_url(tenant.clone()))
-    };
+    let url = OnceResource::new(phone_connect_url(tenant.clone()));
     let keys = {
         let (tenant, mac) = (tenant.clone(), mac.clone());
-        OnceResource::new(phone_keys(tenant.clone(), mac.clone()))
+        OnceResource::new(phone_keys(tenant, mac))
     };
     let options = can_write.then(|| {
         let (tenant, mac) = (tenant.clone(), mac.clone());
-        OnceResource::new(phone_choices(tenant.clone(), mac.clone()))
+        OnceResource::new(phone_choices(tenant, mac))
     });
-    let models = can_write.then(|| {
-        let tenant = tenant.clone();
-        OnceResource::new(phone_models(tenant.clone()))
-    });
+    let models = can_write.then(|| OnceResource::new(phone_models(tenant.clone())));
     view! {
         <TenantShell>
             <div class="flex flex-col gap-3">
@@ -2286,7 +2253,7 @@ pub fn ExtensionPhonesCard(number: String, tenant: String) -> impl IntoView {
     let can_open = current_permissions().phones >= AccessLevel::Lettura;
     let phones = {
         let (tenant, number) = (tenant.clone(), number);
-        OnceResource::new(extension_phones(tenant.clone(), number.clone()))
+        OnceResource::new(extension_phones(tenant, number))
     };
     view! {
         <SectionCard

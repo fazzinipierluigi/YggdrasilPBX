@@ -120,11 +120,7 @@ pub fn ApplicationsPage() -> impl IntoView {
     let data = {
         let tenant = tenant.clone();
         // La ricerca dell'URL va al server: l'elenco è a pagine.
-        OnceResource::new(ui_applications_list(
-            tenant.clone(),
-            q.clone(),
-            after.clone(),
-        ))
+        OnceResource::new(ui_applications_list(tenant, q, after))
     };
     view! {
         <TenantShell>
@@ -547,10 +543,7 @@ pub fn ApplicationDetailPage() -> impl IntoView {
     let id = path_param("id");
     let query = use_query_map().read_untracked();
     let notice = applications_notice(query.get("esito"));
-    let data = {
-        let tenant = tenant.clone();
-        OnceResource::new(ui_applications_get(tenant.clone(), id.clone()))
-    };
+    let data = OnceResource::new(ui_applications_get(tenant.clone(), id));
     view! {
         <TenantShell>
             <div class="flex w-full min-w-0 flex-col gap-3">

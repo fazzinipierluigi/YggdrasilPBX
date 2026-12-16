@@ -106,9 +106,8 @@ pub fn TenantCdrPage() -> impl IntoView {
     let data = {
         let (tenant, query) = (tenant.clone(), query.clone());
         OnceResource::new({
-            let query = query.clone();
             cdr_search(
-                tenant.clone(),
+                tenant,
                 query.number,
                 query.from,
                 query.to,
@@ -431,10 +430,7 @@ pub fn CdrRecordings(
     if !recorded || !allowed {
         return ().into_any();
     }
-    let data = {
-        let tenant = tenant.clone();
-        OnceResource::new(cdr_call_recordings(tenant.clone(), call_id.clone()))
-    };
+    let data = OnceResource::new(cdr_call_recordings(tenant.clone(), call_id));
     view! {
         <Transition fallback=|| ()>
             {move || {

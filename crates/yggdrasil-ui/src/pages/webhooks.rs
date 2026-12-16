@@ -272,7 +272,7 @@ fn SecretShown(
 pub fn WebhooksSection(tenant: String, app_id: String, app_name: String) -> impl IntoView {
     let data = {
         let (tenant, app_id) = (tenant.clone(), app_id.clone());
-        OnceResource::new(ui_webhooks_list(tenant.clone(), app_id.clone()))
+        OnceResource::new(ui_webhooks_list(tenant, app_id))
     };
     view! {
         <SectionCard title=texts::SECTION_TITLE description=texts::SECTION_DESCRIPTION>
@@ -558,24 +558,14 @@ pub fn WebhookDetailPage() -> impl IntoView {
     let after = query.get("dopo").unwrap_or_default();
     let detail = {
         let (tenant, app_id, webhook_id) = (tenant.clone(), app_id.clone(), webhook_id.clone());
-        OnceResource::new(ui_webhooks_get(
-            tenant.clone(),
-            app_id.clone(),
-            webhook_id.clone(),
-        ))
+        OnceResource::new(ui_webhooks_get(tenant, app_id, webhook_id))
     };
     let deliveries = {
         let (tenant, app_id, webhook_id) = (tenant.clone(), app_id.clone(), webhook_id);
         let status = status.clone();
-        OnceResource::new({
-            ui_webhooks_deliveries(
-                tenant.clone(),
-                app_id.clone(),
-                webhook_id.clone(),
-                status.clone(),
-                after.clone(),
-            )
-        })
+        OnceResource::new(ui_webhooks_deliveries(
+            tenant, app_id, webhook_id, status, after,
+        ))
     };
     view! {
         <TenantShell>

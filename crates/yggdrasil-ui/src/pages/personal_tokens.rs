@@ -117,10 +117,7 @@ pub fn MyTokensPage() -> impl IntoView {
     let query = use_query_map().read_untracked();
     let notice = personal_tokens_notice(query.get("esito"));
     let after = query.get("dopo").unwrap_or_default();
-    let data = {
-        let tenant = tenant.clone();
-        OnceResource::new(ui_my_tokens(tenant.clone(), after.clone()))
-    };
+    let data = OnceResource::new(ui_my_tokens(tenant.clone(), after));
     view! {
         <TenantShell>
             <div class="flex w-full min-w-0 flex-col gap-3">
@@ -543,12 +540,7 @@ pub fn PersonalTokensPage() -> impl IntoView {
     let user = query.get("utente").unwrap_or_default();
     let status = query.get("stato").unwrap_or_default();
     let filters = (user.clone(), status.clone());
-    let data = {
-        let tenant = tenant.clone();
-        OnceResource::new({
-            ui_personal_tokens(tenant.clone(), user.clone(), status.clone(), after.clone())
-        })
-    };
+    let data = OnceResource::new(ui_personal_tokens(tenant.clone(), user, status, after));
     view! {
         <TenantShell>
             <div class="flex w-full min-w-0 flex-col gap-3">

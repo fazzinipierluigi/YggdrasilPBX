@@ -55,10 +55,7 @@ pub fn ConferencesPage() -> impl IntoView {
     let tenant = path_param("tenant");
     let can_write = current_permissions().conferences >= AccessLevel::Scrittura;
     let deleted = notice_identifier(use_query_map().read_untracked().get("eliminato"));
-    let data = {
-        let tenant = tenant.clone();
-        OnceResource::new(conference_rooms_list(tenant.clone()))
-    };
+    let data = OnceResource::new(conference_rooms_list(tenant.clone()));
     let new_href = format!("/{tenant}/admin/conferences/new");
     let actions = can_write
         .then(|| view! { <NewButton href=new_href.clone() label="Nuova sala" /> }.into_any());
@@ -192,11 +189,11 @@ pub fn ConferenceDetailPage() -> impl IntoView {
     let saved = use_query_map().read_untracked().get("salvato").is_some();
     let detail = {
         let (tenant, number) = (tenant.clone(), number.clone());
-        OnceResource::new(conference_room_get(tenant.clone(), number.clone()))
+        OnceResource::new(conference_room_get(tenant, number))
     };
     let first_live = {
         let (tenant, number) = (tenant.clone(), number.clone());
-        OnceResource::new(conference_live(tenant.clone(), number.clone()))
+        OnceResource::new(conference_live(tenant, number))
     };
     let live = {
         let (tenant, number) = (tenant.clone(), number.clone());

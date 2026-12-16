@@ -62,29 +62,14 @@ fn form_value(view: PathViewChoice) -> &'static str {
 pub fn TenantSettingsPage() -> impl IntoView {
     let tenant = path_param("tenant");
     let can_write = current_permissions().cdr >= AccessLevel::Scrittura;
-    let data = {
-        let tenant = tenant.clone();
-        OnceResource::new(tenant_settings_get(tenant.clone()))
-    };
-    let views = {
-        let tenant = tenant.clone();
-        OnceResource::new(cdr_view_settings(tenant.clone()))
-    };
+    let data = OnceResource::new(tenant_settings_get(tenant.clone()));
+    let views = OnceResource::new(cdr_view_settings(tenant.clone()));
     let view_tenant = tenant.clone();
-    let timezone = {
-        let tenant = tenant.clone();
-        OnceResource::new(tenant_timezone_get(tenant.clone()))
-    };
+    let timezone = OnceResource::new(tenant_timezone_get(tenant.clone()));
     let timezone_tenant = tenant.clone();
-    let language = {
-        let tenant = tenant.clone();
-        OnceResource::new(tenant_language_get(tenant.clone()))
-    };
+    let language = OnceResource::new(tenant_language_get(tenant.clone()));
     let language_tenant = tenant.clone();
-    let email = {
-        let tenant = tenant.clone();
-        OnceResource::new(email_settings_get(tenant.clone()))
-    };
+    let email = OnceResource::new(email_settings_get(tenant.clone()));
     let email_tenant = tenant.clone();
     let recordings = (current_permissions().call_recordings >= AccessLevel::Lettura)
         .then(|| view! { <RecordingSettingsSection tenant=tenant.clone() /> });

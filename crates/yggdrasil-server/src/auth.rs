@@ -128,7 +128,7 @@ pub struct TenantPrincipal {
 /// token) nel database `db` del tenant `slug` → utente, ruoli effettivi e
 /// breakglass. `Ok(None)` se lo slug del cookie non è `slug`, se la sessione
 /// non esiste o è scaduta, se l'utente non esiste più o è disattivato.
-/// Condivisa da [`authenticate_tenant_user`] e da `ui_auth::authorize_tenant`;
+/// Condivisa da [`authenticate_tenant_user`] e da `ui_auth::authenticate_tenant`;
 /// l'unico errore è [`AuthRejection::Internal`], già registrato nel log.
 pub async fn tenant_principal(
     state: &AppState,

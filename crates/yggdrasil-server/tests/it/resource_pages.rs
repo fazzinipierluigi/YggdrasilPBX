@@ -13,7 +13,7 @@ use yggdrasil_server::services::{ServiceError, cdr, contacts, personal_contacts}
 use yggdrasil_server::{AppState, TenantContext};
 use yggdrasil_telephony::cdr::number::{mask_number, normalize};
 use yggdrasil_telephony::cdr::record::{CdrRecord, Direction, OutcomeKind, Party, PartyKind};
-use yggdrasil_telephony::cdr::store::{CdrFilter, insert_record};
+use yggdrasil_telephony::cdr::store::CdrFilter;
 use yggdrasil_telephony::contacts::{ContactFields, ContactNumber, ContactStore, NumberType};
 
 /// Numero esterno di un chiamante.
@@ -327,15 +327,11 @@ fn masked(raw: &str) -> String {
 async fn cdr_cursor_orders_and_ties() {
     let fixture = fixture().await;
     let db = &fixture.tenant.db;
-    insert_record(db, &inbound("prima", T0 - 1_000))
-        .await
-        .unwrap();
+    common::insert_cdr(db, &inbound("prima", T0 - 1_000)).await;
     for id in ["c", "a", "e", "b", "d"] {
-        insert_record(db, &inbound(id, T0)).await.unwrap();
+        common::insert_cdr(db, &inbound(id, T0)).await;
     }
-    insert_record(db, &inbound("dopo", T0 + 1_000))
-        .await
-        .unwrap();
+    common::insert_cdr(db, &inbound("dopo", T0 + 1_000)).await;
 
     let mut seen = Vec::new();
     let mut after = None;
@@ -402,9 +398,7 @@ async fn cdr_cursor_orders_and_ties() {
 #[tokio::test]
 async fn cdr_search_page_censors() {
     let fixture = fixture().await;
-    insert_record(&fixture.tenant.db, &inbound("uno", T0))
-        .await
-        .unwrap();
+    common::insert_cdr(&fixture.tenant.db, &inbound("uno", T0)).await;
     let search = |number: Option<&str>, numbers_visible: bool| {
         cdr::search_page(
             &fixture.state,
@@ -446,9 +440,7 @@ async fn cdr_search_page_censors() {
 #[tokio::test]
 async fn cdr_get_record_censored_and_not_found() {
     let fixture = fixture().await;
-    insert_record(&fixture.tenant.db, &inbound("uno", T0))
-        .await
-        .unwrap();
+    common::insert_cdr(&fixture.tenant.db, &inbound("uno", T0)).await;
     let record = cdr::get_record(&fixture.state, &fixture.tenant, "uno", false)
         .await
         .unwrap();

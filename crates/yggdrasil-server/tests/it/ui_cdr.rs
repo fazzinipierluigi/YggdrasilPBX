@@ -19,7 +19,6 @@ use yggdrasil_server::ui_auth::{UI_SERVER_FNS, UiAccess};
 use yggdrasil_server::{AppState, ui};
 use yggdrasil_telephony::cdr::number::{mask_number, normalize};
 use yggdrasil_telephony::cdr::record::{CdrRecord, Direction, OutcomeKind, Party, PartyKind, Step};
-use yggdrasil_telephony::cdr::store::insert_record;
 use yggdrasil_telephony::settings::{TenantSettings, update_settings};
 use yggdrasil_ui::server::{
     CdrStepRow, format_duration, format_offset, step_columns, step_sentence,
@@ -415,7 +414,7 @@ fn outbound(id: &str, started_ms: i64) -> CdrRecord {
 const T0: i64 = 1_793_348_042_000;
 
 async fn insert(state: &AppState, slug: &str, record: &CdrRecord) {
-    insert_record(&db(state, slug), record).await.unwrap();
+    common::insert_cdr(&db(state, slug), record).await;
 }
 
 fn masked(raw: &str) -> String {

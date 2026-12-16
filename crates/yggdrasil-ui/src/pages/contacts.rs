@@ -281,10 +281,7 @@ pub fn ContactsPage() -> impl IntoView {
     });
     let initial_q = query.get("q").unwrap_or_default();
     let initial_page = page_of(query.get("pagina"));
-    let settings = with_read.then(|| {
-        let tenant = tenant.clone();
-        OnceResource::new(contacts_settings(tenant.clone()))
-    });
+    let settings = with_read.then(|| OnceResource::new(contacts_settings(tenant.clone())));
     let actions = can_write.then(|| {
         view! { <NewButton href=format!("/{tenant}/admin/contacts/new") label=texts::NEW_CONTACT /> }
             .into_any()
@@ -1443,7 +1440,7 @@ pub fn ContactDetailPage() -> impl IntoView {
     let can_write = current_permissions().contacts >= AccessLevel::Scrittura;
     let data = {
         let (tenant, id) = (tenant.clone(), id);
-        OnceResource::new(contact_get(tenant.clone(), id.clone()))
+        OnceResource::new(contact_get(tenant, id))
     };
     view! {
         <TenantShell>

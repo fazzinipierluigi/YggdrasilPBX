@@ -3,7 +3,7 @@
 //!
 //! Accesso `TenantSelf`: ogni utente del tenant, qualunque ruolo abbia, e
 //! solo sui propri dati. Il proprietario viene da
-//! [`crate::ui_auth::require_tenant_self`] (l'utente della sessione), mai da
+//! [`crate::ui_manage::tenant_guard`] (l'utente della sessione), mai da
 //! un argomento: nessuna funzione qui ne accetta uno. Gli esiti del servizio
 //! diventano messaggi dell'elenco chiuso (`MANAGE_MESSAGES`); un id altrui
 //! risponde come uno inesistente. L'importazione e l'esportazione passano

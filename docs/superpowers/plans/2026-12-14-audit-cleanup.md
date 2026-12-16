@@ -250,7 +250,13 @@
 
 ### Task 13: Chiusura
 
-- [ ] **Passo 1:** `flock … packaging/dev/test.sh --all`, una volta, verde.
-- [ ] **Passo 2:** rilanciare il clippy con i lint extra del report: nessun nuovo `redundant_clone`, `needless_collect` o `unnecessary_wraps`.
-- [ ] **Passo 3:** aggiornare `docs/audit-codice-2026-12-14.md` con lo stato di ogni finding (fatto, saltato con motivo, rimandato al Task 11).
-- [ ] **Passo 4:** archiviare il ledger SDD in `.superpowers/archive/sdd-2026-12-14-audit-cleanup` e spuntare le caselle rimaste.
+- [x] **Passo 1:** `flock … packaging/dev/test.sh --all`, una volta, verde.
+- [x] **Passo 2:** rilanciare il clippy con i lint extra del report: nessun nuovo `redundant_clone`, `needless_collect` o `unnecessary_wraps`.
+- [x] **Passo 3:** aggiornare `docs/audit-codice-2026-12-14.md` con lo stato di ogni finding (fatto, saltato con motivo, rimandato al Task 11).
+- [x] Revisione finale, giro di correzioni: I-1 (insert_cdr in tui_channel/tui_contract)
+- [x] Revisione finale: M-1 envelope_tail senza panic sulla stringa vuota
+- [x] Revisione finale: M-2 origin_extension con slug che finisce in -cnam
+- [x] Revisione finale: M-3, M-4, M-5 (link di doc, blocchi OnceResource, nota su insert_cdr)
+- [x] Revisione finale: voce nel JOURNAL (flake TLS e bomba TTL dei CDR)
+- [x] Revisione finale: fmt, clippy, check, test mirati verdi
+- [x] **Passo 4:** archiviare il ledger SDD in `.superpowers/archive/sdd-2026-12-14-audit-cleanup` e spuntare le caselle rimaste.

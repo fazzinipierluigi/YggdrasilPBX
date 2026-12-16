@@ -95,9 +95,8 @@ pub fn RecordingsPage() -> impl IntoView {
     let data = {
         let (tenant, query) = (tenant.clone(), query.clone());
         OnceResource::new({
-            let query = query.clone();
             recordings_list(
-                tenant.clone(),
+                tenant,
                 query.number,
                 query.from,
                 query.to,
@@ -416,10 +415,7 @@ fn sound_choices(sounds: Option<Vec<String>>) -> DestinationChoices {
 #[component]
 pub fn RecordingSettingsSection(tenant: String) -> impl IntoView {
     let can_write = current_permissions().call_recordings >= AccessLevel::Scrittura;
-    let data = {
-        let tenant = tenant.clone();
-        OnceResource::new(recording_settings_get(tenant.clone()))
-    };
+    let data = OnceResource::new(recording_settings_get(tenant.clone()));
     view! {
         <Transition fallback=Loading>
             {move || {

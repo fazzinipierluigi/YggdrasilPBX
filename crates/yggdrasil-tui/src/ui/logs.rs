@@ -23,12 +23,27 @@ const PAGE: usize = 10;
 
 pub const LOG_MISSING: &str = "Log non ancora presente";
 
+/// Riga di log con la sua forma minuscola, calcolata una volta sola
+/// all'arrivo: il filtro la confronta a ogni frame senza allocare.
+#[derive(Debug, Clone)]
+struct LogLine {
+    text: String,
+    lower: String,
+}
+
+impl From<String> for LogLine {
+    fn from(text: String) -> Self {
+        let lower = text.to_lowercase();
+        Self { text, lower }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct LogView {
-    lines: VecDeque<String>,
+    lines: VecDeque<LogLine>,
     /// Righe arrivate durante la pausa; con `held_reset` sostituiscono
     /// quelle a video alla ripresa.
-    held: VecDeque<String>,
+    held: VecDeque<LogLine>,
     held_reset: bool,
     paused: bool,
     filter: String,
@@ -39,7 +54,7 @@ pub struct LogView {
     pub(crate) notice: Option<String>,
 }
 
-fn push_capped(buffer: &mut VecDeque<String>, lines: Vec<String>) {
+fn push_capped(buffer: &mut VecDeque<LogLine>, lines: impl IntoIterator<Item = LogLine>) {
     buffer.extend(lines);
     let excess = buffer.len().saturating_sub(LOG_BUFFER);
     buffer.drain(..excess);
@@ -63,12 +78,12 @@ impl LogView {
                 self.held.clear();
                 self.held_reset = true;
             }
-            push_capped(&mut self.held, lines);
+            push_capped(&mut self.held, lines.into_iter().map(LogLine::from));
         } else {
             if reset {
                 self.lines.clear();
             }
-            push_capped(&mut self.lines, lines);
+            push_capped(&mut self.lines, lines.into_iter().map(LogLine::from));
         }
     }
 
@@ -91,7 +106,7 @@ impl LogView {
         if std::mem::take(&mut self.held_reset) {
             self.lines.clear();
         }
-        let held: Vec<String> = self.held.drain(..).collect();
+        let held = std::mem::take(&mut self.held);
         push_capped(&mut self.lines, held);
     }
 
@@ -183,7 +198,8 @@ impl LogView {
         let visible: Vec<&String> = self
             .lines
             .iter()
-            .filter(|line| needle.is_empty() || line.to_lowercase().contains(&needle))
+            .filter(|line| needle.is_empty() || line.lower.contains(&needle))
+            .map(|line| &line.text)
             .collect();
         if visible.is_empty() {
             let text = if self.lines.is_empty() {
@@ -350,5 +366,46 @@ mod tests {
             disk.view.notice.as_deref(),
             Some("Permesso negato: rilanciare con sudo /opt/ygg/yggdrasil tui")
         );
+    }
+
+    /// Il filtro ignora maiuscole e minuscole anche sulle righe arrivate
+    /// in pausa, che passano nel buffer alla ripresa.
+    #[test]
+    fn filter_ignores_case_also_on_lines_held_while_paused() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        use super::LogView;
+
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        let mut view = LogView::default();
+        view.push(
+            vec!["Errore SIP 408".into(), "registrazione ok".into()],
+            true,
+        );
+        view.handle_key(key(KeyCode::Char('p')));
+        view.push(vec!["ERRORE trunk giù".into()], false);
+        view.handle_key(key(KeyCode::Char('p')));
+        view.handle_key(key(KeyCode::Char('/')));
+        for c in "errore".chars() {
+            view.handle_key(key(KeyCode::Char(c)));
+        }
+        view.handle_key(key(KeyCode::Enter));
+
+        let mut terminal = Terminal::new(TestBackend::new(40, 5)).unwrap();
+        terminal
+            .draw(|frame| view.render(frame, frame.area()))
+            .unwrap();
+        let screen: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(screen.contains("Errore SIP 408"), "{screen}");
+        assert!(screen.contains("ERRORE trunk giù"), "{screen}");
+        assert!(!screen.contains("registrazione ok"), "{screen}");
     }
 }

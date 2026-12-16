@@ -559,16 +559,13 @@ pub fn ExtensionDetailPage() -> impl IntoView {
     let title = format!("Interno {number}");
     let detail = {
         let (tenant, number) = (tenant.clone(), number.clone());
-        OnceResource::new(extension_get(tenant.clone(), number.clone()))
+        OnceResource::new(extension_get(tenant, number))
     };
     let blockers = can_write.then(|| {
         let (tenant, number) = (tenant.clone(), number.clone());
-        OnceResource::new(extension_blockers(tenant.clone(), number.clone()))
+        OnceResource::new(extension_blockers(tenant, number))
     });
-    let form_options = can_write.then(|| {
-        let tenant = tenant.clone();
-        OnceResource::new(extension_form_options(tenant.clone()))
-    });
+    let form_options = can_write.then(|| OnceResource::new(extension_form_options(tenant.clone())));
     // Lo stato si rilegge ogni pochi secondi; il primo valore è quello del
     // dettaglio letto con la pagina, senza una seconda chiamata.
     let status = {
@@ -591,12 +588,9 @@ pub fn ExtensionDetailPage() -> impl IntoView {
     };
     let follow_view = {
         let (tenant, number) = (tenant.clone(), number.clone());
-        OnceResource::new(follow_me_get(tenant.clone(), number.clone()))
+        OnceResource::new(follow_me_get(tenant, number))
     };
-    let follow_choices = can_write.then(|| {
-        let tenant = tenant.clone();
-        OnceResource::new(follow_me_options(tenant.clone()))
-    });
+    let follow_choices = can_write.then(|| OnceResource::new(follow_me_options(tenant.clone())));
     let filter_notice = match use_query_map().read_untracked().get("filtro").as_deref() {
         Some("salvato") => Some("Filtro segretaria salvato."),
         Some("tolto") => Some("Filtro segretaria tolto."),
@@ -604,7 +598,7 @@ pub fn ExtensionDetailPage() -> impl IntoView {
     };
     let filter_view = {
         let (tenant, number) = (tenant.clone(), number.clone());
-        OnceResource::new(secretary_filter_get(tenant.clone(), number.clone()))
+        OnceResource::new(secretary_filter_get(tenant, number))
     };
     let permissions = current_permissions();
     let box_notice = match use_query_map().read_untracked().get("casella").as_deref() {
@@ -615,7 +609,7 @@ pub fn ExtensionDetailPage() -> impl IntoView {
     // La casella si legge con `Extensions: Lettura`, come la sua rotta REST.
     let box_view = (permissions.extensions >= AccessLevel::Lettura).then(|| {
         let (tenant, number) = (tenant.clone(), number.clone());
-        OnceResource::new(voicemail_box_get(tenant.clone(), number.clone()))
+        OnceResource::new(voicemail_box_get(tenant, number))
     });
     view! {
         <TenantShell>

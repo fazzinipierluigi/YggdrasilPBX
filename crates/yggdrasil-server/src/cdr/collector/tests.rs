@@ -3831,6 +3831,27 @@ mod stasis_tests {
         }
     }
 
+    /// Uno slug che finisce in `-cnam` è valido: `tenant-studio-cnam` è il
+    /// context degli interni di `studio-cnam`, non il `cnam` di `studio`.
+    #[test]
+    fn origin_with_cnam_suffixed_slug() {
+        let leg_cnam = "Local/10.1@tenant-studio-cnam-sys_dleg-00000001;2";
+        let leg_studio = "Local/10.1@tenant-studio-sys_dleg-00000001;2";
+        for (value, leg, expected) in [
+            ("tenant-studio-cnam,101", leg_cnam, Some("101")),
+            ("tenant-studio-cnam-sys_internal,153", leg_cnam, Some("153")),
+            ("tenant-studio-cnam,101", leg_studio, None),
+            ("tenant-studio,101", leg_studio, Some("101")),
+            ("tenant-studio,101", leg_cnam, None),
+        ] {
+            assert_eq!(
+                origin_extension(value, leg).as_deref(),
+                expected,
+                "{value} {leg}"
+            );
+        }
+    }
+
     /// Le origini passano con i canali quando due chiamate si uniscono.
     #[test]
     fn merge_keeps_origins() {

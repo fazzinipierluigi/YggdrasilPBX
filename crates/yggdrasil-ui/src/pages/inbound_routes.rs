@@ -165,10 +165,7 @@ pub fn InboundRoutesPage() -> impl IntoView {
     let search = RwSignal::new(query.get("q").unwrap_or_default());
     let sort = RwSignal::new(Sort::from_query(query.get("ordine").as_deref()));
     let deleted = notice_identifier(query.get("eliminata"));
-    let data = {
-        let tenant = tenant.clone();
-        OnceResource::new(inbound_routes_list(tenant.clone()))
-    };
+    let data = OnceResource::new(inbound_routes_list(tenant.clone()));
     let list = Signal::derive(move || data.get().and_then(Result::ok));
     let new_href = format!("/{tenant}/admin/inbound-routes/new");
     let actions = can_write.then(|| {
@@ -596,10 +593,7 @@ fn InboundFields(
 #[component]
 pub fn InboundRouteNewPage() -> impl IntoView {
     let tenant = path_param("tenant");
-    let options = {
-        let tenant = tenant.clone();
-        OnceResource::new(inbound_route_options(tenant.clone()))
-    };
+    let options = OnceResource::new(inbound_route_options(tenant.clone()));
     view! {
         <TenantShell>
             <div class="flex flex-col gap-3">
@@ -699,23 +693,17 @@ pub fn InboundRouteDetailPage() -> impl IntoView {
     let title = format!("Rotta in entrata {name}");
     let detail = {
         let (tenant, name) = (tenant.clone(), name.clone());
-        OnceResource::new(inbound_route_get(tenant.clone(), name.clone()))
+        OnceResource::new(inbound_route_get(tenant, name))
     };
-    let options = can_write.then(|| {
-        let tenant = tenant.clone();
-        OnceResource::new(inbound_route_options(tenant.clone()))
-    });
+    let options = can_write.then(|| OnceResource::new(inbound_route_options(tenant.clone())));
     let rules = {
         let (tenant, name) = (tenant.clone(), name.clone());
-        OnceResource::new(inbound_route_rules(tenant.clone(), name.clone()))
+        OnceResource::new(inbound_route_rules(tenant, name))
     };
-    let schedules = can_write.then(|| {
-        let tenant = tenant.clone();
-        OnceResource::new(schedules_list(tenant.clone()))
-    });
+    let schedules = can_write.then(|| OnceResource::new(schedules_list(tenant.clone())));
     let refused = {
         let (tenant, name) = (tenant.clone(), name.clone());
-        OnceResource::new(inbound_route_refused(tenant.clone(), name.clone()))
+        OnceResource::new(inbound_route_refused(tenant, name))
     };
     view! {
         <TenantShell>
