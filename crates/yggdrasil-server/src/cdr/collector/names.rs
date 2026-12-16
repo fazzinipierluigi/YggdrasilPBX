@@ -116,13 +116,18 @@ pub(super) fn server_leg_slug(name: &str) -> Option<&str> {
 /// tenant della gamba, come [`dialed_extension`]. Il context è
 /// `tenant-{slug}` o `tenant-{slug}-{tipo}…`, con il tipo che contiene `_`
 /// (gli slug non ne hanno): `tenant-acme-due` non è un context di `acme`.
+/// `tenant-{slug}` si confronta per primo con lo slug noto: per
+/// [`context_names::parse`] `tenant-studio-cnam` è il `cnam` di `studio`, ma
+/// è anche il context degli interni del tenant `studio-cnam`. Il `cnam`, senza
+/// `_`, non è un context di origine: `studio` non prende `tenant-studio-cnam`.
 pub(super) fn origin_extension(value: &str, leg: &str) -> Option<String> {
     let (context, exten) = value.rsplit_once(',')?;
     let slug = server_leg_slug(leg)?;
-    let same_tenant = matches!(
-        context_names::parse(context),
-        Some(ContextKind::Tenant { slug: of } | ContextKind::App { slug: of, .. }) if of == slug
-    );
+    let same_tenant = context.strip_prefix(TENANT_PREFIX) == Some(slug)
+        || matches!(
+            context_names::parse(context),
+            Some(ContextKind::App { slug: of, app, .. }) if of == slug && app.contains('_')
+        );
     (same_tenant && !exten.is_empty() && exten.chars().all(|c| c.is_ascii_digit()))
         .then(|| exten.to_string())
 }
