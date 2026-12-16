@@ -1417,7 +1417,7 @@ async fn insert_cdr(state: &yggdrasil_server::AppState) {
         country: None,
         contact: None,
     };
-    yggdrasil_telephony::cdr::store::insert_record(
+    common::insert_cdr(
         &acme(state).db,
         &CdrRecord {
             id: "1793348042.1".to_string(),
@@ -1447,8 +1447,7 @@ async fn insert_cdr(state: &yggdrasil_server::AppState) {
             search_extensions: vec!["101".to_string()],
         },
     )
-    .await
-    .unwrap();
+    .await;
 }
 
 /// Audio, IVR, ring group, impostazioni delle code, follow-me, presenza,

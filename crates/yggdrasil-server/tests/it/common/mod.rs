@@ -223,19 +223,31 @@ pub const PARALLEL_RING_MS: i64 = 50;
 /// collezione (`ended_at_1`, 90 giorni dalla migrazione). Le date fisse dei
 /// test invecchiano: senza questo il monitor TTL di MongoDB, che gira ogni
 /// 60 s, cancella il record a metà test e il test fallisce a caso.
+///
+/// L'indice tolto non torna: il database del fixture resta senza TTL fino
+/// alla fine del test. Un test della conservazione (`set_retention`,
+/// `reconcile_cdr_retention`) non deve usarlo.
 pub async fn insert_cdr(
     db: &mongodb::Database,
     record: &yggdrasil_telephony::cdr::record::CdrRecord,
 ) {
+    drop_cdr_ttl_index(db).await;
+    yggdrasil_telephony::cdr::store::insert_record(db, record)
+        .await
+        .unwrap();
+}
+
+#[allow(dead_code)]
+/// Toglie l'indice TTL dei CDR (`ended_at_1`), se c'è: per chi inserisce
+/// in blocco record con data fissa senza passare da [`insert_cdr`]. Vale la
+/// stessa avvertenza: l'indice non torna.
+pub async fn drop_cdr_ttl_index(db: &mongodb::Database) {
     let cdr =
         db.collection::<mongodb::bson::Document>(yggdrasil_telephony::cdr::record::CDR_COLLECTION);
     let names = cdr.list_index_names().await.unwrap_or_default();
     if names.iter().any(|name| name == "ended_at_1") {
         cdr.drop_index("ended_at_1").await.unwrap();
     }
-    yggdrasil_telephony::cdr::store::insert_record(db, record)
-        .await
-        .unwrap();
 }
 
 /// Record del registro chiamate da confrontare fra due strade della stessa

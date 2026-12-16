@@ -1090,7 +1090,6 @@ async fn cdr_search_over_the_socket_is_masked_for_the_seed_admin() {
     use yggdrasil_telephony::cdr::record::{
         CdrRecord, Direction, OutcomeKind, Party, PartyKind, Step,
     };
-    use yggdrasil_telephony::cdr::store::insert_record;
 
     const NUMBER: &str = "+393331234567";
     let (_mongo, service) = seeded().await;
@@ -1106,7 +1105,7 @@ async fn cdr_search_over_the_socket_is_masked_for_the_seed_admin() {
         .mongo
         .tenant(&TenantSlug::parse("acme").unwrap());
     let started = 1_793_348_042_000;
-    insert_record(
+    common::insert_cdr(
         &db,
         &CdrRecord {
             id: "1793348042.1".to_string(),
@@ -1150,8 +1149,7 @@ async fn cdr_search_over_the_socket_is_masked_for_the_seed_admin() {
             search_extensions: vec!["202".to_string()],
         },
     )
-    .await
-    .unwrap();
+    .await;
 
     let (mut client, _) = Client::connect(&service.socket).await;
     let login = client.login(Some("acme"), "cdradmin", "password123").await;

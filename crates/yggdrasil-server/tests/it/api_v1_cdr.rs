@@ -658,6 +658,7 @@ async fn cdr_export_audit_actor_is_application() {
 async fn cdr_export_over_limit_422() {
     let fx = fixture().await;
     let template = record("x", JUNE_15, Direction::Inbound, external());
+    common::drop_cdr_ttl_index(&fx.tenant.db).await;
     let collection = fx.tenant.db.collection::<CdrRecord>(CDR_COLLECTION);
     for chunk in 0..11 {
         let batch: Vec<CdrRecord> = (0..10_000)
