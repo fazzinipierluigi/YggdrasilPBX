@@ -78,6 +78,12 @@ impl Vault {
         }
     }
 
+    /// Copia della chiave tenuta in memoria, se c'è: è quella con cui il
+    /// servizio in esecuzione cifra e decifra davvero.
+    pub fn master_key(&self) -> Option<MasterKey> {
+        self.current_key().ok()
+    }
+
     fn current_key(&self) -> Result<MasterKey, VaultError> {
         self.key
             .read()

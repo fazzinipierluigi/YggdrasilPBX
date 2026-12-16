@@ -278,7 +278,7 @@ async fn gather_counts_secrets_and_undecryptable_per_tenant() {
     )
     .await;
 
-    let input = gather_vault(&mongo, dir.path()).await.unwrap();
+    let input = gather_vault(&mongo, &key_path(dir.path())).await.unwrap();
     assert_eq!(
         input.tenants,
         vec![("acme".to_string(), 2, 1), ("beta".to_string(), 1, 1)]
@@ -308,7 +308,7 @@ async fn gather_without_key_file_reports_none() {
         false,
     )
     .await;
-    let input = gather_vault(&mongo, dir.path()).await.unwrap();
+    let input = gather_vault(&mongo, &key_path(dir.path())).await.unwrap();
     assert!(input.key.is_none());
     assert_eq!(input.tenants, vec![("acme".to_string(), 1, 1)]);
     assert_eq!(check_vault(&base(input)).level, CheckLevel::Error);

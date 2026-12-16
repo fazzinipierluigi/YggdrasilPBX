@@ -523,13 +523,17 @@ async fn service_main() {
     // qui. Un file illeggibile o non valido non ferma il servizio: il
     // portafoglio resta senza chiave (503 `vault_unavailable`) e il
     // controllo 18 lo segnala.
-    let vault = match yggdrasil_vault::Vault::load(&asterisk_config.data_dir) {
+    let vault = match yggdrasil_vault::Vault::load(std::path::Path::new(
+        yggdrasil_server::backup::ops::VAULT_DATA_DIR,
+    )) {
         Ok(vault) => vault,
         Err(error) => {
             tracing::error!(
                 "chiave del portafoglio credenziali non caricata, il portafoglio resta senza chiave: {error}"
             );
-            yggdrasil_vault::Vault::without_key(&asterisk_config.data_dir)
+            yggdrasil_vault::Vault::without_key(std::path::Path::new(
+                yggdrasil_server::backup::ops::VAULT_DATA_DIR,
+            ))
         }
     };
 

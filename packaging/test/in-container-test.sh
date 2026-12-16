@@ -25117,7 +25117,7 @@ echo "== f5a. portafoglio credenziali: creazione senza valore in chiaro, marcato
 f5a_admin_password=password123
 f5a_reader_password1=
 f5a_reader_password2=Lettore-f5a-2
-f5a_key=/var/lib/yggdrasil/asterisk/vault/master.key
+f5a_key=/var/lib/yggdrasil/vault/master.key
 f5a_tmp=/var/tmp/f5a
 f5a_code() {
     v_get f5a "$1" 'd["error"]["code"]'

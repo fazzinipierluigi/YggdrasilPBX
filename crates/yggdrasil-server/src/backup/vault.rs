@@ -3,8 +3,8 @@
 //! e il ripristino riconcilia la chiave dell'archivio con quella della
 //! macchina.
 //!
-//! La cartella dati è sempre quella di `platform_config` `asterisk`: la
-//! stessa da cui il servizio carica la chiave all'avvio.
+//! La chiave sta sotto `VAULT_DATA_DIR` (`/var/lib/yggdrasil`), la stessa
+//! cartella da cui il servizio la carica all'avvio.
 
 use std::io;
 use std::path::Path;
@@ -48,8 +48,15 @@ pub fn undecryptable_message(count: u64) -> String {
 /// dell'archivio, tenuta solo in memoria; `local_path` è il file della
 /// macchina.
 ///
+/// La chiave effettiva è quella in memoria del servizio in esecuzione, se
+/// c'è (è con quella che cifra e decifra); altrimenti quella del file.
+///
 /// - macchina senza chiave: si scrive quella dell'archivio (e `vault`, se il
 ///   servizio è in esecuzione e non ne ha una, la tiene subito);
+/// - servizio con una chiave in memoria e file assente: si riscrive quella
+///   in memoria, poi si ricifra dall'archivio verso quella;
+/// - servizio con una chiave in memoria e file diverso: avviso in `warnings`
+///   («riavvia il servizio») e nessuna ricifratura;
 /// - stessa chiave: niente da fare;
 /// - chiave diversa: i segreti dei tenant ripristinati si decifrano con
 ///   quella dell'archivio e si cifrano con quella locale, che non cambia.
@@ -65,6 +72,7 @@ pub async fn reconcile(
     from_archive: &MasterKey,
     local_path: &Path,
     vault: Option<&Vault>,
+    warnings: &mut Vec<String>,
 ) -> Result<u64, String> {
     let local = match read_key(local_path) {
         Ok(local) => local,
@@ -80,14 +88,28 @@ pub async fn reconcile(
             );
         }
     };
-    let effective = match local {
-        Some(local) => local,
-        None => {
+    let in_use = vault.and_then(Vault::master_key);
+    let effective = match (local, in_use) {
+        (Some(local), Some(in_use)) => {
+            if local.as_bytes() != in_use.as_bytes() {
+                warnings.push(
+                    "Chiave del file del portafoglio diversa da quella in uso: riavvia il servizio; i segreti ripristinati non sono stati ricifrati"
+                        .to_string(),
+                );
+                return Ok(0);
+            }
+            local
+        }
+        (Some(local), None) => local,
+        (None, Some(in_use)) => {
+            write_key(local_path, &in_use)
+                .map_err(|_| "chiave del portafoglio non scritta".to_string())?;
+            in_use
+        }
+        (None, None) => {
             write_key(local_path, from_archive)
                 .map_err(|_| "chiave del portafoglio non scritta".to_string())?;
-            if let Some(vault) = vault
-                && !vault.has_key()
-            {
+            if let Some(vault) = vault {
                 vault.install_key(from_archive.clone());
             }
             from_archive.clone()
@@ -135,9 +157,9 @@ async fn reencrypt_tenant(
             undecryptable += 1;
             continue;
         };
-        let sealed = document
-            .get_document("value")
-            .ok()
+        let stored_value = document.get_document("value").ok();
+        let old_nonce = stored_value.and_then(|value| value.get("nonce").cloned());
+        let sealed = stored_value
             .and_then(|value| mongodb::bson::from_document::<StoredValue>(value.clone()).ok())
             .and_then(|stored| stored.to_sealed());
         let Some(sealed) = sealed else {
@@ -163,8 +185,14 @@ async fn reencrypt_tenant(
             .map_err(|_| "segreto del portafoglio non ricifrato".to_string())?;
         let value = mongodb::bson::to_bson(&StoredValue::from_sealed(&resealed))
             .map_err(|_| "segreto del portafoglio non ricifrato".to_string())?;
+        // Compare-and-swap sul nonce letto: un segreto cambiato nel frattempo
+        // da un'altra scrittura non si sovrascrive con il valore vecchio.
+        let mut filter = doc! { "_id": id };
+        if let Some(nonce) = old_nonce {
+            filter.insert("value.nonce", nonce);
+        }
         collection
-            .update_one(doc! { "_id": id }, doc! { "$set": { "value": value } })
+            .update_one(filter, doc! { "$set": { "value": value } })
             .await
             .map_err(|error| {
                 tracing::warn!(tenant = slug, secret = %id, "ripristino: segreto non aggiornato: {error}");

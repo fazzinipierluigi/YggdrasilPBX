@@ -101,9 +101,12 @@ async fn env() -> Env {
         .await
         .unwrap();
     }
-    let ctx = BackupCtx::from_platform(mongo.clone(), tmp.path().join("backups"))
-        .await
-        .unwrap();
+    let ctx = BackupCtx {
+        vault_dir: data_dir.clone(),
+        ..BackupCtx::from_platform(mongo.clone(), tmp.path().join("backups"))
+            .await
+            .unwrap()
+    };
     Env {
         _mongo: test_mongo,
         tmp,
@@ -349,6 +352,64 @@ async fn restore_reports_undecryptable() {
 }
 
 #[tokio::test]
+async fn hot_restore_with_missing_file_rewrites_in_memory_key() {
+    let env = env().await;
+    write_key(&key_path(&env.data_dir), &key(1)).unwrap();
+    let id = insert_secret(&env.mongo, "acme", &key(1), "api", "valore-uno").await;
+    let name = backup(&env).await;
+
+    // Il servizio ha in memoria un'altra chiave e il file è sparito.
+    write_key(&key_path(&env.data_dir), &key(2)).unwrap();
+    let vault = Vault::load(&env.data_dir).unwrap();
+    std::fs::remove_dir_all(env.data_dir.join("vault")).unwrap();
+    let report = restore(&env, &vault, &name, "acme").await;
+
+    assert_eq!(report.vault_undecryptable, 0);
+    assert_eq!(
+        read_key(&key_path(&env.data_dir))
+            .unwrap()
+            .unwrap()
+            .as_bytes(),
+        key(2).as_bytes(),
+        "si riscrive la chiave in uso, non quella dell'archivio"
+    );
+    assert_eq!(
+        resolve(&env.mongo, "acme", &key(2), id).await.as_deref(),
+        Some("valore-uno")
+    );
+}
+
+#[tokio::test]
+async fn hot_restore_with_file_different_from_memory_warns() {
+    let env = env().await;
+    write_key(&key_path(&env.data_dir), &key(1)).unwrap();
+    let id = insert_secret(&env.mongo, "acme", &key(1), "api", "valore-uno").await;
+    let name = backup(&env).await;
+
+    // In memoria la chiave 2, sul file la 3: nessuna ricifratura.
+    write_key(&key_path(&env.data_dir), &key(2)).unwrap();
+    let vault = Vault::load(&env.data_dir).unwrap();
+    write_key(&key_path(&env.data_dir), &key(3)).unwrap();
+    let local = std::fs::read(key_path(&env.data_dir)).unwrap();
+    let report = restore(&env, &vault, &name, "acme").await;
+
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|w| w.contains("riavvia il servizio")),
+        "{:?}",
+        report.warnings
+    );
+    assert_eq!(std::fs::read(key_path(&env.data_dir)).unwrap(), local);
+    assert_eq!(
+        resolve(&env.mongo, "acme", &key(1), id).await.as_deref(),
+        Some("valore-uno"),
+        "il segreto resta come nell'archivio"
+    );
+}
+
+#[tokio::test]
 async fn repeated_restore_is_idempotent() {
     let env = env().await;
     write_key(&key_path(&env.data_dir), &key(1)).unwrap();
@@ -384,6 +445,7 @@ async fn reconcile_again(env: &Env, name: &str) -> u64 {
         &key(1),
         &key_path(&env.data_dir),
         None,
+        &mut Vec::new(),
     )
     .await
     .unwrap()

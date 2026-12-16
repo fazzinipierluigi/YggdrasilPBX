@@ -1161,7 +1161,7 @@ async fn gather_common(
     asterisk_config_dir: Option<&Path>,
     backup_dir: &Path,
     firmware: (&Path, u64),
-    data_dir: Option<&Path>,
+    vault_key_path: &Path,
 ) -> CheckInput {
     // Una lettura fallita non vale mai «ok» né un valore predefinito: il
     // controllo che ne dipende diventa un avviso «non verificabile». Il
@@ -1221,16 +1221,10 @@ async fn gather_common(
             TftpCheckInput::default()
         }
     };
-    let vault = match data_dir {
-        Some(dir) => match gather_vault(mongo, dir).await {
-            Ok(vault) => vault,
-            Err(reason) => {
-                unverifiable.push((18, reason.to_string()));
-                VaultCheckInput::default()
-            }
-        },
-        None => {
-            unverifiable.push((18, "cartella dei dati non nota".to_string()));
+    let vault = match gather_vault(mongo, vault_key_path).await {
+        Ok(vault) => vault,
+        Err(reason) => {
+            unverifiable.push((18, reason.to_string()));
             VaultCheckInput::default()
         }
     };
@@ -1573,12 +1567,12 @@ async fn gather_backup(mongo: &MongoContext, dir: &Path) -> Result<BackupCheckIn
     })
 }
 
-/// Stato del portafoglio: file della chiave in `<data_dir>/vault/master.key`
-/// e, per tenant, segreti e segreti che la chiave non decifra. Un file che
+/// Stato del portafoglio: file della chiave (`vault/master.key` sotto
+/// `VAULT_DATA_DIR`, o il percorso del `Vault` in esecuzione) e, per tenant, segreti e segreti che la chiave non decifra. Un file che
 /// questo utente non può leggere rende il controllo «non verificabile».
 pub async fn gather_vault(
     mongo: &MongoContext,
-    data_dir: &Path,
+    path: &Path,
 ) -> Result<VaultCheckInput, &'static str> {
     use std::os::unix::fs::MetadataExt;
     use yggdrasil_vault::VaultError;
@@ -1586,8 +1580,7 @@ pub async fn gather_vault(
     use yggdrasil_vault::store::StoredValue;
 
     const READ_FAILED: &str = "lettura del portafoglio non riuscita";
-    let path = yggdrasil_vault::keyfile::key_path(data_dir);
-    let (master, key_invalid) = match yggdrasil_vault::keyfile::read_key(&path) {
+    let (master, key_invalid) = match yggdrasil_vault::keyfile::read_key(path) {
         Ok(master) => (master, false),
         Err(VaultError::KeyFileInvalid) => (None, true),
         Err(error) => {
@@ -1595,7 +1588,7 @@ pub async fn gather_vault(
             return Err("file della chiave del portafoglio non leggibile");
         }
     };
-    let key = match std::fs::metadata(&path) {
+    let key = match std::fs::metadata(path) {
         Ok(meta) => Some(VaultKeyFile {
             mode: meta.mode() & 0o777,
             owner: meta.uid(),
@@ -1675,7 +1668,7 @@ pub async fn gather_in_process(state: &AppState, config: &Config) -> CheckInput 
             &state.provisioning.firmware_dir,
             state.provisioning.firmware_limits.max_library,
         ),
-        Some(&state.asterisk_data_dir),
+        state.vault.key_path(),
     )
     .await;
     let runtime = state.security.runtime();
@@ -1812,7 +1805,8 @@ pub async fn gather_cli(config: &Config, mongo: &MongoContext) -> CheckInput {
         .await
         .ok();
     let asterisk_config_dir = supervisor.as_ref().map(|s| s.config_dir.clone());
-    let data_dir = supervisor.as_ref().map(|s| s.data_dir.clone());
+    let vault_key_path =
+        yggdrasil_vault::keyfile::key_path(Path::new(crate::backup::ops::VAULT_DATA_DIR));
     let mut input = gather_common(
         config,
         mongo,
@@ -1822,7 +1816,7 @@ pub async fn gather_cli(config: &Config, mongo: &MongoContext) -> CheckInput {
             Path::new(crate::provisioning::FIRMWARE_DIR),
             crate::provisioning::FirmwareLimits::default().max_library,
         ),
-        data_dir.as_deref(),
+        &vault_key_path,
     )
     .await;
     let stored = mongo

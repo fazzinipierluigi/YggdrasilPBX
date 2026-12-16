@@ -771,8 +771,8 @@ async fn apply(
                 )
             })?;
             let slugs = tenants_of(manifest);
-            let local = yggdrasil_vault::keyfile::key_path(&data_dir);
-            super::vault::reconcile(&ctx.mongo, &slugs, &key, &local, None)
+            let local = yggdrasil_vault::keyfile::key_path(&ctx.vault_dir);
+            super::vault::reconcile(&ctx.mongo, &slugs, &key, &local, None, &mut Vec::new())
                 .await
                 .map_err(|e| FullRestoreError::Partial(format!("portafoglio credenziali: {e}")))?
         }

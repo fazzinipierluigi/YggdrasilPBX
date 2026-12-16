@@ -28,6 +28,10 @@ use super::settings::{self, Outcome};
 
 /// Cartella dei backup nell'installazione (§5.1).
 pub const BACKUP_DIR: &str = "/var/lib/yggdrasil/backups";
+/// Cartella dati del portafoglio credenziali nell'installazione (spec §9.2):
+/// la chiave maestra sta in `<VAULT_DATA_DIR>/vault/master.key`, fuori dalla
+/// cartella dei dati di Asterisk.
+pub const VAULT_DATA_DIR: &str = "/var/lib/yggdrasil";
 /// File del lucchetto nella cartella dei backup.
 pub const LOCK_FILE: &str = ".lock";
 /// Spazio libero minimo quando non c'è ancora un backup: 100 MiB.
@@ -144,6 +148,8 @@ pub struct BackupCtx {
     pub dir: PathBuf,
     /// Cartella dei dati di Asterisk (`platform_config` `asterisk`).
     pub data_dir: PathBuf,
+    /// Cartella sotto cui sta `vault/master.key` ([`VAULT_DATA_DIR`]).
+    pub vault_dir: PathBuf,
     /// Cartella della configurazione di Asterisk.
     pub config_dir: PathBuf,
     pub keys: KeyRing,
@@ -185,6 +191,7 @@ impl std::fmt::Debug for BackupCtx {
         f.debug_struct("BackupCtx")
             .field("dir", &self.dir)
             .field("data_dir", &self.data_dir)
+            .field("vault_dir", &self.vault_dir)
             .field("config_dir", &self.config_dir)
             .field("keys", &self.keys)
             .finish_non_exhaustive()
@@ -228,6 +235,7 @@ impl BackupCtx {
             mongo,
             dir,
             data_dir,
+            vault_dir: PathBuf::from(VAULT_DATA_DIR),
             config_dir,
             keys,
             free_space_override: None,
@@ -249,6 +257,7 @@ impl BackupCtx {
             mongo,
             dir,
             data_dir: PathBuf::new(),
+            vault_dir: PathBuf::from(VAULT_DATA_DIR),
             config_dir: PathBuf::new(),
             keys,
             free_space_override: None,
@@ -611,7 +620,7 @@ async fn fill(
         let db = ctx.mongo.tenant(&parsed);
         databases.push(dump_one(&db, DbKind::Tenant, Some(slug.clone()), writer).await?);
     }
-    blocking(|| super::vault::add_key(writer, &ctx.data_dir))?;
+    blocking(|| super::vault::add_key(writer, &ctx.vault_dir))?;
     for slug in &slugs {
         let sounds = ctx.sounds_dir(slug);
         blocking(|| add_tree(writer, &sounds, &format!("files/sounds/{slug}")))?;
@@ -1016,10 +1025,19 @@ async fn restore_vault(
     };
     let local = match regen.vault() {
         Some(vault) => vault.key_path().to_path_buf(),
-        None => yggdrasil_vault::keyfile::key_path(&ctx.data_dir),
+        None => yggdrasil_vault::keyfile::key_path(&ctx.vault_dir),
     };
     let slugs = [slug.as_str().to_string()];
-    match super::vault::reconcile(&ctx.mongo, &slugs, &archive_key, &local, regen.vault()).await {
+    match super::vault::reconcile(
+        &ctx.mongo,
+        &slugs,
+        &archive_key,
+        &local,
+        regen.vault(),
+        warnings,
+    )
+    .await
+    {
         Ok(0) => 0,
         Ok(count) => {
             warnings.push(super::vault::undecryptable_message(count));
