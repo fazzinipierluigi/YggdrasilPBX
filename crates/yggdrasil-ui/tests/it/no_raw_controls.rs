@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 const EXCEPTION: &str = "// rust-ui: assente nel registro (";
 
 /// Ogni `.rs` sotto `dir`, sottocartelle comprese, in ordine.
-fn rs_files(dir: &Path) -> Vec<PathBuf> {
+pub(crate) fn rs_files(dir: &Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
     for entry in std::fs::read_dir(dir).unwrap_or_else(|error| panic!("{}: {error}", dir.display()))
     {
@@ -30,7 +30,7 @@ fn rs_files(dir: &Path) -> Vec<PathBuf> {
 
 /// File controllati: ogni `.rs` di `src/pages/` (sottocartelle comprese) più
 /// i file della shell.
-fn sources() -> Vec<PathBuf> {
+pub(crate) fn sources() -> Vec<PathBuf> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut files = rs_files(&root.join("pages"));
     for file in ["layout.rs", "app.rs", "route_preview.rs", "lib.rs"] {

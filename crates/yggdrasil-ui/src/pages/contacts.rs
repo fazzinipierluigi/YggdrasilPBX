@@ -1107,8 +1107,8 @@ fn ImportReport(summary: ImportSummary, dry_run: bool) -> impl IntoView {
             <WarningAlert attr:role="status">
                 <AlertDescription>
                     <strong>{texts::WARNINGS_TITLE}</strong>
-                    <ul class="list-disc pl-5">{items}</ul>
                 </AlertDescription>
+                <ul class="list-disc pl-5">{items}</ul>
             </WarningAlert>
         }
     });
@@ -1675,13 +1675,11 @@ pub fn ContactFormView(
                 let back = list_path.clone();
                 view! {
                     <WarningAlert attr:role="status" attr:data-name="Duplicates">
-                        <AlertDescription>
-                            <p>{texts::DUPLICATES_NOTE}</p>
-                            <ul class="list-disc pl-5">{items}</ul>
-                            <a class=link_button_class(ButtonVariant::Outline) href=back rel="external">
-                                {scope.back_label()}
-                            </a>
-                        </AlertDescription>
+                        <AlertDescription>{texts::DUPLICATES_NOTE}</AlertDescription>
+                        <ul class="list-disc pl-5">{items}</ul>
+                        <a class=link_button_class(ButtonVariant::Outline) href=back rel="external">
+                            {scope.back_label()}
+                        </a>
                     </WarningAlert>
                 }
             })

@@ -445,29 +445,27 @@ pub fn RetentionConfirm(
         view! {
             <div data-name="RetentionConfirm">
                 <WarningAlert attr:role="alert">
-                    <AlertDescription>
-                        <div class="flex flex-col gap-3">
-                            <p>{text}</p>
-                            <div class="flex flex-wrap gap-2">
-                                <Button
-                                    variant=ButtonVariant::Destructive
-                                    size=ButtonSize::Sm
-                                    attr:r#type="button"
-                                    on:click=move |_| on_confirm.run(())
-                                >
-                                    "Conferma e salva"
-                                </Button>
-                                <Button
-                                    variant=ButtonVariant::Ghost
-                                    size=ButtonSize::Sm
-                                    attr:r#type="button"
-                                    on:click=move |_| on_cancel.run(())
-                                >
-                                    "Annulla"
-                                </Button>
-                            </div>
+                    <div class="flex flex-col gap-3">
+                        <AlertDescription>{text}</AlertDescription>
+                        <div class="flex flex-wrap gap-2">
+                            <Button
+                                variant=ButtonVariant::Destructive
+                                size=ButtonSize::Sm
+                                attr:r#type="button"
+                                on:click=move |_| on_confirm.run(())
+                            >
+                                "Conferma e salva"
+                            </Button>
+                            <Button
+                                variant=ButtonVariant::Ghost
+                                size=ButtonSize::Sm
+                                attr:r#type="button"
+                                on:click=move |_| on_cancel.run(())
+                            >
+                                "Annulla"
+                            </Button>
                         </div>
-                    </AlertDescription>
+                    </div>
                 </WarningAlert>
             </div>
         }

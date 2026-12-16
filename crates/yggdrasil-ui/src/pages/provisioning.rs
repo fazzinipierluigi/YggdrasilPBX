@@ -353,13 +353,11 @@ pub fn TftpTab(view: TftpSettingsView) -> impl IntoView {
                         {port_69_help(view.port)}
                     </pre>
                     <Alert attr:role="status" attr:data-name="TftpNotes">
-                        <AlertDescription>
-                            <div class="flex flex-col gap-2">
-                                <p>{TOKEN_IN_LAN_NOTE}</p>
-                                <p>{MULTI_ADDRESS_NOTE}</p>
-                                <p>{TFTP_NO_ENCRYPTED_NOTE}</p>
-                            </div>
-                        </AlertDescription>
+                        <div class="flex flex-col gap-2">
+                            <AlertDescription>{TOKEN_IN_LAN_NOTE}</AlertDescription>
+                            <AlertDescription>{MULTI_ADDRESS_NOTE}</AlertDescription>
+                            <AlertDescription>{TFTP_NO_ENCRYPTED_NOTE}</AlertDescription>
+                        </div>
                     </Alert>
                 </div>
             </SectionCard>
