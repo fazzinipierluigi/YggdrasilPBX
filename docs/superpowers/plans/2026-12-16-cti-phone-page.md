@@ -43,76 +43,76 @@ sempre visibile, è una pagina a sé senza menu laterale e ha due colonne.
 **File:** `crates/yggdrasil-ui/src/layout.rs`, `crates/yggdrasil-ui/src/pages/mod.rs`,
 `crates/yggdrasil-ui/tests/it/webphone_page.rs`.
 
-- [ ] In `layout.rs` estrarre da `AppShell` lo script di sonner e il contenitore, in
+- [x] In `layout.rs` estrarre da `AppShell` lo script di sonner e il contenitore, in
       `fn ToastHost(path_view: Option<PathViewMenuState>)`. `AppShell` lo usa.
-- [ ] Aggiungere `pub fn panel_href(tenant: &str, permissions: &Permissions) -> Option<String>`.
+- [x] Aggiungere `pub fn panel_href(tenant: &str, permissions: &Permissions) -> Option<String>`.
       Restituisce la prima voce di `tenant_nav` con `href` diverso da `/{tenant}/admin/me/phone`.
       Il test unitario in `nav_tests` copre due casi:
       - tutti i permessi: `Some("/acme/")`;
       - solo `web_cti` e `contacts` in Scrittura: `Some("/acme/admin/me/contacts")`.
-- [ ] Aggiungere `#[component] pub fn PhoneShell(panel_href: Option<String>, logout: ViewFn, password_href: Option<String>, children: Children)`.
+- [x] Aggiungere `#[component] pub fn PhoneShell(panel_href: Option<String>, logout: ViewFn, password_href: Option<String>, children: Children)`.
       - L'`header` ha il link «Pannello» con `ArrowLeft`, se c'è, e `UserMenu` a destra.
       - Il `main` è `mx-auto w-full max-w-7xl p-3 md:p-4`.
       - Poi c'è `ToastHost`.
       - Il guscio porta `data-name="PhoneShell"`.
-- [ ] In `pages/mod.rs` aggiungere `TenantPhoneShell(children)`. Fornisce il telefono nel
+- [x] In `pages/mod.rs` aggiungere `TenantPhoneShell(children)`. Fornisce il telefono nel
       browser come `TenantShell`, senza `PhoneBar`.
-- [ ] Il test `phone_page_shell_without_sidenav` usa `shell("/acme/admin/me/phone", all)`.
+- [x] Il test `phone_page_shell_without_sidenav` usa `shell("/acme/admin/me/phone", all)`.
       Verifica:
       - `data-name="PhoneShell"` presente;
       - nessun `data-name="PhoneBar"`;
       - nessun `data-sidenav`, l'attributo che usa il Sidenav (da verificare).
-- [ ] Commit.
+- [x] Commit.
 
 ### Task 2: tastierino
 
 **File:** `crates/yggdrasil-ui/src/pages/cti.rs`, `crates/yggdrasil-ui/src/cti.rs` (testi),
 `crates/yggdrasil-ui/tests/it/webphone_page.rs`.
 
-- [ ] Aggiungere i testi:
+- [x] Aggiungere i testi:
       - `CARD_DIAL` «Tastierino»
       - `DIAL_DELETE` «Cancella l'ultima cifra»
       - `DTMF_SENT` «Toni inviati: {}»
       - `PANEL_LINK` «Pannello»
-- [ ] Aggiungere `fn DialPad(cti: Cti)`. Ci si sposta da `CallsCard` il form di composizione,
+- [x] Aggiungere `fn DialPad(cti: Cti)`. Ci si sposta da `CallsCard` il form di composizione,
       insieme a `from_dial_box`, all'effetto su `cti.dial.value()` e all'errore.
       - Display: `InputGroup` con `Input` `id="cti-dial"` e `text-lg font-mono`, e un tasto
         ghost con l'icona `Delete` per cancellare l'ultima cifra.
       - Tasti: griglia `grid-cols-3 gap-2` di 12 `Button` outline `h-12 text-lg font-mono`,
         con `data-key`.
       - «Chiama»: `Button` largo `w-full`.
-- [ ] Il clic su un tasto fa due cose diverse:
+- [x] Il clic su un tasto fa due cose diverse:
       - telefono nel browser in `InCall`: `phone.dtmf(key)` e la cifra in coda a `tones`;
       - altrimenti: la cifra in coda al numero, se il numero è sotto i 40 caratteri.
-- [ ] Un `Effect` svuota `tones` quando lo stato del telefono esce da `InCall`.
-- [ ] Il test `dial_pad_keys_and_call` usa `body(overview(true,false), setup())` e verifica
+- [x] Un `Effect` svuota `tones` quando lo stato del telefono esce da `InCall`.
+- [x] Il test `dial_pad_keys_and_call` usa `body(overview(true,false), setup())` e verifica
       che `CtiDialPad` abbia:
       - `id="cti-dial"`;
       - i tasti `data-key` in ordine `1…9 * 0 #`;
       - `DIAL_BUTTON`.
-- [ ] Commit.
+- [x] Commit.
 
 ### Task 3: disposizione e pagina
 
 **File:** `crates/yggdrasil-ui/src/pages/cti.rs`, `crates/yggdrasil-ui/src/pages/webphone.rs`,
 `crates/yggdrasil-ui/tests/it/webphone_page.rs`.
 
-- [ ] `CtiPage` usa `TenantPhoneShell`.
-- [ ] Nuova disposizione di `CtiContent` (`data-name="CtiLayout"`), con la griglia
+- [x] `CtiPage` usa `TenantPhoneShell`.
+- [x] Nuova disposizione di `CtiContent` (`data-name="CtiLayout"`), con la griglia
       `lg:grid-cols-[22rem_minmax(0,1fr)]`:
       - colonna `CtiPhoneColumn`: `DialPad` e `WebPhoneCard keypad=false`;
       - colonna `CtiSideColumn`: la griglia `md:grid-cols-2` con Interno e Presenza, poi
         `CallsCard`, poi `CtiTabs`.
-- [ ] `WebPhoneCard` riceve `#[prop(default = true)] keypad: bool`, passato a `CallControls`.
+- [x] `WebPhoneCard` riceve `#[prop(default = true)] keypad: bool`, passato a `CallControls`.
       La `PhoneBar` resta con il tastierino.
-- [ ] Aggiornare i test:
+- [x] Aggiornare i test:
       - `first_row_three_cards` diventa `layout_phone_column_first`;
       - `keypad_server_rendered`: la `Card` della pagina non ha `WebPhoneKeypad`, la barra sì.
-- [ ] Commit.
+- [x] Commit.
 
 ### Task 4: verifica
 
-- [ ] Clippy `-D warnings` sulla UI. Test `-p yggdrasil-ui`.
+- [x] Clippy `-D warnings` sulla UI. Test `-p yggdrasil-ui`.
 - [ ] Build release, binario nella demo. Sulla pagina `/demo/admin/me/phone` controllare:
       - nessuna eccezione;
       - i tasti scrivono nel display e «⌫» cancella;

@@ -1170,7 +1170,7 @@ fn DialPad(cti: Cti) -> impl IntoView {
             view! {
                 <Button
                     variant=ButtonVariant::Outline
-                    class="h-12 text-lg font-mono"
+                    class="h-12 w-full text-lg font-mono"
                     attr:r#type="button"
                     attr:data-key=key.to_string()
                     attr:disabled=move || !cti.hydrated.get()
