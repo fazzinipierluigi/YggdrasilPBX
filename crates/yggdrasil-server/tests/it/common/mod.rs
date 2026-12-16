@@ -228,6 +228,25 @@ pub const PARALLEL_RING_MS: i64 = 50;
 /// parallelo) sono ordinati per `subject`: Asterisk non garantisce l'ordine
 /// fra canali paralleli. Un ordine invertito fra squilli lontani resta.
 #[allow(dead_code)]
+/// Inserisce un CDR con data fissa, dopo aver tolto l'indice TTL della
+/// collezione (`ended_at_1`, 90 giorni dalla migrazione). Le date fisse dei
+/// test invecchiano: senza questo il monitor TTL di MongoDB, che gira ogni
+/// 60 s, cancella il record a metà test e il test fallisce a caso.
+pub async fn insert_cdr(
+    db: &mongodb::Database,
+    record: &yggdrasil_telephony::cdr::record::CdrRecord,
+) {
+    let cdr =
+        db.collection::<mongodb::bson::Document>(yggdrasil_telephony::cdr::record::CDR_COLLECTION);
+    let names = cdr.list_index_names().await.unwrap_or_default();
+    if names.iter().any(|name| name == "ended_at_1") {
+        cdr.drop_index("ended_at_1").await.unwrap();
+    }
+    yggdrasil_telephony::cdr::store::insert_record(db, record)
+        .await
+        .unwrap();
+}
+
 pub fn normalized(record: &yggdrasil_telephony::cdr::record::CdrRecord) -> serde_json::Value {
     use serde_json::Value;
     fn sign(value: &Value) -> Value {
