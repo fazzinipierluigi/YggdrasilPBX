@@ -40,6 +40,7 @@ pub mod sip_tls;
 pub mod status;
 pub mod trunks;
 pub mod users;
+pub mod vault;
 pub mod voicemail;
 pub mod webhooks;
 
@@ -80,6 +81,7 @@ pub use status::{
 };
 pub use trunks::*;
 pub use users::*;
+pub use vault::*;
 pub use voicemail::*;
 pub use webhooks::*;
 

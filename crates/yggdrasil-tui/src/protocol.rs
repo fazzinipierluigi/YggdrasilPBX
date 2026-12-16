@@ -12,10 +12,11 @@ use yggdrasil_ui::contacts::{CallerNameMode, ImportMode};
 use yggdrasil_ui::server::{
     AccessView, ApplicationInput, ApplicationUpdateInput, BackupSettingsView, CdrQuery, ClassInput,
     DetectionSettings, DirectoryForm, ExtensionInput, ExtensionSettingsInput, InboundRouteInput,
-    KeyRow, KeysForm, NetworkInput, NewPersonalTokenInput, OutboundRouteInput, PathViewChoice,
-    PhoneForm, Pin, PlatformProvisioningForm, PlatformTrunkTarget, ProvisioningForm, QueueInput,
-    RoleInput, ScheduleInput, TenantSettingsForm, TokenInput, TrunkInput, UserInput,
-    UserUpdateInput, WebhookInput, WebhookNetworkRow, WebhookUpdateInput,
+    KeyRow, KeysForm, NetworkInput, NewPersonalTokenInput, NewSecretInput, OutboundRouteInput,
+    PathViewChoice, PhoneForm, Pin, PlatformProvisioningForm, PlatformTrunkTarget,
+    ProvisioningForm, QueueInput, RoleInput, ScheduleInput, SecretUpdateInput, TenantSettingsForm,
+    TokenInput, TrunkInput, UserInput, UserUpdateInput, WebhookInput, WebhookNetworkRow,
+    WebhookUpdateInput,
 };
 pub use yggdrasil_ui::server::{ManageError, Permissions};
 use yggdrasil_wire::voicemail::Folder;
@@ -1050,6 +1051,35 @@ pub enum Op {
     PlatformWebhookNetworksSet {
         networks: Vec<WebhookNetworkRow>,
     },
+    // Portafoglio credenziali (Fase 5, pezzo 1, spec §15): le stesse
+    // funzioni del pannello (`VaultBackend`). Il valore di un segreto
+    // viaggia solo in `VaultSecretCreate` e `VaultSecretSetValue` e non
+    // torna mai: nessuna risposta lo porta, nessun `Debug` lo scrive.
+    /// Segreti del tenant, dal più recente, a pagine (`Vault: Elenco`).
+    VaultSecretsList {
+        after: String,
+    },
+    /// Dettaglio con `decryptable` e `used_by` (`Vault: Lettura`).
+    VaultSecretGet {
+        id: String,
+    },
+    /// Segreto nuovo (`Vault: Scrittura`).
+    VaultSecretCreate {
+        input: NewSecretInput,
+    },
+    /// Nome, descrizione e utente; il tipo e il valore non cambiano.
+    VaultSecretUpdate {
+        id: String,
+        input: SecretUpdateInput,
+    },
+    /// Sostituisce il valore, anche di un segreto non decifrabile.
+    VaultSecretSetValue {
+        id: String,
+        value: Secret,
+    },
+    VaultSecretDelete {
+        id: String,
+    },
 }
 
 /// File scritto da `ContactsExportPath`.
@@ -1427,6 +1457,12 @@ impl Op {
             Self::WebhookDeliveryRetry { .. } => "webhook_delivery_retry",
             Self::PlatformWebhookNetworksGet => "platform_webhook_networks_get",
             Self::PlatformWebhookNetworksSet { .. } => "platform_webhook_networks_set",
+            Self::VaultSecretsList { .. } => "vault_secrets_list",
+            Self::VaultSecretGet { .. } => "vault_secret_get",
+            Self::VaultSecretCreate { .. } => "vault_secret_create",
+            Self::VaultSecretUpdate { .. } => "vault_secret_update",
+            Self::VaultSecretSetValue { .. } => "vault_secret_set_value",
+            Self::VaultSecretDelete { .. } => "vault_secret_delete",
         }
     }
 
@@ -1684,7 +1720,13 @@ impl Op {
             | Self::WebhookPing { .. }
             | Self::WebhookDeliveries { .. }
             | Self::WebhookDelivery { .. }
-            | Self::WebhookDeliveryRetry { .. } => false,
+            | Self::WebhookDeliveryRetry { .. }
+            | Self::VaultSecretsList { .. }
+            | Self::VaultSecretGet { .. }
+            | Self::VaultSecretCreate { .. }
+            | Self::VaultSecretUpdate { .. }
+            | Self::VaultSecretSetValue { .. }
+            | Self::VaultSecretDelete { .. } => false,
         }
     }
 }
@@ -2687,6 +2729,30 @@ mod tests {
                     tenants: None,
                 }],
             },
+            Op::VaultSecretsList { after: s() },
+            Op::VaultSecretGet { id: s() },
+            Op::VaultSecretCreate {
+                input: NewSecretInput {
+                    name: s(),
+                    description: s(),
+                    kind: s(),
+                    username: s(),
+                    value: s(),
+                },
+            },
+            Op::VaultSecretUpdate {
+                id: s(),
+                input: SecretUpdateInput {
+                    name: s(),
+                    description: s(),
+                    username: s(),
+                },
+            },
+            Op::VaultSecretSetValue {
+                id: s(),
+                value: Secret(s()),
+            },
+            Op::VaultSecretDelete { id: s() },
             Op::MyTokensList { after: s() },
             Op::MyTokenGet { id: s() },
             Op::MyTokenCreate {
@@ -2712,7 +2778,7 @@ mod tests {
     #[test]
     fn op_name_is_the_wire_tag_for_every_variant() {
         let ops = all_ops();
-        assert_eq!(ops.len(), 251);
+        assert_eq!(ops.len(), 257);
         let mut names = std::collections::HashSet::new();
         for op in ops {
             let wire = serde_json::to_value(&op).unwrap();
@@ -2936,6 +3002,54 @@ mod tests {
         assert!(all_ops().iter().all(|op| !op.is_platform()
             || !op.name().contains("token")
             || op.name().starts_with("platform")));
+    }
+
+    /// Nomi di filo del portafoglio credenziali; il valore non finisce in
+    /// nessun `Debug` di `Op`.
+    #[test]
+    fn vault_ops_wire_shape_and_debug_hides_value() {
+        let names: Vec<&str> = all_ops()
+            .iter()
+            .map(Op::name)
+            .filter(|name| name.starts_with("vault_"))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "vault_secrets_list",
+                "vault_secret_get",
+                "vault_secret_create",
+                "vault_secret_update",
+                "vault_secret_set_value",
+                "vault_secret_delete",
+            ]
+        );
+        let create = Op::VaultSecretCreate {
+            input: NewSecretInput {
+                name: "crm".into(),
+                description: String::new(),
+                kind: "token".into(),
+                username: String::new(),
+                value: "marcatore-segreto-ABCD".into(),
+            },
+        };
+        let set = Op::VaultSecretSetValue {
+            id: "i".into(),
+            value: Secret("marcatore-segreto-ABCD".into()),
+        };
+        for op in [&create, &set] {
+            assert!(!format!("{op:?}").contains("marcatore"), "{op:?}");
+        }
+        assert_eq!(
+            serde_json::to_value(&set).unwrap(),
+            serde_json::json!({"op": "vault_secret_set_value", "id": "i",
+                "value": "marcatore-segreto-ABCD"})
+        );
+        assert!(
+            all_ops()
+                .iter()
+                .all(|op| !op.name().starts_with("vault_") || !op.is_platform())
+        );
     }
 
     /// Nomi di filo dei webhook e forma di una rotazione.

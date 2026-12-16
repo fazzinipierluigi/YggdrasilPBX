@@ -39,6 +39,7 @@ use yggdrasil_tui::ui::schedules::Schedules;
 use yggdrasil_tui::ui::sounds::Sounds;
 use yggdrasil_tui::ui::trunks::Trunks;
 use yggdrasil_tui::ui::users::Users;
+use yggdrasil_tui::ui::vault::Vault;
 use yggdrasil_tui::ui::voicemail::Voicemail;
 use yggdrasil_tui::{
     FirmwareChoice, Op, ParticipantAction, RecordOptions, RecordOptionsView, RecordTarget,
@@ -363,6 +364,13 @@ fn tui_reply(op: &Op) -> Reply {
         | Op::ApplicationDelete { .. }
         | Op::ApplicationTokenRevoke { .. } => NoPayload,
         Op::ApplicationTokenCreate { .. } => Decode(decodes::<CreatedTokenView>),
+        // Portafoglio credenziali: mai il valore, in nessuna risposta.
+        Op::VaultSecretsList { .. } => Decode(decodes::<List<Vault>>),
+        Op::VaultSecretGet { .. } => Decode(decodes::<Detail<Vault>>),
+        Op::VaultSecretCreate { .. }
+        | Op::VaultSecretUpdate { .. }
+        | Op::VaultSecretSetValue { .. } => Decode(decodes::<yggdrasil_ui::server::SecretRow>),
+        Op::VaultSecretDelete { .. } => NoPayload,
         Op::MyTokensList { .. } => Decode(decodes::<List<MyTokens>>),
         Op::MyTokenGet { .. } => Decode(decodes::<Detail<MyTokens>>),
         Op::MyTokenCreate { .. } => Decode(decodes::<CreatedPersonalTokenView>),
@@ -720,6 +728,8 @@ async fn fixture() -> Fixture {
     }
 
     let (mut state, control) = state_with(ctx, config_dir);
+    // Portafoglio con la sua chiave, per le operazioni delle credenziali.
+    state.vault = yggdrasil_vault::Vault::load(&data_dir).unwrap();
     state.asterisk_data_dir = data_dir;
     state.backup = BackupShared::with_ctx(
         BackupCtx::from_platform(state.mongo.clone(), backups.clone())
@@ -761,6 +771,14 @@ async fn fixture() -> Fixture {
     let state = &service.state;
     add_tenant(state, "acme", TenantStatus::Active).await;
     add_tenant(state, "beta", TenantStatus::Active).await;
+    yggdrasil_db::apply_pending(
+        &state
+            .mongo
+            .tenant(&yggdrasil_db::TenantSlug::parse("acme").unwrap()),
+        &yggdrasil_vault::VAULT_MIGRATIONS,
+    )
+    .await
+    .unwrap();
     let everything = Module::ALL
         .into_iter()
         .map(|module| (module, Level::Scrittura))
@@ -2526,6 +2544,58 @@ async fn tenant_people(c: &mut Contract, admin: &mut Client, root: &mut Client, 
         },
     )
     .await;
+
+    // Portafoglio credenziali.
+    let secret = c
+        .run(
+            admin,
+            Op::VaultSecretCreate {
+                input: yggdrasil_ui::server::NewSecretInput {
+                    name: "crm".to_string(),
+                    description: String::new(),
+                    kind: "token".to_string(),
+                    username: String::new(),
+                    value: "valore-di-prova-0123456789".to_string(),
+                },
+            },
+        )
+        .await;
+    let secret_id = text(&secret, "/id");
+    c.run(
+        admin,
+        Op::VaultSecretsList {
+            after: String::new(),
+        },
+    )
+    .await;
+    c.run(
+        admin,
+        Op::VaultSecretGet {
+            id: secret_id.clone(),
+        },
+    )
+    .await;
+    c.run(
+        admin,
+        Op::VaultSecretUpdate {
+            id: secret_id.clone(),
+            input: yggdrasil_ui::server::SecretUpdateInput {
+                name: "crm-2".to_string(),
+                description: "Chiave del CRM".to_string(),
+                username: String::new(),
+            },
+        },
+    )
+    .await;
+    c.run(
+        admin,
+        Op::VaultSecretSetValue {
+            id: secret_id.clone(),
+            value: yggdrasil_tui::Secret("altro-valore-di-prova-9876".to_string()),
+        },
+    )
+    .await;
+    c.run(admin, Op::VaultSecretDelete { id: secret_id }).await;
 }
 
 /// Le eliminazioni del tenant, dopo le letture che vogliono i dati.

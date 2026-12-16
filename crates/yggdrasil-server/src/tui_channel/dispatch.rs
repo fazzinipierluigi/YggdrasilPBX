@@ -382,6 +382,12 @@ pub(super) async fn run(op: Op, t: String) -> Result<Value, ManageError> {
         | Op::WebhookDeliveries { .. }
         | Op::WebhookDelivery { .. }
         | Op::WebhookDeliveryRetry { .. }) => super::webhooks::run(op, t).await,
+        op @ (Op::VaultSecretsList { .. }
+        | Op::VaultSecretGet { .. }
+        | Op::VaultSecretCreate { .. }
+        | Op::VaultSecretUpdate { .. }
+        | Op::VaultSecretSetValue { .. }
+        | Op::VaultSecretDelete { .. }) => super::vault::run(op, t).await,
         op @ (Op::RecordingsList
         | Op::RecordingGet { .. }
         | Op::RecordingDelete { .. }

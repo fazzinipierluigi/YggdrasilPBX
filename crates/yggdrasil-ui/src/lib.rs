@@ -52,6 +52,9 @@ pub mod theme_toggle;
 /// Testi di utenti, ruoli e cambio della password (Fase 4, pezzo 1),
 /// condivisi con la TUI.
 pub mod users;
+/// Testi e conversioni del portafoglio credenziali (Fase 5, pezzo 1),
+/// condivisi con la TUI.
+pub mod vault;
 /// Testi e conversioni dei webhook delle applicazioni (Fase 4, pezzo 9),
 /// condivisi con la TUI.
 pub mod webhooks;

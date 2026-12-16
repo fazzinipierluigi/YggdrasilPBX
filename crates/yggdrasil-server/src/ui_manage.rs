@@ -62,6 +62,7 @@ pub const MANAGE_BACKEND: ManageBackend = ManageBackend {
     applications: crate::ui_applications::BACKEND,
     personal_tokens: crate::ui_personal_tokens::BACKEND,
     webhooks: crate::ui_webhooks::BACKEND,
+    vault: crate::ui_vault::BACKEND,
     firmware: crate::ui_firmware::BACKEND,
     sip_tls: crate::ui_sip_tls::BACKEND,
     call_apps: crate::ui_call_apps::BACKEND,
@@ -276,11 +277,12 @@ pub fn manage_error(error: ServiceError, entity: Entity) -> (StatusCode, ManageE
         | ServiceError::TooMany { .. }
         | ServiceError::FileMissing { .. }
         | ServiceError::CallRefused { .. }
-        // Solo del portafoglio credenziali: le sue pagine (`crate::ui_vault`)
-        // dicono la causa.
-        | ServiceError::VaultUnavailable
-        | ServiceError::SecretInUse { .. }
         | ServiceError::Internal => ManageError::general(ui::SERVICE_UNAVAILABLE),
+        // Portafoglio credenziali (Fase 5): i testi condivisi con la TUI.
+        ServiceError::VaultUnavailable => {
+            ManageError::general(yggdrasil_ui::vault::VAULT_UNAVAILABLE)
+        }
+        ServiceError::SecretInUse { message } => crate::ui_vault::in_use_error(&message),
     };
     (status, error)
 }
