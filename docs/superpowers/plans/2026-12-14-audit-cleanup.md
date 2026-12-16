@@ -259,4 +259,4 @@
 - [x] Revisione finale: M-3, M-4, M-5 (link di doc, blocchi OnceResource, nota su insert_cdr)
 - [x] Revisione finale: voce nel JOURNAL (flake TLS e bomba TTL dei CDR)
 - [x] Revisione finale: fmt, clippy, check, test mirati verdi
-- [ ] **Passo 4:** archiviare il ledger SDD in `.superpowers/archive/sdd-2026-12-14-audit-cleanup` e spuntare le caselle rimaste.
+- [x] **Passo 4:** archiviare il ledger SDD in `.superpowers/archive/sdd-2026-12-14-audit-cleanup` e spuntare le caselle rimaste.
