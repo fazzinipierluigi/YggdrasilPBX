@@ -19,6 +19,9 @@ pub enum VaultError {
     /// La cifratura è fallita (non succede con i limiti dei valori).
     #[error("cifratura del valore non riuscita")]
     Crypto,
+    /// Il segreto non esiste (in quel tenant).
+    #[error("segreto non trovato")]
+    NotFound,
     #[error("errore di lettura o scrittura del file della chiave")]
     Io(#[from] io::Error),
     #[error("errore del database")]

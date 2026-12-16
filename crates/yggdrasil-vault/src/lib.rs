@@ -14,9 +14,150 @@ pub mod store;
 pub use error::VaultError;
 pub use store::{SecretDoc, SecretKind, VAULT_MIGRATIONS, VAULT_SECRETS_COLLECTION};
 
+use crypto::{MasterKey, Sealed};
 use futures::future::BoxFuture;
 use mongodb::Database;
+use mongodb::bson::{doc, oid::ObjectId};
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
 use zeroize::Zeroizing;
+
+/// Stato del portafoglio condiviso nel server: la chiave maestra (se c'è) e
+/// il percorso del suo file. Si clona a basso costo; i cloni vedono la stessa
+/// chiave.
+#[derive(Clone)]
+pub struct Vault {
+    key: Arc<RwLock<Option<MasterKey>>>,
+    key_path: Arc<PathBuf>,
+    /// Serializza la generazione della chiave.
+    generation: Arc<futures::lock::Mutex<()>>,
+}
+
+impl std::fmt::Debug for Vault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Vault")
+            .field("has_key", &self.has_key())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Vault {
+    /// Portafoglio senza chiave caricata, con il file in `data_dir`.
+    pub fn without_key(data_dir: &Path) -> Vault {
+        Vault {
+            key: Arc::new(RwLock::new(None)),
+            key_path: Arc::new(keyfile::key_path(data_dir)),
+            generation: Arc::new(futures::lock::Mutex::new(())),
+        }
+    }
+
+    /// Legge la chiave dal file se c'è; non la genera mai. Un file non valido
+    /// è `KeyFileInvalid`: chi avvia il servizio lo registra e usa
+    /// [`Vault::without_key`], senza fermarsi.
+    pub fn load(data_dir: &Path) -> Result<Vault, VaultError> {
+        let vault = Vault::without_key(data_dir);
+        if let Some(key) = keyfile::read_key(&vault.key_path)? {
+            vault.install_key(key);
+        }
+        Ok(vault)
+    }
+
+    pub fn key_path(&self) -> &Path {
+        &self.key_path
+    }
+
+    pub fn has_key(&self) -> bool {
+        self.key.read().map(|key| key.is_some()).unwrap_or(false)
+    }
+
+    /// Tiene `key` in memoria (il ripristino l'ha appena scritta nel file).
+    pub fn install_key(&self, key: MasterKey) {
+        if let Ok(mut slot) = self.key.write() {
+            *slot = Some(key);
+        }
+    }
+
+    fn current_key(&self) -> Result<MasterKey, VaultError> {
+        self.key
+            .read()
+            .ok()
+            .and_then(|key| key.clone())
+            .ok_or(VaultError::KeyMissing)
+    }
+
+    /// La chiave per cifrare. Presente: quella. Assente e nessun segreto in
+    /// nessun tenant (`any_secret_exists` dà `false`): la genera, la scrive e
+    /// la tiene. Assente con segreti: `KeyMissing`, mai una chiave nuova (i
+    /// segreti esistenti diventerebbero illeggibili). Un file della chiave
+    /// comparso dopo l'avvio si carica; uno non valido non si sovrascrive.
+    pub async fn key_for_write(
+        &self,
+        any_secret_exists: impl Future<Output = Result<bool, VaultError>>,
+    ) -> Result<MasterKey, VaultError> {
+        if let Ok(key) = self.current_key() {
+            return Ok(key);
+        }
+        let _generating = self.generation.lock().await;
+        if let Ok(key) = self.current_key() {
+            return Ok(key);
+        }
+        if let Some(key) = keyfile::read_key(&self.key_path)? {
+            self.install_key(key.clone());
+            return Ok(key);
+        }
+        if any_secret_exists.await? {
+            return Err(VaultError::KeyMissing);
+        }
+        let key = MasterKey::generate();
+        keyfile::write_key(&self.key_path, &key)?;
+        self.install_key(key.clone());
+        Ok(key)
+    }
+
+    /// Cifra il valore del segreto `id` del tenant `slug`.
+    pub fn seal(&self, slug: &str, id: &str, plaintext: &[u8]) -> Result<Sealed, VaultError> {
+        crypto::seal(&self.current_key()?, slug, id, plaintext)
+    }
+
+    /// Decifra il valore del segreto `id` del tenant `slug`.
+    pub fn open(
+        &self,
+        slug: &str,
+        id: &str,
+        sealed: &Sealed,
+    ) -> Result<Zeroizing<Vec<u8>>, VaultError> {
+        crypto::open(&self.current_key()?, slug, id, sealed)
+    }
+
+    /// Il valore in chiaro del segreto `id` del database `db` (tenant
+    /// `slug`), per i soli consumatori del processo. `NotFound` se il
+    /// documento non c'è.
+    pub async fn resolve(
+        &self,
+        db: &Database,
+        slug: &str,
+        id: &str,
+    ) -> Result<SecretValue, VaultError> {
+        let oid = ObjectId::parse_str(id).map_err(|_| VaultError::NotFound)?;
+        let secret = db
+            .collection::<SecretDoc>(VAULT_SECRETS_COLLECTION)
+            .find_one(doc! { "_id": oid })
+            .await
+            .map_err(yggdrasil_db::DbError::from)?
+            .ok_or(VaultError::NotFound)?;
+        let sealed = secret.value.to_sealed().ok_or(VaultError::Undecryptable)?;
+        let plain = self.open(slug, &oid.to_hex(), &sealed)?;
+        let text = std::str::from_utf8(&plain)
+            .map_err(|_| VaultError::Undecryptable)?
+            .to_owned();
+        Ok(SecretValue {
+            kind: secret.kind,
+            username: secret.username,
+            value: Zeroizing::new(text),
+        })
+    }
+}
 
 /// Il valore di un segreto risolto, per i soli consumatori del processo.
 pub struct SecretValue {
@@ -74,6 +215,55 @@ mod tests {
     use mongodb::bson::{DateTime, oid::ObjectId};
 
     const MARKER: &str = "valore-segreto-MARKER-1234567890";
+
+    fn no_secrets() -> std::future::Ready<Result<bool, VaultError>> {
+        std::future::ready(Ok(false))
+    }
+
+    fn some_secrets() -> std::future::Ready<Result<bool, VaultError>> {
+        std::future::ready(Ok(true))
+    }
+
+    #[test]
+    fn key_for_write_generates_only_without_secrets() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::load(dir.path()).unwrap();
+        assert!(!vault.has_key());
+        // Con segreti e senza chiave: mai una chiave nuova.
+        let error = futures::executor::block_on(vault.key_for_write(some_secrets()));
+        assert!(matches!(error, Err(VaultError::KeyMissing)));
+        assert!(!vault.has_key() && !vault.key_path().exists());
+        // Senza segreti: generata, scritta e tenuta; poi sempre la stessa.
+        let key = futures::executor::block_on(vault.key_for_write(no_secrets())).unwrap();
+        assert!(vault.has_key() && vault.key_path().exists());
+        let again = futures::executor::block_on(vault.key_for_write(some_secrets())).unwrap();
+        assert_eq!(key.as_bytes(), again.as_bytes());
+        // Un nuovo caricamento legge lo stesso file.
+        let loaded = Vault::load(dir.path()).unwrap();
+        assert!(loaded.has_key());
+        let sealed = vault.seal("acme", "id", b"x").unwrap();
+        assert_eq!(&**loaded.open("acme", "id", &sealed).unwrap(), b"x");
+    }
+
+    #[test]
+    fn invalid_key_file_is_never_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = keyfile::key_path(dir.path());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "non una chiave\n").unwrap();
+        assert!(matches!(
+            Vault::load(dir.path()),
+            Err(VaultError::KeyFileInvalid)
+        ));
+        let vault = Vault::without_key(dir.path());
+        let error = futures::executor::block_on(vault.key_for_write(no_secrets()));
+        assert!(matches!(error, Err(VaultError::KeyFileInvalid)));
+        assert_eq!(std::fs::read(&path).unwrap(), b"non una chiave\n");
+        assert!(matches!(
+            vault.seal("acme", "id", b"x"),
+            Err(VaultError::KeyMissing)
+        ));
+    }
 
     fn doc_with_value() -> SecretDoc {
         let sealed = crypto::seal(

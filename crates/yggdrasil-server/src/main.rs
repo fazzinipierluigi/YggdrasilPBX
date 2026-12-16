@@ -411,6 +411,9 @@ async fn service_main() {
             provisioning: Default::default(),
             tftp: Default::default(),
             regeneration: Default::default(),
+            // In setup il portafoglio non si usa: nessuna chiave.
+            vault: yggdrasil_vault::Vault::without_key(std::path::Path::new("")),
+            secret_references: std::sync::Arc::new(yggdrasil_vault::NoReferences),
         };
 
         // Canale locale della TUI: in setup mode dice `Setup` e rifiuta il
@@ -516,6 +519,20 @@ async fn service_main() {
         std::process::exit(1);
     }
 
+    // Chiave del portafoglio credenziali: letta se il file c'è, mai generata
+    // qui. Un file illeggibile o non valido non ferma il servizio: il
+    // portafoglio resta senza chiave (503 `vault_unavailable`) e il
+    // controllo 18 lo segnala.
+    let vault = match yggdrasil_vault::Vault::load(&asterisk_config.data_dir) {
+        Ok(vault) => vault,
+        Err(error) => {
+            tracing::error!(
+                "chiave del portafoglio credenziali non caricata, il portafoglio resta senza chiave: {error}"
+            );
+            yggdrasil_vault::Vault::without_key(&asterisk_config.data_dir)
+        }
+    };
+
     let state = yggdrasil_server::AppState {
         contacts_lookup: Default::default(),
         mongo: std::sync::Arc::new(mongo),
@@ -552,6 +569,8 @@ async fn service_main() {
         provisioning: Default::default(),
         tftp: Default::default(),
         regeneration: Default::default(),
+        vault,
+        secret_references: std::sync::Arc::new(yggdrasil_vault::NoReferences),
     };
 
     // Dati e legami dei contatti personali di utenti che non esistono più,

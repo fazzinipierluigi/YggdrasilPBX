@@ -466,6 +466,8 @@ impl From<ServiceError> for ApiError {
             // Asterisk non raggiungibile per AstDB: nulla è cambiato, si può
             // riprovare (spec 7a §6.4).
             ServiceError::Unavailable { message } => Self::new(status, "unavailable", message),
+            ServiceError::VaultUnavailable => Self::vault_unavailable(),
+            ServiceError::SecretInUse { message } => Self::in_use(message),
             // Lo spazio della libreria è finito: il messaggio del servizio dice
             // quanto serve e quanto resta, senza percorsi (spec 8a §19).
             ServiceError::NoSpace { message } => Self::new(status, "insufficient_storage", message),

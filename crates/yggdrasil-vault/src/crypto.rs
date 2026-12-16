@@ -26,6 +26,7 @@ pub const KEY_VERSION: u32 = 1;
 
 /// Chiave maestra del portafoglio: 32 byte azzerati alla distruzione, mai in
 /// un `Debug`, in un log o in una risposta.
+#[derive(Clone)]
 pub struct MasterKey(Zeroizing<[u8; KEY_LEN]>);
 
 impl MasterKey {
