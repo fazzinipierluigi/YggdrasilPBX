@@ -10,7 +10,7 @@ use yggdrasil_ui::security::{CHECK_TEXTS, CONFIRM_TRUSTED_ONLY, lockout_message}
 use yggdrasil_ui::server::{
     AccessLevel, AccessView, BanRow, BansView, CallsAvailability, CheckRow, DetectionSettings,
     EventView, ExtensionChoices, ExtensionDetail, ExtensionDevices, ExtensionUsage, ImplicitRow,
-    ManageError, NetworkRow, NetworksView, Permissions, RegistrationState, RuleView,
+    ManageError, NetworkRow, NetworksView, Permissions, RegistrationState, RuleSettings,
 };
 
 fn ssr(render: impl FnOnce() -> String + Send + 'static) -> String {
@@ -51,8 +51,8 @@ fn networks(sip: &str) -> NetworksView {
     }
 }
 
-fn rule(enabled: bool, threshold: u32) -> RuleView {
-    RuleView {
+fn rule(enabled: bool, threshold: u32) -> RuleSettings {
+    RuleSettings {
         enabled,
         threshold,
         window_min: 10,

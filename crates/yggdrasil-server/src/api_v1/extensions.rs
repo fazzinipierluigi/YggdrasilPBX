@@ -435,8 +435,8 @@ pub struct ExtensionUser {
     pub display_name: String,
 }
 
-impl From<service::LinkedUser> for ExtensionUser {
-    fn from(user: service::LinkedUser) -> Self {
+impl From<service::LinkedUserView> for ExtensionUser {
+    fn from(user: service::LinkedUserView) -> Self {
         Self {
             id: user.id,
             username: user.username,

@@ -120,6 +120,7 @@ fn tenant_settings(tftp_url: Value, dhcp: Value, masked: bool) -> Value {
         "url": "https://pbx.example.org/_prov/********/", "url_masked": masked,
         "enabled": true, "previous_until": null, "sip_host": "sip.example.org",
         "resync_min": 60, "language": "it", "networks": ["192.168.1.0/24"],
+        "timezone": null, "time_format": null, "ringtone": "default",
         "tftp_url": tftp_url, "dhcp": dhcp
     })
 }

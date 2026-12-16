@@ -20,7 +20,7 @@ use yggdrasil_ui::phones::{
     key_warning_text, line_label, position_label,
 };
 use yggdrasil_ui::server::{
-    AccessLevel, ExtraLineRow, KeyRow, KeysForm, OverridesForm, PhoneForm, ProvisioningForm,
+    AccessLevel, ExtraLine, KeyRow, KeysForm, OverridesForm, PhoneForm, ProvisioningForm,
 };
 
 fn tenant() -> App {
@@ -97,7 +97,10 @@ fn detail(mac: &str, model: &str, extension: &str, extra: Value) -> Value {
         "overrides": {"language": "en", "timezone": null, "time_format": "h12", "ringtone": null},
         "effective": {"language": "en", "timezone": "Europe/Rome", "time_format": "h12",
                       "ringtone": "default"},
-        "keys_source": "custom"
+        "keys_source": "custom",
+        "file_template": "none",
+        "firmware": {"desired": null, "source": "none", "current": null,
+                     "status": "sconosciuto"}
     })
 }
 
@@ -229,6 +232,34 @@ fn keys_view_lists_saved_and_effective_keys_with_the_warnings() {
         "{}",
         draw(&app, 100, 30)
     );
+}
+
+/// Un avviso dei tasti con un tipo che questa versione non conosce
+/// (servizio più nuovo della TUI) si scarta: la vista mostra i tasti e gli
+/// avvisi noti, non un errore di decodifica. `PhoneKeysView` è un corpo
+/// della REST (`ToSchema`): la tolleranza è solo il `deserialize_with` degli
+/// avvisi, che lo schema non vede.
+#[test]
+fn key_warning_unknown_kind_is_skipped() {
+    let mut app = tenant();
+    let mut keys = keys_json();
+    keys["warnings"] = json!([
+        {"type": "tasto_futuro", "module": 0, "index": 7},
+        {"type": "tasto_orfano", "module": 0, "index": 5, "reason": "interno cancellato"}
+    ]);
+    open_keys(&mut app, keys);
+    let out = draw(&app, 100, 30);
+    let orphan = key_warning_text(
+        "tasto_orfano",
+        Some(0),
+        Some(5),
+        None,
+        Some("interno cancellato"),
+    );
+    for text in [KEYS_CUSTOM, "Interno 102", &orphan[..30]] {
+        assert!(out.contains(text), "manca «{text}»:\n{out}");
+    }
+    assert!(!out.contains("tasto_futuro"), "{out}");
 }
 
 #[test]
@@ -409,7 +440,7 @@ fn w70b_form_has_the_handset_lines_and_keeps_what_it_does_not_show() {
                 extension: "103".into(),
                 transport: "udp".into(),
                 label: String::new(),
-                extra_lines: Some(vec![ExtraLineRow {
+                extra_lines: Some(vec![ExtraLine {
                     line: 2,
                     extension: "104".into(),
                 }]),
@@ -437,7 +468,9 @@ fn settings_json() -> Value {
         "networks": [],
         "timezone": null,
         "time_format": null,
-        "ringtone": "ring2"
+        "ringtone": "ring2",
+        "tftp_url": null,
+        "dhcp": []
     })
 }
 

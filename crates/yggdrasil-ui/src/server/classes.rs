@@ -10,14 +10,7 @@ use super::manage::ManageError;
 use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 
-/// Riga dell'elenco delle classi di servizio. `allowed_routes` contiene solo
-/// le rotte in uscita che esistono ancora.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
-pub struct ClassRow {
-    pub name: String,
-    pub description: Option<String>,
-    pub allowed_routes: Vec<String>,
-}
+pub use yggdrasil_wire::classes::ClassInfo;
 
 /// Dettaglio di una classe (risposta di [`class_get`]): i dati della classe
 /// e gli interni che la usano. I numeri degli interni solo a chi ha
@@ -53,7 +46,7 @@ pub struct ClassInput {
 /// Elenco delle classi di servizio del tenant. Accesso dichiarato:
 /// `Routes: Elenco`.
 #[server(prefix = "/api", endpoint = "classes_list")]
-pub async fn classes_list(tenant: String) -> Result<Vec<ClassRow>, ManageError> {
+pub async fn classes_list(tenant: String) -> Result<Vec<ClassInfo>, ManageError> {
     (super::manage::manage_backend()?.classes_list)(tenant).await
 }
 

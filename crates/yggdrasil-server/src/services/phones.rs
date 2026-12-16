@@ -33,7 +33,7 @@ use yggdrasil_telephony::extension::find_extension;
 use yggdrasil_telephony::provisioning::custom::{
     TemplateError, TemplateMode, check_source, sample_profile,
 };
-use yggdrasil_telephony::provisioning::dhcp::{DhcpHint, TftpTarget, dhcp_guide};
+use yggdrasil_telephony::provisioning::dhcp::{TftpTarget, dhcp_guide};
 use yggdrasil_telephony::provisioning::directory::store::{
     self as directory_store, load_directory_settings, validate_directory_settings,
 };
@@ -42,9 +42,9 @@ use yggdrasil_telephony::provisioning::directory::{
 };
 use yggdrasil_telephony::provisioning::file_templates::{self as file_store, FileTemplate};
 use yggdrasil_telephony::provisioning::{
-    self as prov, DeviceKind, EffectiveSettings, ExtraLine, FetchScheme, FilePart, FirmwareChoice,
-    FirmwareSource, FirmwareStatus, FirmwareWarning, Key, KeyTemplate, KeyWarning, LastFetch,
-    MODELS, Mac, ModelInfo, Phone, PhoneInput, PhoneOverrides, PhoneProfile, PlatformProvisioning,
+    self as prov, DeviceKind, ExtraLine, FetchScheme, FilePart, FirmwareChoice, FirmwareStatus,
+    FirmwareWarning, Key, KeyTemplate, LastFetch, MODELS, Mac, ModelInfo, Phone, PhoneInput,
+    PhoneOverrides, PhoneOverridesExt, PhoneProfile, PlatformProvisioning, PlatformProvisioningExt,
     ProvLanguage, ProvisioningSettings, RefusedFetch, RefusedReason, RequestedFile, ResolvedKey,
     Ringtone, SettingsInput, TimeFormat, Transport, Vendor, check_phone_transport, effective,
     effective_settings, find_model, firmware_from_user_agent, firmware_status, key_context,
@@ -52,7 +52,7 @@ use yggdrasil_telephony::provisioning::{
     validate_keys, validate_version, vendor_hint,
 };
 use yggdrasil_telephony::security::Cidr;
-use yggdrasil_telephony::sip_tls::{Srtp, load_sip_tls};
+use yggdrasil_telephony::sip_tls::load_sip_tls;
 
 // Servizi `patch*` della v1 (pezzo 8a, spec §24): moduli figli, così vedono i
 // privati di questo; ognuno lo scrive un task diverso.
@@ -75,121 +75,27 @@ pub const ROTATE_IMMEDIATE_SUBJECT: &str = "immediata";
 
 // ------------------------------------------------------------- tipi ----
 
+// Le viste che la TUI decodifica stanno in `yggdrasil-wire` (Task 11, W2):
+// un'unica definizione per il servizio, la REST e la TUI.
+pub use yggdrasil_wire::phone_files::{
+    FileTemplateRow, FileTemplateView, FirmwareChoiceInput, FirmwareDetail, FirmwareRow,
+    TemplateFailureView, TemplatePreview,
+};
+pub use yggdrasil_wire::phone_keys::{
+    ExpansionRow, KeysMode, ModelRow, PhoneKeysView, TemplateRow, TemplateView,
+};
+pub use yggdrasil_wire::phones::{
+    DirectoryFetchView, DirectoryUrlView, FetchView, FileTemplateKind, KeysSource, LineView,
+    PhoneDetail, PhoneDetailWithPreview, PhoneDirectoryView, PhoneRow, PhoneWarning,
+    ProvisioningView, RefusedView, SrtpView, UnknownRow,
+};
+
 /// Data in RFC 3339 nel JSON (REST e canale della TUI).
 fn date<S: Serializer>(at: &Option<DateTime>, s: S) -> Result<S::Ok, S::Error> {
     match at.and_then(|at| at.try_to_rfc3339_string().ok()) {
         Some(text) => s.serialize_some(&text),
         None => s.serialize_none(),
     }
-}
-
-/// Riga dell'elenco dei telefoni.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
-pub struct PhoneRow {
-    /// `80:5e:c0:aa:16:01`.
-    pub mac: String,
-    pub vendor: Vendor,
-    pub model: String,
-    pub extension: Option<String>,
-    pub label: Option<String>,
-    #[serde(serialize_with = "date")]
-    #[schema(value_type = Option<String>, format = DateTime)]
-    pub last_fetch_at: Option<DateTime>,
-    pub last_fetch_ip: Option<String>,
-    pub last_fetch_scheme: Option<FetchScheme>,
-    /// Ultimo scaricamento della directory (pezzo 8).
-    #[serde(serialize_with = "date")]
-    #[schema(value_type = Option<String>, format = DateTime)]
-    pub last_directory_at: Option<DateTime>,
-}
-
-/// Avviso della pagina del telefono. Quelli del pezzo 1 sono stringhe nel
-/// JSON; quelli dei tasti ([`KeyWarning`]) oggetti con `type`, posizione e
-/// motivo (`tasto_orfano`, `linea_senza_interno`, `modulo_non_montato`,
-/// `codice_coda_senza_code`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
-pub enum PhoneWarning {
-    /// La piattaforma non ha configurato il provisioning (o manca l'host SIP).
-    #[serde(rename = "provisioning_spento")]
-    ProvisioningOff,
-    /// L'ultimo scaricamento è arrivato in HTTP in chiaro.
-    #[serde(rename = "scaricato_in_http")]
-    FetchedOverHttp,
-    /// L'ultimo scaricamento viene da un IP fuori dalle «Reti ammesse»
-    /// dell'interno: il telefono non potrà registrarsi.
-    #[serde(rename = "fuori_reti_ammesse")]
-    OutsideAllowedNetworks,
-    /// Il telefono non ha ancora scaricato la configurazione.
-    #[serde(rename = "mai_scaricato")]
-    NeverFetched,
-    /// Il file personalizzato del modello non funziona per questo telefono:
-    /// riceve il file generato (spec §8.7). Il messaggio non c'è: chi ha
-    /// solo `Lettura` non vede la sorgente.
-    #[serde(rename = "file_personalizzato_non_valido")]
-    TemplateInvalid,
-    /// Il file del telefono (con TLS o SRTP) è stato rifiutato in HTTP in
-    /// chiaro e non c'è uno scaricamento HTTPS più recente (spec §11).
-    #[serde(rename = "cifrato_rifiutato_in_chiaro")]
-    SecureConfigRefused,
-    /// Nessun SAN del certificato attivo copre l'host SIP di una linea
-    /// `tls`: il telefono rifiuterà il server (spec §10.3).
-    #[serde(rename = "certificato_non_copre_host")]
-    CertificateHostMismatch,
-    /// L'ultimo scaricamento della directory era tagliato dal limite
-    /// (pezzo 8, spec §11).
-    #[serde(rename = "rubrica_tagliata")]
-    DirectoryTruncated,
-    /// Directory accesa e configurazione scaricata dopo l'accensione, ma
-    /// la directory mai: formato non supportato dal firmware o URL bloccato.
-    #[serde(rename = "rubrica_mai_scaricata")]
-    DirectoryNeverFetched,
-    /// Un tasto saltato (o un codice di coda senza code) nella risoluzione.
-    #[serde(untagged)]
-    Key(KeyWarning),
-    /// La versione desiderata del firmware non è nella libreria
-    /// (`{"type": "firmware_mancante", "version": …}`).
-    #[serde(untagged)]
-    Firmware(FirmwareWarning),
-}
-
-/// File personalizzato del modello del telefono.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum FileTemplateKind {
-    None,
-    Extra,
-    Replace,
-}
-
-impl From<TemplateMode> for FileTemplateKind {
-    fn from(mode: TemplateMode) -> Self {
-        match mode {
-            TemplateMode::Extra => FileTemplateKind::Extra,
-            TemplateMode::Replace => FileTemplateKind::Replace,
-        }
-    }
-}
-
-/// Firmware del telefono (spec §9.5): versione desiderata e sua origine,
-/// versione letta dallo User-Agent dell'ultimo scaricamento, stato.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
-pub struct FirmwareDetail {
-    pub desired: Option<String>,
-    pub source: FirmwareSource,
-    pub current: Option<String>,
-    pub status: FirmwareStatus,
-}
-
-/// Da dove vengono i tasti del telefono.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum KeysSource {
-    /// Il modello dei tasti del tenant.
-    Template,
-    /// I tasti propri del telefono.
-    Custom,
-    /// Nessun tasto gestito: il file non ne scrive.
-    None,
 }
 
 impl From<KeysOrigin> for KeysSource {
@@ -202,47 +108,8 @@ impl From<KeysOrigin> for KeysSource {
     }
 }
 
-/// Modulo di espansione di un modello del catalogo.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
-pub struct ExpansionRow {
-    pub name: String,
-    pub keys: u16,
-    pub max_modules: u8,
-}
-
-/// Modello del catalogo (`GET /{slug}/phones/models`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
-pub struct ModelRow {
-    pub vendor: Vendor,
-    pub model: String,
-    pub kind: DeviceKind,
-    pub lines: u8,
-    pub keys: u16,
-    /// Posizioni (1…`line_keys`) che accettano un tasto «linea».
-    pub line_keys: u16,
-    pub expansion: Option<ExpansionRow>,
-}
-
-/// I tasti seguono il modello del tenant o sono propri del telefono.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum KeysMode {
-    Inherit,
-    Custom,
-}
-
 /// Tasto risolto come lo scrive il file.
 pub type ResolvedKeyRow = ResolvedKey;
-
-/// Tasti del telefono: quelli salvati (del modello del tenant con
-/// `inherit`, propri con `custom`), quelli che il file scrive e gli avvisi.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
-pub struct PhoneKeysView {
-    pub mode: KeysMode,
-    pub keys: Vec<Key>,
-    pub effective: Vec<ResolvedKeyRow>,
-    pub warnings: Vec<KeyWarning>,
-}
 
 /// Corpo di `PUT /{slug}/phones/{mac}/keys`: `{"mode": "inherit"}` o
 /// `{"mode": "custom", "keys": [...]}`.
@@ -253,118 +120,9 @@ pub struct KeysInput {
     pub keys: Option<Vec<Key>>,
 }
 
-/// Modello dei tasti del tenant nell'elenco.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
-pub struct TemplateRow {
-    pub vendor: Vendor,
-    pub model: String,
-    /// Tasti configurati.
-    pub keys: usize,
-    /// Telefoni di quel modello che seguono il modello (`inherit`).
-    pub phones: usize,
-}
-
-/// Modello dei tasti del tenant.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
-pub struct TemplateView {
-    pub vendor: Vendor,
-    pub model: String,
-    pub keys: Vec<Key>,
-    #[serde(serialize_with = "date")]
-    #[schema(value_type = Option<String>, format = DateTime)]
-    pub updated_at: Option<DateTime>,
-}
-
-/// Ultimo scaricamento come lo mostra il dettaglio.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
-pub struct FetchView {
-    #[serde(serialize_with = "date")]
-    #[schema(value_type = Option<String>, format = DateTime)]
-    pub at: Option<DateTime>,
-    pub ip: String,
-    pub file: String,
-    pub user_agent: String,
-    pub scheme: FetchScheme,
-}
-
-/// Ultima richiesta rifiutata: fuori dalle reti del tenant (`reason`
-/// assente) o configurazione cifrata in HTTP in chiaro
-/// (`secure_config_over_http`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
-pub struct RefusedView {
-    #[serde(serialize_with = "date")]
-    #[schema(value_type = Option<String>, format = DateTime)]
-    pub at: Option<DateTime>,
-    pub ip: String,
-    pub reason: Option<RefusedReason>,
-}
-
-/// SRTP di una linea come nel JSON (`off`, `optional`, `mandatory`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum SrtpView {
-    Off,
-    Optional,
-    Mandatory,
-}
-
-impl From<Srtp> for SrtpView {
-    fn from(srtp: Srtp) -> Self {
-        match srtp {
-            Srtp::Off => SrtpView::Off,
-            Srtp::Optional => SrtpView::Optional,
-            Srtp::Mandatory => SrtpView::Mandatory,
-        }
-    }
-}
-
-/// Linea con un interno come la scrive il file del telefono: trasporto,
-/// porta e SRTP effettivi (spec §10.1).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
-pub struct LineView {
-    pub line: u8,
-    pub extension: String,
-    pub transport: Transport,
-    pub port: u16,
-    pub srtp: SrtpView,
-}
-
-/// Ultimo scaricamento della directory come lo mostra il dettaglio (pezzo
-/// 8): mai il testo cercato, nomi o numeri; mai `last_personal`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
-pub struct DirectoryFetchView {
-    #[serde(serialize_with = "date")]
-    #[schema(value_type = Option<String>, format = DateTime)]
-    pub at: Option<DateTime>,
-    pub ip: String,
-    /// `yealink`, `snom_tbook`, `snom_minibrowser`, `grandstream`, `fanvil`,
-    /// `poly`, `json`.
-    pub format: String,
-    pub scheme: FetchScheme,
-    /// Voci degli elenchi interni e rubrica.
-    pub entries: u32,
-    pub truncated: bool,
-    pub search: bool,
-    pub unchanged: bool,
-}
-
-/// Un URL della directory servito al telefono, con il token a `<token>`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
-pub struct DirectoryUrlView {
-    /// Nome del file (`yealink-rubrica.xml`, `directory.json`…).
-    pub name: String,
-    pub url: String,
-}
-
-/// Directory del telefono: i formati che riceve (spec §13.1).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
-pub struct PhoneDirectoryView {
-    pub formats: Vec<DirectoryUrlView>,
-}
-
 fn last_directory_view(last: Option<LastDirectory>) -> Option<DirectoryFetchView> {
     last.map(|d| DirectoryFetchView {
-        at: Some(d.at),
+        at: super::timestamp(d.at),
         ip: d.ip,
         format: d.format,
         scheme: d.scheme,
@@ -394,7 +152,7 @@ fn directory_urls(vendor: Vendor, links: &DirectoryLinks) -> Vec<DirectoryUrlVie
 
 fn last_fetch_view(fetch: Option<LastFetch>) -> Option<FetchView> {
     fetch.map(|f| FetchView {
-        at: Some(f.at),
+        at: super::timestamp(f.at),
         ip: f.ip,
         file: f.file,
         user_agent: f.user_agent,
@@ -404,126 +162,10 @@ fn last_fetch_view(fetch: Option<LastFetch>) -> Option<FetchView> {
 
 fn refused_view(refused: Option<RefusedFetch>) -> Option<RefusedView> {
     refused.map(|r| RefusedView {
-        at: Some(r.at),
+        at: super::timestamp(r.at),
         ip: r.ip,
         reason: r.reason,
     })
-}
-
-/// Dettaglio del telefono: la riga, il trasporto, l'ultimo scaricamento
-/// completo, l'ultimo rifiuto per le reti del tenant e gli avvisi (in
-/// quest'ordine: spento, HTTP, reti ammesse, mai scaricato, poi quelli dei
-/// tasti); linee in più, moduli, override, impostazioni effettive e origine
-/// dei tasti.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct PhoneDetail {
-    pub phone: PhoneRow,
-    pub transport: Transport,
-    pub last_fetch: Option<FetchView>,
-    pub last_refused: Option<RefusedView>,
-    pub warnings: Vec<PhoneWarning>,
-    /// Linee con un interno, la linea 1 per prima, con trasporto, porta e
-    /// SRTP effettivi.
-    pub lines: Vec<LineView>,
-    pub extra_lines: Vec<ExtraLine>,
-    pub expansion_modules: u8,
-    pub overrides: PhoneOverrides,
-    /// Impostazioni che il file scrive: override, poi tenant, poi predefinito.
-    pub effective: EffectiveSettings,
-    pub keys_source: KeysSource,
-    /// File personalizzato del modello (`none`, `extra`, `replace`).
-    pub file_template: FileTemplateKind,
-    pub firmware: FirmwareDetail,
-    /// Ultimo scaricamento della directory (pezzo 8); mai `last_personal`.
-    pub last_directory: Option<DirectoryFetchView>,
-    /// Formati della directory serviti al telefono; `None` con la directory
-    /// spenta (e per Gigaset).
-    pub directory: Option<PhoneDirectoryView>,
-}
-
-/// Impostazioni del provisioning del tenant come le vede la pagina.
-/// `Debug` è scritto a mano: mai il token nei log (spec §4 e §9.6).
-#[derive(Clone, PartialEq, Eq, Serialize, ToSchema)]
-pub struct ProvisioningView {
-    /// `<public_url>/_prov/<token>/`, con il token a [`MASKED_TOKEN`] senza
-    /// `Phones: Scrittura`; `None` con il provisioning spento.
-    pub url: Option<String>,
-    pub url_masked: bool,
-    /// `tftp://<sip_host effettivo>:<porta>/<token>/`, con il token mascherato
-    /// come `url`; `None` con il TFTP spento o il provisioning spento.
-    pub tftp_url: Option<String>,
-    /// Guida DHCP (spec §11) con gli stessi URL, mascherati come `url`;
-    /// vuota con il provisioning spento.
-    pub dhcp: Vec<DhcpHint>,
-    pub enabled: bool,
-    /// Fine della validità del token precedente, se è ancora valido.
-    #[serde(serialize_with = "date")]
-    #[schema(value_type = Option<String>, format = DateTime)]
-    pub previous_until: Option<DateTime>,
-    /// Host SIP del tenant (prevale su quello di piattaforma).
-    pub sip_host: Option<String>,
-    pub resync_min: u32,
-    pub language: ProvLanguage,
-    pub networks: Vec<String>,
-    /// Fuso dei telefoni; `None`: quello del tenant.
-    pub timezone: Option<String>,
-    /// `None`: il file non scrive il formato dell'ora.
-    pub time_format: Option<TimeFormat>,
-    pub ringtone: Ringtone,
-}
-
-/// URL TFTP senza il percorso (`tftp://host:porta/***/`), per i `Debug`.
-fn mask_tftp_url(url: &str) -> String {
-    match url
-        .split_once("://")
-        .map(|(scheme, rest)| (scheme, rest.split('/').next()))
-    {
-        Some((scheme, Some(authority))) => format!("{scheme}://{authority}/***/"),
-        _ => "***".to_string(),
-    }
-}
-
-impl std::fmt::Debug for ProvisioningView {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ProvisioningView")
-            .field("url", &self.url.as_deref().map(prov::mask_url))
-            .field("url_masked", &self.url_masked)
-            .field("tftp_url", &self.tftp_url.as_deref().map(mask_tftp_url))
-            .field(
-                "dhcp",
-                &self.dhcp.iter().map(|h| h.option).collect::<Vec<_>>(),
-            )
-            .field("enabled", &self.enabled)
-            .field("previous_until", &self.previous_until)
-            .field("sip_host", &self.sip_host)
-            .field("resync_min", &self.resync_min)
-            .field("language", &self.language)
-            .field("networks", &self.networks)
-            .field("timezone", &self.timezone)
-            .field("time_format", &self.time_format)
-            .field("ringtone", &self.ringtone)
-            .finish()
-    }
-}
-
-/// Telefono sconosciuto, con i suggerimenti per il form «Aggiungi».
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
-pub struct UnknownRow {
-    /// `80:5e:c0:aa:16:01`.
-    pub mac: String,
-    /// Dal nome del file chiesto (o dal modello dello User-Agent): un
-    /// suggerimento, non una prova.
-    pub vendor_hint: Option<Vendor>,
-    pub model_hint: Option<String>,
-    pub ip: String,
-    pub user_agent: String,
-    #[serde(serialize_with = "date")]
-    #[schema(value_type = Option<String>, format = DateTime)]
-    pub first_seen: Option<DateTime>,
-    #[serde(serialize_with = "date")]
-    #[schema(value_type = Option<String>, format = DateTime)]
-    pub last_seen: Option<DateTime>,
-    pub count: u32,
 }
 
 fn row(phone: &Phone) -> PhoneRow {
@@ -533,10 +175,16 @@ fn row(phone: &Phone) -> PhoneRow {
         model: phone.model.clone(),
         extension: phone.extension.clone(),
         label: phone.label.clone(),
-        last_fetch_at: phone.last_fetch.as_ref().map(|f| f.at),
+        last_fetch_at: phone
+            .last_fetch
+            .as_ref()
+            .and_then(|f| super::timestamp(f.at)),
         last_fetch_ip: phone.last_fetch.as_ref().map(|f| f.ip.clone()),
         last_fetch_scheme: phone.last_fetch.as_ref().map(|f| f.scheme),
-        last_directory_at: phone.last_directory.as_ref().map(|d| d.at),
+        last_directory_at: phone
+            .last_directory
+            .as_ref()
+            .and_then(|d| super::timestamp(d.at)),
     }
 }
 
@@ -546,9 +194,10 @@ fn internal(error: TelephonyError) -> ServiceError {
     ServiceError::internal(error)
 }
 
-/// MAC del percorso: uno non valido non indica nessun telefono (404).
+/// MAC del percorso: uno non valido non indica nessun telefono (404). Gli
+/// spazi ai bordi, scritti da un utente (REST, TUI, UI), non contano.
 fn path_mac(mac: &str) -> Result<Mac, ServiceError> {
-    Mac::parse(mac).map_err(|_| ServiceError::NotFound)
+    Mac::parse(mac.trim()).map_err(|_| ServiceError::NotFound)
 }
 
 /// Controlli di forma dell'input, con il campo responsabile.
@@ -634,6 +283,8 @@ use audit::record_or_warn as record;
 
 /// Input senza campi vuoti: interno ed etichetta vuoti valgono `None`.
 fn cleaned(mut input: PhoneInput) -> PhoneInput {
+    // MAC scritto da un utente (REST, TUI, UI): spazi ai bordi tolti.
+    input.mac = input.mac.trim().to_string();
     input.extension = non_empty(input.extension.map(|e| e.trim().to_string()));
     input
 }
@@ -1246,7 +897,7 @@ fn template_view(model: &ModelInfo, template: KeyTemplate) -> TemplateView {
         vendor: model.vendor,
         model: model.model.to_string(),
         keys: template.keys,
-        updated_at: Some(template.updated_at),
+        updated_at: super::timestamp(template.updated_at),
     }
 }
 
@@ -1385,59 +1036,6 @@ pub const MAX_TEMPLATE_PHONES: usize = 50;
 pub const EXTRA_REPEAT_WARNING: &str = "Fanvil e Poly non ammettono di ripetere una chiave già \
      scritta nel file: per cambiarla usa «File intero»";
 
-/// Riga dell'elenco dei file personalizzati: mai la sorgente.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
-pub struct FileTemplateRow {
-    pub vendor: Vendor,
-    pub model: String,
-    pub mode: TemplateMode,
-    #[serde(serialize_with = "date")]
-    #[schema(value_type = Option<String>, format = DateTime)]
-    pub updated_at: Option<DateTime>,
-    /// C'è un errore di rendering su un telefono vero (`last_error`).
-    pub error: bool,
-    /// Telefoni del tenant di quel modello.
-    pub phones: usize,
-}
-
-/// Ultimo errore di rendering su un telefono vero, già ripulito.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
-pub struct TemplateFailureView {
-    #[serde(serialize_with = "date")]
-    #[schema(value_type = Option<String>, format = DateTime)]
-    pub at: Option<DateTime>,
-    /// `80:5e:c0:aa:16:01`.
-    pub mac: String,
-    pub message: String,
-}
-
-/// File personalizzato con la sorgente (solo con `Phones: Scrittura`).
-/// `Debug` scritto a mano: la sorgente può contenere segreti.
-#[derive(Clone, PartialEq, Eq, Serialize, ToSchema)]
-pub struct FileTemplateView {
-    pub vendor: Vendor,
-    pub model: String,
-    pub mode: TemplateMode,
-    pub source: String,
-    #[serde(serialize_with = "date")]
-    #[schema(value_type = Option<String>, format = DateTime)]
-    pub updated_at: Option<DateTime>,
-    pub last_error: Option<TemplateFailureView>,
-}
-
-impl std::fmt::Debug for FileTemplateView {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("FileTemplateView")
-            .field("vendor", &self.vendor)
-            .field("model", &self.model)
-            .field("mode", &self.mode)
-            .field("source_len", &self.source.len())
-            .field("updated_at", &self.updated_at)
-            .field("last_error", &self.last_error)
-            .finish()
-    }
-}
-
 /// Corpo di `PUT /{slug}/phone-files/{vendor}/{model}`. `Debug` a mano:
 /// mai la sorgente.
 #[derive(Clone, Deserialize, ToSchema)]
@@ -1463,19 +1061,9 @@ pub struct SavedTemplate {
     pub warnings: Vec<String>,
 }
 
-/// Anteprima di un file personalizzato non salvato: il file come lo
-/// riceverebbe il telefono, con password e token mascherati; con un errore
-/// il file generato e gli errori.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
-pub struct TemplatePreview {
-    pub text: String,
-    pub errors: Vec<TemplateError>,
-    pub warnings: Vec<String>,
-}
-
 fn failure_view(failure: file_store::TemplateFailure) -> TemplateFailureView {
     TemplateFailureView {
-        at: Some(failure.at),
+        at: super::timestamp(failure.at),
         mac: Mac::parse(&failure.mac).map_or(failure.mac, |mac| mac.display()),
         message: failure.message,
     }
@@ -1487,7 +1075,7 @@ fn file_template_view(model: &ModelInfo, template: FileTemplate) -> FileTemplate
         model: model.model.to_string(),
         mode: template.mode,
         source: template.source,
-        updated_at: Some(template.updated_at),
+        updated_at: super::timestamp(template.updated_at),
         last_error: template.last_error.map(failure_view),
     }
 }
@@ -1624,7 +1212,7 @@ pub async fn file_templates(
                 vendor: model.vendor,
                 model: model.model.to_string(),
                 mode: template.mode,
-                updated_at: Some(template.updated_at),
+                updated_at: super::timestamp(template.updated_at),
                 error: template.last_error.is_some(),
                 phones: phones
                     .iter()
@@ -1817,47 +1405,16 @@ pub async fn preview_file_template(
 
 // ----------------------------------------------------------- firmware ----
 
-/// Scelta del tenant per un modello come la mostra e la riceve la REST:
-/// `{"type": "platform"}` (nessuna scelta), `{"type": "off"}`,
-/// `{"type": "version", "version": …}`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum FirmwareChoiceInput {
-    Platform,
-    Off,
-    Version { version: String },
-}
-
-impl From<Option<&FirmwareChoice>> for FirmwareChoiceInput {
-    fn from(choice: Option<&FirmwareChoice>) -> Self {
-        match choice {
-            None => FirmwareChoiceInput::Platform,
-            Some(FirmwareChoice::Off) => FirmwareChoiceInput::Off,
-            Some(FirmwareChoice::Version { version }) => FirmwareChoiceInput::Version {
-                version: version.clone(),
-            },
-        }
+/// La scelta salvata del tenant come la mostra la REST: nessuna scelta è
+/// `platform`.
+fn choice_input(choice: Option<&FirmwareChoice>) -> FirmwareChoiceInput {
+    match choice {
+        None => FirmwareChoiceInput::Platform,
+        Some(FirmwareChoice::Off) => FirmwareChoiceInput::Off,
+        Some(FirmwareChoice::Version { version }) => FirmwareChoiceInput::Version {
+            version: version.clone(),
+        },
     }
-}
-
-/// Firmware di un modello per il tenant (`GET /{slug}/firmware`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
-pub struct FirmwareRow {
-    pub vendor: Vendor,
-    pub model: String,
-    pub platform_default: Option<String>,
-    pub choice: FirmwareChoiceInput,
-    /// Versione effettiva; `None`: nessun firmware.
-    pub effective: Option<String>,
-    pub source: FirmwareSource,
-    /// La versione desiderata non è nella libreria.
-    pub warning: Option<FirmwareWarning>,
-    /// Versioni della libreria per il modello.
-    pub available: Vec<String>,
-    /// Telefoni del tenant di quel modello.
-    pub phones: usize,
-    /// Telefoni con una versione letta diversa da quella effettiva.
-    pub outdated: usize,
 }
 
 fn firmware_row(model: &ModelInfo, firmware: &FirmwareContext, phones: &[Phone]) -> FirmwareRow {
@@ -1884,7 +1441,7 @@ fn firmware_row(model: &ModelInfo, firmware: &FirmwareContext, phones: &[Phone])
         vendor: model.vendor,
         model: model.model.to_string(),
         platform_default: firmware.defaults.defaults.get(&key).cloned(),
-        choice: firmware.choices.choices.get(&key).into(),
+        choice: choice_input(firmware.choices.choices.get(&key)),
         effective,
         source,
         warning,
@@ -2041,7 +1598,8 @@ fn view(state: &AppState, settings: &ProvisioningSettings, can_write: bool) -> P
             .previous_token
             .as_ref()
             .and(settings.previous_until)
-            .filter(|until| *until > now),
+            .filter(|until| *until > now)
+            .and_then(super::timestamp),
         sip_host: settings.sip_host.clone(),
         resync_min: settings.resync_min,
         language: settings.language,
@@ -2387,8 +1945,8 @@ pub async fn unknown(
                 model_hint: model.map(|info| info.model.to_string()),
                 ip: u.ip,
                 user_agent: u.user_agent,
-                first_seen: Some(u.first_seen),
-                last_seen: Some(u.last_seen),
+                first_seen: super::timestamp(u.first_seen),
+                last_seen: super::timestamp(u.last_seen),
                 count: u.count,
             }
         })

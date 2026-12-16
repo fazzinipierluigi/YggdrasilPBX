@@ -28,9 +28,7 @@ use yggdrasil_telephony::conference as conference_domain;
 use yggdrasil_telephony::extension::set_extension_record;
 use yggdrasil_telephony::queue as queue_domain;
 use yggdrasil_telephony::recording::{ExtensionRecordMode, RecordOption, RecordingQuery};
-use yggdrasil_tui::{
-    ManageError, Op, RecordOptions, RecordOptionsView, RecordTarget, RecordingsOverview,
-};
+use yggdrasil_tui::{ManageError, Op, RecordOptions, RecordOptionsView, RecordTarget};
 use yggdrasil_ui::server::{ACCESS_DENIED, NOT_FOUND, SERVICE_UNAVAILABLE};
 
 const fn permission(module: Module, level: Level) -> RequiredPermission {
@@ -128,16 +126,7 @@ pub(super) async fn run(op: Op, t: String) -> Result<Value, ManageError> {
             let settings = service::settings_get(state, tenant)
                 .await
                 .map_err(service_error)?;
-            let overview = serde_json::json!({
-                "recordings": page.recordings,
-                "has_more": page.has_more,
-                "used_bytes": page.used_bytes,
-                "retention_days": settings.retention_days,
-                "announce_sound": settings.announce_sound,
-            });
-            // La forma è quella che la TUI legge.
-            debug_assert!(serde_json::from_value::<RecordingsOverview>(overview.clone()).is_ok());
-            Ok(overview)
+            json(Ok(service::RecordingsOverview::new(page, settings)))
         }
         Op::RecordingGet { id } => {
             let guard = tenant_guard(&t, Some(RECORDINGS_LETTURA)).await?;

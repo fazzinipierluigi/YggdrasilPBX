@@ -36,15 +36,7 @@ const IN_CALL_STATES: [&str; 6] = [
     "HOLDINUSE",
 ];
 
-/// Un operatore della coda, fisso o autorizzato, come appare dal vivo.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
-pub struct AgentLive {
-    pub extension: String,
-    pub logged_in: bool,
-    pub paused: bool,
-    pub in_call: bool,
-    pub static_member: bool,
-}
+pub use yggdrasil_wire::call_apps::AgentLive;
 
 /// Stato dal vivo della coda: operatori e chiamate in attesa.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]

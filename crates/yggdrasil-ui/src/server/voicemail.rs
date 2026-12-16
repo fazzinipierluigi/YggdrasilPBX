@@ -47,29 +47,14 @@ pub struct VoicemailBoxForm {
     pub ring_seconds: u32,
 }
 
-/// Saluti registrati dal telefono.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct VoicemailGreetings {
-    pub unavailable: bool,
-    pub busy: bool,
-    pub name: bool,
-}
+pub use yggdrasil_wire::voicemail::{Greetings, SmtpTestView, VoicemailBoxRow};
 
 /// La casella dell'interno nella sua pagina.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VoicemailBoxView {
     pub form: VoicemailBoxForm,
     pub pin_set: bool,
-    pub greetings: VoicemailGreetings,
-    pub new: usize,
-    pub old: usize,
-}
-
-/// Una casella nell'elenco.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
-pub struct VoicemailBoxRow {
-    pub extension: String,
-    pub enabled: bool,
+    pub greetings: Greetings,
     pub new: usize,
     pub old: usize,
 }
@@ -183,13 +168,6 @@ pub struct EmailSettingsView {
     pub password_set: bool,
     pub subject: String,
     pub body: String,
-}
-
-/// Esito della prova di invio: `error` ha solo tipo e codice.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SmtpTestView {
-    pub sent: bool,
-    pub error: Option<String>,
 }
 
 #[cfg(feature = "ssr")]

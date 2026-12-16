@@ -65,7 +65,18 @@ pub mod webhooks;
 pub use error::{PASSWORD_UNCHANGED, ServiceError};
 
 use crate::tenant::AppState;
+use mongodb::bson::DateTime;
 use yggdrasil_telephony::TelephonyError;
+use yggdrasil_wire::Timestamp;
+
+/// Data di MongoDB come [`Timestamp`] delle viste di `yggdrasil-wire`:
+/// `None` dove `try_to_rfc3339_string` non sa scriverla (fuori dagli anni
+/// 0-9999), così il JSON resta `null` come con l'helper `date` di prima.
+pub fn timestamp(at: DateTime) -> Option<Timestamp> {
+    at.try_to_rfc3339_string()
+        .is_ok()
+        .then(|| Timestamp(at.timestamp_millis()))
+}
 
 /// Rigenera la configurazione di Asterisk per tutti i tenant e notifica il
 /// reload, solo se un file è cambiato. Un errore resta nel log: verso il
@@ -217,19 +228,7 @@ async fn generate_once(state: AppState) -> Result<bool, ServiceError> {
     Ok(changed)
 }
 
-/// Esito dell'ultima rigenerazione della configurazione, nello stato del
-/// sistema (`asterisk.last_regeneration`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RegenerationOutcome {
-    /// Secondi Unix in cui l'esito è stato registrato: dopo la scrittura
-    /// dei file e, se c'era, dopo il reload.
-    pub at_unix: i64,
-    /// File scritti e, se un reload era atteso (di questa generazione o di
-    /// una precedente non ancora concluso), reload riuscito.
-    pub ok: bool,
-    /// Un file è cambiato e la generazione ha chiesto il reload.
-    pub reloaded: bool,
-}
+pub use yggdrasil_wire::status::RegenerationOutcome;
 
 /// Rigenerazioni della configurazione: l'esito dell'ultima generazione
 /// iniziata (registrato quando il suo eventuale reload è concluso, nessuno

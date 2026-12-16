@@ -39,15 +39,7 @@ fn default_announce_count() -> bool {
     true
 }
 
-/// Ruolo di chi è in sala.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[serde(rename_all = "snake_case")]
-pub enum Role {
-    /// Moderatore: blocca la sala, silenzia, espelle.
-    Admin,
-    User,
-}
+pub use yggdrasil_wire::conferences::{ConferenceRoomView, Role};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConferenceRoom {
@@ -111,26 +103,6 @@ impl ConferenceRoom {
             record_announce_sound: None,
         }
     }
-}
-
-/// Sala come la vedono REST e pannello: senza PIN, solo se ci sono.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-pub struct ConferenceRoomView {
-    pub name: String,
-    pub number: String,
-    pub user_pin_set: bool,
-    pub admin_pin_set: bool,
-    pub max_members: u32,
-    pub wait_for_admin: bool,
-    pub end_on_admin_leave: bool,
-    pub muted_on_join: bool,
-    pub announce_count: bool,
-    pub join_leave_sound: bool,
-    pub music_class: Option<String>,
-    pub trunk_reachable: bool,
-    pub record: bool,
-    pub record_announce_sound: Option<String>,
 }
 
 impl From<&ConferenceRoom> for ConferenceRoomView {

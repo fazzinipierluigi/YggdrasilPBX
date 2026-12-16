@@ -35,7 +35,7 @@ const TIMEOUT: Duration = Duration::from_secs(15);
 
 // --- Client di prova -------------------------------------------------------
 
-struct Client {
+pub(crate) struct Client {
     reader: BufReader<OwnedReadHalf>,
     writer: OwnedWriteHalf,
     next_id: u64,
@@ -53,7 +53,7 @@ impl Client {
     }
 
     /// Connessione con lo scambio di `Hello`; il modo del servizio.
-    async fn connect(path: &Path) -> (Self, ServiceMode) {
+    pub(crate) async fn connect(path: &Path) -> (Self, ServiceMode) {
         let mut client = Self::raw(path).await;
         client
             .send(&ClientMsg::Hello {
@@ -90,7 +90,12 @@ impl Client {
         assert!(matches!(res, Ok(0) | Err(_)), "{res:?}");
     }
 
-    async fn login(&mut self, tenant: Option<&str>, username: &str, password: &str) -> ServerMsg {
+    pub(crate) async fn login(
+        &mut self,
+        tenant: Option<&str>,
+        username: &str,
+        password: &str,
+    ) -> ServerMsg {
         self.send(&ClientMsg::Login {
             tenant: tenant.map(str::to_string),
             username: username.to_string(),
@@ -100,7 +105,7 @@ impl Client {
         self.recv().await
     }
 
-    async fn call(&mut self, op: Op) -> Result<serde_json::Value, ManageError> {
+    pub(crate) async fn call(&mut self, op: Op) -> Result<serde_json::Value, ManageError> {
         self.next_id += 1;
         let id = self.next_id;
         self.send(&ClientMsg::Call { id, op }).await;
@@ -124,18 +129,18 @@ fn missing() -> Result<serde_json::Value, ManageError> {
 
 // --- Servizio di prova -----------------------------------------------------
 
-struct Service {
+pub(crate) struct Service {
     dir: tempfile::TempDir,
-    socket: PathBuf,
+    pub(crate) socket: PathBuf,
     logs: LogPaths,
-    state: AppState,
+    pub(crate) state: AppState,
     stop: tokio_util::sync::CancellationToken,
     handle: tokio::task::JoinHandle<()>,
     control: tokio::sync::watch::Receiver<AsteriskDesired>,
 }
 
 impl Service {
-    async fn shutdown(self) -> tempfile::TempDir {
+    pub(crate) async fn shutdown(self) -> tempfile::TempDir {
         self.stop.cancel();
         tokio::time::timeout(TIMEOUT, self.handle)
             .await
@@ -145,7 +150,7 @@ impl Service {
     }
 }
 
-fn state_with(
+pub(crate) fn state_with(
     mongo: yggdrasil_db::MongoContext,
     config_dir: PathBuf,
 ) -> (AppState, tokio::sync::watch::Receiver<AsteriskDesired>) {
@@ -196,7 +201,7 @@ async fn start_in(
 }
 
 /// Canale su uno stato già pronto (per esempio con il contesto dei backup).
-async fn start_with_state(
+pub(crate) async fn start_with_state(
     dir: tempfile::TempDir,
     state: AppState,
     control: tokio::sync::watch::Receiver<AsteriskDesired>,
@@ -234,7 +239,7 @@ async fn start(mongo: yggdrasil_db::MongoContext, mode: ServiceMode) -> Service 
 
 // --- Dati di prova ---------------------------------------------------------
 
-async fn add_tenant(state: &AppState, slug: &str, status: TenantStatus) {
+pub(crate) async fn add_tenant(state: &AppState, slug: &str, status: TenantStatus) {
     state
         .mongo
         .control()
@@ -256,7 +261,7 @@ async fn add_tenant(state: &AppState, slug: &str, status: TenantStatus) {
 /// Utente di `tenant` (password `password123`) con un ruolo che ha solo le
 /// grant indicate.
 /// Crea l'utente con un ruolo dei permessi dati e ne restituisce l'id.
-async fn add_user(
+pub(crate) async fn add_user(
     state: &AppState,
     tenant: &str,
     username: &str,
@@ -302,7 +307,7 @@ fn all_write() -> Vec<(Module, Level)> {
     .collect()
 }
 
-async fn add_extension(state: &AppState, tenant: &str, number: &str) {
+pub(crate) async fn add_extension(state: &AppState, tenant: &str, number: &str) {
     let slug = TenantSlug::parse(tenant).unwrap();
     let db = state.mongo.tenant(&slug);
     create_extension(
@@ -2821,7 +2826,7 @@ async fn dispatch_enforces_permissions() {
 // --- Segreteria e conferenze (Fase 2, pezzo 5) -------------------------------
 
 /// Scrive un messaggio nello spool della casella `number` di acme.
-fn put_message(spool: &Path, number: &str, folder: &str, index: u32, callerid: &str) {
+pub(crate) fn put_message(spool: &Path, number: &str, folder: &str, index: u32, callerid: &str) {
     let dir = spool.join("tenant-acme").join(number).join(folder);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
@@ -2835,7 +2840,7 @@ fn put_message(spool: &Path, number: &str, folder: &str, index: u32, callerid: &
 }
 
 /// Riferimento di un messaggio dalla riga JSON dell'elenco.
-fn message_ref(row: &serde_json::Value) -> yggdrasil_tui::MessageRef {
+pub(crate) fn message_ref(row: &serde_json::Value) -> yggdrasil_tui::MessageRef {
     yggdrasil_tui::MessageRef {
         folder: serde_json::from_value(row["folder"].clone()).unwrap(),
         index: u32::try_from(row["index"].as_u64().unwrap()).unwrap(),
@@ -3167,6 +3172,10 @@ async fn dispatch_enforces_permissions_for_recordings() {
     // Chi legge vede l'elenco con il numero esterno censurato e le
     // impostazioni; chi non ha il modulo non vede nulla.
     let overview = lettore.call(Op::RecordingsList).await.unwrap();
+    // La forma è quella che la TUI legge.
+    let read: yggdrasil_wire::recordings::RecordingsOverview =
+        serde_json::from_value(overview.clone()).unwrap();
+    assert_eq!(read.recordings.len(), 2);
     assert_eq!(overview["recordings"].as_array().unwrap().len(), 2);
     assert_eq!(overview["retention_days"], 30);
     assert!(overview["announce_sound"].is_null());
@@ -3419,8 +3428,8 @@ async fn dispatch_enforces_permissions_for_recordings() {
 // --- Sicurezza di piattaforma (Fase 2, pezzo 7, Task 9) ---------------------
 
 fn security_ops() -> Vec<Op> {
-    use yggdrasil_ui::server::{AccessView, DetectionSettings, NetworkInput, RuleView};
-    let rule = RuleView {
+    use yggdrasil_ui::server::{AccessView, DetectionSettings, NetworkInput, RuleSettings};
+    let rule = RuleSettings {
         enabled: true,
         threshold: 5,
         window_min: 10,
@@ -3588,7 +3597,7 @@ async fn tui_can_restrict_access_without_lockout_check() {
 
 /// Documento della configurazione di Asterisk (come dopo il setup): il
 /// contesto dei backup ne legge le cartelle.
-fn asterisk_document(data_dir: &Path, config_dir: &Path) -> mongodb::bson::Document {
+pub(crate) fn asterisk_document(data_dir: &Path, config_dir: &Path) -> mongodb::bson::Document {
     let key_b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, [0u8; 32]);
     mongodb::bson::doc! {
         "_id": "asterisk",
@@ -3671,7 +3680,7 @@ fn backup_ops(name: &str) -> Vec<Op> {
 }
 
 /// Aspetta che il backup `name` sia scritto e il lucchetto libero.
-async fn wait_for_backup(dir: &Path, name: &str) {
+pub(crate) async fn wait_for_backup(dir: &Path, name: &str) {
     use yggdrasil_server::backup::ops::BackupLock;
     for _ in 0..600 {
         if dir.join(name).is_file() && BackupLock::try_acquire(dir).is_ok() {
@@ -3826,7 +3835,7 @@ async fn backup_ops_run_the_shared_service() {
 
 // --- Telefoni e provisioning (Fase 3, pezzo 1, Task 10) --------------------
 
-fn phone_form(mac: &str, model: &str, extension: &str) -> ui::PhoneForm {
+pub(crate) fn phone_form(mac: &str, model: &str, extension: &str) -> ui::PhoneForm {
     ui::PhoneForm {
         mac: mac.into(),
         vendor: "yealink".into(),
@@ -3983,6 +3992,93 @@ async fn tftp_ops_are_platform_only_and_use_the_shared_service() {
     let own = gestore.call(Op::ProvisioningGet).await.unwrap();
     assert!(own["tftp_url"].is_null(), "{own}");
     assert_eq!(own["dhcp"], serde_json::json!([]));
+}
+
+/// Con il provisioning e il TFTP accesi, chi ha solo `Phones: Lettura`
+/// riceve `url` e `tftp_url` (e la guida DHCP) con il token mascherato:
+/// il token non esce dal canale (Task 11, W2: la TUI decodifica lo stesso
+/// `ProvisioningView` della REST).
+#[tokio::test]
+async fn settings_without_write_has_no_token() {
+    let (_mongo, service) = seeded().await;
+    let state = &service.state;
+    add_user(
+        state,
+        "acme",
+        "gestore",
+        vec![(Module::Phones, Level::Scrittura)],
+    )
+    .await;
+    add_user(
+        state,
+        "acme",
+        "lettore",
+        vec![(Module::Phones, Level::Lettura)],
+    )
+    .await;
+    let connect = |tenant: Option<&'static str>, user: &'static str| {
+        let socket = service.socket.clone();
+        async move {
+            let (mut client, _) = Client::connect(&socket).await;
+            let reply = client.login(tenant, user, "password123").await;
+            assert!(matches!(reply, ServerMsg::LoginOk { .. }), "{reply:?}");
+            client
+        }
+    };
+    let mut root = connect(None, "root").await;
+    let mut gestore = connect(Some("acme"), "gestore").await;
+    let mut lettore = connect(Some("acme"), "lettore").await;
+    root.call(Op::PlatformProvisioningSet {
+        input: ui::PlatformProvisioningForm {
+            public_url: "https://pbx.example.org".into(),
+            sip_host: "sip.example.org".into(),
+            allow_plain_http: "false".into(),
+        },
+    })
+    .await
+    .unwrap();
+    root.call(Op::TftpSet {
+        enabled: true,
+        port: Some(7070),
+    })
+    .await
+    .unwrap();
+
+    // Chi scrive vede il token, nell'URL HTTPS e in quello TFTP.
+    let own = gestore.call(Op::ProvisioningGet).await.unwrap();
+    let url = own["url"].as_str().unwrap();
+    let token = url
+        .split("/_prov/")
+        .nth(1)
+        .unwrap()
+        .trim_end_matches('/')
+        .to_string();
+    assert!(!token.is_empty() && token != "********", "{url}");
+    assert_eq!(
+        own["tftp_url"],
+        format!("tftp://sip.example.org:7070/{token}/"),
+        "{own}"
+    );
+
+    // Chi legge soltanto no: né nell'URL, né nel TFTP, né nella guida DHCP.
+    let masked = lettore.call(Op::ProvisioningGet).await.unwrap();
+    assert_eq!(masked["url_masked"], true, "{masked}");
+    assert_eq!(
+        masked["url"], "https://pbx.example.org/_prov/********/",
+        "{masked}"
+    );
+    assert_eq!(
+        masked["tftp_url"], "tftp://sip.example.org:7070/********/",
+        "{masked}"
+    );
+    assert!(
+        masked["dhcp"]
+            .as_array()
+            .is_some_and(|dhcp| !dhcp.is_empty()),
+        "{masked}"
+    );
+    assert!(!masked.to_string().contains(&token), "{masked}");
+    service.shutdown().await;
 }
 
 /// Ogni operazione passa dal servizio dei telefoni con il permesso della
@@ -4319,7 +4415,7 @@ async fn phones_ops_run_the_shared_service_with_its_permissions_and_messages() {
 
 // --- Tasti e modelli dei tasti (Fase 3, pezzo 2, Task 14) -------------------
 
-fn key_row(index: u16, kind: &str, value: &str, label: &str) -> ui::KeyRow {
+pub(crate) fn key_row(index: u16, kind: &str, value: &str, label: &str) -> ui::KeyRow {
     ui::KeyRow {
         module: 0,
         index,
@@ -4647,7 +4743,7 @@ async fn phone_keys_ops_run_the_shared_service_with_its_permissions_and_messages
     // Base DECT con «Portatile 2» e impostazioni proprie; un client che non
     // manda i campi nuovi non li azzera.
     let mut w70b = phone_form("80:5e:c0:aa:16:02", "W70B", "103");
-    w70b.extra_lines = Some(vec![ui::ExtraLineRow {
+    w70b.extra_lines = Some(vec![ui::ExtraLine {
         line: 2,
         extension: "104".into(),
     }]);
@@ -4781,7 +4877,13 @@ fn firmware_entry(fill: char, vendor: &str, models: &[&str], version: &str) -> s
     })
 }
 
-async fn add_firmware(state: &AppState, fill: char, vendor: &str, models: &[&str], version: &str) {
+pub(crate) async fn add_firmware(
+    state: &AppState,
+    fill: char,
+    vendor: &str,
+    models: &[&str],
+    version: &str,
+) {
     use yggdrasil_telephony::provisioning::{FirmwareEntry, Vendor, firmware_store};
     let value = firmware_entry(fill, vendor, models, version);
     let entry = FirmwareEntry {
@@ -5421,7 +5523,7 @@ async fn sip_tls_enable_reload_and_disable_follow_the_rest() {
     assert!(status.enabled);
     assert_eq!(
         status.references,
-        vec![ui::SipTlsUseRow {
+        vec![ui::TenantTlsUse {
             tenant: "acme".into(),
             extensions: 1,
             phones: 0,
@@ -5525,7 +5627,7 @@ async fn tui_writes_extension_encryption_and_trunk_transport() {
 
 // --- Rubrica (Fase 3, pezzo 6, Task 7) --------------------------------------
 
-fn contact_payload(first: &str, company: &str, numbers: &[(&str, &str)]) -> String {
+pub(crate) fn contact_payload(first: &str, company: &str, numbers: &[(&str, &str)]) -> String {
     serde_json::json!({
         "first_name": first,
         "last_name": "",
@@ -6321,7 +6423,7 @@ async fn personal_contacts_ops_do_not_exist_in_the_channel() {
 
 // --- Rubrica sui telefoni (Fase 3, pezzo 8, Task 7) -------------------------
 
-fn directory_form(enabled: &str, lists: [&str; 3], max: &str) -> ui::DirectoryForm {
+pub(crate) fn directory_form(enabled: &str, lists: [&str; 3], max: &str) -> ui::DirectoryForm {
     ui::DirectoryForm {
         enabled: enabled.into(),
         extensions: lists[0].into(),
@@ -6466,7 +6568,7 @@ async fn login_as(service: &Service, tenant: &str, username: &str) -> Client {
     client
 }
 
-fn user_input(username: &str, password: &str, roles: &[&str]) -> UserInput {
+pub(crate) fn user_input(username: &str, password: &str, roles: &[&str]) -> UserInput {
     UserInput {
         username: username.to_string(),
         display_name: format!("Utente {username}"),
@@ -6476,7 +6578,7 @@ fn user_input(username: &str, password: &str, roles: &[&str]) -> UserInput {
     }
 }
 
-fn role_input(slug: &str, name: &str, grants: &[(&str, AccessLevel)]) -> RoleInput {
+pub(crate) fn role_input(slug: &str, name: &str, grants: &[(&str, AccessLevel)]) -> RoleInput {
     RoleInput {
         slug: slug.to_string(),
         name: name.to_string(),
@@ -7262,7 +7364,7 @@ async fn disabled_user_cannot_open_or_keep_a_tui_session() {
 
 // --- Applicazioni e loro token (Fase 4, pezzo 2) ----------------------------
 
-fn app_input(name: &str, grants: &[(Module, AccessLevel)]) -> ui::ApplicationInput {
+pub(crate) fn app_input(name: &str, grants: &[(Module, AccessLevel)]) -> ui::ApplicationInput {
     ui::ApplicationInput {
         name: name.to_string(),
         description: String::new(),
@@ -7276,7 +7378,7 @@ fn app_input(name: &str, grants: &[(Module, AccessLevel)]) -> ui::ApplicationInp
     }
 }
 
-fn token_input(label: &str, expires_on: &str) -> ui::TokenInput {
+pub(crate) fn token_input(label: &str, expires_on: &str) -> ui::TokenInput {
     ui::TokenInput {
         label: label.to_string(),
         expires_on: expires_on.to_string(),
@@ -7897,7 +7999,7 @@ async fn presence_ops_keep_permissions_and_source() {
 
 // --- Webhook (Fase 4, pezzo 9) ----------------------------------------------
 
-fn webhook_input(url: &str) -> ui::WebhookInput {
+pub(crate) fn webhook_input(url: &str) -> ui::WebhookInput {
     ui::WebhookInput {
         url: url.to_string(),
         description: String::new(),
@@ -7907,12 +8009,12 @@ fn webhook_input(url: &str) -> ui::WebhookInput {
 
 /// Destinatario locale su 127.0.0.1: 200, o 500 se `ok` è spento.
 #[derive(Clone)]
-struct WebhookSink {
+pub(crate) struct WebhookSink {
     hits: std::sync::Arc<std::sync::atomic::AtomicUsize>,
-    ok: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pub(crate) ok: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
-async fn webhook_sink() -> (std::net::SocketAddr, WebhookSink) {
+pub(crate) async fn webhook_sink() -> (std::net::SocketAddr, WebhookSink) {
     use std::sync::atomic::Ordering;
     let sink = WebhookSink {
         hits: Default::default(),
@@ -8348,7 +8450,7 @@ async fn webhook_networks_ops_are_platform_only() {
 
 // --- Token personali (Fase 4, pezzo 10) --------------------------------------
 
-fn my_token_input(label: &str) -> ui::NewPersonalTokenInput {
+pub(crate) fn my_token_input(label: &str) -> ui::NewPersonalTokenInput {
     ui::NewPersonalTokenInput {
         label: label.to_string(),
         days: 30,

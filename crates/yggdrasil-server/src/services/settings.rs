@@ -67,13 +67,7 @@ impl std::fmt::Debug for SmtpInput {
     }
 }
 
-/// Esito della prova di invio: `error` dice il tipo (e il codice SMTP), mai
-/// il testo della risposta del server né gli indirizzi.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct SmtpTestOutcome {
-    pub sent: bool,
-    pub error: Option<String>,
-}
+pub use yggdrasil_wire::voicemail::SmtpTestView;
 
 fn smtp_field(message: &str) -> &'static str {
     if message.contains("host") {
@@ -191,9 +185,9 @@ fn test_error(error: &MailError) -> String {
 pub async fn smtp_test(
     state: &AppState,
     tenant: &TenantContext,
-) -> Result<SmtpTestOutcome, ServiceError> {
+) -> Result<SmtpTestView, ServiceError> {
     match mailer::send_test(&state.mongo, &tenant.slug).await {
-        Ok(()) => Ok(SmtpTestOutcome {
+        Ok(()) => Ok(SmtpTestView {
             sent: true,
             error: None,
         }),
@@ -203,7 +197,7 @@ pub async fn smtp_test(
                 "prova SMTP non riuscita: {}",
                 test_error(&error)
             );
-            Ok(SmtpTestOutcome {
+            Ok(SmtpTestView {
                 sent: false,
                 error: Some(test_error(&error)),
             })

@@ -102,17 +102,7 @@ pub struct ImportSummary {
     pub more: u64,
 }
 
-/// Contatori della ricerca del nome al momento della chiamata.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LookupStatsView {
-    pub active: bool,
-    pub hits: u64,
-    pub misses: u64,
-    pub refused: u64,
-    pub errors: u64,
-    /// Data dell'ultima ricerca riuscita (RFC 3339), se c'è stata.
-    pub last_hit: Option<String>,
-}
+pub use yggdrasil_wire::contacts::LookupStatsView;
 
 /// Impostazioni della rubrica e stato della ricerca.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

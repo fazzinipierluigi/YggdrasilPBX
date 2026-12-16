@@ -17,7 +17,7 @@ use crate::ui_voicemail::{
 use crate::voicemail::spool::Folder;
 use serde::Serialize;
 use serde_json::Value;
-use yggdrasil_tui::{MailFolder, ManageError, MessageRef, Op, ParticipantAction, RoomAction};
+use yggdrasil_tui::{ManageError, MessageRef, Op, ParticipantAction, RoomAction};
 use yggdrasil_ui::server::{NOT_FOUND, SERVICE_UNAVAILABLE};
 
 /// Messaggio del conflitto (409): la riga non è più quella.
@@ -42,16 +42,9 @@ fn json<T: Serialize>(result: Result<T, ServiceError>) -> Result<Value, ManageEr
     )
 }
 
-fn folder(folder: MailFolder) -> Folder {
-    match folder {
-        MailFolder::Inbox => Folder::Inbox,
-        MailFolder::Old => Folder::Old,
-    }
-}
-
 fn message(message: MessageRef) -> voicemail::MessageRef {
     voicemail::MessageRef {
-        folder: folder(message.folder),
+        folder: message.folder,
         index: message.index,
         id: message.id,
     }

@@ -32,14 +32,7 @@ pub struct SipTlsErrorView {
     pub message: String,
 }
 
-/// Tenant che usa il SIP cifrato, con i conteggi.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Hash)]
-pub struct SipTlsUseRow {
-    pub tenant: String,
-    pub extensions: u32,
-    pub phones: u32,
-    pub trunks: u32,
-}
+pub use yggdrasil_wire::sip_tls::TenantTlsUse;
 
 /// La pagina di piattaforma «SIP cifrato».
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -54,7 +47,7 @@ pub struct SipTlsView {
     /// C'è un archivio delle CA di sistema (serve ai trunk TLS).
     pub ca_bundle: bool,
     /// Tenant che usano il TLS: spegnere è rifiutato finché ce ne sono.
-    pub references: Vec<SipTlsUseRow>,
+    pub references: Vec<TenantTlsUse>,
     /// Spegnimento salvato con il riavvio di Asterisk da rifare.
     pub restart_pending: bool,
 }

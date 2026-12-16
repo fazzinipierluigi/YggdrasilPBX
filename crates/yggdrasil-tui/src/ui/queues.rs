@@ -23,7 +23,7 @@ use yggdrasil_ui::pages::queues::{
     sorted_members, visible_queues,
 };
 use yggdrasil_ui::server::{
-    AccessLevel, DestinationChoices, ManageError, MemberOption, Permissions, QueueAgentRow,
+    AccessLevel, AgentLive, DestinationChoices, ManageError, MemberOption, Permissions,
     QueueAppForm, QueueDetail, QueueInput, QueueLiveView, QueueRow, QueueUsage, RuleDestination,
     Strategy, join_members, parse_members,
 };
@@ -102,7 +102,7 @@ fn app_form(opened: &Opened<Queues>) -> Option<QueueAppForm> {
         .flatten()
 }
 
-fn agent_line(agent: &QueueAgentRow) -> String {
+fn agent_line(agent: &AgentLive) -> String {
     let fixed = if agent.static_member { " · fisso" } else { "" };
     format!(
         "{} {}{fixed}",

@@ -8,7 +8,7 @@ use yggdrasil_ui::pages::classes::{ClassEditor, ClassGrid, ClassNewForm};
 use yggdrasil_ui::pages::extensions::{ExtensionEditor, mobile_warning};
 use yggdrasil_ui::pages::manage::{Sort, polled};
 use yggdrasil_ui::server::{
-    AccessLevel, CallsAvailability, ClassDetail, ClassRow, ExtensionChoices, ExtensionDetail,
+    AccessLevel, CallsAvailability, ClassDetail, ClassInfo, ExtensionChoices, ExtensionDetail,
     ExtensionDevices, ExtensionUsage, ManageError, MemberOption, Permissions, RegistrationState,
     RouteOption,
 };
@@ -105,15 +105,15 @@ fn class_entry_needs_routes_elenco() {
 
 // --- Classi di servizio ----------------------------------------------------------
 
-fn class_rows() -> Vec<ClassRow> {
-    vec![ClassRow {
+fn class_rows() -> Vec<ClassInfo> {
+    vec![ClassInfo {
         name: "italia".to_string(),
         description: Some("Solo Italia".to_string()),
         allowed_routes: vec!["nazionali".to_string(), "cellulari".to_string()],
     }]
 }
 
-fn class_grid(rows: Vec<ClassRow>, level: AccessLevel) -> String {
+fn class_grid(rows: Vec<ClassInfo>, level: AccessLevel) -> String {
     with_level(level, move || {
         let can_write = level >= AccessLevel::Scrittura;
         view! {
@@ -148,7 +148,7 @@ async fn class_list_uses_list_grid_with_edit_buttons() {
     assert!(!body.contains("data-name=\"DropdownMenu\""), "{body}");
     // Una classe senza rotte permette solo le chiamate interne.
     let html = class_grid(
-        vec![ClassRow {
+        vec![ClassInfo {
             name: "interne".to_string(),
             description: None,
             allowed_routes: Vec::new(),

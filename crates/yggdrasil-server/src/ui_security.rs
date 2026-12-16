@@ -28,8 +28,8 @@ use yggdrasil_ui::security::{
 };
 use yggdrasil_ui::server::{
     self as ui, AccessView, BanInput, BanRow, BansView, CheckRow, DetectionSettings, EventView,
-    ImplicitRow, ManageError, ManageFuture, NetworkInput, NetworkRow, NetworksView, RuleView,
-    SecurityBackend, SettingsForm, WebhookNetworkRow,
+    ManageError, ManageFuture, NetworkInput, NetworkRow, NetworksView, SecurityBackend,
+    SettingsForm, WebhookNetworkRow,
 };
 
 pub const BACKEND: SecurityBackend = SecurityBackend {
@@ -150,20 +150,12 @@ fn ban_row(ban: Ban) -> BanRow {
     }
 }
 
-fn rule_view(rule: RuleSettings) -> RuleView {
-    RuleView {
-        enabled: rule.enabled,
-        threshold: rule.threshold,
-        window_min: rule.window_min,
-    }
-}
-
 fn detection(rules: RulesInput) -> DetectionSettings {
     DetectionSettings {
-        sip_password: rule_view(rules.sip_password),
-        sip_scan: rule_view(rules.sip_scan),
-        web_login: rule_view(rules.web_login),
-        prov_scan: rule_view(rules.prov_scan),
+        sip_password: rules.sip_password,
+        sip_scan: rules.sip_scan,
+        web_login: rules.web_login,
+        prov_scan: rules.prov_scan,
         ban_base_s: rules.ban_base_s,
         ban_max_s: rules.ban_max_s,
         recidive_s: rules.recidive_s,
@@ -197,14 +189,7 @@ fn networks() -> ManageFuture<NetworksView> {
                     note: entry.note.unwrap_or_default(),
                 })
                 .collect(),
-            implicit: view
-                .implicit
-                .into_iter()
-                .map(|implicit| ImplicitRow {
-                    network: implicit.network,
-                    reason: implicit.reason,
-                })
-                .collect(),
+            implicit: view.implicit,
             access: AccessView {
                 sip: access.sip.as_str().to_string(),
                 web_tenant: access.web_tenant.as_str().to_string(),
@@ -456,18 +441,6 @@ fn events() -> ManageFuture<Vec<EventView>> {
     })
 }
 
-fn webhook_network_rows(
-    networks: Vec<crate::services::webhooks::WebhookNetwork>,
-) -> Vec<WebhookNetworkRow> {
-    networks
-        .into_iter()
-        .map(|entry| WebhookNetworkRow {
-            network: entry.network,
-            tenants: entry.tenants,
-        })
-        .collect()
-}
-
 /// Reti interne che i webhook possono raggiungere (Fase 4, pezzo 9).
 fn ui_security_webhook_networks() -> ManageFuture<Vec<WebhookNetworkRow>> {
     Box::pin(async move {
@@ -476,7 +449,7 @@ fn ui_security_webhook_networks() -> ManageFuture<Vec<WebhookNetworkRow>> {
         let networks = crate::services::webhooks::webhook_networks(&state)
             .await
             .map_err(fail_security)?;
-        Ok(webhook_network_rows(networks))
+        Ok(networks)
     })
 }
 
@@ -488,17 +461,10 @@ fn ui_security_webhook_networks_set(
     Box::pin(async move {
         let ctx = platform_ctx().await?;
         let state = app_state()?;
-        let networks = rows
-            .into_iter()
-            .map(|row| crate::services::webhooks::WebhookNetwork {
-                network: row.network,
-                tenants: row.tenants,
-            })
-            .collect();
-        let saved = crate::services::webhooks::set_webhook_networks(&state, &ctx, networks)
+        let saved = crate::services::webhooks::set_webhook_networks(&state, &ctx, rows)
             .await
             .map_err(fail_security)?;
-        Ok(webhook_network_rows(saved))
+        Ok(saved)
     })
 }
 

@@ -9,14 +9,14 @@ use yggdrasil_tui::ui::{Action, App, ConnectOutcome, Fetch, Overlay, Purpose, Se
 use yggdrasil_tui::{ClientError, Identity, ManageError, Op, ServiceMode};
 use yggdrasil_ui::call_apps::SOUND_IMPORT_UNAVAILABLE;
 use yggdrasil_ui::server::{
-    AccessLevel, CallAppRow, DESTINATION_CYCLE, DUPLICATE_IVR_KEY, DestinationChoices,
+    AccessLevel, AgentLive, CallAppRow, DESTINATION_CYCLE, DUPLICATE_IVR_KEY, DestinationChoices,
     DestinationOption, DestinationType, EXTERNAL_CLASS_REQUIRED, FollowMeForm, FollowMeStepForm,
     FollowMeView, INVALID_FILTER_RING, INVALID_PAGE_MEMBERS, INVALID_PAGE_SECONDS,
     INVALID_PARK_TIMEOUT, INVALID_SECRETARIES, INVALID_SLOT_COUNT, InboundFormOptions,
     InboundRouteInput, InboundRouteList, InboundRouteRow, InboundRule, InboundRulesView, IvrDetail,
     IvrForm, IvrOptionForm, PageGroupChoices, PageGroupForm, ParkingLiveView, ParkingLotForm,
-    ParkingSlotRow, Permissions, QueueAgentRow, QueueAppForm, QueueDetail, QueueLiveView, QueueRow,
-    RefusedExit, RingGroupDetail, RingGroupForm, RingMemberForm, RouteTrunkState, RuleDestination,
+    ParkingSlotRow, Permissions, QueueAppForm, QueueDetail, QueueLiveView, QueueRow, RefusedExit,
+    RingGroupDetail, RingGroupForm, RingMemberForm, RouteTrunkState, RuleDestination,
     SecretaryFilterForm, SecretaryFilterView, SoundRow, SoundState, Strategy, TrunkOption,
 };
 
@@ -280,14 +280,14 @@ fn queue_app() -> QueueAppForm {
 fn live() -> QueueLiveView {
     QueueLiveView {
         agents: vec![
-            QueueAgentRow {
+            AgentLive {
                 extension: "101".into(),
                 logged_in: true,
                 paused: false,
                 in_call: false,
                 static_member: true,
             },
-            QueueAgentRow {
+            AgentLive {
                 extension: "102".into(),
                 logged_in: false,
                 paused: false,

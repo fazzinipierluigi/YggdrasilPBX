@@ -41,7 +41,7 @@ use crate::security::{
     VALIDITY_LABEL, expiry_label,
 };
 use crate::server::{
-    ManageError, PlatformSipTlsReload, PlatformSipTlsSet, SipTlsCertView, SipTlsUseRow, SipTlsView,
+    ManageError, PlatformSipTlsReload, PlatformSipTlsSet, SipTlsCertView, SipTlsView, TenantTlsUse,
     platform_sip_tls,
 };
 use icons::LockKeyhole;
@@ -368,7 +368,7 @@ fn CertCard(active: Option<SipTlsCertView>) -> impl IntoView {
 
 /// Tenant che usano il SIP cifrato.
 #[component]
-fn ReferencesCard(rows: Vec<SipTlsUseRow>) -> impl IntoView {
+fn ReferencesCard(rows: Vec<TenantTlsUse>) -> impl IntoView {
     if rows.is_empty() {
         return view! {
             <SectionCard title=REFERENCES_TITLE class="w-full">
@@ -391,7 +391,7 @@ fn ReferencesCard(rows: Vec<SipTlsUseRow>) -> impl IntoView {
         GridColumn::new("phones", PHONES_LABEL, 120).class("tabular-nums"),
         GridColumn::new("trunks", TRUNKS_LABEL, 120).class("tabular-nums"),
     ];
-    let cell: CellFn<SipTlsUseRow> = Arc::new(|row: &SipTlsUseRow, column: &'static str| {
+    let cell: CellFn<TenantTlsUse> = Arc::new(|row: &TenantTlsUse, column: &'static str| {
         match column {
             "tenant" => row.tenant.clone(),
             "extensions" => row.extensions.to_string(),
@@ -400,8 +400,8 @@ fn ReferencesCard(rows: Vec<SipTlsUseRow>) -> impl IntoView {
         }
         .into_any()
     });
-    let row_key: RowFn<SipTlsUseRow, String> = Arc::new(|row: &SipTlsUseRow| row.tenant.clone());
-    let row_href: RowFn<SipTlsUseRow, Option<String>> = Arc::new(|_: &SipTlsUseRow| None);
+    let row_key: RowFn<TenantTlsUse, String> = Arc::new(|row: &TenantTlsUse| row.tenant.clone());
+    let row_href: RowFn<TenantTlsUse, Option<String>> = Arc::new(|_: &TenantTlsUse| None);
     view! {
         <SectionCard title=REFERENCES_TITLE description=REFERENCES_NOTE class="w-full">
             <div data-name="SipTlsReferences" class="w-full min-w-0">

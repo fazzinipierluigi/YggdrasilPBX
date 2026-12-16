@@ -88,32 +88,18 @@ pub enum CtiCallState {
     Transferring,
 }
 
-/// L'altra parte di una chiamata.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CtiParty {
-    /// `extension`, `external` o `tenant_number`.
-    pub kind: String,
-    pub number: Option<String>,
-    pub name: Option<String>,
-}
-
-/// Consultazione aperta dal proprio interno.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CtiConsultation {
-    pub to: String,
-    pub answered: bool,
-}
+pub use yggdrasil_wire::cti::{CtiConsultationView, CtiPartyView};
 
 /// Una chiamata in corso del proprio interno.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CtiCall {
     pub id: String,
     pub direction: CtiDirection,
-    pub other: CtiParty,
+    pub other: CtiPartyView,
     pub state: CtiCallState,
     /// L'attesa è stata messa dal proprio interno.
     pub held_by_me: bool,
-    pub consultation: Option<CtiConsultation>,
+    pub consultation: Option<CtiConsultationView>,
     pub started_at: DateTime,
     pub answered_at: Option<DateTime>,
     /// La chiamata passa dal controllo del centralino e si può comandare.
@@ -215,7 +201,7 @@ pub struct CtiHistoryRow {
     pub id: String,
     pub started_at: DateTime,
     pub direction_for_me: CtiDirection,
-    pub other: CtiParty,
+    pub other: CtiPartyView,
     pub outcome: OutcomeKind,
     pub talk_s: u32,
     /// Il numero per «Richiama»; `None`: non componibile.
@@ -227,7 +213,7 @@ pub struct CtiHistoryRow {
 pub struct CtiMessage {
     pub id: String,
     pub new: bool,
-    pub caller: Option<CtiParty>,
+    pub caller: Option<CtiPartyView>,
     /// Ricevuto (millisecondi Unix).
     pub received_ms: i64,
     pub duration_s: u32,
@@ -321,9 +307,9 @@ pub fn history_from(
 // Conversioni
 // ---------------------------------------------------------------------------
 
-fn party_of(party: &Party) -> CtiParty {
+fn party_of(party: &Party) -> CtiPartyView {
     let non_empty = |value: &str| (!value.trim().is_empty()).then(|| value.to_string());
-    CtiParty {
+    CtiPartyView {
         kind: serde_json::to_value(party.kind)
             .ok()
             .and_then(|kind| kind.as_str().map(str::to_string))
@@ -334,7 +320,7 @@ fn party_of(party: &Party) -> CtiParty {
 }
 
 /// Una parte della chiamata come l'istantanea la serializza.
-fn party_of_json(party: Option<&Value>) -> CtiParty {
+fn party_of_json(party: Option<&Value>) -> CtiPartyView {
     let text = |key: &str| {
         party
             .and_then(|party| party.get(key))
@@ -342,7 +328,7 @@ fn party_of_json(party: Option<&Value>) -> CtiParty {
             .filter(|value| !value.trim().is_empty())
             .map(str::to_string)
     };
-    CtiParty {
+    CtiPartyView {
         kind: text("kind").unwrap_or_else(|| "external".to_string()),
         number: text("number"),
         name: text("name"),
@@ -379,7 +365,7 @@ fn transfer_list<'a>(call: &'a Value, key: &str) -> Vec<&'a str> {
 /// (`transferred_in`), poi chi chiama o è chiamato; in ogni caso né `own` né
 /// chi è uscito trasferendo (`transferred_out`). Senza candidati (per esempio
 /// un trasferimento verso un numero esterno) resta la regola di prima.
-fn sides(call: &Value, own: &str) -> (CtiDirection, CtiParty) {
+fn sides(call: &Value, own: &str) -> (CtiDirection, CtiPartyView) {
     let own_calls = is_own_party(call.get("caller"), own);
     let direction = if own_calls {
         CtiDirection::Out
@@ -403,7 +389,7 @@ fn sides(call: &Value, own: &str) -> (CtiDirection, CtiParty) {
         .iter()
         .rev()
         .find(|number| present(number))
-        .map(|number| CtiParty {
+        .map(|number| CtiPartyView {
             kind: "extension".to_string(),
             number: Some((*number).to_string()),
             name: None,
@@ -440,7 +426,7 @@ fn cti_call(view: ControlledCallView, own: &str) -> CtiCall {
         other,
         state,
         held_by_me,
-        consultation: view.consultation.map(|consultation| CtiConsultation {
+        consultation: view.consultation.map(|consultation| CtiConsultationView {
             to: consultation.to,
             answered: consultation.answered,
         }),
@@ -716,12 +702,12 @@ pub async fn voicemail_view(
                 .as_ref()
                 .and_then(|(number, _)| dialable(number).ok()),
             caller: match (caller, row.caller_name) {
-                (Some((number, internal)), name) => Some(CtiParty {
+                (Some((number, internal)), name) => Some(CtiPartyView {
                     kind: if internal { "extension" } else { "external" }.to_string(),
                     number: Some(number),
                     name,
                 }),
-                (None, Some(name)) => Some(CtiParty {
+                (None, Some(name)) => Some(CtiPartyView {
                     kind: "external".to_string(),
                     number: None,
                     name: Some(name),

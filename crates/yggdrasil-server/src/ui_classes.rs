@@ -13,17 +13,9 @@ use crate::ui_manage::{Entity, TenantGuard, fail, names_or_count, redirect_to, t
 use crate::ui_routes::{ROUTES_ELENCO, ROUTES_SCRITTURA};
 use yggdrasil_telephony::route::list_outbound_routes;
 use yggdrasil_ui::server::{
-    ClassDetail, ClassInput, ClassRow, IN_USE_BY_CLASS_HIDDEN, IN_USE_BY_CLASS_HIDDEN_ONE,
-    ManageError, ManageFuture, RouteOption, parse_members,
+    ClassDetail, ClassInput, IN_USE_BY_CLASS_HIDDEN, IN_USE_BY_CLASS_HIDDEN_ONE, ManageError,
+    ManageFuture, RouteOption, parse_members,
 };
-
-fn row(class: ClassInfo) -> ClassRow {
-    ClassRow {
-        name: class.name,
-        description: class.description,
-        allowed_routes: class.allowed_routes,
-    }
-}
 
 /// Numeri degli interni che usano la classe `name`.
 async fn users_of(
@@ -39,7 +31,7 @@ async fn users_of(
         .collect())
 }
 
-pub fn classes_list(tenant: String) -> ManageFuture<Vec<ClassRow>> {
+pub fn classes_list(tenant: String) -> ManageFuture<Vec<ClassInfo>> {
     Box::pin(async move {
         let TenantGuard {
             state,
@@ -49,7 +41,7 @@ pub fn classes_list(tenant: String) -> ManageFuture<Vec<ClassRow>> {
         let classes = service::list(&state, &context)
             .await
             .map_err(|error| fail(error, Entity::Class))?;
-        Ok(classes.into_iter().map(row).collect())
+        Ok(classes)
     })
 }
 

@@ -1,71 +1,10 @@
 //! Catalogo dei modelli e riconoscimento dei nomi dei file richiesti.
 
-use serde::{Deserialize, Serialize};
-
 use super::mac::Mac;
 
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Vendor {
-    Yealink,
-    Snom,
-    Grandstream,
-    Fanvil,
-    Poly,
-    Gigaset,
-}
+pub use yggdrasil_wire::phones::{FetchScheme, Transport, Vendor};
 
-crate::wire_name::wire_names!(Vendor {
-    Yealink => "yealink",
-    Snom => "snom",
-    Grandstream => "grandstream",
-    Fanvil => "fanvil",
-    Poly => "poly",
-    Gigaset => "gigaset",
-});
-
-/// Telefono fisso o base DECT (la linea N va al portatile N).
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DeviceKind {
-    Desk,
-    DectBase,
-}
-
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Transport {
-    #[default]
-    Udp,
-    Tcp,
-    Tls,
-}
-
-crate::wire_name::wire_names!(Transport {
-    Udp => "udp",
-    Tcp => "tcp",
-    Tls => "tls",
-});
-
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum FetchScheme {
-    #[serde(rename = "http")]
-    Http,
-    #[serde(rename = "https")]
-    Https,
-    #[serde(rename = "tftp")]
-    Tftp,
-}
-
-crate::wire_name::wire_names!(FetchScheme {
-    Http => "http",
-    Https => "https",
-    Tftp => "tftp",
-});
+pub use yggdrasil_wire::phone_keys::DeviceKind;
 
 /// Modulo di espansione: tasti per modulo (pagine comprese) e moduli montabili.
 #[derive(Debug, PartialEq, Eq)]

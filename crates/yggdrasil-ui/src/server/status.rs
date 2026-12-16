@@ -1,11 +1,12 @@
 //! Stato di Asterisk e di MongoDB per la dashboard.
 //!
 //! I tipi qui sotto rispecchiano quelli di `yggdrasil-asterisk-supervisor`
-//! (`AsteriskState`, `AsteriskStatus`, `ReloadOutcome`; `RegenerationOutcome` viene da
-//! `yggdrasil_server::services`): quel crate dipende da tokio, reqwest e
-//! dal driver di MongoDB e non si compila per il browser, mentre la risposta
-//! della server function deve essere nota anche al client WASM. Il server
-//! converte l'uno nell'altro (`yggdrasil_server::ui_status`).
+//! (`AsteriskState`, `AsteriskStatus`): quel crate dipende da tokio,
+//! reqwest e dal driver di MongoDB e non si compila per il browser, mentre
+//! la risposta della server function deve essere nota anche al client WASM.
+//! Il server converte l'uno nell'altro (`yggdrasil_server::ui_status`).
+//! `ReloadOutcome` e `RegenerationOutcome` sono invece gli stessi del
+//! supervisore e del servizio (`yggdrasil-wire`).
 
 use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -46,26 +47,7 @@ pub struct AsteriskStatus {
     pub last_regeneration: Option<RegenerationOutcome>,
 }
 
-/// Esito di una rigenerazione della configurazione.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RegenerationOutcome {
-    /// Secondi Unix della registrazione dell'esito: dopo la scrittura dei
-    /// file e, se c'era, dopo il reload.
-    pub at_unix: i64,
-    /// File scritti e, se un reload era atteso, reload riuscito.
-    pub ok: bool,
-    /// Un file è cambiato e la rigenerazione ha chiesto il reload.
-    pub reloaded: bool,
-}
-
-/// Esito di un reload della configurazione via ARI.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReloadOutcome {
-    /// Secondi Unix della fine del reload.
-    pub at_unix: i64,
-    /// `true` se tutti i moduli sono stati ricaricati.
-    pub ok: bool,
-}
+pub use yggdrasil_wire::status::{RegenerationOutcome, ReloadOutcome};
 
 /// Risposta di [`tenant_system_status`] e [`platform_system_status`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

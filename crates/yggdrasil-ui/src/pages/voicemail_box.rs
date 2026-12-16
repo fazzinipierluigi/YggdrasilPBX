@@ -22,8 +22,8 @@ use crate::pages::manage::{
     use_hydrated,
 };
 use crate::server::{
-    ManageError, VoicemailBoxClearPin, VoicemailBoxForm, VoicemailBoxSave, VoicemailBoxView,
-    VoicemailGreetings,
+    Greetings, ManageError, VoicemailBoxClearPin, VoicemailBoxForm, VoicemailBoxSave,
+    VoicemailBoxView,
 };
 use leptos::form::ActionForm;
 use leptos::prelude::*;
@@ -79,7 +79,7 @@ pub fn VoicemailBoxCard(data: VoicemailBoxData, tenant: String, number: String) 
     .into_any()
 }
 
-fn greetings_text(greetings: VoicemailGreetings) -> String {
+fn greetings_text(greetings: Greetings) -> String {
     let recorded: Vec<&str> = [
         (greetings.unavailable, "non disponibile"),
         (greetings.busy, "occupato"),

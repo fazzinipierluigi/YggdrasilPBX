@@ -21,7 +21,7 @@ use crate::ui_manage::{
     tenant_guard,
 };
 use yggdrasil_acl::{Level, Module, RequiredPermission};
-use yggdrasil_telephony::provisioning::custom::{TemplateError, TemplateMode};
+use yggdrasil_telephony::provisioning::custom::TemplateMode;
 use yggdrasil_telephony::provisioning::{
     DeviceKind, EffectiveSettings, ExtraLine, Key, KeyAction, KeyContext, KeyError, KeyKind,
     KeyWarning, MODELS, ModelInfo, PhoneInput, PhoneOverrides, PlatformProvisioning, ProvLanguage,
@@ -35,15 +35,14 @@ use yggdrasil_ui::phones::{
 };
 use yggdrasil_ui::server::{
     DhcpHintView, DirectoryFetchRow, DirectoryForm, DirectoryFormatRow, DirectorySettingsView,
-    DirectoryUrlRow, EffectiveKeyRow, EffectiveLineRow, EffectiveSettingsView, ExpansionView,
-    ExtensionSlot, ExtraLineRow, FetchRow, FileTemplateEditorView, FileTemplateRowView,
-    FirmwareRowView, KeyChoices, KeyErrorRow, KeyExtension, KeyRow, KeyTemplateRow,
-    KeyTemplateView, KeyWarningRow, KeysForm, ListenerStatusView, ManageError, ManageFuture,
-    ModelView, OverridesForm, PhoneDetailView, PhoneFirmwareView, PhoneForm, PhoneFormOptions,
-    PhoneKeysView, PhoneRow, PhonesBackend, PhonesView, PlatformProvisioningForm,
-    PlatformProvisioningView, ProvisioningForm, ProvisioningSettingsView, RefusedRow,
-    TemplateErrorRow, TemplateFailureRow, TemplatePreviewView, TemplateSaveOutcome, TftpForm,
-    TftpSettingsView, UnknownPhoneRow,
+    EffectiveKeyRow, EffectiveLineRow, EffectiveSettingsView, ExpansionView, ExtensionSlot,
+    FetchRow, FileTemplateEditorView, FileTemplateRowView, FirmwareRowView, KeyChoices,
+    KeyErrorRow, KeyExtension, KeyRow, KeyTemplateRow, KeyTemplateView, KeyWarningRow, KeysForm,
+    ListenerStatusView, ManageError, ManageFuture, ModelView, OverridesForm, PhoneDetailView,
+    PhoneFirmwareView, PhoneForm, PhoneFormOptions, PhoneKeysView, PhoneRow, PhonesBackend,
+    PhonesView, PlatformProvisioningForm, PlatformProvisioningView, ProvisioningForm,
+    ProvisioningSettingsView, RefusedRow, TemplateFailureRow, TemplatePreview, TemplateSaveOutcome,
+    TftpForm, TftpSettingsView, UnknownPhoneRow,
 };
 
 pub const PHONES_ELENCO: RequiredPermission = RequiredPermission {
@@ -196,10 +195,12 @@ fn phone_row(row: ServicePhoneRow) -> PhoneRow {
         model: row.model,
         extension: row.extension,
         label: row.label,
-        last_fetch_unix: row.last_fetch_at.map(crate::ui_manage::unix_seconds),
+        last_fetch_unix: row.last_fetch_at.map(crate::ui_manage::timestamp_seconds),
         last_fetch_ip: row.last_fetch_ip,
         last_fetch_scheme: row.last_fetch_scheme.map(|s| s.as_str().to_string()),
-        last_directory_unix: row.last_directory_at.map(crate::ui_manage::unix_seconds),
+        last_directory_unix: row
+            .last_directory_at
+            .map(crate::ui_manage::timestamp_seconds),
     }
 }
 
@@ -207,7 +208,7 @@ fn fetch_row(fetch: FetchView) -> FetchRow {
     FetchRow {
         at_unix: fetch
             .at
-            .map(crate::ui_manage::unix_seconds)
+            .map(crate::ui_manage::timestamp_seconds)
             .unwrap_or_default(),
         ip: fetch.ip,
         file: fetch.file,
@@ -220,7 +221,7 @@ fn refused_row(refused: RefusedView) -> RefusedRow {
     RefusedRow {
         at_unix: refused
             .at
-            .map(crate::ui_manage::unix_seconds)
+            .map(crate::ui_manage::timestamp_seconds)
             .unwrap_or_default(),
         ip: refused.ip,
         reason: refused.reason.map(|reason| {
@@ -245,8 +246,8 @@ fn unknown_row(row: UnknownRow) -> UnknownPhoneRow {
         model_hint: row.model_hint,
         ip: row.ip,
         user_agent: row.user_agent,
-        first_seen_unix: row.first_seen.map(crate::ui_manage::unix_seconds),
-        last_seen_unix: row.last_seen.map(crate::ui_manage::unix_seconds),
+        first_seen_unix: row.first_seen.map(crate::ui_manage::timestamp_seconds),
+        last_seen_unix: row.last_seen.map(crate::ui_manage::timestamp_seconds),
         count: row.count,
     }
 }
@@ -256,7 +257,7 @@ fn settings_view(view: ProvisioningView) -> ProvisioningSettingsView {
         url: view.url,
         url_masked: view.url_masked,
         enabled: view.enabled,
-        previous_until_unix: view.previous_until.map(crate::ui_manage::unix_seconds),
+        previous_until_unix: view.previous_until.map(crate::ui_manage::timestamp_seconds),
         sip_host: view.sip_host.unwrap_or_default(),
         resync_min: view.resync_min,
         language: view.language.as_str().to_string(),
@@ -313,14 +314,7 @@ fn detail_view(detail: PhoneDetail, preview: String, with_template: bool) -> Pho
             })
             .collect(),
         preview,
-        extra_lines: detail
-            .extra_lines
-            .into_iter()
-            .map(|line| ExtraLineRow {
-                line: line.line,
-                extension: line.extension,
-            })
-            .collect(),
+        extra_lines: detail.extra_lines,
         expansion_modules: detail.expansion_modules,
         overrides: overrides_form(&detail.overrides),
         effective: effective_view(&detail.effective),
@@ -359,7 +353,7 @@ fn detail_view(detail: PhoneDetail, preview: String, with_template: bool) -> Pho
         last_directory: detail.last_directory.map(|last| DirectoryFetchRow {
             at_unix: last
                 .at
-                .map(crate::ui_manage::unix_seconds)
+                .map(crate::ui_manage::timestamp_seconds)
                 .unwrap_or_default(),
             ip: last.ip,
             format: last.format,
@@ -369,16 +363,7 @@ fn detail_view(detail: PhoneDetail, preview: String, with_template: bool) -> Pho
             search: last.search,
             unchanged: last.unchanged,
         }),
-        directory_urls: detail.directory.map(|directory| {
-            directory
-                .formats
-                .into_iter()
-                .map(|format| DirectoryUrlRow {
-                    name: format.name,
-                    url: format.url,
-                })
-                .collect()
-        }),
+        directory_urls: detail.directory.map(|directory| directory.formats),
     }
 }
 
@@ -1477,7 +1462,8 @@ fn template(
                 .as_ref()
                 .map(|t| t.keys.iter().map(key_row).collect())
                 .unwrap_or_default(),
-            updated_at_unix: saved.and_then(|t| t.updated_at.map(crate::ui_manage::unix_seconds)),
+            updated_at_unix: saved
+                .and_then(|t| t.updated_at.map(crate::ui_manage::timestamp_seconds)),
             choices: key_choices(&ctx),
         }))
     })
@@ -1574,16 +1560,6 @@ fn parse_file_mode(text: &str) -> Result<TemplateMode, ManageError> {
         .map_err(|_| rejected_field("mode", texts::INVALID_FILE_MODE))
 }
 
-fn template_error_rows(errors: &[TemplateError]) -> Vec<TemplateErrorRow> {
-    errors
-        .iter()
-        .map(|error| TemplateErrorRow {
-            line: error.line,
-            message: error.message.clone(),
-        })
-        .collect()
-}
-
 /// Esito del servizio dei file personalizzati: un modello fuori catalogo
 /// con il testo condiviso, il resto come gli altri telefoni.
 fn files_fail(error: ServiceError) -> ManageError {
@@ -1622,7 +1598,7 @@ fn files(tenant: String) -> ManageFuture<Vec<FileTemplateRowView>> {
                     model: info.model.to_string(),
                     mode: template.map(|t| t.mode.as_str().to_string()),
                     updated_at_unix: template
-                        .and_then(|t| t.updated_at.map(crate::ui_manage::unix_seconds)),
+                        .and_then(|t| t.updated_at.map(crate::ui_manage::timestamp_seconds)),
                     error: template.is_some_and(|t| t.error),
                     phones: u32::try_from(count).unwrap_or(u32::MAX),
                 })
@@ -1661,9 +1637,9 @@ fn file(
                 saved: true,
                 mode: saved.mode.as_str().to_string(),
                 source: saved.source,
-                updated_at_unix: saved.updated_at.map(crate::ui_manage::unix_seconds),
+                updated_at_unix: saved.updated_at.map(crate::ui_manage::timestamp_seconds),
                 last_error: saved.last_error.map(|failure| TemplateFailureRow {
-                    at_unix: failure.at.map(crate::ui_manage::unix_seconds),
+                    at_unix: failure.at.map(crate::ui_manage::timestamp_seconds),
                     mac: failure.mac,
                     message: failure.message,
                 }),
@@ -1712,7 +1688,7 @@ fn file_save(
                 warnings: saved.warnings,
             }),
             Err(ServiceError::TemplateErrors(errors)) => Ok(TemplateSaveOutcome {
-                errors: template_error_rows(&errors),
+                errors,
                 warnings: Vec::new(),
             }),
             Err(error) => Err(files_fail(error)),
@@ -1727,7 +1703,7 @@ fn file_preview(
     mode: String,
     source: String,
     mac: String,
-) -> ManageFuture<TemplatePreviewView> {
+) -> ManageFuture<TemplatePreview> {
     Box::pin(async move {
         let TenantGuard {
             state,
@@ -1744,11 +1720,7 @@ fn file_preview(
         };
         let input = service::FileTemplateInput { mode, source };
         match service::preview_file_template(&state, &context, &vendor, &model, input, mac).await {
-            Ok(preview) => Ok(TemplatePreviewView {
-                text: preview.text,
-                errors: template_error_rows(&preview.errors),
-                warnings: preview.warnings,
-            }),
+            Ok(preview) => Ok(preview),
             Err(ServiceError::NotFound) => Err(crate::ui_manage::with_status(
                 axum::http::StatusCode::NOT_FOUND,
                 ManageError::at("mac", texts::PREVIEW_PHONE_MISSING),

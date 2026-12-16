@@ -1,80 +1,23 @@
 //! Impostazioni dei telefoni: formato dell'ora, suoneria, override del
 //! telefono e impostazioni effettive (spec §7.5, §7.6 e §8.4).
 
-use serde::{Deserialize, Serialize};
-
-use super::model::{ProvLanguage, ProvisioningSettings};
+use super::model::ProvisioningSettings;
 use crate::TelephonyError;
 
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum TimeFormat {
-    H24,
-    H12,
+pub use yggdrasil_wire::phones::{EffectiveSettings, PhoneOverrides, Ringtone, TimeFormat};
+
+/// Controlli di [`PhoneOverrides`], che è un tipo di `yggdrasil-wire`.
+pub trait PhoneOverridesExt {
+    fn validate(&self) -> Result<(), TelephonyError>;
 }
 
-crate::wire_name::wire_names!(TimeFormat {
-    H24 => "h24",
-    H12 => "h12",
-});
-
-/// `Default`: il file non scrive la suoneria e il telefono tiene la sua.
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Ringtone {
-    #[default]
-    Default,
-    Ring1,
-    Ring2,
-    Ring3,
-    Ring4,
-    Ring5,
-}
-
-crate::wire_name::wire_names!(Ringtone {
-    Default => "default",
-    Ring1 => "ring1",
-    Ring2 => "ring2",
-    Ring3 => "ring3",
-    Ring4 => "ring4",
-    Ring5 => "ring5",
-});
-
-/// Valori propri del telefono; ogni campo assente vuol dire «come il tenant».
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PhoneOverrides {
-    #[serde(default)]
-    pub language: Option<ProvLanguage>,
-    #[serde(default)]
-    pub timezone: Option<String>,
-    #[serde(default)]
-    pub time_format: Option<TimeFormat>,
-    #[serde(default)]
-    pub ringtone: Option<Ringtone>,
-}
-
-impl PhoneOverrides {
-    pub fn validate(&self) -> Result<(), TelephonyError> {
+impl PhoneOverridesExt for PhoneOverrides {
+    fn validate(&self) -> Result<(), TelephonyError> {
         match &self.timezone {
             Some(zone) => validate_timezone(zone),
             None => Ok(()),
         }
     }
-}
-
-/// Impostazioni che i generatori scrivono nel file (e che il dettaglio del
-/// telefono mostra).
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct EffectiveSettings {
-    pub language: ProvLanguage,
-    pub timezone: String,
-    /// `None`: il file non scrive il formato dell'ora.
-    pub time_format: Option<TimeFormat>,
-    pub ringtone: Ringtone,
 }
 
 /// Override del telefono, altrimenti impostazione del tenant, altrimenti
@@ -117,6 +60,7 @@ pub fn validate_timezone(zone: &str) -> Result<(), TelephonyError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::provisioning::ProvLanguage;
 
     fn prov() -> ProvisioningSettings {
         ProvisioningSettings {

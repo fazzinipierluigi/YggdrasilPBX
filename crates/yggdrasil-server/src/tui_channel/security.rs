@@ -17,7 +17,7 @@ use serde::Serialize;
 use serde_json::Value;
 use yggdrasil_tui::{ManageError, Op};
 use yggdrasil_ui::security::INVALID_SETTINGS;
-use yggdrasil_ui::server::{BanInput, BansView, DetectionSettings, RuleView, SettingsForm};
+use yggdrasil_ui::server::{BanInput, BansView, DetectionSettings, RuleSettings, SettingsForm};
 
 fn json<T: Serialize>(value: T) -> Result<Value, ManageError> {
     super::json(value, "risposta della sicurezza")
@@ -46,7 +46,7 @@ fn minutes(seconds: u64) -> Result<String, ManageError> {
 }
 
 fn settings_form(input: &DetectionSettings) -> Result<SettingsForm, ManageError> {
-    let rule = |rule: &RuleView| {
+    let rule = |rule: &RuleSettings| {
         (
             rule.enabled.to_string(),
             rule.threshold.to_string(),

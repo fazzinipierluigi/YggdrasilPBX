@@ -15,8 +15,8 @@ use super::catalog::{ModelInfo, find_model};
 use super::keys::{Key, KeyContext, KeyKind, validate_keys};
 use super::mac::Mac;
 use super::model::{
-    ExtraLine, LastFetch, Phone, PhoneInput, PlatformProvisioning, ProvisioningSettings,
-    RefusedReason,
+    ExtraLine, LastFetch, Phone, PhoneInput, PlatformProvisioning, PlatformProvisioningExt,
+    ProvisioningSettings, RefusedReason,
 };
 use super::templates::{key_context, key_errors_message};
 use super::{SettingsInput, clean_user_agent, full_message, generate_token};

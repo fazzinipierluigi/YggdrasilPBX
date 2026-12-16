@@ -16,16 +16,14 @@ use serde_json::Value;
 use yggdrasil_ui::call_apps::seconds_label;
 use yggdrasil_ui::server::{AccessLevel, ManageError, Permissions};
 
-use crate::protocol::{
-    ConferenceLive, ConferenceRoomRow as Room, LiveParticipant, Op, ParticipantAction,
-    RecordOptionsView, RecordTarget, Role, RoomAction,
-};
+use crate::protocol::{Op, ParticipantAction, RecordOptionsView, RecordTarget, RoomAction};
 use crate::ui::app::{Ctx, Effects, FormOverlay, Overlay};
 use crate::ui::confirm::{Confirm, Then};
 use crate::ui::layout::{KeyHint, muted_style};
 use crate::ui::manage::{DetailKey, Kind, Opened, PERIOD, fit, heading, item};
 use crate::ui::recordings;
 use crate::ui::shell::Section;
+use yggdrasil_wire::conferences::{ConferenceLive, ConferenceRoomView, LiveParticipant, Role};
 
 #[derive(Debug, Clone)]
 pub struct Conferences;
@@ -112,8 +110,8 @@ fn confirm(title: String, lines: Vec<&str>, yes: &'static str, op: Op, done: Str
 }
 
 impl Kind for Conferences {
-    type List = Vec<Room>;
-    type Row = Room;
+    type List = Vec<ConferenceRoomView>;
+    type Row = ConferenceRoomView;
     type Detail = ConferenceLive;
     type Extra = ();
 
@@ -142,13 +140,13 @@ impl Kind for Conferences {
         }
     }
 
-    fn rows(list: &Vec<Room>) -> &[Room] {
+    fn rows(list: &Vec<ConferenceRoomView>) -> &[ConferenceRoomView] {
         list
     }
 
-    fn visible(list: &Vec<Room>, query: &str) -> Vec<Room> {
+    fn visible(list: &Vec<ConferenceRoomView>, query: &str) -> Vec<ConferenceRoomView> {
         let query = query.trim().to_lowercase();
-        let mut rows: Vec<Room> = list
+        let mut rows: Vec<ConferenceRoomView> = list
             .iter()
             .filter(|room| {
                 room.number.contains(&query) || room.name.to_lowercase().contains(&query)
@@ -159,11 +157,11 @@ impl Kind for Conferences {
         rows
     }
 
-    fn key(row: &Room) -> &str {
+    fn key(row: &ConferenceRoomView) -> &str {
         &row.number
     }
 
-    fn header(_list: &Vec<Room>) -> String {
+    fn header(_list: &Vec<ConferenceRoomView>) -> String {
         format!(
             "{} {} {} Note",
             fit("Numero", 8),
@@ -172,7 +170,7 @@ impl Kind for Conferences {
         )
     }
 
-    fn row_line(row: &Room, _list: &Vec<Room>) -> Line<'static> {
+    fn row_line(row: &ConferenceRoomView, _list: &Vec<ConferenceRoomView>) -> Line<'static> {
         let mut notes = Vec::new();
         if row.wait_for_admin {
             notes.push("attende il moderatore");
@@ -339,7 +337,10 @@ impl Kind for Conferences {
         Err(ManageError::general(EDIT_ELSEWHERE))
     }
 
-    fn edit_form(_row: &Room, _fetched: Vec<Value>) -> Result<FormOverlay, ManageError> {
+    fn edit_form(
+        _row: &ConferenceRoomView,
+        _fetched: Vec<Value>,
+    ) -> Result<FormOverlay, ManageError> {
         Err(ManageError::general(EDIT_ELSEWHERE))
     }
 }

@@ -20,22 +20,13 @@ use yggdrasil_telephony::contacts::{
 
 pub use super::contacts_common::{ImportReport, LookupResult, Saved};
 
-/// Contatori del listener interno, per la scheda delle impostazioni.
-#[derive(Debug, Clone, Default, Serialize)]
-pub struct LookupStats {
-    pub active: bool,
-    pub hits: u64,
-    pub misses: u64,
-    pub refused: u64,
-    pub errors: u64,
-    pub last_hit: Option<String>,
-}
+pub use yggdrasil_wire::contacts::LookupStatsView;
 
 /// Impostazioni della rubrica e stato del listener.
 #[derive(Debug, Clone, Serialize)]
 pub struct SettingsView {
     pub caller_name: CallerNameMode,
-    pub lookup: LookupStats,
+    pub lookup: LookupStatsView,
 }
 
 /// La rubrica condivisa vista da `user`, che scrive e agisce.
@@ -253,7 +244,7 @@ async fn settings_view(
         .unwrap_or(false);
     Ok(SettingsView {
         caller_name: settings.caller_name,
-        lookup: LookupStats {
+        lookup: LookupStatsView {
             active,
             hits: shared.hits.load(Ordering::Relaxed),
             misses: shared.misses.load(Ordering::Relaxed),

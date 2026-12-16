@@ -12,7 +12,7 @@ use yggdrasil_tui::{Identity, Op, Permissions, ServiceMode};
 use yggdrasil_ui::security::{CONFIRM_TRUSTED_ONLY, INVALID_NETWORK};
 use yggdrasil_ui::server::{
     AccessLevel, AccessView, BanRow, BansView, CheckRow, DetectionSettings, EventView, ImplicitRow,
-    NetworkInput, NetworkRow, NetworksView, RuleView,
+    NetworkInput, NetworkRow, NetworksView, RuleSettings,
 };
 
 fn platform() -> App {
@@ -83,8 +83,8 @@ fn networks_view() -> NetworksView {
     }
 }
 
-fn rule(enabled: bool, threshold: u32) -> RuleView {
-    RuleView {
+fn rule(enabled: bool, threshold: u32) -> RuleSettings {
+    RuleSettings {
         enabled,
         threshold,
         window_min: 10,

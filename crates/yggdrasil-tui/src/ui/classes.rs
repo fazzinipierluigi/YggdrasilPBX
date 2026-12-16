@@ -12,7 +12,7 @@ use yggdrasil_ui::pages::classes::{
 };
 use yggdrasil_ui::pages::manage::{Sort, count_label};
 use yggdrasil_ui::server::{
-    AccessLevel, ClassDetail, ClassInput, ClassRow, ManageError, Permissions, RouteOption,
+    AccessLevel, ClassDetail, ClassInfo, ClassInput, ManageError, Permissions, RouteOption,
     join_members,
 };
 
@@ -52,8 +52,8 @@ fn route_options(fetched: Option<Value>) -> Result<Vec<RouteOption>, ManageError
 }
 
 impl Kind for Classes {
-    type List = Vec<ClassRow>;
-    type Row = ClassRow;
+    type List = Vec<ClassInfo>;
+    type Row = ClassInfo;
     type Detail = ClassDetail;
     type Extra = ();
 
@@ -79,19 +79,19 @@ impl Kind for Classes {
         }
     }
 
-    fn rows(list: &Vec<ClassRow>) -> &[ClassRow] {
+    fn rows(list: &Vec<ClassInfo>) -> &[ClassInfo] {
         list
     }
 
-    fn visible(list: &Vec<ClassRow>, query: &str) -> Vec<ClassRow> {
+    fn visible(list: &Vec<ClassInfo>, query: &str) -> Vec<ClassInfo> {
         visible_classes(list, query, Sort::from_query(None))
     }
 
-    fn key(row: &ClassRow) -> &str {
+    fn key(row: &ClassInfo) -> &str {
         &row.name
     }
 
-    fn header(_list: &Vec<ClassRow>) -> String {
+    fn header(_list: &Vec<ClassInfo>) -> String {
         format!(
             "{} {} {}",
             fit("Nome", 12),
@@ -100,7 +100,7 @@ impl Kind for Classes {
         )
     }
 
-    fn row_line(row: &ClassRow, _list: &Vec<ClassRow>) -> Line<'static> {
+    fn row_line(row: &ClassInfo, _list: &Vec<ClassInfo>) -> Line<'static> {
         Line::raw(format!(
             "{} {} {}",
             fit(&row.name, 12),
@@ -201,7 +201,7 @@ impl Kind for Classes {
         vec![Op::ClassRouteOptions]
     }
 
-    fn edit_form(row: &ClassRow, fetched: Vec<Value>) -> Result<FormOverlay, ManageError> {
+    fn edit_form(row: &ClassInfo, fetched: Vec<Value>) -> Result<FormOverlay, ManageError> {
         let options = route_options(fetched.into_iter().next())?;
         Ok(form_overlay(
             vec!["Il nome non si può cambiare: gli interni citano la classe per nome.".to_string()],

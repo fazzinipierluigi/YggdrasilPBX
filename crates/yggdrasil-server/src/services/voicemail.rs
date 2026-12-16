@@ -78,32 +78,7 @@ pub struct BoxStatus {
     pub old: usize,
 }
 
-/// Una casella nell'elenco delle caselle.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct BoxSummary {
-    pub extension: String,
-    pub enabled: bool,
-    pub new: usize,
-    pub old: usize,
-}
-
-/// Un messaggio nell'elenco. La riga si indica con `folder`, `index` e `id`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct MessageRow {
-    pub id: String,
-    pub folder: Folder,
-    pub index: u32,
-    /// Numero di chi ha chiamato: un interno com'è, un numero esterno
-    /// completo con `PersonalData: Lettura` e censurato senza. `None` se il
-    /// messaggio non lo porta.
-    pub caller: Option<String>,
-    /// Nome di chi ha chiamato: per un numero esterno solo con
-    /// `PersonalData: Lettura`.
-    pub caller_name: Option<String>,
-    /// Ricezione, in millisecondi Unix.
-    pub received_ms: i64,
-    pub duration_s: u32,
-}
+pub use yggdrasil_wire::voicemail::{MessageRow, VoicemailBoxRow};
 
 /// Una riga dell'elenco dei messaggi su cui agire.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -445,7 +420,7 @@ pub async fn patch_box(
 pub async fn list_boxes(
     state: &AppState,
     tenant: &TenantContext,
-) -> Result<Vec<BoxSummary>, ServiceError> {
+) -> Result<Vec<VoicemailBoxRow>, ServiceError> {
     let boxes = domain::list_boxes(&tenant.db)
         .await
         .map_err(ServiceError::internal)?;
@@ -455,7 +430,7 @@ pub async fn list_boxes(
             Ok(spool_box) => counts(&blocking(move || spool::list(&spool_box)).await?),
             Err(_) => (0, 0),
         };
-        result.push(BoxSummary {
+        result.push(VoicemailBoxRow {
             extension: mailbox.extension,
             enabled: mailbox.enabled,
             new,

@@ -10,7 +10,6 @@ use crate::provisioning::FirmwareLimits;
 use crate::provisioning::firmware_files::{self, UploadError};
 use crate::tenant::AppState;
 use axum::body::Body;
-use serde::Serialize;
 use std::collections::BTreeMap;
 use yggdrasil_db::{TenantSlug, list_tenant_slugs};
 use yggdrasil_telephony::TelephonyError;
@@ -39,32 +38,9 @@ pub struct UploadParams {
     pub note: Option<String>,
 }
 
-/// Una voce della libreria come la vede la pagina.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct EntryRow {
-    pub short_id: String,
-    pub sha256: String,
-    pub vendor: Vendor,
-    pub models: Vec<String>,
-    pub version: String,
-    pub file_name: String,
-    pub size: u64,
-    /// RFC 3339.
-    pub uploaded_at: String,
-    pub note: Option<String>,
-    /// Il file `<sha256>.bin` c'è sul disco.
-    pub file_present: bool,
-    /// Predefiniti e scelte dei tenant che usano questa versione.
-    pub used_by: Vec<FirmwareReference>,
-}
-
-/// La libreria con lo spazio occupato e il massimo.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct LibraryView {
-    pub entries: Vec<EntryRow>,
-    pub total_size: u64,
-    pub quota: u64,
-}
+// Le viste della libreria stanno in `yggdrasil-wire` (Task 11, W3): le
+// stesse per la pagina e per la TUI.
+pub use yggdrasil_wire::firmware::{EntryRow, LibraryView, LibraryWithDefaults};
 
 fn internal(error: impl std::fmt::Display) -> ServiceError {
     ServiceError::internal(error)

@@ -1,0 +1,24 @@
+[package]
+name = "yggdrasil-wire"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Tipi che viaggiano fra server, UI e TUI (Task 11 della revisione,
+# `docs/superpowers/specs/2026-12-15-shared-wire-types-design.md`). Crate
+# foglia: nessuna dipendenza del workspace, compila anche per
+# `wasm32-unknown-unknown`.
+[dependencies]
+serde = { workspace = true }
+# Date in RFC 3339 (`Timestamp`): `formatting` e `parsing`, niente altro.
+time = { workspace = true, features = ["formatting", "parsing"] }
+# Schemi OpenAPI dei tipi nei corpi della v1 (feature `openapi`, la attiva
+# `yggdrasil-server`).
+utoipa = { workspace = true, optional = true }
+
+[features]
+openapi = ["dep:utoipa"]
+
+[dev-dependencies]
+serde_json = { workspace = true }

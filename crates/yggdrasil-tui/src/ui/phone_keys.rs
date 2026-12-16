@@ -12,7 +12,6 @@
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Line;
-use serde::Deserialize;
 use serde_json::Value;
 
 use yggdrasil_ui::phones::{
@@ -36,37 +35,34 @@ use crate::ui::form::{Field, Form};
 use crate::ui::layout::{KeyHint, error_style, muted_style};
 use crate::ui::manage::form_overlay;
 use crate::ui::phones::{PhonesCall, model_name};
+use yggdrasil_wire::phone_keys::{
+    DeviceKind, Key, KeyAction, KeyKind, KeyWarning, KeysMode, ModelRow, PhoneKeysView,
+    ResolvedKey, TemplateView,
+};
 
 // --- Risposte del servizio ---------------------------------------------------
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct ExpansionItem {
-    pub name: String,
-    pub keys: u16,
-    pub max_modules: u8,
-}
+// Le risposte sono i tipi di `yggdrasil-wire`, gli stessi che il servizio
+// serializza (Task 11 della revisione): `ModelRow`, `PhoneKeysView`,
+// `TemplateView`, `TemplateRow`.
 
-/// Modello del catalogo: la forma di `PhoneModels`.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct ModelItem {
-    pub vendor: String,
-    pub model: String,
-    /// `desk` o `dect_base`.
-    pub kind: String,
-    pub lines: u8,
-    pub keys: u16,
-    pub line_keys: u16,
-    #[serde(default)]
-    pub expansion: Option<ExpansionItem>,
-}
-
-impl ModelItem {
+/// Regole del catalogo che la TUI applica al modulo di un tasto, come il
+/// servizio.
+pub trait ModelRowExt {
     /// Base DECT: linee «Portatile N», nessun tasto.
-    pub fn dect(&self) -> bool {
-        self.kind == "dect_base"
+    fn dect(&self) -> bool;
+    fn max_modules(&self) -> u8;
+    fn keys_on(&self, module: u8) -> u16;
+    /// Un tasto «Linea» è ammesso nella posizione (come il servizio).
+    fn line_allowed(&self, module: u8, index: u16) -> bool;
+}
+
+impl ModelRowExt for ModelRow {
+    fn dect(&self) -> bool {
+        self.kind == DeviceKind::DectBase
     }
 
-    pub fn max_modules(&self) -> u8 {
+    fn max_modules(&self) -> u8 {
         self.expansion.as_ref().map_or(0, |e| e.max_modules)
     }
 
@@ -78,7 +74,6 @@ impl ModelItem {
         }
     }
 
-    /// Un tasto «Linea» è ammesso nella posizione (come il servizio).
     fn line_allowed(&self, module: u8, index: u16) -> bool {
         if module == 0 {
             index <= self.line_keys
@@ -89,132 +84,55 @@ impl ModelItem {
 }
 
 /// Il modello `vendor`/`model` del catalogo.
-pub fn find_model<'a>(models: &'a [ModelItem], vendor: &str, model: &str) -> Option<&'a ModelItem> {
+pub fn find_model<'a>(models: &'a [ModelRow], vendor: &str, model: &str) -> Option<&'a ModelRow> {
     models
         .iter()
-        .find(|m| m.vendor == vendor && m.model == model)
+        .find(|m| m.vendor.as_str() == vendor && m.model == model)
 }
 
-/// Tipo del tasto salvato; `Directory` (pezzo 8) non ha valore.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-enum KindItem {
-    Line { line: u8 },
-    Blf { extension: String },
-    Park { slot: u32 },
-    SpeedDial { number: String },
-    Service { code: String },
-    Directory,
+/// Riga del modulo condiviso per un tasto salvato.
+fn key_row(key: &Key) -> KeyRow {
+    let (kind, value) = match &key.kind {
+        KeyKind::Line { line } => ("line", line.to_string()),
+        KeyKind::Blf { extension } => ("blf", extension.clone()),
+        KeyKind::Park { slot } => ("park", slot.to_string()),
+        KeyKind::SpeedDial { number } => ("speed_dial", number.clone()),
+        KeyKind::Service { code } => ("service", code.as_str().to_string()),
+        KeyKind::Directory => ("directory", String::new()),
+    };
+    KeyRow {
+        module: key.module,
+        index: key.index,
+        kind: kind.to_string(),
+        value,
+        label: key.label.clone().unwrap_or_default(),
+    }
 }
 
-/// Tasto salvato, come lo dà il servizio.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct KeyItem {
-    module: u8,
-    index: u16,
-    kind: KindItem,
-    #[serde(default)]
-    label: Option<String>,
-}
-
-impl KeyItem {
-    /// Riga del modulo condiviso.
-    fn row(&self) -> KeyRow {
-        let (kind, value) = match &self.kind {
-            KindItem::Line { line } => ("line", line.to_string()),
-            KindItem::Blf { extension } => ("blf", extension.clone()),
-            KindItem::Park { slot } => ("park", slot.to_string()),
-            KindItem::SpeedDial { number } => ("speed_dial", number.clone()),
-            KindItem::Service { code } => ("service", code.clone()),
-            KindItem::Directory => ("directory", String::new()),
-        };
-        KeyRow {
-            module: self.module,
-            index: self.index,
-            kind: kind.to_string(),
-            value,
-            label: self.label.clone().unwrap_or_default(),
+/// Testo condiviso di un avviso dei tasti, con la posizione.
+pub fn key_warning_label(warning: &KeyWarning) -> String {
+    match warning {
+        KeyWarning::Orphan {
+            module,
+            index,
+            reason,
+        } => key_warning_text(
+            "tasto_orfano",
+            Some(*module),
+            Some(*index),
+            None,
+            Some(reason),
+        ),
+        KeyWarning::LineWithoutExtension { index, line } => {
+            key_warning_text("linea_senza_interno", None, Some(*index), Some(*line), None)
+        }
+        KeyWarning::ModuleNotMounted { module } => {
+            key_warning_text("modulo_non_montato", Some(*module), None, None, None)
+        }
+        KeyWarning::QueueCodeWithoutQueues { index } => {
+            key_warning_text("codice_coda_senza_code", None, Some(*index), None, None)
         }
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-enum ActionItem {
-    Line {
-        line: u8,
-    },
-    Blf {
-        number: String,
-    },
-    SpeedDial {
-        number: String,
-    },
-    /// Rubrica del telefono (pezzo 8): nessun valore.
-    Directory,
-}
-
-/// Tasto che il file scrive.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct EffectiveKeyItem {
-    module: u8,
-    index: u16,
-    action: ActionItem,
-    label: String,
-}
-
-/// Avviso dei tasti (`type` di `KeyWarning` e i suoi campi).
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct KeyWarningItem {
-    #[serde(rename = "type")]
-    pub kind: String,
-    #[serde(default)]
-    pub module: Option<u8>,
-    #[serde(default)]
-    pub index: Option<u16>,
-    #[serde(default)]
-    pub line: Option<u8>,
-    #[serde(default)]
-    pub reason: Option<String>,
-}
-
-impl KeyWarningItem {
-    /// Testo condiviso con la posizione.
-    pub fn text(&self) -> String {
-        key_warning_text(
-            &self.kind,
-            self.module,
-            self.index,
-            self.line,
-            self.reason.as_deref(),
-        )
-    }
-}
-
-/// Risposta di `PhoneKeysGet`.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-struct PhoneKeysItem {
-    mode: String,
-    keys: Vec<KeyItem>,
-    #[serde(default)]
-    effective: Vec<EffectiveKeyItem>,
-    #[serde(default)]
-    warnings: Vec<KeyWarningItem>,
-}
-
-/// Risposta di `PhoneTemplateGet` (`null` se il tenant non ne ha uno).
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-struct TemplateItem {
-    keys: Vec<KeyItem>,
-}
-
-/// Riga di `PhoneTemplatesList`.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct TemplateRowItem {
-    pub vendor: String,
-    pub model: String,
-    pub keys: usize,
-    pub phones: usize,
 }
 
 // --- Testi ---------------------------------------------------------------------
@@ -248,12 +166,12 @@ fn key_text(row: &KeyRow) -> String {
     )
 }
 
-fn effective_text(key: &EffectiveKeyItem) -> String {
+fn effective_text(key: &ResolvedKey) -> String {
     let (action, value) = match &key.action {
-        ActionItem::Line { line } => ("line", line_label(false, *line)),
-        ActionItem::Blf { number } => ("blf", number.clone()),
-        ActionItem::SpeedDial { number } => ("speed_dial", number.clone()),
-        ActionItem::Directory => ("directory", String::new()),
+        KeyAction::Line { line } => ("line", line_label(false, *line)),
+        KeyAction::Blf { number } => ("blf", number.clone()),
+        KeyAction::SpeedDial { number } => ("speed_dial", number.clone()),
+        KeyAction::Directory => ("directory", String::new()),
     };
     format!(
         "{}  {}  {value}{}",
@@ -319,18 +237,18 @@ impl KeysTarget {
     }
 
     /// Tasti appena letti: il modo (solo per un telefono) e le righe.
-    fn fresh(&self, value: Value) -> Result<(Option<String>, Vec<KeyRow>), ManageError> {
+    fn fresh(&self, value: Value) -> Result<(Option<KeysMode>, Vec<KeyRow>), ManageError> {
         let (mode, keys) = match self {
             Self::Phone { .. } => {
-                let item = decode::<PhoneKeysItem>(value)?;
+                let item = decode::<PhoneKeysView>(value)?;
                 (Some(item.mode), item.keys)
             }
             Self::Template { .. } => (
                 None,
-                decode::<Option<TemplateItem>>(value)?.map_or_else(Vec::new, |t| t.keys),
+                decode::<Option<TemplateView>>(value)?.map_or_else(Vec::new, |t| t.keys),
             ),
         };
-        Ok((mode, keys.iter().map(KeyItem::row).collect()))
+        Ok((mode, keys.iter().map(key_row).collect()))
     }
 }
 
@@ -338,28 +256,28 @@ impl KeysTarget {
 pub struct KeysView {
     pub target: KeysTarget,
     /// Modello del telefono o del modello dei tasti (dal catalogo).
-    model: Option<ModelItem>,
+    model: Option<ModelRow>,
     /// Moduli utilizzabili: montati sul telefono, tutti per un modello.
     modules: u8,
     /// `inherit` o `custom` (solo per un telefono).
-    mode: Option<String>,
+    mode: Option<KeysMode>,
     keys: Option<Vec<KeyRow>>,
-    effective: Vec<EffectiveKeyItem>,
-    warnings: Vec<KeyWarningItem>,
+    effective: Vec<ResolvedKey>,
+    warnings: Vec<KeyWarning>,
     error: Option<String>,
     selected: usize,
 }
 
 impl KeysView {
-    pub fn for_phone(mac: String, model: Option<ModelItem>, modules: u8) -> Self {
+    pub fn for_phone(mac: String, model: Option<ModelRow>, modules: u8) -> Self {
         Self::new(KeysTarget::Phone { mac }, model, modules)
     }
 
-    pub fn for_template(model: ModelItem) -> Self {
+    pub fn for_template(model: ModelRow) -> Self {
         let modules = model.max_modules();
         Self::new(
             KeysTarget::Template {
-                vendor: model.vendor.clone(),
+                vendor: model.vendor.as_str().to_string(),
                 model: model.model.clone(),
             },
             Some(model),
@@ -367,7 +285,7 @@ impl KeysView {
         )
     }
 
-    fn new(target: KeysTarget, model: Option<ModelItem>, modules: u8) -> Self {
+    fn new(target: KeysTarget, model: Option<ModelRow>, modules: u8) -> Self {
         Self {
             target,
             model,
@@ -382,7 +300,7 @@ impl KeysView {
     }
 
     fn dect(&self) -> bool {
-        self.model.as_ref().is_some_and(ModelItem::dect)
+        self.model.as_ref().is_some_and(ModelRow::dect)
     }
 
     /// Lettura dei tasti; nessuna per una base DECT.
@@ -397,12 +315,12 @@ impl KeysView {
         match result.and_then(|value| {
             let fresh = match &self.target {
                 KeysTarget::Phone { .. } => {
-                    let item = decode::<PhoneKeysItem>(value)?;
+                    let item = decode::<PhoneKeysView>(value)?;
                     (Some(item.mode), item.keys, item.effective, item.warnings)
                 }
                 KeysTarget::Template { .. } => (
                     None,
-                    decode::<Option<TemplateItem>>(value)?.map_or_else(Vec::new, |t| t.keys),
+                    decode::<Option<TemplateView>>(value)?.map_or_else(Vec::new, |t| t.keys),
                     Vec::new(),
                     Vec::new(),
                 ),
@@ -411,7 +329,7 @@ impl KeysView {
         }) {
             Ok((mode, keys, effective, warnings)) => {
                 self.mode = mode;
-                self.keys = Some(keys.iter().map(KeyItem::row).collect());
+                self.keys = Some(keys.iter().map(key_row).collect());
                 self.effective = effective;
                 self.warnings = warnings;
                 self.error = None;
@@ -426,7 +344,7 @@ impl KeysView {
     /// con i tasti propri.
     fn editable(&self) -> bool {
         match self.target {
-            KeysTarget::Phone { .. } => self.mode.as_deref() == Some("custom"),
+            KeysTarget::Phone { .. } => self.mode == Some(KeysMode::Custom),
             KeysTarget::Template { .. } => true,
         }
     }
@@ -491,7 +409,7 @@ impl KeysView {
             }
             // La copia la fa il server (modo `copy`, come il pulsante del
             // web): porta solo i tasti del modello che il telefono usa.
-            KeyCode::Char('p') if self.mode.as_deref() == Some("inherit") => {
+            KeyCode::Char('p') if self.mode == Some(KeysMode::Inherit) => {
                 let KeysTarget::Phone { mac } = &self.target else {
                     return Effects::default();
                 };
@@ -506,7 +424,7 @@ impl KeysView {
                     },
                 }])
             }
-            KeyCode::Char('i') if self.mode.as_deref() == Some("custom") => {
+            KeyCode::Char('i') if self.mode == Some(KeysMode::Custom) => {
                 let KeysTarget::Phone { mac } = &self.target else {
                     return Effects::default();
                 };
@@ -568,7 +486,7 @@ impl KeysView {
         };
         match call {
             PhonesCall::RemoveKey { module, index } => {
-                if mode.as_deref().is_some_and(|mode| mode != "custom") {
+                if mode.is_some_and(|mode| mode != KeysMode::Custom) {
                     return Effects::notice(Notice::error(ITEM_CHANGED));
                 }
                 let rest: Vec<KeyRow> = rows
@@ -590,9 +508,9 @@ impl KeysView {
                 hints.push(("x", "togli"));
             }
         }
-        match self.mode.as_deref() {
-            Some("inherit") => hints.push(("p", KEYS_COPY_TEMPLATE)),
-            Some("custom") => hints.push(("i", KEYS_INHERIT)),
+        match self.mode {
+            Some(KeysMode::Inherit) => hints.push(("p", KEYS_COPY_TEMPLATE)),
+            Some(KeysMode::Custom) => hints.push(("i", KEYS_INHERIT)),
             _ => {}
         }
         hints.push(("u", "aggiorna"));
@@ -604,7 +522,7 @@ impl KeysView {
         let name = self
             .model
             .as_ref()
-            .map_or_else(String::new, |m| model_name(&m.vendor, &m.model));
+            .map_or_else(String::new, |m| model_name(m.vendor.as_str(), &m.model));
         let title = match &self.target {
             KeysTarget::Phone { mac } => format!("{TAB_KEYS}: {name} · {}", format_mac(mac)),
             KeysTarget::Template { .. } => format!("{TAB_TEMPLATES}: {name}"),
@@ -626,7 +544,7 @@ impl KeysView {
         if let Some(mode) = &self.mode {
             lines.push(Line::raw(format!(
                 "{KEYS_MODE_LABEL}: {}",
-                label_of(&KEYS_MODES, mode)
+                label_of(&KEYS_MODES, mode.as_str())
             )));
         }
         if let Some(model) = &self.model
@@ -666,7 +584,7 @@ impl KeysView {
             lines.push(Line::styled(WARNINGS_LABEL, bold()));
             for warning in &self.warnings {
                 lines.push(Line::styled(
-                    format!("! {}", warning.text()),
+                    format!("! {}", key_warning_label(warning)),
                     warning_style(),
                 ));
             }
@@ -688,7 +606,7 @@ fn not_loaded() -> Effects {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeySave {
     pub target: KeysTarget,
-    pub model: ModelItem,
+    pub model: ModelRow,
     pub modules: u8,
     pub position: Option<(u8, u16)>,
     pub base: Vec<KeyRow>,
@@ -705,7 +623,7 @@ fn parse_position(text: &str) -> Option<(u8, u16)> {
 
 /// Campo del valore per il tipo di tasto: la linea e il codice di servizio
 /// si scelgono, il resto si scrive.
-fn value_field(model: &ModelItem, kind: &str, value: &str) -> Field {
+fn value_field(model: &ModelRow, kind: &str, value: &str) -> Field {
     let field = match kind {
         "line" => Field::select(
             "value",
@@ -788,7 +706,7 @@ fn key_form(save: KeySave, current: Option<&KeyRow>) -> FormOverlay {
     };
     let title = format!(
         "{title}: {}",
-        model_name(&save.model.vendor, &save.model.model)
+        model_name(save.model.vendor.as_str(), &save.model.model)
     );
     form_overlay(
         intro,
@@ -892,7 +810,7 @@ pub fn fresh_op(
 ) -> Result<Op, ManageError> {
     let key = read_key(save, form)?;
     let (mode, keys) = save.target.fresh(result?)?;
-    if mode.as_deref().is_some_and(|mode| mode != "custom") {
+    if mode.is_some_and(|mode| mode != KeysMode::Custom) {
         return Err(ManageError::general(ITEM_CHANGED));
     }
     if save.position.is_none()

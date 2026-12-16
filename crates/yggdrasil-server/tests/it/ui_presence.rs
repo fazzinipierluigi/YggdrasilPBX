@@ -21,7 +21,7 @@ use yggdrasil_server::services::audit;
 use yggdrasil_server::services::extensions::{NewExtension, create_extension};
 use yggdrasil_server::{AppState, TenantContext, ui};
 use yggdrasil_telephony::presence::{PresenceSource, PresenceStatus};
-use yggdrasil_telephony::provisioning::ServiceCode;
+use yggdrasil_telephony::provisioning::{ServiceCode, ServiceCodeExt};
 
 /// AstDB in memoria: chiavi, richieste a `ygg-dnd` con la loro origine, e
 /// Asterisk che può non rispondere.

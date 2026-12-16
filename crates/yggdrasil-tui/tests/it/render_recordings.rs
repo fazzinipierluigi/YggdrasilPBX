@@ -10,13 +10,13 @@ use serde_json::{Value, json};
 use crate::common::{env, open, ops, press, screen, to_json};
 use yggdrasil_tui::ui::{Action, App, CdrFetch, ConnectOutcome, Fetch, Overlay, Purpose, Section};
 use yggdrasil_tui::{
-    Identity, Op, Permissions, RecordOptions, RecordOptionsView, RecordTarget, RecordingRow,
-    RecordingsOverview, ServiceMode,
+    Identity, Op, Permissions, RecordOptions, RecordOptionsView, RecordTarget, ServiceMode,
 };
 use yggdrasil_ui::server::{
     AccessLevel, CallsAvailability, ExtensionDetail, ExtensionList, ExtensionRow, QueueRow,
     RegistrationState, Strategy,
 };
+use yggdrasil_wire::recordings::{RecordingOrigin, RecordingView, RecordingsOverview};
 
 fn tenant(mut permissions: Permissions, recordings: AccessLevel) -> App {
     permissions.call_recordings = recordings;
@@ -43,11 +43,14 @@ fn submitted(actions: &[Action]) -> Op {
     }
 }
 
-fn row(id: &str, caller: &str, missing: bool) -> RecordingRow {
-    RecordingRow {
+fn row(id: &str, caller: &str, missing: bool) -> RecordingView {
+    RecordingView {
         id: id.into(),
         linkedid: format!("call-{id}"),
-        origin: json!({"kind": "queue", "id": "q1", "name": "Vendite"}),
+        origin: RecordingOrigin::Queue {
+            id: "q1".into(),
+            name: "Vendite".into(),
+        },
         started_ms: 1_764_000_000_000,
         ended_ms: 1_764_000_065_000,
         duration_s: 65,
@@ -458,8 +461,11 @@ fn room_toggle_sends_the_new_value() {
         Section::Conferences,
         Fetch::List,
         json!([{
-            "name": "Riunione", "number": "800", "max_members": 10,
-            "wait_for_admin": false, "muted_on_join": false,
+            "name": "Riunione", "number": "800", "user_pin_set": false,
+            "admin_pin_set": false, "max_members": 10, "wait_for_admin": false,
+            "end_on_admin_leave": false, "muted_on_join": false,
+            "announce_count": true, "join_leave_sound": false, "music_class": null,
+            "trunk_reachable": false, "record": false, "record_announce_sound": null,
         }]),
     );
     press(&mut app, KeyCode::Enter);

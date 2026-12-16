@@ -55,6 +55,17 @@ pub enum Srtp {
     Mandatory,
 }
 
+/// SRTP di una linea come nel JSON del dettaglio del telefono.
+impl From<Srtp> for yggdrasil_wire::phones::SrtpView {
+    fn from(srtp: Srtp) -> Self {
+        match srtp {
+            Srtp::Off => Self::Off,
+            Srtp::Optional => Self::Optional,
+            Srtp::Mandatory => Self::Mandatory,
+        }
+    }
+}
+
 impl From<Encryption> for Srtp {
     fn from(value: Encryption) -> Self {
         match value {
@@ -169,15 +180,7 @@ pub fn find_ca_bundle(root: &Path) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-/// Uso del TLS di un tenant: conteggi per il rifiuto dello spegnimento.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-pub struct TenantTlsUse {
-    pub tenant: String,
-    pub extensions: u32,
-    pub phones: u32,
-    pub trunks: u32,
-}
+pub use yggdrasil_wire::sip_tls::TenantTlsUse;
 
 /// Tenant attivi o sospesi che usano il TLS: interni con cifratura diversa
 /// da `nessuna`, telefoni con trasporto `tls` e trunk con trasporto `tls`

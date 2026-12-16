@@ -33,8 +33,8 @@ use yggdrasil_ui::call_apps::{
 use yggdrasil_ui::server::{
     self as ui, CallAppRow, CallAppsBackend, DestinationChoices, DestinationOption, FollowMeForm,
     FollowMeStepForm, FollowMeView, IvrDetail, IvrForm, IvrOptionForm, ManageError, ManageFuture,
-    QueueAgentRow, QueueAppForm, QueueLiveView, RefusedExit, RingGroupDetail, RingGroupForm,
-    RingMemberForm, RuleDestination, SoundRow, SoundState,
+    QueueAppForm, QueueLiveView, RefusedExit, RingGroupDetail, RingGroupForm, RingMemberForm,
+    RuleDestination, SoundRow, SoundState,
 };
 
 const fn permission(module: Module, level: Level) -> RequiredPermission {
@@ -1213,17 +1213,7 @@ fn queue_live(tenant: String, number: String) -> ManageFuture<QueueLiveView> {
             .await
             .map_err(|error| fail(error, Entity::Queue))?;
         Ok(QueueLiveView {
-            agents: live
-                .agents
-                .into_iter()
-                .map(|agent| QueueAgentRow {
-                    extension: agent.extension,
-                    logged_in: agent.logged_in,
-                    paused: agent.paused,
-                    in_call: agent.in_call,
-                    static_member: agent.static_member,
-                })
-                .collect(),
+            agents: live.agents,
             waiting: live.waiting,
         })
     })

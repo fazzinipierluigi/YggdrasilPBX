@@ -3,7 +3,6 @@
 //! REST, web e TUI.
 
 use super::Vendor;
-use serde::Serialize;
 
 /// Dove i telefoni trovano il TFTP.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -14,18 +13,7 @@ pub struct TftpTarget {
     pub token_path: String,
 }
 
-/// Una riga della guida: opzione, produttori, valore e nota.
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct DhcpHint {
-    pub option: u8,
-    pub vendors: Vec<Vendor>,
-    pub value: String,
-    pub note: String,
-    /// Il valore è un'assunzione non confermata dalla documentazione del
-    /// produttore.
-    pub assumption: bool,
-}
+pub use yggdrasil_wire::phones::DhcpHint;
 
 /// Una riga della guida; `assumption` segna ciò che la documentazione del
 /// produttore non conferma.

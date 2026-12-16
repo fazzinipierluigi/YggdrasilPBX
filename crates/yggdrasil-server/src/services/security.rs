@@ -39,18 +39,13 @@ pub struct PlatformCtx {
     pub ip: Option<IpAddr>,
 }
 
-/// Rete implicita, in sola lettura, con il motivo.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct ImplicitNetwork {
-    pub network: String,
-    pub reason: String,
-}
+pub use yggdrasil_wire::security::ImplicitRow;
 
 /// Elenco delle reti: le voci modificabili e le zone implicite.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct NetworksView {
     pub entries: Vec<NetworkEntry>,
-    pub implicit: Vec<ImplicitNetwork>,
+    pub implicit: Vec<ImplicitRow>,
 }
 
 /// Regole e durate del rilevamento, senza reti né accesso.
@@ -192,11 +187,11 @@ async fn applied(state: &AppState, sip_acl: bool) -> Result<(), ServiceError> {
 pub async fn networks(state: &AppState) -> Result<NetworksView, ServiceError> {
     let settings = current(state).await?;
     let mut implicit = vec![
-        ImplicitNetwork {
+        ImplicitRow {
             network: "127.0.0.0/8".to_string(),
             reason: "loopback: sempre fidato".to_string(),
         },
-        ImplicitNetwork {
+        ImplicitRow {
             network: "::1/128".to_string(),
             reason: "loopback: sempre fidato".to_string(),
         },
@@ -206,7 +201,7 @@ pub async fn networks(state: &AppState) -> Result<NetworksView, ServiceError> {
             .security
             .trunk_ips()
             .into_iter()
-            .map(|ip| ImplicitNetwork {
+            .map(|ip| ImplicitRow {
                 network: Cidr::host(ip).to_string(),
                 reason: "host di un trunk approvato: fidato per il rilevamento e per SIP"
                     .to_string(),

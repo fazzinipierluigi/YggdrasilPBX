@@ -30,8 +30,7 @@ use yggdrasil_db::{TenantDocument, TenantSlug, TenantStatus, get_tenant};
 use yggdrasil_ui::server::{
     AccessLevel, CreatedUserView, GrantView, ManageError, ManageFuture, ModuleView,
     PasswordResetView, PlatformTenantRow, PlatformTenantUsersView, RoleChoice, RoleInput, RoleRow,
-    RolesView, SERVICE_UNAVAILABLE, UserActionsView, UserInput, UserRow, UserUpdateInput,
-    UsersBackend, UsersView,
+    RolesView, SERVICE_UNAVAILABLE, UserInput, UserRow, UserUpdateInput, UsersBackend, UsersView,
 };
 use yggdrasil_ui::users as texts;
 
@@ -225,7 +224,7 @@ pub(crate) fn grant_entries(grants: &[GrantView]) -> Result<Vec<GrantEntry>, Man
         .collect()
 }
 
-pub(crate) fn row(user: UserView, actions: users::UserActions) -> UserRow {
+pub(crate) fn row(user: UserView, actions: users::UserActionsView) -> UserRow {
     UserRow {
         local: matches!(user.auth_source, AuthSource::Local),
         last_login_unix: user.last_login_at.map(crate::ui_manage::unix_seconds),
@@ -237,13 +236,7 @@ pub(crate) fn row(user: UserView, actions: users::UserActions) -> UserRow {
         must_change_password: user.must_change_password,
         roles: user.roles,
         extension: user.extension,
-        actions: UserActionsView {
-            edit: actions.edit,
-            toggle_active: actions.toggle_active,
-            delete: actions.delete,
-            reset_password: actions.reset_password,
-            set_roles: actions.set_roles,
-        },
+        actions,
     }
 }
 

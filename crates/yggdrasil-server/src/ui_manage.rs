@@ -429,6 +429,11 @@ pub fn unix_seconds(at: mongodb::bson::DateTime) -> i64 {
     at.timestamp_millis().div_euclid(1000)
 }
 
+/// [`unix_seconds`] per le date delle viste di `yggdrasil-wire`.
+pub fn timestamp_seconds(at: yggdrasil_wire::Timestamp) -> i64 {
+    at.0.div_euclid(1000)
+}
+
 /// Il valore di un campo del modulo senza spazi ai bordi; `None` se resta
 /// vuoto.
 pub fn non_empty(value: &str) -> Option<String> {

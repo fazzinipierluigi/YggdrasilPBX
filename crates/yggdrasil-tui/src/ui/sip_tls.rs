@@ -28,7 +28,7 @@ use yggdrasil_ui::security::{
     SIP_TLS_SUBTITLE, SIP_TLS_TITLE, SOURCE_LABEL, SOURCES, STATE_LABEL, STATE_OFF, STATE_ON,
     SUBJECT_LABEL, TENANT_LABEL, TRUNKS_LABEL, VALIDITY_LABEL, expiry_label,
 };
-use yggdrasil_ui::server::{ManageError, SipTlsUseRow, SipTlsView};
+use yggdrasil_ui::server::{ManageError, SipTlsView, TenantTlsUse};
 
 use crate::protocol::Op;
 use crate::ui::app::{Ctx, Effects, Notice, Overlay, Poll, Purpose, decode};
@@ -165,7 +165,7 @@ fn toggle(status: &SipTlsView) -> Effects {
 }
 
 /// Un tenant: «acme: 3 interni, 1 telefono, 0 trunk».
-pub fn use_line(row: &SipTlsUseRow) -> String {
+pub fn use_line(row: &TenantTlsUse) -> String {
     format!(
         "{}: {} {}, {} {}, {} {}",
         row.tenant,
@@ -181,7 +181,7 @@ pub fn use_line(row: &SipTlsUseRow) -> String {
 /// Conferma dello spegnimento. Con tenant che lo usano è un avviso senza
 /// «spegni» (il servizio risponderebbe 409): il messaggio e un tenant per
 /// riga. Senza, la conferma del riavvio di Asterisk.
-pub fn disable_confirm(references: &[SipTlsUseRow]) -> Confirm {
+pub fn disable_confirm(references: &[TenantTlsUse]) -> Confirm {
     if !references.is_empty() {
         let mut lines = vec![SIP_TLS_IN_USE.to_string(), REFERENCES_NOTE.to_string()];
         lines.extend(references.iter().map(use_line));

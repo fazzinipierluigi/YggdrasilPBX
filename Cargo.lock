@@ -7793,6 +7793,7 @@ dependencies = [
  "yggdrasil-db",
  "yggdrasil-testkit",
  "yggdrasil-updater",
+ "yggdrasil-wire",
  "zipsign-api",
 ]
 
@@ -7896,6 +7897,7 @@ dependencies = [
  "yggdrasil-tools",
  "yggdrasil-tui",
  "yggdrasil-ui",
+ "yggdrasil-wire",
 ]
 
 [[package]]
@@ -7934,6 +7936,7 @@ dependencies = [
  "yggdrasil-db",
  "yggdrasil-testkit",
  "yggdrasil-tools",
+ "yggdrasil-wire",
 ]
 
 [[package]]
@@ -7981,6 +7984,7 @@ dependencies = [
  "tokio",
  "yggdrasil-testkit",
  "yggdrasil-ui",
+ "yggdrasil-wire",
 ]
 
 [[package]]
@@ -8006,6 +8010,7 @@ dependencies = [
  "web-sys",
  "yggdrasil-testkit",
  "yggdrasil-ui",
+ "yggdrasil-wire",
 ]
 
 [[package]]
@@ -8027,6 +8032,16 @@ dependencies = [
 [[package]]
 name = "yggdrasil-vault"
 version = "0.1.0"
+
+[[package]]
+name = "yggdrasil-wire"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "time",
+ "utoipa",
+]
 
 [[package]]
 name = "yoke"

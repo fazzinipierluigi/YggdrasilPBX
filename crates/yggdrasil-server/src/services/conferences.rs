@@ -15,13 +15,12 @@ use super::cdr::shown_number;
 use super::{ServiceError, regenerate_and_reload};
 use crate::tenant::{AppState, TenantContext};
 use mongodb::bson::DateTime;
-use serde::{Deserialize, Serialize};
-use utoipa::ToSchema;
+use serde::Deserialize;
 use yggdrasil_ari::ActiveCalls;
 use yggdrasil_telephony::TelephonyError;
 use yggdrasil_telephony::cdr::number::normalize;
 use yggdrasil_telephony::conference::{
-    self as domain, ConferenceRoom, ConferenceRoomView, Role, list_sessions,
+    self as domain, ConferenceRoom, ConferenceRoomView, list_sessions,
 };
 use yggdrasil_telephony::extension::find_extension;
 use yggdrasil_telephony::settings;
@@ -185,29 +184,7 @@ impl RoomPatch {
     }
 }
 
-/// Un partecipante nella vista dal vivo.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
-pub struct LiveParticipant {
-    /// Canale ARI: l'argomento dei comandi.
-    pub channel: String,
-    /// Numero di chi è in sala: un interno com'è, un numero esterno completo
-    /// con `PersonalData: Lettura` e censurato senza. `None` se la chiamata
-    /// non è nota (chiamate attive non disponibili).
-    pub caller: Option<String>,
-    pub role: Role,
-    pub muted: bool,
-    /// Secondi dall'ingresso.
-    pub joined_s: u64,
-}
-
-/// Vista dal vivo di una sala.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
-pub struct ConferenceLive {
-    pub number: String,
-    pub name: String,
-    pub locked: bool,
-    pub participants: Vec<LiveParticipant>,
-}
+pub use yggdrasil_wire::conferences::{ConferenceLive, LiveParticipant};
 
 /// Comando su un partecipante.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]

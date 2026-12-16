@@ -8,14 +8,11 @@
 //! c'è IP: l'audit di piattaforma parte senza. Testi ed etichette sono
 //! quelli di `yggdrasil_ui::phones`.
 
-use std::collections::BTreeMap;
-
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Line;
-use serde::Deserialize;
 use serde_json::Value;
 
 use yggdrasil_ui::phones::{
@@ -35,49 +32,19 @@ use crate::ui::layout::{KeyHint, error_style, muted_style, wrapped};
 use crate::ui::manage::form_overlay;
 use crate::ui::phones::{model_name, when};
 use crate::ui::poll::Poll;
+use yggdrasil_wire::firmware::{EntryRow, FirmwareReference, LibraryWithDefaults};
+
+// La risposta di `FirmwareLibrary` è `LibraryWithDefaults` di
+// `yggdrasil-wire`, lo stesso tipo che il servizio serializza (Task 11
+// della revisione).
 
 /// Chi usa una voce: un predefinito di piattaforma o la scelta di un
 /// tenant (`model` è `"<vendor>/<modello>"`).
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct ReferenceItem {
-    #[serde(default)]
-    pub slug: Option<String>,
-    pub model: String,
-}
-
-impl ReferenceItem {
-    fn text(&self) -> String {
-        firmware_reference_text(self.slug.as_deref(), &self.model)
+fn reference_text(reference: &FirmwareReference) -> String {
+    match reference {
+        FirmwareReference::Platform { model } => firmware_reference_text(None, model),
+        FirmwareReference::Tenant { slug, model } => firmware_reference_text(Some(slug), model),
     }
-}
-
-/// Una voce della libreria (la forma della REST).
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct EntryItem {
-    pub short_id: String,
-    pub vendor: String,
-    pub models: Vec<String>,
-    pub version: String,
-    pub file_name: String,
-    pub size: u64,
-    #[serde(default)]
-    pub uploaded_at: Option<String>,
-    #[serde(default)]
-    pub note: Option<String>,
-    #[serde(default)]
-    pub file_present: bool,
-    #[serde(default)]
-    pub used_by: Vec<ReferenceItem>,
-}
-
-/// Risposta di `FirmwareLibrary`: la libreria della REST e i predefiniti.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct LibraryItem {
-    pub entries: Vec<EntryItem>,
-    pub total_size: u64,
-    pub quota: u64,
-    #[serde(default)]
-    pub defaults: BTreeMap<String, String>,
 }
 
 /// Riga dei predefiniti: un modello con firmware nella libreria o con un
@@ -91,44 +58,43 @@ pub struct DefaultLine {
     pub available: Vec<String>,
 }
 
-impl LibraryItem {
-    /// I modelli delle voci nell'ordine della libreria, poi quelli con un
-    /// predefinito senza voce.
-    pub fn default_lines(&self) -> Vec<DefaultLine> {
-        let mut rows: Vec<DefaultLine> = Vec::new();
-        let mut add = |vendor: &str, model: &str| {
-            if !rows.iter().any(|r| r.vendor == vendor && r.model == model) {
-                let key = format!("{vendor}/{model}");
-                rows.push(DefaultLine {
-                    vendor: vendor.to_string(),
-                    model: model.to_string(),
-                    version: self.defaults.get(&key).cloned(),
-                    available: self
-                        .entries
-                        .iter()
-                        .filter(|e| e.vendor == vendor && e.models.iter().any(|m| m == model))
-                        .map(|e| e.version.clone())
-                        .collect(),
-                });
-            }
-        };
-        for entry in &self.entries {
-            for model in &entry.models {
-                add(&entry.vendor, model);
-            }
+/// I modelli delle voci nell'ordine della libreria, poi quelli con un
+/// predefinito senza voce.
+pub fn default_lines(library: &LibraryWithDefaults) -> Vec<DefaultLine> {
+    let mut rows: Vec<DefaultLine> = Vec::new();
+    let mut add = |vendor: &str, model: &str| {
+        if !rows.iter().any(|r| r.vendor == vendor && r.model == model) {
+            let key = format!("{vendor}/{model}");
+            rows.push(DefaultLine {
+                vendor: vendor.to_string(),
+                model: model.to_string(),
+                version: library.defaults.get(&key).cloned(),
+                available: library
+                    .library
+                    .entries
+                    .iter()
+                    .filter(|e| e.vendor.as_str() == vendor && e.models.iter().any(|m| m == model))
+                    .map(|e| e.version.clone())
+                    .collect(),
+            });
         }
-        for key in self.defaults.keys() {
-            if let Some((vendor, model)) = key.split_once('/') {
-                add(vendor, model);
-            }
+    };
+    for entry in &library.library.entries {
+        for model in &entry.models {
+            add(entry.vendor.as_str(), model);
         }
-        rows
     }
+    for key in library.defaults.keys() {
+        if let Some((vendor, model)) = key.split_once('/') {
+            add(vendor, model);
+        }
+    }
+    rows
 }
 
 #[derive(Debug, Clone)]
 pub struct FirmwareView {
-    item: Option<LibraryItem>,
+    item: Option<LibraryWithDefaults>,
     error: Option<String>,
     /// Voci, poi righe dei predefiniti.
     selected: usize,
@@ -173,14 +139,14 @@ impl FirmwareView {
     }
 
     fn len(&self) -> usize {
-        self.item
-            .as_ref()
-            .map_or(0, |item| item.entries.len() + item.default_lines().len())
+        self.item.as_ref().map_or(0, |item| {
+            item.library.entries.len() + default_lines(item).len()
+        })
     }
 
     pub fn on_reply(&mut self, result: Result<Value, ManageError>) {
         self.poll.done();
-        match result.and_then(decode::<LibraryItem>) {
+        match result.and_then(decode::<LibraryWithDefaults>) {
             Ok(item) => {
                 self.item = Some(item);
                 self.error = None;
@@ -190,14 +156,14 @@ impl FirmwareView {
         }
     }
 
-    fn selected_entry(&self) -> Option<&EntryItem> {
-        self.item.as_ref()?.entries.get(self.selected)
+    fn selected_entry(&self) -> Option<&EntryRow> {
+        self.item.as_ref()?.library.entries.get(self.selected)
     }
 
     fn selected_default(&self) -> Option<DefaultLine> {
         let item = self.item.as_ref()?;
-        let index = self.selected.checked_sub(item.entries.len())?;
-        item.default_lines().into_iter().nth(index)
+        let index = self.selected.checked_sub(item.library.entries.len())?;
+        default_lines(item).into_iter().nth(index)
     }
 
     pub fn handle_key(&mut self, key: KeyEvent) -> Effects {
@@ -274,7 +240,7 @@ fn pointer(selected: bool) -> &'static str {
 }
 
 fn library_lines(
-    item: &LibraryItem,
+    item: &LibraryWithDefaults,
     selected: usize,
     lines: &mut Vec<Line<'static>>,
     selected_line: &mut usize,
@@ -282,14 +248,14 @@ fn library_lines(
     let bold = Style::new().add_modifier(Modifier::BOLD);
     lines.push(Line::raw(format!(
         "{USAGE_LABEL}: {}",
-        library_usage_label(item.total_size, item.quota)
+        library_usage_label(item.library.total_size, item.library.quota)
     )));
     lines.push(Line::raw(""));
     lines.push(Line::styled(LIBRARY_TITLE, bold));
-    if item.entries.is_empty() {
+    if item.library.entries.is_empty() {
         lines.push(Line::styled(LIBRARY_EMPTY, muted_style()));
     }
-    for (index, entry) in item.entries.iter().enumerate() {
+    for (index, entry) in item.library.entries.iter().enumerate() {
         let is_selected = index == selected;
         if is_selected {
             *selected_line = lines.len();
@@ -303,7 +269,7 @@ fn library_lines(
             format!(
                 "{} {} {}  {} · {}{missing}",
                 pointer(is_selected),
-                label_of(&VENDORS, &entry.vendor),
+                label_of(&VENDORS, entry.vendor.as_str()),
                 entry.version,
                 entry.models.join(", "),
                 firmware_size_label(entry.size),
@@ -320,7 +286,7 @@ fn library_lines(
                 "    {FILE_LABEL}: {} · {} · {UPLOADED_LABEL}: {}{note}",
                 entry.file_name,
                 entry.short_id,
-                when(entry.uploaded_at.as_deref())
+                when(Some(entry.uploaded_at.as_str()))
             ),
             muted_style(),
         ));
@@ -330,7 +296,7 @@ fn library_lines(
             entry
                 .used_by
                 .iter()
-                .map(ReferenceItem::text)
+                .map(reference_text)
                 .collect::<Vec<_>>()
                 .join(", ")
         };
@@ -342,8 +308,8 @@ fn library_lines(
     lines.push(Line::raw(""));
     lines.push(Line::styled(DEFAULTS_TITLE, bold));
     lines.push(Line::styled(DEFAULTS_DESCRIPTION, muted_style()));
-    for (offset, row) in item.default_lines().iter().enumerate() {
-        let is_selected = item.entries.len() + offset == selected;
+    for (offset, row) in default_lines(item).iter().enumerate() {
+        let is_selected = item.library.entries.len() + offset == selected;
         if is_selected {
             *selected_line = lines.len();
         }
@@ -357,7 +323,7 @@ fn library_lines(
             row_style(is_selected),
         ));
     }
-    if item.entries.iter().any(|e| !e.file_present) {
+    if item.library.entries.iter().any(|e| !e.file_present) {
         lines.push(Line::raw(""));
         lines.push(Line::styled(
             format!("! {FILE_MISSING_BADGE}"),
@@ -366,7 +332,7 @@ fn library_lines(
     }
 }
 
-fn delete_confirm(entry: &EntryItem) -> Confirm {
+fn delete_confirm(entry: &EntryRow) -> Confirm {
     let mut details = vec![format!("{FILE_LABEL}: {}", entry.file_name)];
     if !entry.used_by.is_empty() {
         details.push(format!(
@@ -374,13 +340,13 @@ fn delete_confirm(entry: &EntryItem) -> Confirm {
             entry
                 .used_by
                 .iter()
-                .map(ReferenceItem::text)
+                .map(reference_text)
                 .collect::<Vec<_>>()
                 .join(", ")
         ));
     }
     Confirm::new(
-        delete_firmware_question(&label_of(&VENDORS, &entry.vendor), &entry.version),
+        delete_firmware_question(&label_of(&VENDORS, entry.vendor.as_str()), &entry.version),
         details,
         "elimina",
         Then::Call {

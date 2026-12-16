@@ -52,7 +52,7 @@ use crate::phones::{
 };
 use crate::server::{
     FileTemplateEditorView, FileTemplateRowView, FirmwareRowView, PhoneFileDelete,
-    PhoneFilePreview, PhoneFileSave, PhoneFirmwareChoice, TemplateErrorRow, TemplateSaveOutcome,
+    PhoneFilePreview, PhoneFileSave, PhoneFirmwareChoice, TemplateError, TemplateSaveOutcome,
     phone_file,
 };
 use icons::{ChevronRight, FileCode};
@@ -67,7 +67,7 @@ pub fn file_href(tenant: &str, vendor: &str, model: &str) -> String {
 }
 
 /// Testo di un errore della sorgente: «Riga 3: …».
-pub fn template_error_text(error: &TemplateErrorRow) -> String {
+pub fn template_error_text(error: &TemplateError) -> String {
     line_error_text(error.line, &error.message)
 }
 
@@ -752,7 +752,7 @@ mod tests {
             warnings: vec!["avviso".into()],
         };
         let refused = TemplateSaveOutcome {
-            errors: vec![TemplateErrorRow {
+            errors: vec![TemplateError {
                 line: Some(2),
                 message: "errore".into(),
             }],

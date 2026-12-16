@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use super::catalog::{DeviceKind, ModelInfo, Vendor};
 use crate::config_gen::DND_TOGGLE_CODE;
@@ -11,32 +11,18 @@ use crate::config_gen::DND_TOGGLE_CODE;
 /// Lunghezza massima di un'etichetta, in caratteri.
 pub const MAX_LABEL: usize = 20;
 
-/// Codici di servizio del PBX richiamabili da un tasto.
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ServiceCode {
-    HotdeskLogin,
-    HotdeskLogout,
-    QueueToggle,
-    QueuePause,
-    Voicemail,
-    /// Non disturbare (Fase 4, pezzo 6): BLF su `*76{linea 1}`, con la spia.
-    Dnd,
+pub use yggdrasil_wire::phone_keys::{Key, KeyAction, KeyKind, ResolvedKey, ServiceCode};
+
+/// Numero ed etichetta di un codice di servizio per i generatori: il tipo
+/// sta in `yggdrasil-wire`, i numeri qui.
+pub trait ServiceCodeExt {
+    /// Numero da comporre.
+    fn code(self) -> &'static str;
+    fn default_label(self) -> &'static str;
 }
 
-crate::wire_name::wire_names!(ServiceCode {
-    HotdeskLogin => "hotdesk_login",
-    HotdeskLogout => "hotdesk_logout",
-    QueueToggle => "queue_toggle",
-    QueuePause => "queue_pause",
-    Voicemail => "voicemail",
-    Dnd => "dnd",
-});
-
-impl ServiceCode {
-    /// Numero da comporre.
-    pub fn code(self) -> &'static str {
+impl ServiceCodeExt for ServiceCode {
+    fn code(self) -> &'static str {
         match self {
             ServiceCode::HotdeskLogin => "*11",
             ServiceCode::HotdeskLogout => "*12",
@@ -47,7 +33,7 @@ impl ServiceCode {
         }
     }
 
-    pub fn default_label(self) -> &'static str {
+    fn default_label(self) -> &'static str {
         match self {
             ServiceCode::HotdeskLogin => "Accedi postazione",
             ServiceCode::HotdeskLogout => "Esci postazione",
@@ -57,49 +43,14 @@ impl ServiceCode {
             ServiceCode::Dnd => "Non disturbare",
         }
     }
-
-    fn is_queue(self) -> bool {
-        matches!(self, ServiceCode::QueueToggle | ServiceCode::QueuePause)
-    }
 }
 
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum KeyKind {
-    Line {
-        line: u8,
-    },
-    Blf {
-        extension: String,
-    },
-    Park {
-        slot: u32,
-    },
-    SpeedDial {
-        number: String,
-    },
-    Service {
-        code: ServiceCode,
-    },
-    /// Apre la directory del telefono (pezzo 8).
-    Directory,
+fn is_queue(code: ServiceCode) -> bool {
+    matches!(code, ServiceCode::QueueToggle | ServiceCode::QueuePause)
 }
 
 /// Etichetta predefinita del tasto della directory.
 pub const DIRECTORY_KEY_LABEL: &str = "Rubrica";
-
-/// Tasto salvato: `module` 0 è il telefono, 1… i moduli di espansione;
-/// `index` parte da 1.
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Key {
-    pub module: u8,
-    pub index: u16,
-    pub kind: KeyKind,
-    #[serde(default)]
-    pub label: Option<String>,
-}
 
 /// Dati del tenant che servono a validare e risolvere i tasti.
 #[derive(Debug, Clone, Default)]
@@ -269,54 +220,7 @@ pub fn validate_keys(
     }
 }
 
-/// Azione di un tasto per i generatori.
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum KeyAction {
-    Line {
-        line: u8,
-    },
-    /// Interni e slot di parcheggio (lo slot ha il suo `hint`).
-    Blf {
-        number: String,
-    },
-    /// Chiamate rapide e codici di servizio.
-    SpeedDial {
-        number: String,
-    },
-    /// Directory del telefono (pezzo 8).
-    Directory,
-}
-
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct ResolvedKey {
-    pub module: u8,
-    pub index: u16,
-    pub action: KeyAction,
-    /// Etichetta da scrivere: quella del tasto o la predefinita, al massimo 20 caratteri.
-    pub label: String,
-}
-
-/// Avviso della risoluzione: il tasto (tranne i codici di coda) non va nel file.
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(tag = "type")]
-pub enum KeyWarning {
-    #[serde(rename = "tasto_orfano")]
-    Orphan {
-        module: u8,
-        index: u16,
-        reason: String,
-    },
-    #[serde(rename = "linea_senza_interno")]
-    LineWithoutExtension { index: u16, line: u8 },
-    #[serde(rename = "modulo_non_montato")]
-    ModuleNotMounted { module: u8 },
-    #[serde(rename = "codice_coda_senza_code")]
-    QueueCodeWithoutQueues { index: u16 },
-}
+pub use yggdrasil_wire::phone_keys::KeyWarning;
 
 fn capped(text: &str) -> String {
     text.chars()
@@ -457,7 +361,7 @@ pub fn resolve_keys(
                 }
             },
             KeyKind::Service { code } => {
-                if code.is_queue() && !ctx.has_queues {
+                if is_queue(*code) && !ctx.has_queues {
                     warnings.push(KeyWarning::QueueCodeWithoutQueues { index: key.index });
                 }
                 (

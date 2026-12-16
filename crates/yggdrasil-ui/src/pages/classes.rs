@@ -19,7 +19,7 @@ use crate::pages::manage::{
 };
 use crate::pages::{PageHeader, TenantShell, path_param};
 use crate::server::{
-    AccessLevel, ClassCreate, ClassDelete, ClassDetail, ClassRow, ClassUpdate, ManageError,
+    AccessLevel, ClassCreate, ClassDelete, ClassDetail, ClassInfo, ClassUpdate, ManageError,
     RouteOption, class_get, class_route_options, classes_list, current_permissions, join_members,
 };
 use icons::ShieldCheck;
@@ -47,8 +47,8 @@ pub const NO_ROUTES: &str = "Nessuna rotta: solo chiamate interne";
 
 /// Righe da mostrare: quelle che corrispondono alla ricerca (nome,
 /// descrizione, rotte), nell'ordine scelto.
-pub fn visible_classes(rows: &[ClassRow], query: &str, sort: Sort) -> Vec<ClassRow> {
-    let mut visible: Vec<ClassRow> = rows
+pub fn visible_classes(rows: &[ClassInfo], query: &str, sort: Sort) -> Vec<ClassInfo> {
+    let mut visible: Vec<ClassInfo> = rows
         .iter()
         .filter(|row| {
             let routes = row.allowed_routes.join(" ");
@@ -148,7 +148,7 @@ pub fn ClassesPage() -> impl IntoView {
 /// Griglia delle classi (o lo stato vuoto con "Nuova classe").
 #[component]
 pub fn ClassGrid(
-    rows: Vec<ClassRow>,
+    rows: Vec<ClassInfo>,
     search: RwSignal<String>,
     sort: RwSignal<Sort>,
     tenant: String,
@@ -193,7 +193,7 @@ pub fn ClassGrid(
             .hideable()
             .class("text-muted-foreground"),
     ];
-    let cell = Arc::new(|row: &ClassRow, column: &'static str| match column {
+    let cell = Arc::new(|row: &ClassInfo, column: &'static str| match column {
         "name" => row.name.clone().into_any(),
         "description" => row
             .description
@@ -204,13 +204,13 @@ pub fn ClassGrid(
     });
     // Il dettaglio si apre con `Routes: Elenco`, lo stesso permesso
     // dell'elenco.
-    let detail = move |row: &ClassRow| format!("/{tenant}/admin/classes/{}", row.name);
+    let detail = move |row: &ClassInfo| format!("/{tenant}/admin/classes/{}", row.name);
     let row_href = {
         let detail = detail.clone();
-        Arc::new(move |row: &ClassRow| Some(detail(row)))
+        Arc::new(move |row: &ClassInfo| Some(detail(row)))
     };
     let actions =
-        Arc::new(move |row: &ClassRow| view! { <RowEditButton href=detail(row) /> }.into_any());
+        Arc::new(move |row: &ClassInfo| view! { <RowEditButton href=detail(row) /> }.into_any());
     let toolbar = move || {
         view! {
             <SearchBox search=search sort=sort placeholder="Cerca per nome, descrizione o rotta" />
@@ -240,7 +240,7 @@ pub fn ClassGrid(
             label="Classi di servizio"
             columns=columns
             rows=rows
-            row_key=Arc::new(|row: &ClassRow| row.name.clone())
+            row_key=Arc::new(|row: &ClassInfo| row.name.clone())
             cell=cell
             row_href=row_href
             actions=actions

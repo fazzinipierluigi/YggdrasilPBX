@@ -17,42 +17,13 @@ use super::{ServiceError, audit, regenerate_and_reload};
 use crate::recordings::{recordings_root, tenant_audio_file};
 use crate::tenant::{AppState, TenantContext};
 use mongodb::bson::DateTime;
-use serde::Serialize;
 use yggdrasil_telephony::cdr::number::normalize;
-use yggdrasil_telephony::recording::{
-    self, RecordingMeta, RecordingOrigin, RecordingQuery, check_retention_days,
-};
+use yggdrasil_telephony::recording::{self, RecordingMeta, RecordingQuery, check_retention_days};
 use yggdrasil_telephony::settings::{self, TenantSettings};
 
-/// Una registrazione come la vede chi ha il permesso: senza percorso del
-/// file, con i numeri esterni completi o censurati.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct RecordingView {
-    pub id: String,
-    /// Chiamata del registro a cui appartiene.
-    pub linkedid: String,
-    pub origin: RecordingOrigin,
-    pub started_ms: i64,
-    pub ended_ms: i64,
-    pub duration_s: u32,
-    pub size_bytes: u64,
-    pub caller: String,
-    pub called: String,
-    /// Interni coinvolti.
-    pub extensions: Vec<String>,
-    /// Il file non c'è più sul disco: resta nell'elenco finché scade.
-    pub missing: bool,
-}
-
-/// Una pagina dell'elenco.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct RecordingsPage {
-    pub recordings: Vec<RecordingView>,
-    pub has_more: bool,
-    /// Spazio occupato da tutte le registrazioni del tenant (somma delle
-    /// dimensioni nei metadati), non solo da questa pagina.
-    pub used_bytes: u64,
-}
+pub use yggdrasil_wire::recordings::{
+    RecordingSettings, RecordingView, RecordingsOverview, RecordingsPage,
+};
 
 /// Numero di una parte: un interno della chiamata com'è, un numero esterno
 /// completo o censurato come nel registro.
@@ -290,20 +261,11 @@ pub async fn delete(
     Ok(())
 }
 
-/// Impostazioni delle registrazioni del tenant.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct RecordingSettings {
-    pub retention_days: u16,
-    /// Audio dell'avviso dalla libreria; assente: un bip.
-    pub announce_sound: Option<String>,
-}
-
-impl From<&TenantSettings> for RecordingSettings {
-    fn from(settings: &TenantSettings) -> Self {
-        Self {
-            retention_days: settings.recording_retention_days,
-            announce_sound: settings.recording_announce_sound.clone(),
-        }
+/// Impostazioni delle registrazioni, dalle impostazioni del tenant.
+fn recording_settings(settings: &TenantSettings) -> RecordingSettings {
+    RecordingSettings {
+        retention_days: settings.recording_retention_days,
+        announce_sound: settings.recording_announce_sound.clone(),
     }
 }
 
@@ -311,7 +273,7 @@ pub async fn settings_get(
     _state: &AppState,
     tenant: &TenantContext,
 ) -> Result<RecordingSettings, ServiceError> {
-    Ok(RecordingSettings::from(&tenant_settings(tenant).await?))
+    Ok(recording_settings(&tenant_settings(tenant).await?))
 }
 
 /// Nome dell'audio senza spazi ai lati; vuoto: nessun audio.
@@ -375,7 +337,7 @@ pub async fn update_settings(
     if changed_sound {
         regenerate_and_reload(state).await?;
     }
-    Ok(RecordingSettings::from(&next))
+    Ok(recording_settings(&next))
 }
 
 /// Modifica parziale delle impostazioni delle registrazioni (API v1, spec
@@ -435,5 +397,5 @@ pub async fn patch_settings(
     if changed_sound {
         regenerate_and_reload(state).await?;
     }
-    Ok(RecordingSettings::from(&next))
+    Ok(recording_settings(&next))
 }

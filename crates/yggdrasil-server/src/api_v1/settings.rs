@@ -20,7 +20,7 @@ use super::{ApiError, V1Route, v1_permission};
 use crate::services::ServiceError;
 use crate::services::cdr::{self, SettingsPatch};
 use crate::services::config_audit::ConfigAction;
-use crate::services::settings::{self as service, SmtpInput, SmtpTestOutcome, SmtpView};
+use crate::services::settings::{self as service, SmtpInput, SmtpTestView, SmtpView};
 use crate::tenant::AppState;
 use axum::Json;
 use axum::extract::State;
@@ -222,8 +222,8 @@ pub struct SmtpTestResult {
     pub error: Option<String>,
 }
 
-impl From<SmtpTestOutcome> for SmtpTestResult {
-    fn from(outcome: SmtpTestOutcome) -> Self {
+impl From<SmtpTestView> for SmtpTestResult {
+    fn from(outcome: SmtpTestView) -> Self {
         Self {
             sent: outcome.sent,
             error: outcome.error,
