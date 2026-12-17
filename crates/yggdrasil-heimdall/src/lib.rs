@@ -6,9 +6,15 @@
 //! né il server: telephony lo usa per validare e generare il dialplan, il
 //! server per eseguire le sessioni.
 
+pub mod compile;
+pub mod concurrency;
+pub mod condition;
 pub mod error;
 pub mod exten;
 pub mod limits;
+pub mod pointer;
 pub mod runs;
+pub mod template;
+pub mod vars;
 
 pub use runs::HEIMDALL_MIGRATIONS;
