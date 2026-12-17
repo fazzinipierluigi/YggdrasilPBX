@@ -238,7 +238,7 @@ impl Queue {
     pub fn references(&self) -> Vec<Ref> {
         self.sounds()
             .map(|name| Ref::Sound(name.to_string()))
-            .chain(self.exits().filter_map(Destination::target))
+            .chain(self.exits().filter_map(crate::references::target_of))
             .collect()
     }
 }

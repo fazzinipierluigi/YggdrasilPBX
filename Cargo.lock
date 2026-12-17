@@ -7929,6 +7929,24 @@ dependencies = [
 [[package]]
 name = "yggdrasil-heimdall"
 version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "futures",
+ "jiff",
+ "mongodb",
+ "percent-encoding",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "tracing",
+ "yggdrasil-db",
+ "yggdrasil-testkit",
+ "yggdrasil-vault",
+ "yggdrasil-wire",
+ "zeroize",
+]
 
 [[package]]
 name = "yggdrasil-sandbox"
@@ -7982,6 +8000,7 @@ dependencies = [
  "yggdrasil-asterisk-supervisor",
  "yggdrasil-auth",
  "yggdrasil-db",
+ "yggdrasil-heimdall",
  "yggdrasil-server",
  "yggdrasil-telephony",
  "yggdrasil-testkit",
@@ -8027,6 +8046,7 @@ dependencies = [
  "utoipa",
  "yggdrasil-ari",
  "yggdrasil-db",
+ "yggdrasil-heimdall",
  "yggdrasil-testkit",
  "yggdrasil-tools",
  "yggdrasil-wire",

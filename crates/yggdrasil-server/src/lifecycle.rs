@@ -88,6 +88,7 @@ pub async fn run_with_asterisk(
     hotdesk: crate::services::astdb::HotDesk,
     services: crate::call_services::ServicesShared,
     https_tls: Option<axum_server::tls_rustls::RustlsConfig>,
+    vault: yggdrasil_vault::Vault,
 ) -> Result<(), String> {
     let cancel = CancellationToken::new();
     let cancel_for_task = cancel.clone();
@@ -192,6 +193,22 @@ pub async fn run_with_asterisk(
             services_context,
             async move { services_cancel.cancelled().await },
         )
+        .await;
+        Ok::<(), String>(())
+    };
+
+    // Attuatori in Stasis (ADR-0007), accanto ai servizi: stessa politica di
+    // rete dei webhook (reti aperte comprese) e lo stesso portafoglio.
+    let flows_cancel = cancel.clone();
+    let flows_client = ari_client.clone();
+    let flows_url = events_url.clone();
+    let flows_context =
+        crate::flows::FlowsContext::new(mongo.clone(), services.webhooks().clone(), vault)
+            .with_data_dir(&asterisk_config.data_dir);
+    let flows_fut = async move {
+        crate::flows::run_flows(flows_client, flows_url, flows_context, async move {
+            flows_cancel.cancelled().await
+        })
         .await;
         Ok::<(), String>(())
     };
@@ -393,6 +410,7 @@ pub async fn run_with_asterisk(
         state_sync_fut,
         recorder_fut,
         services_fut,
+        flows_fut,
         calls_fut,
         notifier_fut,
         purge_fut

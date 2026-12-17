@@ -1,21 +1,23 @@
 # STATE
 
-Aggiornato: 2026-12-17 (Fase 5 in corso: **pezzo 1 — portafoglio credenziali chiuso** e in
-`develop`: crate `yggdrasil-vault` (XChaCha20-Poly1305, chiave per tenant HKDF-SHA256, AAD
-slug/id/versione), chiave di macchina in `/var/lib/yggdrasil/vault/master.key` (0600, cartella 0700,
-mai rigenerata se esistono segreti: 503 `vault_unavailable`), modulo `Vault` (seed 15, 25 moduli),
-sei rotte `/api/v1/vault/secrets…`, pannello «Automazioni → Credenziali», schermo TUI «Credenziali»,
-backup con la chiave e ripristino che ricifra con la chiave locale, controllo di sicurezza 18, prova
-f5a. Giri completi verdi con tutte le sezioni, 16s compresa: 6914 verifiche su debian-12 e 6915 su
-alpine-3.22; suite della workspace 5280 test (1 instabile: `webrtc_proxy::violations_close_1008_with_audit`,
-verde da solo). **Prossima azione: Fase 5, pezzo 2 — motore dei passi e attuatori.** Prima: Fase 4
-chiusa (pezzi 1-12 in `develop`); la prova visiva del telefono nel browser resta dell'utente)
+Aggiornato: 2026-12-17 (Fase 5 in corso: **pezzo 2 — motore dei passi e attuatori chiuso** e in
+`develop`: ADR-0007 (applicazione Stasis `yggdrasil-heimdall`, `DIALPLAN_EXISTS` prima di ogni
+`continue`), crate `yggdrasil-heimdall` (compilazione, modelli, condizioni, motore, registro
+`flow_runs` con TTL 7 giorni), attuatori in telephony, modulo `Actuators` (seed 16, 26 moduli, 22
+concedibili), 7 rotte v1, pagina «Attuatori» nel pannello e schermata nella TUI, prova f5b. Scrivere un
+`auth` richiede `Vault: Scrittura`; l'URL dei passi nel registro solo con `PersonalData`. Giri completi
+verdi con tutte le sezioni, 16s compresa: 7147 verifiche su debian-12 e 7148 su alpine-3.22; suite
+della workspace 5480 test verdi (2 saltati). **Prossima azione: Fase 5, pezzo 3 — instradamento
+dinamico.** Prima: pezzo 1 (portafoglio credenziali) chiuso il 2026-12-17)
 
 ## Fase corrente
 Fase 5 — Instradamento dinamico e Attuatori: **in corso** (scomposizione in
 `docs/superpowers/specs/2026-12-16-phase5-decomposition.md`, sei pezzi). Pezzo 1 (portafoglio
 credenziali; spec `docs/superpowers/specs/2026-12-16-phase5-vault-design.md`, piano
-`docs/superpowers/plans/2026-12-16-phase5-vault.md`) chiuso e in `develop` (JOURNAL del 2026-12-17).
+`docs/superpowers/plans/2026-12-16-phase5-vault.md`) chiuso e in `develop` (JOURNAL del 2026-12-17). Pezzo 2
+(motore dei passi e attuatori; spec `docs/superpowers/specs/2026-12-17-phase5-engine-actuators-design.md`,
+piano `docs/superpowers/plans/2026-12-17-phase5-engine-actuators.md`) chiuso e in `develop` (JOURNAL
+del 2026-12-17, «Fase 5, pezzo 2»).
 
 Fase 4 — API/WebSocket/Web CTI: **in corso** (scomposizione in
 `docs/superpowers/specs/2026-12-08-phase4-decomposition.md`). Pezzo 7a (configurazione del

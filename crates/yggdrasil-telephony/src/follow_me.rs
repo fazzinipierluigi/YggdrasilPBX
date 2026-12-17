@@ -103,7 +103,7 @@ impl FollowMe {
     /// group e code dei passi.
     pub fn references(&self) -> Vec<Ref> {
         self.destinations()
-            .filter_map(Destination::target)
+            .filter_map(crate::references::target_of)
             .collect()
     }
 

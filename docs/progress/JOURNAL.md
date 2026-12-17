@@ -5603,3 +5603,40 @@ note. Prossima azione: **Fase 5, in attesa dell'utente**, e la prova visiva sopr
   `vault/` 0700 nel controllo 18; percorso relativo della chiave in setup; chiave comparsa nel file
   dopo l'avvio caricata solo alla prima scrittura; finestra in cui il tenant ripristinato è attivo
   prima della ricifratura; uid separato per Asterisk (oggi legge ogni file del servizio).
+
+## 2026-12-17 — Fase 5, pezzo 2: motore dei passi e attuatori (Task 1-11)
+
+- **Cosa:** ADR-0007 (prova ARI su Asterisk 22.11: 128 verifiche; `continue` verso un exten assente
+  risponde 204 e riaggancia, quindi `DIALPLAN_EXISTS` prima di ogni `continue` ed exten `i` verso
+  `err`); passi in `yggdrasil-wire` (`Destination` spostata da telephony); crate `yggdrasil-heimdall`
+  con compilazione, modelli (URL solo da `render_url`, segmenti `.`/`..` rifiutati, autorità e
+  intestazioni controllate), condizioni, motore e registro `flow_runs` (TTL 7 giorni); attuatori in
+  telephony (numero fisso, `allowed_extensions`, contesto con `s`, `g…`, `err`, `T`, `i`); applicazione
+  Stasis `yggdrasil-heimdall` (rete di sicurezza `TIMEOUT(absolute)`, guardia di rete dei webhook,
+  niente redirect, 256 KiB, permessi 20 per tenant e 200 per la piattaforma); modulo `Actuators`
+  (seed 16, 26 moduli, 22 concedibili); 7 rotte v1; pagina «Attuatori» nel pannello e schermata nella
+  TUI con l'editor dei passi; `used_by` del portafoglio e `SecretInUse` strutturato (pannello e TUI
+  leggono l'elenco); prova end-to-end f5b (20 casi).
+- **Decisioni del controllore (Ruling):** il corpo della richiesta non entra nel registro se il passo
+  usa una credenziale, quello della risposta sì, mascherato; **scrivere un `auth` richiede
+  `Vault: Scrittura`** (revisione finale: con `Actuators: Scrittura` e `Vault: Elenco` si poteva
+  mandare un segreto a un host proprio e leggerlo); l'URL dei passi nel registro solo con
+  `PersonalData`; markup di sola lettura (`ul`, `p`, `pre`) ammesso nel pannello, vietati i controlli
+  nativi; errori dei passi tutti in cima all'editor col percorso.
+- **Difetti trovati dalle revisioni e corretti:** segreto riflesso dentro le variabili (`extract`);
+  percorso con `..` da una variabile; nomi audio non validi senza riga; interni cancellati rimasti in
+  `allowed_extensions`; `interrupt_all` che marcava `interrupted` corse vive; ripristino che rifiutava i
+  backup (migrazioni di heimdall sconosciute); riaggancio durante un audio registrato `completed`.
+- **Prove:** suite della workspace 5480 test verdi (2 saltati); f4a, f5a, f5b verdi (849 verifiche su
+  debian-12, 851 su alpine-3.22); giri completi verdi con tutte le sezioni, 16s compresa (7147 verifiche su debian-12 e 7148 su alpine-3.22).
+- **Deviazioni dalla spec (§27 della spec):** URL nel registro sempre senza query e frammento; ordine
+  reale dell'ammissione e controllo del `CONTEXT`; destinazione «attuatore» a testo libero nelle rotte
+  in entrata fino al pezzo 3; `HANGUP_GRACE` di 1,5 s quando un audio finisce prima della durata nota.
+- **Pezzo 3:** `dialplan.context` preso da `StasisStart` invece di `get_variable`; attuatori in
+  `InboundFormOptions`; la sessione da rifare per ammettere più tipi di flusso.
+- **Backlog della Fase 11:** riavvio di Asterisk registrato `caller_hangup` invece di `interrupted`;
+  strumenti della prova ARI fuori dal repo; e2e di `basic` col base64; `merged_issues` con errori di
+  dominio e righe dei segreti; test della TUI su `Vault: Scrittura` al salvataggio; tipo di conferma
+  locale al posto di `Then::Quit`; chiamata durante l'avvio e orfani al riavvio in e2e; codice v1
+  dedicato invece di `forbidden` per l'`auth` senza `Vault: Scrittura`.
+- **Instabilità:** nessuna nuova.

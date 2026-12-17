@@ -104,7 +104,9 @@ impl SecretaryFilter {
     /// «nessuna risposta».
     pub fn references(&self) -> Vec<Ref> {
         match &self.no_answer {
-            FilterExit::Destination(destination) => destination.target().into_iter().collect(),
+            FilterExit::Destination(destination) => crate::references::target_of(destination)
+                .into_iter()
+                .collect(),
             FilterExit::RingTarget | FilterExit::Hangup => Vec::new(),
         }
     }

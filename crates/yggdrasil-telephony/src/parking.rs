@@ -119,7 +119,7 @@ impl ParkingLot {
         };
         std::iter::once(&self.fallback)
             .chain(timeout)
-            .filter_map(Destination::target)
+            .filter_map(crate::references::target_of)
             .collect()
     }
 }

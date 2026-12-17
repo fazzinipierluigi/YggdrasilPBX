@@ -24,7 +24,7 @@ use yggdrasil_ui::server::{
     SecretDetailView, SecretRow, SecretUpdateInput, SecretUsage, VaultBackend, VaultPage,
 };
 use yggdrasil_ui::vault as texts;
-use yggdrasil_vault::SecretKind;
+use yggdrasil_vault::{Reference, SecretKind};
 use zeroize::Zeroizing;
 
 const fn permission(level: Level) -> RequiredPermission {
@@ -52,26 +52,17 @@ pub const BACKEND: VaultBackend = VaultBackend {
 
 // -------------------------------------------------------------- errori ----
 
-/// Il messaggio del servizio per un segreto in uso, «La credenziale è usata
-/// da: <elenco>.», diventa il testo con i nomi come parametri se tutti
-/// ammessi; altrimenti (nomi con spazi) il testo senza elenco.
-pub(crate) fn in_use_error(message: &str) -> ManageError {
-    let names: Vec<&str> = message
-        .strip_prefix("La credenziale è usata da: ")
-        .and_then(|rest| rest.strip_suffix('.'))
-        .map(|list| list.split(", ").collect())
-        .unwrap_or_default();
-    if names.is_empty() {
-        return ManageError::general(texts::IN_USE);
-    }
-    let error = ManageError::with_params(None, texts::IN_USE_TEMPLATE, &names);
-    // Un nome non ammesso come parametro dà il messaggio generico di
-    // `with_params`: qui il testo nostro senza elenco.
-    if error.message == SERVICE_UNAVAILABLE {
-        ManageError::general(texts::IN_USE)
-    } else {
-        error
-    }
+/// Chi usa un segreto: il messaggio dell'elenco chiuso e, nelle voci
+/// strutturate di `ManageError::users`, un elemento per riferimento
+/// («Attuatore 600 Cancello»). I nomi non passano come parametri del testo:
+/// possono avere spazi (gli attuatori si chiamano `"<numero> <nome>"`) e il
+/// pannello li mostra come elenco dentro l'avviso.
+pub(crate) fn in_use_error(references: &[Reference]) -> ManageError {
+    let users = references
+        .iter()
+        .map(|reference| texts::usage_label(reference.kind, &reference.name))
+        .collect();
+    ManageError::general(texts::IN_USE).with_users(users)
 }
 
 /// Messaggio dell'elenco chiuso (con il campo) per un esito del servizio del
@@ -92,7 +83,7 @@ pub(crate) fn vault_error(error: ServiceError) -> ManageError {
         }
         ServiceError::LimitReached { .. } => ManageError::general(texts::LIMIT_REACHED),
         ServiceError::VaultUnavailable => ManageError::general(texts::VAULT_UNAVAILABLE),
-        ServiceError::SecretInUse { message } => in_use_error(&message),
+        ServiceError::SecretInUse { references } => in_use_error(&references),
         ServiceError::Forbidden => ManageError::general(yggdrasil_ui::users::FORBIDDEN),
         _ => ManageError::general(SERVICE_UNAVAILABLE),
     }
@@ -292,20 +283,28 @@ inventory::submit! {
 mod tests {
     use super::*;
 
+    fn reference(name: &str) -> Reference {
+        Reference {
+            kind: "actuator",
+            id: "a1".to_string(),
+            name: name.to_string(),
+        }
+    }
+
     #[test]
-    fn in_use_message_keeps_safe_names_only() {
-        let error = in_use_error("La credenziale è usata da: Notifica, Backup.");
+    fn in_use_lists_every_reference_even_with_spaces() {
+        let error = in_use_error(&[reference("Notifica"), reference("600 Cancello")]);
+        assert_eq!(error.message, texts::IN_USE);
         assert_eq!(
-            error.message,
-            "La credenziale è usata da: Notifica, Backup."
+            error.users,
+            ["Attuatore Notifica", "Attuatore 600 Cancello"]
         );
-        // Nomi con spazi: il testo senza elenco.
-        assert_eq!(
-            in_use_error("La credenziale è usata da: Notifica CRM.").message,
-            texts::IN_USE
-        );
-        // Un messaggio che non ha la forma attesa non esce.
-        assert_eq!(in_use_error("altro").message, texts::IN_USE);
+        // L'elenco sopravvive al filtro dell'elenco chiuso.
+        assert_eq!(error.sanitized(), error);
+        // Nessuna voce: il testo senza elenco.
+        let empty = in_use_error(&[]);
+        assert_eq!(empty.message, texts::IN_USE);
+        assert!(empty.users.is_empty());
     }
 
     #[test]

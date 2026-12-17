@@ -1,0 +1,226 @@
+//! Attuatori e registro delle esecuzioni come li vedono pannello e TUI
+//! (Ruling P10 del piano `2026-12-17-phase5-engine-actuators.md`): solo
+//! forme, nessuna logica. Le forme sono quelle della spec (§13.1 la
+//! risorsa, §14 il registro). Gli identificatori sono testo esadecimale.
+
+use crate::Timestamp;
+use crate::destination::Destination;
+use crate::flow::Step;
+use serde::{Deserialize, Serialize};
+
+/// Tempo complessivo di un attuatore, in secondi (`limits.total_s`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(deny_unknown_fields)]
+pub struct ActuatorLimits {
+    pub total_s: u32,
+}
+
+/// Una riga dell'elenco degli attuatori: senza passi né segnalazioni.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActuatorSummary {
+    pub id: String,
+    pub number: String,
+    pub name: String,
+    pub description: String,
+    pub enabled: bool,
+    /// Passi di primo livello, per l'elenco.
+    pub steps_count: u32,
+    /// Esito dell'ultima esecuzione registrata (`completed`, `failed`, …).
+    pub last_outcome: Option<String>,
+}
+
+/// Un attuatore per intero.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActuatorDetail {
+    pub id: String,
+    pub number: String,
+    pub name: String,
+    pub description: String,
+    pub enabled: bool,
+    pub allowed_extensions: Vec<String>,
+    pub external_class: Option<String>,
+    pub error_sound: Option<String>,
+    pub limits: ActuatorLimits,
+    pub steps: Vec<Step>,
+    /// Segreti mancanti o non decifrabili citati dai passi: testo senza
+    /// valori.
+    pub problems: Vec<String>,
+    pub created_at: Option<Timestamp>,
+    pub updated_at: Option<Timestamp>,
+}
+
+/// Creazione di un attuatore.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ActuatorInput {
+    pub number: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default = "default_enabled")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub allowed_extensions: Vec<String>,
+    #[serde(default)]
+    pub external_class: Option<String>,
+    #[serde(default)]
+    pub error_sound: Option<String>,
+    #[serde(default)]
+    pub limits: Option<ActuatorLimits>,
+    pub steps: Vec<Step>,
+}
+
+fn default_enabled() -> bool {
+    true
+}
+
+/// Modifica parziale: un campo assente resta com'è; `external_class` ed
+/// `error_sound` con `null` si svuotano. Il numero non si cambia.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ActuatorPatchInput {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_extensions: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "double_option")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub external_class: Option<Option<String>>,
+    #[serde(default, deserialize_with = "double_option")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error_sound: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limits: Option<ActuatorLimits>,
+    /// La lista intera dei passi.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steps: Option<Vec<Step>>,
+}
+
+/// Distingue un campo assente (`None`) da uno `null` (`Some(None)`).
+fn double_option<'de, D, T>(d: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(d).map(Some)
+}
+
+/// Una riga del registro delle esecuzioni, senza i passi. Numeri e valori
+/// sono mascherati o `None` senza `PersonalData: Lettura`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FlowRunSummary {
+    pub id: String,
+    pub started_at: Option<Timestamp>,
+    pub duration_ms: Option<i64>,
+    /// `running`, `completed`, `hangup`, `goto`, `caller_hangup`,
+    /// `failed`, `timed_out`, `rejected`, `interrupted`.
+    pub outcome: String,
+    pub caller_number: Option<String>,
+    pub dialed: Option<String>,
+}
+
+/// Errore che ha chiuso un'esecuzione.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct FlowRunError {
+    pub code: String,
+    /// Percorso del passo (`2.then.0`); vuoto se non c'è un passo.
+    pub step: String,
+}
+
+/// Una variabile dopo un passo.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct VarRow {
+    pub name: String,
+    pub value: Option<String>,
+}
+
+/// La richiesta HTTP di un passo, come si registra.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct HttpRunRow {
+    pub method: String,
+    /// Origine e percorso, senza query né frammento; `null` senza
+    /// `PersonalData: Lettura` (il percorso può portare valori di variabili).
+    pub url: Option<String>,
+    pub status: Option<u16>,
+    pub bytes: Option<u64>,
+    pub request_body: Option<String>,
+    pub response_body: Option<String>,
+}
+
+/// Un passo eseguito.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct RunStepRow {
+    pub path: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub started_ms: i64,
+    pub duration_ms: i64,
+    /// `ok`, `error`, `handled_error`, `cancelled`.
+    pub result: String,
+    pub error: Option<String>,
+    pub http: Option<HttpRunRow>,
+    /// `then` o `else`, solo per un `if`.
+    pub branch: Option<String>,
+    pub condition_results: Vec<bool>,
+    pub vars: Vec<VarRow>,
+}
+
+/// Un'esecuzione per intero.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FlowRunDetail {
+    #[serde(flatten)]
+    pub summary: FlowRunSummary,
+    pub call_id: String,
+    pub ended_at: Option<Timestamp>,
+    /// Solo per l'esito `goto`.
+    pub destination: Option<Destination>,
+    /// Solo per l'esito `failed`.
+    pub error: Option<FlowRunError>,
+    pub steps: Vec<RunStepRow>,
+}
+
+/// Una riga del 422 dei passi: dove (`steps.2.then.0.url`) e perché.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StepIssueRow {
+    pub path: String,
+    pub message: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn patch_distinguishes_absent_from_null() {
+        let patch: ActuatorPatchInput = serde_json::from_value(json!({"name": "x"})).unwrap();
+        assert_eq!(patch.external_class, None);
+        let patch: ActuatorPatchInput =
+            serde_json::from_value(json!({"external_class": null})).unwrap();
+        assert_eq!(patch.external_class, Some(None));
+        let patch: ActuatorPatchInput =
+            serde_json::from_value(json!({"error_sound": "ko"})).unwrap();
+        assert_eq!(patch.error_sound, Some(Some("ko".into())));
+        assert!(serde_json::from_value::<ActuatorPatchInput>(json!({"number": "1"})).is_err());
+    }
+
+    #[test]
+    fn input_defaults() {
+        let input: ActuatorInput = serde_json::from_value(
+            json!({"number": "600", "name": "Cancello", "steps": [{"type": "hangup"}]}),
+        )
+        .unwrap();
+        assert!(input.enabled);
+        assert_eq!(input.limits, None);
+        assert!(input.allowed_extensions.is_empty());
+    }
+}

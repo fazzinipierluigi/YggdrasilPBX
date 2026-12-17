@@ -59,6 +59,61 @@ async fn write_openapi_reference() {
     std::fs::write(&path, openapi_dump().await).unwrap();
 }
 
+/// Lo schema OpenAPI di `Destination`, `DestinationKind` e `Greeting` dopo lo
+/// spostamento in `yggdrasil-wire` (Task 2 della Fase 5, pezzo 2) è quello di
+/// prima, preso dal dump di riferimento sul commit di partenza, salvo il
+/// valore nuovo `actuator` di `DestinationKind`.
+#[tokio::test]
+async fn destination_schemas_unchanged_except_actuator() {
+    let document: serde_json::Value = serde_json::from_str(&openapi_dump().await).unwrap();
+    let schemas = &document["components"]["schemas"];
+    assert_eq!(
+        schemas["Destination"],
+        json!({
+            "type": "object",
+            "required": ["kind", "number"],
+            "properties": {
+                "greeting": {
+                    "oneOf": [
+                        { "type": "null" },
+                        {
+                            "$ref": "#/components/schemas/Greeting",
+                            "description": "Solo per `voicemail`: quale saluto. Assente nei documenti precedenti\ne non scritto quando manca (vale «non disponibile»)."
+                        }
+                    ]
+                },
+                "kind": { "$ref": "#/components/schemas/DestinationKind" },
+                "number": { "type": "string" },
+                "priority": {
+                    "type": ["integer", "null"],
+                    "format": "int32",
+                    "description": "Solo per `queue` ([`QUEUE_PRIORITY_RANGE`]). Assente nei documenti\ndel pezzo 2 e non scritto quando manca: il documento resta uguale.",
+                    "minimum": 0
+                }
+            }
+        })
+    );
+    assert_eq!(
+        schemas["DestinationKind"],
+        json!({
+            "type": "string",
+            "description": "Tipo di destinazione. `number` di [`Destination`] porta il numero o il\nnome dell'elemento; i valori su MongoDB sono quelli di serde, in\nsnake_case, e un tipo nuovo (per esempio `voicemail`) si aggiunge senza\nmigrare i documenti.",
+            "enum": [
+                "extension", "queue", "ivr", "ring_group", "sound", "hangup", "external",
+                "voicemail", "voicemail_main", "conference", "actuator"
+            ]
+        })
+    );
+    assert_eq!(
+        schemas["Greeting"],
+        json!({
+            "type": "string",
+            "description": "Saluto della destinazione `voicemail`: i comandi `u`, `b` e `s` di\n`VoiceMail()`.",
+            "enum": ["unavailable", "busy", "none"]
+        })
+    );
+}
+
 /// Stesso testo di `bson::DateTime::try_to_rfc3339_string`, con e senza
 /// millisecondi, prima del 1970 e all'ultimo millisecondo del 9999.
 #[test]

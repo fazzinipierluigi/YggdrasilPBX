@@ -15,7 +15,7 @@
 
 use crate::error::TelephonyError;
 use crate::references::{Ref, ensure_number_free};
-use crate::route::{Destination, InboundRoute, list_inbound_routes};
+use crate::route::{InboundRoute, list_inbound_routes};
 use crate::validation::{validate_identifier, validate_name};
 use crate::voicemail::{Secret, validate_secret_pin};
 use mongodb::Database;
@@ -218,6 +218,10 @@ async fn exits_of(db: &Database, node: &Ref) -> Result<Vec<Ref>, TelephonyError>
             .await?
             .map(|queue| queue.references())
             .unwrap_or_default(),
+        Ref::Actuator(number) => crate::actuator::find_actuator_by_number(db, number)
+            .await?
+            .map(|actuator| actuator.references())
+            .unwrap_or_default(),
         Ref::Extension(number) => {
             let mut refs = crate::extension::find_extension(db, number)
                 .await?
@@ -260,7 +264,7 @@ async fn trunk_reachable_set(db: &Database) -> Result<HashSet<Ref>, TelephonyErr
         .await?
         .iter()
         .flat_map(InboundRoute::destinations)
-        .filter_map(Destination::target)
+        .filter_map(crate::references::target_of)
         .collect();
     reach(db, roots, None).await
 }

@@ -19,6 +19,7 @@ use yggdrasil_ui::server::{
     WebhookUpdateInput,
 };
 pub use yggdrasil_ui::server::{ManageError, Permissions};
+use yggdrasil_wire::actuators::ActuatorPatchInput;
 use yggdrasil_wire::voicemail::Folder;
 
 /// Versione del protocollo, scambiata nel primo messaggio.
@@ -1080,6 +1081,45 @@ pub enum Op {
     VaultSecretDelete {
         id: String,
     },
+    // Attuatori (Fase 5, pezzo 2, spec §19): le stesse funzioni del pannello
+    // (`ActuatorsBackend`). Nessuna operazione esegue un passo e nessuna
+    // porta o restituisce il valore di un segreto: i passi citano solo
+    // l'identificatore della credenziale.
+    /// Attuatori del tenant, per numero, a pagine (`Actuators: Elenco`).
+    ActuatorsList {
+        after: String,
+    },
+    /// Un attuatore con i dati dell'editor (`Actuators: Lettura`); `id` è
+    /// l'identificatore o il numero.
+    ActuatorGet {
+        id: String,
+    },
+    /// Attuatore nuovo con il solo riaggancio (`Actuators: Scrittura`).
+    ActuatorCreate {
+        number: String,
+        name: String,
+        description: String,
+    },
+    /// Modifica parziale; `steps` è la lista intera dei passi. Risponde
+    /// con le righe del 422 dei passi (vuote: salvato).
+    ActuatorUpdate {
+        id: String,
+        patch: ActuatorPatchInput,
+    },
+    ActuatorDelete {
+        id: String,
+    },
+    /// Registro delle esecuzioni, dalla più recente; `outcome` vuoto: tutti.
+    ActuatorRunsList {
+        id: String,
+        after: String,
+        outcome: String,
+    },
+    /// Un'esecuzione con i passi (`Actuators: Lettura`).
+    ActuatorRunGet {
+        id: String,
+        run_id: String,
+    },
 }
 
 /// File scritto da `ContactsExportPath`.
@@ -1463,6 +1503,13 @@ impl Op {
             Self::VaultSecretUpdate { .. } => "vault_secret_update",
             Self::VaultSecretSetValue { .. } => "vault_secret_set_value",
             Self::VaultSecretDelete { .. } => "vault_secret_delete",
+            Self::ActuatorsList { .. } => "actuators_list",
+            Self::ActuatorGet { .. } => "actuator_get",
+            Self::ActuatorCreate { .. } => "actuator_create",
+            Self::ActuatorUpdate { .. } => "actuator_update",
+            Self::ActuatorDelete { .. } => "actuator_delete",
+            Self::ActuatorRunsList { .. } => "actuator_runs_list",
+            Self::ActuatorRunGet { .. } => "actuator_run_get",
         }
     }
 
@@ -1726,7 +1773,14 @@ impl Op {
             | Self::VaultSecretCreate { .. }
             | Self::VaultSecretUpdate { .. }
             | Self::VaultSecretSetValue { .. }
-            | Self::VaultSecretDelete { .. } => false,
+            | Self::VaultSecretDelete { .. }
+            | Self::ActuatorsList { .. }
+            | Self::ActuatorGet { .. }
+            | Self::ActuatorCreate { .. }
+            | Self::ActuatorUpdate { .. }
+            | Self::ActuatorDelete { .. }
+            | Self::ActuatorRunsList { .. }
+            | Self::ActuatorRunGet { .. } => false,
         }
     }
 }
@@ -2753,6 +2807,27 @@ mod tests {
                 value: Secret(s()),
             },
             Op::VaultSecretDelete { id: s() },
+            Op::ActuatorsList { after: s() },
+            Op::ActuatorGet { id: s() },
+            Op::ActuatorCreate {
+                number: s(),
+                name: s(),
+                description: s(),
+            },
+            Op::ActuatorUpdate {
+                id: s(),
+                patch: ActuatorPatchInput::default(),
+            },
+            Op::ActuatorDelete { id: s() },
+            Op::ActuatorRunsList {
+                id: s(),
+                after: s(),
+                outcome: s(),
+            },
+            Op::ActuatorRunGet {
+                id: s(),
+                run_id: s(),
+            },
             Op::MyTokensList { after: s() },
             Op::MyTokenGet { id: s() },
             Op::MyTokenCreate {
@@ -2778,7 +2853,7 @@ mod tests {
     #[test]
     fn op_name_is_the_wire_tag_for_every_variant() {
         let ops = all_ops();
-        assert_eq!(ops.len(), 257);
+        assert_eq!(ops.len(), 264);
         let mut names = std::collections::HashSet::new();
         for op in ops {
             let wire = serde_json::to_value(&op).unwrap();
@@ -3050,6 +3125,49 @@ mod tests {
                 .iter()
                 .all(|op| !op.name().starts_with("vault_") || !op.is_platform())
         );
+    }
+
+    /// Nomi di filo degli attuatori; nessuna operazione della piattaforma, e
+    /// la modifica parziale viaggia come la v1 (campo assente: invariato).
+    #[test]
+    fn actuator_ops_wire_shape() {
+        let names: Vec<&str> = all_ops()
+            .iter()
+            .map(Op::name)
+            .filter(|name| name.starts_with("actuator"))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "actuators_list",
+                "actuator_get",
+                "actuator_create",
+                "actuator_update",
+                "actuator_delete",
+                "actuator_runs_list",
+                "actuator_run_get",
+            ]
+        );
+        assert!(
+            all_ops()
+                .iter()
+                .all(|op| !op.name().starts_with("actuator") || !op.is_platform())
+        );
+        let update = Op::ActuatorUpdate {
+            id: "a1".into(),
+            patch: ActuatorPatchInput {
+                enabled: Some(false),
+                error_sound: Some(None),
+                ..ActuatorPatchInput::default()
+            },
+        };
+        assert_eq!(
+            serde_json::to_value(&update).unwrap(),
+            serde_json::json!({"op": "actuator_update", "id": "a1",
+                "patch": {"enabled": false, "error_sound": null}})
+        );
+        let back: Op = serde_json::from_value(serde_json::to_value(&update).unwrap()).unwrap();
+        assert_eq!(back, update);
     }
 
     /// Nomi di filo dei webhook e forma di una rotazione.

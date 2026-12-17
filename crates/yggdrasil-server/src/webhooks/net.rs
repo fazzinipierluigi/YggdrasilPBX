@@ -1,6 +1,7 @@
 //! Rete in uscita dei webhook (spec §11): classi degli indirizzi, reti
 //! aperte dalla piattaforma, politica di destinazione, risolutore, client per
-//! tenant e invio di un tentativo ([`deliver`]).
+//! tenant e invio di un tentativo ([`deliver`]). Gli stessi controlli valgono
+//! per i passi HTTP degli attuatori ([`send_step`]).
 
 use std::collections::HashMap;
 use std::error::Error as StdError;
@@ -10,9 +11,13 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
-use reqwest::header::RETRY_AFTER;
+use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, RETRY_AFTER};
 use serde::{Deserialize, Serialize};
+use yggdrasil_heimdall::error::StepErrorCode;
+use yggdrasil_heimdall::http::{HttpReply, PreparedRequest};
+use yggdrasil_heimdall::limits::MAX_RESPONSE_BYTES;
 use yggdrasil_telephony::security::Cidr;
+use yggdrasil_wire::flow::HttpMethod;
 
 use super::policy::{AttemptError, AttemptOutcome, parse_retry_after};
 use super::sign::SignedRequest;
@@ -615,6 +620,141 @@ pub async fn deliver(
         error,
         retry_after,
     }
+}
+
+/// Codice d'errore di un tentativo → codice d'errore di un passo (§8.4).
+fn step_code(error: AttemptError) -> StepErrorCode {
+    match error {
+        AttemptError::Timeout => StepErrorCode::Timeout,
+        AttemptError::Tls => StepErrorCode::Tls,
+        AttemptError::BlockedAddress => StepErrorCode::Blocked,
+        AttemptError::InsecureUrl => StepErrorCode::Insecure,
+        AttemptError::Connect
+        | AttemptError::Dns
+        | AttemptError::Redirect
+        | AttemptError::HttpStatus
+        | AttemptError::Internal => StepErrorCode::Network,
+    }
+}
+
+fn step_method(method: HttpMethod) -> reqwest::Method {
+    match method {
+        HttpMethod::Get => reqwest::Method::GET,
+        HttpMethod::Head => reqwest::Method::HEAD,
+        HttpMethod::Post => reqwest::Method::POST,
+        HttpMethod::Put => reqwest::Method::PUT,
+        HttpMethod::Patch => reqwest::Method::PATCH,
+        HttpMethod::Delete => reqwest::Method::DELETE,
+    }
+}
+
+/// Intestazioni della richiesta preparata. I valori sono marcati sensibili
+/// (possono portare il segreto): `reqwest` e `hyper` non li mostrano.
+fn step_headers(request: &PreparedRequest) -> Result<HeaderMap, StepErrorCode> {
+    let mut headers = HeaderMap::new();
+    for (name, value) in &request.headers {
+        let name = HeaderName::from_bytes(name.as_bytes()).map_err(|_| StepErrorCode::Network)?;
+        let mut value = HeaderValue::from_str(value).map_err(|_| StepErrorCode::Network)?;
+        value.set_sensitive(true);
+        headers.append(name, value);
+    }
+    if let Some(content_type) = &request.content_type
+        && !headers.contains_key(CONTENT_TYPE)
+    {
+        let value = HeaderValue::from_str(content_type).map_err(|_| StepErrorCode::Network)?;
+        headers.insert(CONTENT_TYPE, value);
+    }
+    Ok(headers)
+}
+
+/// Legge il corpo fino a [`MAX_RESPONSE_BYTES`]; oltre smette di leggere
+/// (la connessione si chiude) e dà `too_large`.
+async fn read_limited(
+    mut response: reqwest::Response,
+    origin: &str,
+) -> Result<Vec<u8>, StepErrorCode> {
+    let mut body = Vec::new();
+    loop {
+        match response.chunk().await {
+            Ok(Some(chunk)) => {
+                if body.len() + chunk.len() > MAX_RESPONSE_BYTES {
+                    return Err(StepErrorCode::TooLarge);
+                }
+                body.extend_from_slice(&chunk);
+            }
+            Ok(None) => return Ok(body),
+            Err(error) => return Err(step_code(translate(error, origin))),
+        }
+    }
+}
+
+/// La richiesta di un passo `http` degli attuatori (spec §12): gli stessi
+/// controlli di [`deliver`] (IP letterale, client del tenant con il
+/// risolutore che controlla tutti gli indirizzi a ogni connessione, reti
+/// aperte del momento), mai un redirect né un proxy, `timeout` sull'intera
+/// richiesta compresa la lettura, corpo al più 256 KiB. La richiesta si
+/// legge per riferimento: i suoi campi non si spostano (il suo `Drop` li
+/// azzera). Nessun valore della richiesta nei log: dell'URL solo l'origine,
+/// e il testo di `reqwest` solo a `debug`.
+///
+/// Copie non azzerate (rischio residuo accettato): `reqwest::Url` (query con
+/// il segreto in modo `query`), i `HeaderValue` di `http` (intestazione di
+/// `auth`, marcate sensibili), il corpo copiato in `reqwest::Body` e i
+/// buffer di `hyper` durante l'invio. Vivono quanto la richiesta e nessuna
+/// finisce in un log o in un errore: le librerie non le azzerano alla
+/// caduta.
+///
+/// L'origine nel log di `debug` di [`translate`] è statica: la compilazione
+/// rifiuta variabili in schema, host e porta (`host_template_rejected`) e qui
+/// si rifiutano credenziali nell'URL, quindi schema, host e porta vengono
+/// solo dal testo salvato del passo, mai da un modello.
+pub async fn send_step(
+    shared: &WebhooksShared,
+    tenant: &str,
+    request: &PreparedRequest,
+    timeout: Duration,
+) -> Result<HttpReply, StepErrorCode> {
+    let url = reqwest::Url::parse(&request.url).map_err(|_| StepErrorCode::Blocked)?;
+    let https = match url.scheme() {
+        "https" => true,
+        "http" => false,
+        _ => return Err(StepErrorCode::Blocked),
+    };
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(StepErrorCode::Blocked);
+    }
+    if let Some(ip) = literal_ip(&url) {
+        check_addresses(&[ip], https, tenant, &shared.networks(), &shared.policy()).map_err(
+            |error| match error {
+                DestinationError::Blocked => StepErrorCode::Blocked,
+                DestinationError::Insecure => StepErrorCode::Insecure,
+            },
+        )?;
+    }
+    let client = shared
+        .clients()
+        .client_for(shared, tenant, https)
+        .map_err(step_code)?;
+    let origin = origin(&url);
+    let mut builder = client
+        .request(step_method(request.method), url)
+        .headers(step_headers(request)?)
+        .timeout(timeout);
+    if let Some(body) = &request.body {
+        builder = builder.body(body.clone());
+    }
+    let exchange = async {
+        let response = builder
+            .send()
+            .await
+            .map_err(|error| step_code(translate(error, &origin)))?;
+        let status = response.status().as_u16();
+        let body = read_limited(response, &origin).await?;
+        Ok(HttpReply { status, body })
+    };
+    tokio::time::timeout(timeout, exchange)
+        .await
+        .unwrap_or(Err(StepErrorCode::Timeout))
 }
 
 #[cfg(test)]

@@ -122,7 +122,7 @@ impl Ivr {
     pub fn references(&self) -> Vec<Ref> {
         std::iter::once(Ref::Sound(self.greeting.clone()))
             .chain(self.invalid_sound.iter().cloned().map(Ref::Sound))
-            .chain(self.destinations().filter_map(Destination::target))
+            .chain(self.destinations().filter_map(crate::references::target_of))
             .chain(self.external_class.iter().cloned().map(Ref::Class))
             .collect()
     }
@@ -194,7 +194,7 @@ async fn check_ivr(db: &Database, ivr: &Ivr) -> Result<(), TelephonyError> {
     // anche quando l'IVR è nuovo.
     let destinations: Vec<&Destination> = ivr
         .destinations()
-        .filter(|destination| destination.target().as_ref() != Some(&own))
+        .filter(|destination| crate::references::target_of(destination).as_ref() != Some(&own))
         .collect();
     check_destinations(db, &destinations, ivr.external_class.as_deref()).await?;
     // Un IVR raggiungibile da trunk porta solo a sale che lo ammettono.

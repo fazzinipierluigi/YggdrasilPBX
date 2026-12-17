@@ -49,13 +49,16 @@ pub enum Module {
     /// Portafoglio credenziali del tenant: segreti usati da attuatori,
     /// instradamenti dinamici e script (il valore non si rilegge mai).
     Vault,
+    /// Attuatori: interni che eseguono una sequenza di passi (chiamate HTTP,
+    /// audio, cifre, destinazioni).
+    Actuators,
 }
 
 impl Module {
     /// Tutti i moduli, nell'ordine delle varianti: il catalogo dei moduli
     /// (API e interfacce dei ruoli) si genera da qui, così un modulo nuovo
     /// compare da solo.
-    pub const ALL: [Module; 25] = [
+    pub const ALL: [Module; 26] = [
         Module::Extensions,
         Module::Trunks,
         Module::Queues,
@@ -81,6 +84,7 @@ impl Module {
         Module::PersonalTokens,
         Module::WebCti,
         Module::Vault,
+        Module::Actuators,
     ];
 
     /// Nome italiano del modulo, per le interfacce dei ruoli.
@@ -111,6 +115,7 @@ impl Module {
             Module::PersonalTokens => "Token personali",
             Module::WebCti => "Web CTI",
             Module::Vault => "Credenziali",
+            Module::Actuators => "Attuatori",
         }
     }
 
@@ -148,6 +153,9 @@ impl Module {
                 "Pagina dell'utente per il proprio interno: presenza, chiamate, storico e segreteria."
             }
             Module::Vault => "Segreti usati da attuatori, instradamenti dinamici e script.",
+            Module::Actuators => {
+                "Interni che eseguono una sequenza di passi: chiamate HTTP, audio, cifre, destinazioni"
+            }
         }
     }
 }
@@ -253,7 +261,7 @@ mod tests {
     #[test]
     fn all_lists_every_module_once_in_order() {
         assert!(Module::ALL.windows(2).all(|pair| pair[0] < pair[1]));
-        assert_eq!(Module::ALL.last(), Some(&Module::Vault));
+        assert_eq!(Module::ALL.last(), Some(&Module::Actuators));
         assert_eq!(Module::Users.label_it(), "Utenti e ruoli");
         assert_eq!(Module::Applications.label_it(), "Applicazioni");
         for module in Module::ALL {
@@ -307,17 +315,31 @@ mod tests {
         );
     }
 
-    /// `Vault`: ultimo in `ALL` (25 moduli), con etichetta e descrizione dei
-    /// Valori.
+    /// `Vault`: penultimo in `ALL` (dopo di lui solo `Actuators`), con
+    /// etichetta e descrizione dei Valori.
     #[test]
-    fn vault_module_is_last_of_25() {
-        assert_eq!(Module::ALL.len(), 25);
-        assert_eq!(Module::ALL.last(), Some(&Module::Vault));
+    fn vault_module_is_second_to_last() {
+        assert_eq!(Module::ALL[24], Module::Vault);
         assert_eq!(Module::Vault.label_it(), "Credenziali");
         assert_eq!(
             Module::Vault.description_it(),
             "Segreti usati da attuatori, instradamenti dinamici e script."
         );
+    }
+
+    /// `Actuators`: ultimo in `ALL` (26 moduli), con etichetta e descrizione
+    /// dei Valori; si scrive su MongoDB col nome della variante.
+    #[test]
+    fn actuators_module_is_last_of_26() {
+        assert_eq!(Module::ALL.len(), 26);
+        assert_eq!(Module::ALL.last(), Some(&Module::Actuators));
+        assert_eq!(Module::Actuators.label_it(), "Attuatori");
+        assert_eq!(
+            Module::Actuators.description_it(),
+            "Interni che eseguono una sequenza di passi: chiamate HTTP, audio, cifre, destinazioni"
+        );
+        let value = mongodb::bson::to_bson(&Module::Actuators).unwrap();
+        assert_eq!(value, mongodb::bson::Bson::String("Actuators".to_string()));
     }
 
     #[test]

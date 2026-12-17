@@ -168,7 +168,7 @@ mod tests {
     }
 
     /// Un token personale non riceve i tre moduli di identità: falso
-    /// esattamente per quelli, vero per gli altri ventidue.
+    /// esattamente per quelli, vero per gli altri ventitré.
     #[test]
     fn grantable_to_personal_tokens_excludes_identity_modules() {
         let denied = [Module::Users, Module::Applications, Module::PersonalTokens];
@@ -184,7 +184,7 @@ mod tests {
                 .iter()
                 .filter(|module| grantable_to_personal_tokens(**module))
                 .count(),
-            22
+            23
         );
     }
 
@@ -203,6 +203,22 @@ mod tests {
         assert!(Module::ALL.contains(&Module::Vault));
         assert!(grantable_to_applications(Module::Vault));
         assert!(grantable_to_personal_tokens(Module::Vault));
+    }
+
+    /// `Actuators`: concedibile sia alle applicazioni sia ai token personali
+    /// (spec degli attuatori, §15, Ruling 21).
+    #[test]
+    fn actuators_module_listed_and_grantable() {
+        assert!(Module::ALL.contains(&Module::Actuators));
+        assert!(grantable_to_applications(Module::Actuators));
+        assert!(grantable_to_personal_tokens(Module::Actuators));
+        assert_eq!(
+            Module::ALL
+                .iter()
+                .filter(|module| grantable_to_applications(**module))
+                .count(),
+            22
+        );
     }
 
     /// Un'applicazione può ricevere `Presence`, a differenza di `Users` e

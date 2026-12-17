@@ -119,9 +119,14 @@ instradamento e destinazioni, e un ripiego dichiarato copre il server assente.
   `YGG_FLOW_HANDLED`, scrive `TIMEOUT(absolute)=3` ed entra in Stasis. L'exten del numero nel
   context interno (`tenant-{slug}-sys_internal`) e ogni destinazione `actuator` fanno
   `Goto(tenant-{slug}-act_{numero},s,1)`.
-- **Presa del canale**: la prima azione del server è sostituire il `TIMEOUT(absolute)` con una
-  **rete di sicurezza** pari al limite complessivo della sequenza più 15 s **[scelta nostra]**
-  (Ruling 5); poi manda `ring` (indicazione di squillo) se il canale non ha risposto.
+- **Presa del canale**: la prima azione del server **sul canale** è sostituire il
+  `TIMEOUT(absolute)` con una **rete di sicurezza** pari al limite complessivo della sequenza più
+  15 s **[scelta nostra]** (Ruling 5); poi manda `ring` (indicazione di squillo) se il canale non
+  ha risposto. Prima vengono le letture dell'ammissione (§27): `CONTEXT` del canale via ARI,
+  tenant e attuatore da MongoDB, controllo che il canale stia nel context del suo attuatore,
+  attuatore acceso, permesso di concorrenza. Tutto entro i 3 s di `s` (un `warn` oltre 2 s); se
+  nel frattempo il canale è caduto (per esempio `T` scattato dopo un MongoDB lento), la sessione
+  esce senza toccarlo e senza documento.
 - **Risposta pigra** **[scelta nostra]** (Ruling 15): il server risponde (`answer`) solo al primo
   passo che usa l'audio (Riproduci, Leggi cifre); una sequenza di soli HTTP e destinazioni non
   risponde mai (nessun addebito per chi chiama da un trunk, la destinazione squilla normalmente).
@@ -130,11 +135,13 @@ instradamento e destinazioni, e un ripiego dichiarato copre il server assente.
   `g` + i primi 12 caratteri esadecimali dello SHA-256 della destinazione serializzata (tipo,
   numero, priorità, saluto). Ogni exten azzera `TIMEOUT(absolute)` e contiene i passi di
   `AppTargets::steps` (classe esterna, priorità della coda, controllo di esistenza): il dialplan
-  resta l'unico a sapere come si raggiunge una destinazione. Il server scrive
-  `YGG_FLOW_HANDLED=1`, azzera `TIMEOUT(absolute)` e fa `continue` verso
-  `(tenant-{slug}-act_{numero}, g…, 1)`. Il nome dipende dal contenuto: una modifica dei passi
-  durante una chiamata non manda la chiamata in corso altrove; se la destinazione è sparita il
-  `continue` fallisce e vale l'errore.
+  resta l'unico a sapere come si raggiunge una destinazione. Il server controlla che l'exten
+  esista (`DIALPLAN_EXISTS({context},g…,1)` via ARI), scrive `YGG_FLOW_HANDLED=1`, azzera
+  `TIMEOUT(absolute)` e fa `continue` verso `(tenant-{slug}-act_{numero}, g…, 1)`. Il nome
+  dipende dal contenuto: una modifica dei passi durante una chiamata non manda la chiamata in
+  corso altrove; se la destinazione è sparita vale l'errore (`failed`, codice `call`, sul
+  percorso del passo `goto`), e l'exten `i` del context copre la modifica fra il controllo e il
+  `continue` (correzione del Task 1: ARI accetta un `continue` verso un exten assente).
 - **Fine, riaggancio**: il server chiude il canale.
 - **Errore, limite, rifiuto**: il server fa `continue` verso l'exten **`err`** del context, che
   azzera `TIMEOUT(absolute)`, riproduce l'audio d'errore dell'attuatore (§13.1, `ss-noservice` se
@@ -226,7 +233,7 @@ deny_unknown_fields)]`; il pezzo 4 aggiunge `script`. Un campo sconosciuto o un 
 | `set` | `var`, `value` (modello) | Assegna. |
 | `wait` | `seconds` (1-60) | Attesa; il chiamante sente lo squillo se il canale non ha risposto, silenzio se ha risposto. |
 | `play` | `sound` (nome nella libreria del tenant) | Risponde se serve e riproduce fino in fondo. |
-| `read_digits` | `var`, `prompt` (audio facoltativo), `max_digits` (1-32), `timeout_s` (1-60), `terminator` (`#`, `*` o nessuno) | Risponde se serve; il prompt si interrompe alla prima cifra; si ferma a `max_digits`, al terminatore (escluso dal valore) o al tempo. Nessuna cifra: variabile vuota, non è un errore. |
+| `read_digits` | `var`, `prompt` (audio facoltativo), `max_digits` (1-32), `timeout_s` (1-60), `terminator` (`#`, `*` o nessuno) | Risponde se serve; il prompt si interrompe alla prima cifra; si ferma a `max_digits`, al terminatore (escluso dal valore) o al tempo; `timeout_s` è l'attesa **per ogni cifra**, non per l'insieme. Nessuna cifra: variabile vuota, non è un errore. |
 | `goto` | `destination` (`Destination`) | Termina: ritorno al dialplan (§7.2). |
 | `hangup` | — | Termina: riaggancio. |
 
@@ -349,8 +356,15 @@ Valori nel codice di heimdall **[scelta nostra]** (Ruling 12), come costanti doc
 - Il valore si ottiene con `Vault::resolve` **al momento del passo**, resta in `Zeroizing` e
   finisce solo nella richiesta. Non entra in nessuna variabile. Un'intestazione dei `headers`
   con lo stesso nome di quella dell'`auth` è 422.
-- Log e registro: dell'URL solo `origin()` nei log; nel registro l'URL con la query sostituita da
-  `?…` se `mode` è `query`.
+- Log e registro: dell'URL solo `origin()` nei log; nel registro l'URL **sempre** senza query né
+  frammento, qualunque sia il `mode` (§27: più sicuro del `?…` del solo modo `query`).
+- **Rischio accettato e sua difesa** (revisione finale, 2026-12-17): un attuatore manda il valore
+  di un segreto a un host remoto, per costruzione. Chi scrive un passo `http` con `auth` sceglie
+  anche l'host: con un host suo leggerebbe il valore. Per questo scrivere o cambiare un `auth`
+  richiede `Vault: Scrittura` (§15), cioè chi gestisce già i valori del portafoglio. La difesa
+  vera, il segreto legato alle origini ammesse (lista di host decisa da chi ha `Vault:
+  Scrittura`), è nel backlog del pezzo 4 («HTTP mediato dal server, controllo per host,
+  segreti»).
 
 ## 13. Attuatori
 
@@ -432,8 +446,10 @@ Collezione del tenant **`flow_runs`**, comune ai due domini con `flow.kind` **[s
   `vars` = valori dopo il passo (troncati a 256 caratteri).
 - **Conservazione**: TTL di 7 giorni su `started_at`, come le consegne dei webhook.
 - **Visibilità** (§15): con `Actuators: Lettura`. Numeri (`caller_number`, `dialed`,
-  `caller.*` nelle `vars`), corpi e valori delle variabili solo con `PersonalData: Lettura`;
-  senza, i numeri sono mascherati come nel registro chiamate e corpi e valori sono `null`.
+  `caller.*` nelle `vars`), `http.url`, corpi e valori delle variabili solo con `PersonalData:
+  Lettura`; senza, i numeri sono mascherati come nel registro chiamate e URL, corpi e valori sono
+  `null` (v1, pannello e TUI). L'URL va con i corpi perché il percorso può portare il valore di
+  qualunque variabile (`/verifica/{{pin}}`, `/sessione/{{token}}`, `{{caller.number}}`).
 - Indici: `{ "flow.kind": 1, "flow.id": 1, started_at: -1, _id: -1 }` e il TTL.
 
 ## 15. Chi può: modulo `Actuators`
@@ -444,8 +460,13 @@ Collezione del tenant **`flow_runs`**, comune ai due domini con `flow.kind` **[s
 - Seed **16**: `Actuators: Scrittura` al ruolo `tenant-admin`.
 - Concedibile ad applicazioni e token personali **[scelta nostra]** (Ruling 21): la f4b conta 22
   moduli concedibili.
-- Scrivere un passo con un `secret_id` richiede anche `Vault: Elenco` (per sapere che il
-  segreto esiste), altrimenti 403: chi non vede le credenziali non le usa per id indovinati.
+- Scrivere o cambiare un passo con un `auth` (creazione, o `PATCH` con `steps` che ne contengono
+  uno; v1, pannello e TUI) richiede anche **`Vault: Scrittura`**, altrimenti 403 (Ruling P6 del
+  piano, rivisto dalla revisione finale). Chi scrive l'`auth` sceglie anche l'host a cui va il
+  valore: con `Vault: Elenco` basterebbe un host proprio per leggere un segreto che il livello
+  `Elenco` non mostra mai (§12). `Vault: Elenco` resta il livello che serve per **elencare** le
+  credenziali nei selettori del pannello e della TUI. Un `PATCH` senza `steps` non chiede nulla
+  del portafoglio.
 
 ## 16. Modello dati e migrazioni
 
@@ -511,7 +532,8 @@ Collezione del tenant **`actuators`** (proprietario telephony):
     «Allora» e «Altrimenti» in `Collapsible`; un `http` con `on_error` ha la sotto-lista «In caso
     di errore». La modifica di un passo apre un `Sheet` con i campi del tipo: `Select` metodo,
     `Input` URL, righe di intestazioni (`Input` coppia, icona elimina), `Select` credenziale
-    (solo con `Vault: Elenco`, con il tipo accanto) e modo, `Select` tipo di corpo e `Textarea`,
+    (elenco solo con `Vault: Elenco`, salvataggio solo con `Vault: Scrittura`, con il tipo
+    accanto) e modo, `Select` tipo di corpo e `Textarea`,
     `Input type=number` tempo, `Switch` «qualunque stato», righe di estrazione; condizioni con
     `Select` variabile (predefinite e assegnate), `Select` operatore, `Input` valore; `Select`
     audio della libreria; selettore di destinazione condiviso. Suggerimento sotto i campi con
@@ -524,7 +546,8 @@ Collezione del tenant **`actuators`** (proprietario telephony):
   - `Alert` di avviso se `problems` non è vuota.
 - Testi in `yggdrasil-ui/src/actuators.rs`; server function in `ui_actuators.rs`, dichiarate come
   le altre (`ui_routes_declared`). Il selettore delle destinazioni offre «Attuatore» ovunque
-  (`DestinationChoices`).
+  (`DestinationChoices`), salvo le rotte in entrata: lì, fino al pezzo 3, il numero
+  dell'attuatore si scrive come testo libero, come per caselle e sale (§27).
 
 ## 19. TUI
 
@@ -593,7 +616,7 @@ cancellazione con conferma; registro e dettaglio di un'esecuzione. Operazioni nu
   `in_use` di audio, classe, interno destinazione; giro attuatore → ring group → attuatore;
   `Destination` in wire con JSON invariato.
 - **server, servizio e v1** (Mongo del pool): le 7 rotte, permessi (403 senza modulo e con
-  `secret_id` senza `Vault: Elenco`), 422 con `rows`, limite 200, `number` non modificabile,
+  `secret_id` senza `Vault: Scrittura`), 422 con `rows`, limite 200, `number` non modificabile,
   OpenAPI; vault: cancellazione di un segreto usato → 409 con `users`; `problems` con segreto
   cancellato a mano da Mongo.
 - **server, applicazione Stasis** con ARI finto (come i test di `calls_app`): argomenti non
@@ -722,7 +745,8 @@ con un percorso che risponde `{"status":"open"}`, uno lento (10 s) e uno 500.
 - Exten `g…` stabili e unici; destinazioni `external` con la classe; `hop_guard`.
 - Spazio dei numeri nei due sensi; `in_use` e giri con il nodo attuatore.
 - Spostamento di `Destination` in wire senza cambiare JSON né OpenAPI.
-- Permessi: `PersonalData` nel registro, `Vault: Elenco` per usare un `secret_id`.
+- Permessi: `PersonalData` nel registro (anche per `http.url`), `Vault: Scrittura` per usare
+  un `secret_id`.
 
 ## 26. Lasciato a chi costruisce
 
@@ -730,3 +754,36 @@ con un percorso che risponde `{"status":"open"}`, uno lento (10 s) e uno 500.
   nella TUI.
 - Posizione della voce «Attuatori» nel menu della TUI.
 - Testo esatto dei messaggi di validazione.
+
+## 27. Deviazioni nate dalla costruzione (revisione finale, 2026-12-17)
+
+- **§7.2, ammissione**: prima della rete di sicurezza il server legge `CONTEXT` del canale via
+  ARI, poi tenant e attuatore da MongoDB; controlla che il canale stia nel context
+  `actuator_context(slug, numero)` del suo attuatore (difesa in profondità: altrimenti `err`
+  senza documento), che l'attuatore sia acceso e che ci sia un posto nel limite di
+  concorrenza. La rete di sicurezza è quindi la prima azione **sul canale**, non la prima
+  dell'intera sessione: tutto deve stare nei 3 s di `s`, con un `warn` oltre 2 s. Se il
+  canale cade durante queste letture (per esempio `T` scattato dopo un MongoDB lento), la
+  sessione esce senza toccarlo: niente rete di sicurezza, niente `continue`, niente
+  riaggancio (taglierebbe l'audio d'errore del dialplan) e nessun documento.
+- **§7.2, `goto` non raggiunto**: `failed`, codice `call`, con il percorso del passo `goto`
+  (`RunEnd::Goto` porta il percorso).
+- **§12 e §14, URL nel registro**: sempre senza query né frammento, in ogni `mode`, invece del
+  `?…` del solo modo `query`. Il percorso resta e, potendo portare valori di variabili, si
+  vede solo con `PersonalData: Lettura` (§14).
+- **§12, maschera del modo `query`**: oltre al valore in chiaro e al base64 di `basic`, il
+  registro maschera anche la forma percent-encoded del valore (esadecimale maiuscolo e
+  minuscolo), quella che un server rimanda negli errori citando l'URL.
+- **§15, Ruling P6**: scrivere un `auth` chiede `Vault: Scrittura`, non `Vault: Elenco` (rischio
+  e difesa nella §12).
+- **§13.2 e §18, «Attuatore ovunque»**: non vale ancora per le rotte in entrata (pannello e TUI):
+  lì il numero dell'attuatore si scrive come testo libero, come per caselle e sale. Gli
+  attuatori entrano in `InboundFormOptions` con il pezzo 3, insieme a `DynamicRoute`.
+- **Audio e riaggancio (`HANGUP_GRACE`)**: Asterisk manda `PlaybackFinished` prima della caduta
+  del canale, quindi un riaggancio durante un audio poteva chiudere come `completed`. Se un
+  audio finisce prima della sua durata nota, la porta aspetta fino a 1,5 s la caduta del
+  canale (`HANGUP_GRACE`, correzione `ce4655e`, trovata dalla f5b). Costo: con un
+  `duration_ms` sbagliato nella libreria, ogni `play` può perdere fino a 1,5 s.
+- **Nome di un test del Review Focus 4**: il permesso che si rilascia anche su panic è provato
+  da `permit_released_on_drop_and_panic` (`heimdall/src/concurrency.rs`), non da
+  `permit_released_on_panic`.

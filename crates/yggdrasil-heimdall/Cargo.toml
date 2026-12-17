@@ -4,3 +4,27 @@ version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
+
+# Motore dei passi degli attuatori (Fase 5, pezzo 2): modello dei limiti, dei
+# codici d'errore e del registro delle esecuzioni, più il nome degli exten
+# `g…` del dialplan. Compilazione e motore arrivano nei Task 3 e 5.
+[dependencies]
+yggdrasil-wire = { workspace = true }
+yggdrasil-vault = { workspace = true }
+yggdrasil-db = { workspace = true }
+mongodb = { workspace = true }
+regex = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+jiff = { workspace = true }
+tokio = { workspace = true, features = ["sync", "time", "rt", "macros"] }
+tracing = { workspace = true }
+percent-encoding = { workspace = true }
+base64 = { workspace = true }
+zeroize = { workspace = true }
+futures = { workspace = true }
+
+[dev-dependencies]
+yggdrasil-testkit = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }

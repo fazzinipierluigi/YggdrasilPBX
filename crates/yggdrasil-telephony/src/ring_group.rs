@@ -108,8 +108,7 @@ impl RingGroup {
     /// classe. Gli interni membri no: si cancellano come i membri di una
     /// coda e la generazione li salta (vedi [`RingGroup::member_extensions`]).
     pub fn references(&self) -> Vec<Ref> {
-        self.no_answer
-            .target()
+        crate::references::target_of(&self.no_answer)
             .into_iter()
             .chain(self.external_class.iter().cloned().map(Ref::Class))
             .collect()

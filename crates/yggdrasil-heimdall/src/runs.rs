@@ -1,0 +1,499 @@
+//! Registro delle esecuzioni (spec §14): collezione `flow_runs` del tenant,
+//! comune ai due domini (`flow.kind`), scritta da heimdall. Qui le forme dei
+//! documenti, le migrazioni (indici e TTL) e la scrittura: un documento
+//! `running` all'inizio, un solo aggiornamento alla fine.
+
+use crate::engine::RunEnd;
+use crate::limits::{MAX_LOGGED_BODY, MAX_LOGGED_VAR, MAX_RUN_STEPS};
+use futures::TryStreamExt;
+use futures::future::BoxFuture;
+use mongodb::bson::oid::ObjectId;
+use mongodb::bson::{self, Bson, DateTime, Document, doc};
+use mongodb::options::{FindOptions, IndexOptions};
+use mongodb::{Database, IndexModel};
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::time::Duration;
+use yggdrasil_db::{DbError, MigrationSet, MigrationStep};
+use yggdrasil_wire::destination::Destination;
+
+pub const FLOW_RUNS_COLLECTION: &str = "flow_runs";
+
+/// Conservazione del registro: 7 giorni su `started_at`.
+const RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+/// Indice dell'elenco di un attuatore, dal più recente (nome predefinito).
+const LIST_INDEX: &str = "flow.kind_1_flow.id_1_started_at_-1__id_-1";
+const TTL_INDEX: &str = "started_at_1";
+
+/// Esito di un'esecuzione. `completed` = arrivo in fondo alla sequenza,
+/// `hangup` = passo `hangup` esplicito (Ruling P8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunOutcome {
+    Running,
+    Completed,
+    Hangup,
+    Goto,
+    CallerHangup,
+    Failed,
+    TimedOut,
+    Rejected,
+    Interrupted,
+}
+
+/// Esito di un passo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StepResult {
+    Ok,
+    Error,
+    /// Errore preso dal ramo `on_error`.
+    HandledError,
+    Cancelled,
+}
+
+/// Il flusso eseguito.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FlowRef {
+    /// `actuator` (dal pezzo 3 anche `route`).
+    pub kind: String,
+    pub id: ObjectId,
+    pub number: String,
+    pub name: String,
+}
+
+/// Errore che ha chiuso l'esecuzione.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunError {
+    pub code: String,
+    /// Percorso del passo; vuoto se l'errore non è di un passo.
+    pub step: String,
+}
+
+/// La richiesta HTTP di un passo. `request_body` è `None` se il passo usa
+/// una credenziale; `response_body` ha il segreto sostituito da `***`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HttpRecord {
+    pub method: String,
+    /// Solo origine e percorso: mai la query.
+    pub url: String,
+    #[serde(default)]
+    pub status: Option<u16>,
+    #[serde(default)]
+    pub bytes: Option<u32>,
+    #[serde(default)]
+    pub request_body: Option<String>,
+    #[serde(default)]
+    pub response_body: Option<String>,
+}
+
+/// Una variabile dopo un passo, valore troncato.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VarRecord {
+    pub name: String,
+    pub value: String,
+}
+
+/// Un passo eseguito.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StepRecord {
+    /// `2.then.0`.
+    pub path: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub started_ms: i64,
+    pub duration_ms: i64,
+    pub result: StepResult,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub http: Option<HttpRecord>,
+    /// `then` o `else`, solo per un `if`.
+    #[serde(default)]
+    pub branch: Option<String>,
+    #[serde(default)]
+    pub condition_results: Vec<bool>,
+    #[serde(default)]
+    pub vars: Vec<VarRecord>,
+}
+
+/// Il documento di `flow_runs`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FlowRun {
+    #[serde(rename = "_id")]
+    pub id: ObjectId,
+    pub flow: FlowRef,
+    pub call_id: String,
+    pub caller_number: String,
+    pub dialed: String,
+    pub started_at: DateTime,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_at: Option<DateTime>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<i64>,
+    pub outcome: RunOutcome,
+    /// Solo per l'esito `goto`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destination: Option<Destination>,
+    /// Solo per l'esito `failed`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<RunError>,
+    #[serde(default)]
+    pub steps: Vec<StepRecord>,
+}
+
+/// Al più `max` byte di `text`, su un confine di carattere.
+pub(crate) fn truncate_bytes(text: &str, max: usize) -> &str {
+    if text.len() <= max {
+        return text;
+    }
+    let mut end = max;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+fn to_b<T: Serialize>(value: &T) -> Result<Bson, DbError> {
+    bson::to_bson(value).map_err(|error| DbError::from(mongodb::error::Error::from(error)))
+}
+
+fn runs(db: &Database) -> mongodb::Collection<FlowRun> {
+    db.collection::<FlowRun>(FLOW_RUNS_COLLECTION)
+}
+
+/// Scrive il documento all'inizio dell'esecuzione (esito `running`).
+pub async fn start_run(db: &Database, run: &FlowRun) -> Result<ObjectId, DbError> {
+    runs(db).insert_one(run).await?;
+    Ok(run.id)
+}
+
+/// Applica i limiti del registro: 200 voci, corpi a 4 KiB, valori delle
+/// variabili a 256 caratteri. I segreti sono già mascherati dal motore.
+fn clamp_steps(mut steps: Vec<StepRecord>) -> Vec<StepRecord> {
+    steps.truncate(MAX_RUN_STEPS);
+    for step in &mut steps {
+        if let Some(http) = &mut step.http {
+            for body in [&mut http.request_body, &mut http.response_body]
+                .into_iter()
+                .flatten()
+            {
+                let cut = truncate_bytes(body, MAX_LOGGED_BODY).len();
+                body.truncate(cut);
+            }
+        }
+        for var in &mut step.vars {
+            if let Some((index, _)) = var.value.char_indices().nth(MAX_LOGGED_VAR) {
+                var.value.truncate(index);
+            }
+        }
+    }
+    steps
+}
+
+/// Chiude l'esecuzione con un solo aggiornamento. Un documento sparito (TTL)
+/// non è un errore.
+pub async fn finish_run(
+    db: &Database,
+    id: ObjectId,
+    end: &RunEnd,
+    steps: Vec<StepRecord>,
+    ended_at: DateTime,
+) -> Result<(), DbError> {
+    let collection = db.collection::<Document>(FLOW_RUNS_COLLECTION);
+    let Some(started) = collection
+        .find_one(doc! { "_id": id })
+        .projection(doc! { "started_at": 1 })
+        .await?
+    else {
+        return Ok(());
+    };
+    let started_at = started.get_datetime("started_at").copied().ok();
+    let (outcome, destination, error) = match end {
+        RunEnd::Completed => (RunOutcome::Completed, None, None),
+        RunEnd::Hangup => (RunOutcome::Hangup, None, None),
+        RunEnd::Goto { destination, .. } => (RunOutcome::Goto, Some(destination), None),
+        RunEnd::CallerHangup => (RunOutcome::CallerHangup, None, None),
+        RunEnd::TimedOut => (RunOutcome::TimedOut, None, None),
+        RunEnd::Failed { code, path } => (
+            RunOutcome::Failed,
+            None,
+            Some(RunError {
+                code: code.as_str().to_string(),
+                step: path.clone(),
+            }),
+        ),
+    };
+    let mut set = doc! {
+        "outcome": to_b(&outcome)?,
+        "ended_at": ended_at,
+        "steps": to_b(&clamp_steps(steps))?,
+    };
+    if let Some(started_at) = started_at {
+        set.insert(
+            "duration_ms",
+            ended_at.timestamp_millis() - started_at.timestamp_millis(),
+        );
+    }
+    if let Some(destination) = destination {
+        set.insert("destination", to_b(destination)?);
+    }
+    if let Some(error) = error {
+        set.insert("error", to_b(&error)?);
+    }
+    collection
+        .update_one(doc! { "_id": id }, doc! { "$set": set })
+        .await?;
+    Ok(())
+}
+
+/// Le esecuzioni `running` senza sessione diventano `interrupted` (avvio del
+/// server, riconnessione). Restituisce quante.
+///
+/// `keep` è l'istantanea delle esecuzioni vive e `cutoff` l'istante preso
+/// **prima** dell'istantanea: un'esecuzione cominciata dopo (sessione nata
+/// fra l'istantanea e questo aggiornamento) non è nell'istantanea ma ha
+/// `started_at >= cutoff`, e resta `running`.
+pub async fn interrupt_running(
+    db: &Database,
+    keep: &HashSet<ObjectId>,
+    cutoff: DateTime,
+) -> Result<u64, DbError> {
+    let keep: Vec<ObjectId> = keep.iter().copied().collect();
+    let result = db
+        .collection::<Document>(FLOW_RUNS_COLLECTION)
+        .update_many(
+            doc! {
+                "outcome": "running",
+                "_id": { "$nin": keep },
+                "started_at": { "$lt": cutoff },
+            },
+            doc! { "$set": { "outcome": "interrupted", "ended_at": DateTime::now() } },
+        )
+        .await?;
+    Ok(result.modified_count)
+}
+
+/// Il flusso di cui si elencano le esecuzioni.
+#[derive(Debug, Clone, Copy)]
+pub struct FlowFilter<'a> {
+    pub kind: &'a str,
+    pub id: ObjectId,
+}
+
+/// Esecuzioni di un flusso, dalla più recente, senza `steps`. `cursor` è
+/// `(started_at, _id)` dell'ultima riga della pagina precedente.
+pub async fn list_runs(
+    db: &Database,
+    flow: FlowFilter<'_>,
+    outcome: Option<RunOutcome>,
+    since: Option<DateTime>,
+    cursor: Option<(DateTime, ObjectId)>,
+    limit: i64,
+) -> Result<Vec<FlowRun>, DbError> {
+    let mut filter = doc! { "flow.kind": flow.kind, "flow.id": flow.id };
+    if let Some(outcome) = outcome {
+        filter.insert("outcome", to_b(&outcome)?);
+    }
+    let mut and: Vec<Document> = Vec::new();
+    if let Some(since) = since {
+        and.push(doc! { "started_at": { "$gte": since } });
+    }
+    if let Some((at, id)) = cursor {
+        and.push(doc! { "$or": [
+            { "started_at": { "$lt": at } },
+            { "started_at": at, "_id": { "$lt": id } },
+        ] });
+    }
+    if !and.is_empty() {
+        filter.insert(
+            "$and",
+            and.into_iter().map(Bson::Document).collect::<Vec<_>>(),
+        );
+    }
+    let options = FindOptions::builder()
+        .sort(doc! { "started_at": -1, "_id": -1 })
+        .projection(doc! { "steps": 0 })
+        .limit(limit)
+        .build();
+    let cursor = runs(db).find(filter).with_options(options).await?;
+    Ok(cursor.try_collect().await?)
+}
+
+/// Una esecuzione di un flusso (tipo e id, come [`list_runs`]), con i passi.
+pub async fn get_run(
+    db: &Database,
+    flow: FlowFilter<'_>,
+    run_id: ObjectId,
+) -> Result<Option<FlowRun>, DbError> {
+    Ok(runs(db)
+        .find_one(doc! { "_id": run_id, "flow.kind": flow.kind, "flow.id": flow.id })
+        .await?)
+}
+
+const NAMESPACE_NOT_FOUND: i32 = 26;
+const INDEX_NOT_FOUND: i32 = 27;
+
+fn indexes_up(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async move {
+        let runs = db.collection::<Document>(FLOW_RUNS_COLLECTION);
+        runs.create_index(
+            IndexModel::builder()
+                .keys(doc! { "flow.kind": 1, "flow.id": 1, "started_at": -1, "_id": -1 })
+                .options(IndexOptions::builder().name(LIST_INDEX.to_string()).build())
+                .build(),
+        )
+        .await?;
+        runs.create_index(
+            IndexModel::builder()
+                .keys(doc! { "started_at": 1 })
+                .options(
+                    IndexOptions::builder()
+                        .name(TTL_INDEX.to_string())
+                        .expire_after(RETENTION)
+                        .build(),
+                )
+                .build(),
+        )
+        .await?;
+        Ok(())
+    })
+}
+
+/// Toglie i due indici; i documenti restano. Un indice o una collezione che
+/// non ci sono non sono un errore.
+fn indexes_down(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async move {
+        let runs = db.collection::<Document>(FLOW_RUNS_COLLECTION);
+        for name in [LIST_INDEX, TTL_INDEX] {
+            match runs.drop_index(name).await {
+                Ok(()) => {}
+                Err(error)
+                    if matches!(
+                        error.kind.as_ref(),
+                        mongodb::error::ErrorKind::Command(command)
+                            if command.code == NAMESPACE_NOT_FOUND
+                                || command.code == INDEX_NOT_FOUND
+                    ) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(())
+    })
+}
+
+pub const HEIMDALL_MIGRATIONS: MigrationSet = MigrationSet {
+    owner: "yggdrasil-heimdall",
+    steps: &[MigrationStep {
+        version: 1,
+        description: "registro delle esecuzioni: indici e TTL di flow_runs",
+        up: indexes_up,
+        down: indexes_down,
+    }],
+};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mongodb::bson;
+
+    #[test]
+    fn run_outcome_serde_names() {
+        for (outcome, name) in [
+            (RunOutcome::Running, "running"),
+            (RunOutcome::Completed, "completed"),
+            (RunOutcome::Hangup, "hangup"),
+            (RunOutcome::Goto, "goto"),
+            (RunOutcome::CallerHangup, "caller_hangup"),
+            (RunOutcome::Failed, "failed"),
+            (RunOutcome::TimedOut, "timed_out"),
+            (RunOutcome::Rejected, "rejected"),
+            (RunOutcome::Interrupted, "interrupted"),
+        ] {
+            assert_eq!(
+                serde_json::to_string(&outcome).unwrap(),
+                format!("\"{name}\"")
+            );
+            assert_eq!(
+                bson::to_bson(&outcome).unwrap(),
+                bson::Bson::String(name.into())
+            );
+            let back: RunOutcome = serde_json::from_str(&format!("\"{name}\"")).unwrap();
+            assert_eq!(back, outcome);
+        }
+        for (result, name) in [
+            (StepResult::Ok, "ok"),
+            (StepResult::Error, "error"),
+            (StepResult::HandledError, "handled_error"),
+            (StepResult::Cancelled, "cancelled"),
+        ] {
+            assert_eq!(
+                serde_json::to_string(&result).unwrap(),
+                format!("\"{name}\"")
+            );
+        }
+    }
+
+    /// Il documento di §14 va su BSON e torna uguale; i campi facoltativi
+    /// assenti non si scrivono.
+    #[test]
+    fn flow_run_document_roundtrip() {
+        let run = FlowRun {
+            id: ObjectId::new(),
+            flow: FlowRef {
+                kind: "actuator".into(),
+                id: ObjectId::new(),
+                number: "600".into(),
+                name: "Cancello".into(),
+            },
+            call_id: "1700000000.1".into(),
+            caller_number: "201".into(),
+            dialed: "600".into(),
+            started_at: DateTime::from_millis(1_700_000_000_000),
+            ended_at: None,
+            duration_ms: None,
+            outcome: RunOutcome::Running,
+            destination: None,
+            error: None,
+            steps: vec![StepRecord {
+                path: "0".into(),
+                kind: "http".into(),
+                started_ms: 3,
+                duration_ms: 120,
+                result: StepResult::Ok,
+                error: None,
+                http: Some(HttpRecord {
+                    method: "GET".into(),
+                    url: "https://a.example/x".into(),
+                    status: Some(200),
+                    bytes: Some(12),
+                    request_body: None,
+                    response_body: Some("***".into()),
+                }),
+                branch: None,
+                condition_results: vec![],
+                vars: vec![VarRecord {
+                    name: "stato".into(),
+                    value: "open".into(),
+                }],
+            }],
+        };
+        let document = bson::to_document(&run).unwrap();
+        assert!(!document.contains_key("ended_at"));
+        assert!(!document.contains_key("destination"));
+        assert!(!document.contains_key("error"));
+        let first = document.get_array("steps").unwrap()[0]
+            .as_document()
+            .unwrap();
+        assert_eq!(first.get_str("type").unwrap(), "http");
+        let back: FlowRun = bson::from_document(document).unwrap();
+        assert_eq!(back, run);
+    }
+
+    #[test]
+    fn migration_set_shape() {
+        assert_eq!(HEIMDALL_MIGRATIONS.owner, "yggdrasil-heimdall");
+        assert_eq!(HEIMDALL_MIGRATIONS.steps.len(), 1);
+        assert_eq!(HEIMDALL_MIGRATIONS.steps[0].version, 1);
+    }
+}

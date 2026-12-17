@@ -74,7 +74,14 @@ e i passi la usano **per riferimento** (id). La Fase 6 vi aggiunge i provider AI
   valore, cancella.
 - Seed **15**: `Vault: Scrittura` al ruolo `tenant-admin`; nessun altro ruolo di sistema.
 - Concedibile alle applicazioni e ai token personali **[scelta nostra]** (Ruling 3): un
-  integratore può predisporre le credenziali da programma; non legge mai i valori.
+  integratore può predisporre le credenziali da programma; nessuna rotta né pagina gli mostra i
+  valori.
+- Nota (pezzo 2, revisione finale del 2026-12-17): gli attuatori mandano il valore di un
+  segreto a un host remoto per costruzione, e chi scrive il passo sceglie l'host. Per questo
+  usare una credenziale in un passo (scrivere o cambiare un `auth`) è riservato a chi ha `Vault:
+  Scrittura`, cioè a chi gestisce già i valori; `Vault: Elenco` basta solo per elencarle nei
+  selettori. Il legame fra segreto e host ammessi è nel backlog del pezzo 4 (spec degli
+  attuatori, §12 e §15).
 
 ## 7. Segreto
 

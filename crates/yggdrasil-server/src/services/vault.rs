@@ -643,15 +643,6 @@ pub async fn set_value(
     Ok(view_of(&secret))
 }
 
-/// Elenco dei nomi di chi usa il segreto, per il messaggio di rifiuto.
-fn names_of(references: &[Reference]) -> String {
-    references
-        .iter()
-        .map(|reference| reference.name.as_str())
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
 /// Cancella il segreto, salvo che sia usato da altre risorse (409 `in_use`).
 pub async fn delete(
     state: &AppState,
@@ -668,9 +659,7 @@ pub async fn delete(
             .await
             .map_err(map_vault_error)?;
         if !references.is_empty() {
-            return Err(ServiceError::SecretInUse {
-                message: format!("La credenziale è usata da: {}.", names_of(&references)),
-            });
+            return Err(ServiceError::SecretInUse { references });
         }
         secrets(&tenant.db)
             .delete_one(doc! { "_id": oid })

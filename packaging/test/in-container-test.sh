@@ -16,7 +16,7 @@
 #   in-container-test.sh               esegue il test
 #   in-container-test.sh --diagnostica stampa i log, segreti oscurati
 # E2E_SECTIONS (facoltativa): elenco di id di sezione separati da virgola
-# (16c..16v, f4a, f4b, f4c, f4d, f4e, f4f, f4g, f4h, f4i, f4j, f4k, f4l, f4m, f4n, f5a, 17, 18, 19, 19b, 20, 21; "post" = 17,18,19,19b,20,21). Assente o
+# (16c..16v, f4a, f4b, f4c, f4d, f4e, f4f, f4g, f4h, f4i, f4j, f4k, f4l, f4m, f4n, f5a, f5b, 17, 18, 19, 19b, 20, 21; "post" = 17,18,19,19b,20,21). Assente o
 # "all": gira tutto, come sempre. Con un elenco girano sempre le sezioni 1-16b
 # (installazione, controlli di base, UI) e solo le sezioni scelte, più quelle
 # da cui dipendono; le altre stampano «SALTATA <id> (E2E_SECTIONS)». Una
@@ -120,6 +120,14 @@
 #        che skip_section lascia definiti; ferma e riavvia il servizio due
 #        volte (chiave cancellata, ripristino completo a freddo) e rimette a
 #        posto i PID di riferimento
+#   f5b: f5a (e quindi f4a e 16c: login con mrossi, aiuti v_*); gira dopo la f5a
+#        con login propri (utenti e ruoli f5b-*), usa gli aiuti delle 16b, 16c,
+#        16e, 16i, 16m e 16n (v1d, v1_file, sipp_relay, sipp_count, calls_count,
+#        reload_ok_since, mongo_rec, bk_*, ca_endpoint_loaded, ast_cli…), che
+#        skip_section lascia definiti; avvia vmphone.py (container dei telefoni e
+#        del provider) e whreceiver.py (container alt); ferma e riavvia il
+#        servizio due volte (esecuzione interrotta, ripristino a freddo) e rimette
+#        a posto i PID di riferimento
 #   19b: 17 (sums_before)
 # Stato che una sezione saltata lascerebbe e che altre danno per scontato:
 # skip_prepare (oggi: la 16m toglie il trunk "reg" della 16c, che la 16r
@@ -527,9 +535,9 @@ e2e_filtered=0
 e2e_select() {
     local list="${E2E_SECTIONS:-all}" id dep
     local -a todo more
-    local -A deps=([16p]=16o [16q]=16p [16r]=16o [16s]=16o [16t]=16c [16u]=16c [16v]=16c [f4a]=16c [f4b]=16c [f4c]=16c [f4d]=16c [f4e]=16c [f4f]=16c [f4g]=16c [f4h]=16c [f4i]=16c [f4j]=16c [f4k]=16c [f4l]=16c [f4m]=16c [f4n]=16c [f5a]=f4a [19b]=17
+    local -A deps=([16p]=16o [16q]=16p [16r]=16o [16s]=16o [16t]=16c [16u]=16c [16v]=16c [f4a]=16c [f4b]=16c [f4c]=16c [f4d]=16c [f4e]=16c [f4f]=16c [f4g]=16c [f4h]=16c [f4i]=16c [f4j]=16c [f4k]=16c [f4l]=16c [f4m]=16c [f4n]=16c [f5a]=f4a [f5b]=16c [19b]=17
         [16f]=16d [16g]=16f [16k]="16i 16j" [16l]="16i 16j 16f" [16n]=16k)
-    local known=" 16c 16d 16e 16f 16g 16h 16i 16j 16k 16l 16m 16n 16o 16p 16q 16r 16s 16t 16u 16v f4a f4b f4c f4d f4e f4f f4g f4h f4i f4j f4k f4l f4m f4n f5a 17 18 19 19b 20 21 "
+    local known=" 16c 16d 16e 16f 16g 16h 16i 16j 16k 16l 16m 16n 16o 16p 16q 16r 16s 16t 16u 16v f4a f4b f4c f4d f4e f4f f4g f4h f4i f4j f4k f4l f4m f4n f5a f5b 17 18 19 19b 20 21 "
     list="${list// /}"
     case "$list" in "" | all) return 0 ;; esac
     e2e_filtered=1
@@ -11510,7 +11518,7 @@ check "grant, versioni di migrazione e indici letti da MongoDB" mongo_rec rubric
 sed 's/^/   | /' "$rec_relay_file"
 check "tenant-admin ha Contacts: Scrittura" grep -qx 'grant tenant-admin Contacts:Scrittura' "$rec_relay_file"
 check "privacy-admin ha Contacts: Nessuno" grep -qx 'grant privacy-admin Contacts:Nessuno' "$rec_relay_file"
-check "seed ACL con la versione 8 (poi la 9, la 10, la 11, la 12, la 13 e la 14, moduli Users, Applications, CallControl, Presence, PersonalTokens e WebCti della Fase 4)" grep -qE '^migrazioni yggdrasil-acl (.*,)?8,9,10,11,12,13,14,15$' "$rec_relay_file"
+check "seed ACL con la versione 8 (poi la 9, la 10, la 11, la 12, la 13 e la 14, moduli Users, Applications, CallControl, Presence, PersonalTokens e WebCti della Fase 4)" grep -qE '^migrazioni yggdrasil-acl (.*,)?8,9,10,11,12,13,14,15,16$' "$rec_relay_file"
 check "migrazioni della telefonia fino alla 18" grep -qE '^migrazioni yggdrasil-telephony (.*,)?18(,.*)?$' "$rec_relay_file"
 check "indici di contacts: numbers.key e sort_key" \
     test "$(grep -c '^indici-contacts .*numbers\.key.*sort_key' "$rec_relay_file")" = "1"
@@ -12413,7 +12421,7 @@ echo "-- 1. migrazione 19: indici di personal_contacts ed extensions, seed delle
 check "versioni di migrazione e indici letti da MongoDB" mongo_rec personali-seed
 sed 's/^/   | /' "$rec_relay_file"
 check "migrazioni della telefonia fino alla 19" grep -qE '^migrazioni yggdrasil-telephony (.*,)?19(,.*)?$' "$rec_relay_file"
-check "seed ACL ancora alla versione 8 più la 9, la 10, la 11, la 12, la 13, la 14 e la 15 (moduli della Fase 4 e Vault della Fase 5)" grep -qE '^migrazioni yggdrasil-acl (.*,)?8,9,10,11,12,13,14,15$' "$rec_relay_file"
+check "seed ACL ancora alla versione 8 più la 9, la 10, la 11, la 12, la 13, la 14 e la 15 (moduli della Fase 4 e Vault della Fase 5)" grep -qE '^migrazioni yggdrasil-acl (.*,)?8,9,10,11,12,13,14,15,16$' "$rec_relay_file"
 check "indice di personal_contacts { owner, numbers.key }" \
     grep -qF 'indice personal_contacts {"owner":1,"numbers.key":1} ' "$rec_relay_file"
 check "indice di personal_contacts { owner, sort_key, _id }" \
@@ -13295,7 +13303,7 @@ check "il file Yealink non ha righe remote_phonebook (directory spenta)" \
 echo "-- 1. migrazione 20 e predefiniti: seed ACL ancora 8 (più la 9, la 10, la 11, la 12 e la 13 della Fase 4); GET /api/v1/provisioning/directory spenta con i valori di §10.1; URL d'esempio con il token solo per Scrittura; valori fuori dai limiti -> 422"
 check "versioni di migrazione lette da MongoDB" mongo_rec personali-seed
 check "migrazioni della telefonia fino alla 20" grep -qE '^migrazioni yggdrasil-telephony (.*,)?20(,.*)?$' "$rec_relay_file"
-check "seed ACL ancora alla versione 8 più la 9, la 10, la 11, la 12, la 13, la 14 e la 15 (moduli della Fase 4 e Vault della Fase 5)" grep -qE '^migrazioni yggdrasil-acl (.*,)?8,9,10,11,12,13,14,15$' "$rec_relay_file"
+check "seed ACL ancora alla versione 8 più la 9, la 10, la 11, la 12, la 13, la 14 e la 15 (moduli della Fase 4 e Vault della Fase 5)" grep -qE '^migrazioni yggdrasil-acl (.*,)?8,9,10,11,12,13,14,15,16$' "$rec_relay_file"
 ui_status=$(v1d dv-predefiniti GET "/api/v1/provisioning/directory" "$acme_cookie")
 check "GET /api/v1/provisioning/directory -> 200: spenta, tre elenchi, 1000 voci, 60 minuti, nessun prefisso, mai salvata (stato $ui_status)" \
     test "$ui_status $(json_get /root/ui-dv-predefiniti.body '(d["enabled"], d["extensions"], d["shared"], d["personal"], d["max_entries"], d["refresh_min"], d["outside_prefix"], d["updated_at"], d["url_masked"], d["plain_http"])')" \
@@ -14136,7 +14144,7 @@ check "OpenAPI 3.1 con la versione del pacchetto ($YGGDRASIL_VERSION)" \
 # platform/firmware) le sezioni 16o-16s e 16v e quelle del pezzo 8b (sicurezza,
 # backup, SIP TLS: /api/v1/platform/security, platform/backup,
 # platform/sip-tls): qui restano fuori dal confronto.
-f4a_routes=$(v_get f4a openapi '"|".join(sorted(m.upper() + " " + p for p, ops in d["paths"].items() for m in ops if m in ("get", "post", "put", "patch", "delete") and not p.startswith(("/api/v1/applications", "/api/v1/credential", "/api/v1/contacts", "/api/v1/me/contacts", "/api/v1/me/settings", "/api/v1/cdr", "/api/v1/calls", "/api/v1/platform/calls", "/api/v1/presence", "/api/v1/extensions", "/api/v1/hot-desks", "/api/v1/trunks", "/api/v1/outbound-routes", "/api/v1/inbound-routes", "/api/v1/classes-of-service", "/api/v1/schedules", "/api/v1/settings", "/api/v1/sounds", "/api/v1/ivrs", "/api/v1/ring-groups", "/api/v1/page-groups", "/api/v1/parking-lots", "/api/v1/conference-rooms", "/api/v1/voicemail-boxes", "/api/v1/recordings", "/api/v1/queues", "/api/v1/phones", "/api/v1/phone-models", "/api/v1/phone-templates", "/api/v1/phone-files", "/api/v1/provisioning", "/api/v1/firmware", "/api/v1/platform/provisioning", "/api/v1/platform/tftp", "/api/v1/platform/firmware", "/api/v1/platform/security", "/api/v1/platform/backup", "/api/v1/platform/sip-tls", "/api/v1/platform/webhook-networks", "/api/v1/me/tokens", "/api/v1/personal-tokens", "/api/v1/vault")) and p not in ("/api/v1/events", "/api/v1/events/types")))')
+f4a_routes=$(v_get f4a openapi '"|".join(sorted(m.upper() + " " + p for p, ops in d["paths"].items() for m in ops if m in ("get", "post", "put", "patch", "delete") and not p.startswith(("/api/v1/applications", "/api/v1/credential", "/api/v1/contacts", "/api/v1/me/contacts", "/api/v1/me/settings", "/api/v1/cdr", "/api/v1/calls", "/api/v1/platform/calls", "/api/v1/presence", "/api/v1/extensions", "/api/v1/hot-desks", "/api/v1/trunks", "/api/v1/outbound-routes", "/api/v1/inbound-routes", "/api/v1/classes-of-service", "/api/v1/schedules", "/api/v1/settings", "/api/v1/sounds", "/api/v1/ivrs", "/api/v1/ring-groups", "/api/v1/page-groups", "/api/v1/parking-lots", "/api/v1/conference-rooms", "/api/v1/voicemail-boxes", "/api/v1/recordings", "/api/v1/queues", "/api/v1/phones", "/api/v1/phone-models", "/api/v1/phone-templates", "/api/v1/phone-files", "/api/v1/provisioning", "/api/v1/firmware", "/api/v1/platform/provisioning", "/api/v1/platform/tftp", "/api/v1/platform/firmware", "/api/v1/platform/security", "/api/v1/platform/backup", "/api/v1/platform/sip-tls", "/api/v1/platform/webhook-networks", "/api/v1/me/tokens", "/api/v1/personal-tokens", "/api/v1/vault", "/api/v1/actuators")) and p not in ("/api/v1/events", "/api/v1/events/types")))')
 echo "   | rotte: $f4a_routes"
 check "le rotte dell'OpenAPI, tolte quelle dei pezzi 2, 7a, 7b, 8a e 8b (telefoni, provisioning, firmware, TFTP, sicurezza, backup, SIP TLS) e le due degli eventi, sono esattamente le 20 di §10.2 e §10.3" test "$f4a_routes" = "$f4a_routes_expected"
 
@@ -14188,9 +14196,9 @@ f4a_show sistema "$ui_status"
 check "PATCH del ruolo di sistema tenant-admin -> 403 forbidden (stato $ui_status)" test "$ui_status $(f4a_code sistema)" = "403 forbidden"
 ui_status=$(v_v1 f4a moduli GET /api/v1/permissions/modules "$f4a_admin")
 f4a_show moduli "$ui_status"
-check "GET /api/v1/permissions/modules -> 200, 25 moduli (con Applications del pezzo 2, CallControl del pezzo 5, Presence del pezzo 6, PersonalTokens del pezzo 10 WebCti del pezzo 11 e Vault della Fase 5), Users «Utenti e ruoli» con i quattro livelli (stato $ui_status)" \
+check "GET /api/v1/permissions/modules -> 200, 26 moduli (con Applications del pezzo 2, CallControl del pezzo 5, Presence del pezzo 6, PersonalTokens del pezzo 10 WebCti del pezzo 11 Vault e Actuators della Fase 5), Users «Utenti e ruoli» con i quattro livelli (stato $ui_status)" \
     test "$ui_status $(v_get f4a moduli '(len(d["items"]), [(m["label"], m["levels"]) for m in d["items"] if m["module"] == "Users"])')" \
-    = "200 (25, [('Utenti e ruoli', ['Nessuno', 'Elenco', 'Lettura', 'Scrittura'])])"
+    = "200 (26, [('Utenti e ruoli', ['Nessuno', 'Elenco', 'Lettura', 'Scrittura'])])"
 
 echo "-- 4. operatore: password generata e ruolo centralinista; sessione limitata (403 password_change_required altrove, anche nella REST e nella TUI); cambio; poi legge gli interni e non li scrive"
 ui_status=$(v_v1 f4a operatore POST /api/v1/users "$f4a_admin" \
@@ -14735,8 +14743,8 @@ f4b_app_id=$(v_get f4b app 'd["id"]')
 check "POST /api/v1/applications f4b-gestionale -> 201, attiva, tre voci, nessun token (stato $ui_status)" \
     test "$ui_status $(v_get f4b app '(d["active"], sorted((g["module"], g["level"]) for g in d["grants"] if g["level"] != "Nessuno"), d["active_tokens"])')" \
     = "201 (True, [('ActiveCalls', 'Elenco'), ('Cdr', 'Lettura'), ('Contacts', 'Scrittura')], 0)"
-check "i grants escono per tutti i moduli concedibili (21: 20 dal pezzo 6 con Presence, più Vault della Fase 5), senza Users né Applications" \
-    test "$(v_get f4b app '(len(d["grants"]), {"Users", "Applications"} & {g["module"] for g in d["grants"]})')" = "(21, set())"
+check "i grants escono per tutti i moduli concedibili (22: 20 dal pezzo 6 con Presence, più Vault e Actuators della Fase 5), senza Users né Applications" \
+    test "$(v_get f4b app '(len(d["grants"]), {"Users", "Applications"} & {g["module"] for g in d["grants"]})')" = "(22, set())"
 ui_status=$(v_v1 f4b app-modifica PATCH "/api/v1/applications/$f4b_app_id" "$f4b_admin" '{"description":"Gestionale di prova (f4b)"}')
 f4b_show app-modifica "$ui_status"
 check "PATCH della descrizione -> 200 (stato $ui_status)" \
@@ -17197,8 +17205,8 @@ echo "-- 2. permessi e contratto: CallControl fra i moduli, nove rotte nell'Open
 ui_status=$(v_v1 f4e moduli GET /api/v1/permissions/modules "$f4e_admin")
 f4e_out=$(v_get f4e moduli '([(m["module"], m["label"]) for m in d["items"] if m["module"] == "CallControl"], len(d["items"]))')
 echo "   | f4e-moduli: $ui_status $f4e_out"
-check "GET /api/v1/permissions/modules -> 200 con CallControl «Controllo delle chiamate», 25 moduli (stato $ui_status)" \
-    test "$ui_status $f4e_out" = "200 ([('CallControl', 'Controllo delle chiamate')], 25)"
+check "GET /api/v1/permissions/modules -> 200 con CallControl «Controllo delle chiamate», 26 moduli (stato $ui_status)" \
+    test "$ui_status $f4e_out" = "200 ([('CallControl', 'Controllo delle chiamate')], 26)"
 ui_status=$(v_v1 f4e openapi GET /api/v1/openapi.json -)
 f4e_out=$(v_get f4e openapi '" ".join(sorted(m.upper() + ":" + p for p, ops in d["paths"].items() for m in ops if m in ("get", "post", "put", "patch", "delete") and (p == "/api/v1/calls" or p.startswith("/api/v1/calls/{id}"))))')
 echo "   | f4e-openapi: $ui_status $f4e_out"
@@ -18074,8 +18082,8 @@ echo "-- 2. permessi e contratto: Presence fra i moduli, tre rotte nell'OpenAPI,
 ui_status=$(v_v1 f4f moduli GET /api/v1/permissions/modules "$f4f_admin")
 f4f_out=$(v_get f4f moduli '([(m["module"], m["label"]) for m in d["items"] if m["module"] == "Presence"], len(d["items"]))')
 echo "   | f4f-moduli: $ui_status $f4f_out"
-check "GET /api/v1/permissions/modules -> 200 con Presence «Presenza», 25 moduli (stato $ui_status)" \
-    test "$ui_status $f4f_out" = "200 ([('Presence', 'Presenza')], 25)"
+check "GET /api/v1/permissions/modules -> 200 con Presence «Presenza», 26 moduli (stato $ui_status)" \
+    test "$ui_status $f4f_out" = "200 ([('Presence', 'Presenza')], 26)"
 ui_status=$(v_v1 f4f openapi GET /api/v1/openapi.json -)
 f4f_out=$(v_get f4f openapi '" ".join(sorted(m.upper() + ":" + p for p, ops in d["paths"].items() for m in ops if m in ("get", "post", "put", "patch", "delete") and p.startswith("/api/v1/presence")))')
 echo "   | f4f-openapi: $ui_status $f4f_out"
@@ -25380,6 +25388,837 @@ check "nessun file f5a-* resta in /root né in /var/tmp (cookie, password, dump,
 
 else
     skip_section f5a
+fi
+if want f5b; then
+echo "== f5b. attuatori: creazione e validazione, chiamata al cancello (segreto bearer, audio, RTP, BYE), registro, tempi, limiti, spento e interni ammessi, rotta in entrata, goto, rete in uscita, concorrenza, guasti del server, segreti assenti, permessi, backup e ripristino"
+# Spec degli attuatori (Fase 5, pezzo 2), §23.2, e le verifiche richieste dalla
+# revisione del Task 6 (che solo un Asterisk vero prova). Gira dopo la f5a e
+# chiede solo la f4a (login di mrossi, aiuti v_*) e quindi la 16c (tenant acme,
+# trunk prov approvato, container dei telefoni, del provider e di alt,
+# piattaforma); usa gli aiuti delle 16b, 16c, 16i, 16m e 16n (v1, v1d, v1_file,
+# sipp_relay, sipp_count, calls_count, reload_ok_since, mongo_rec, bk_*, ast_cli,
+# ca_endpoint_loaded…), che skip_section lascia definiti. Ferma e riavvia il
+# servizio due volte (esecuzione interrotta, ripristino a freddo) e rimette a
+# posto i PID di riferimento.
+#
+# Telefoni: due vmphone.py nel container dei telefoni (f5bpa, interno 690,
+# porta 5143; f5bpb, interno 691, porta 5144, risponde da solo) e uno nel
+# container del provider (f5bpv, porta 5145, come il provider della 16k) che
+# chiama dal trunk prov. Destinatario: whreceiver.py nel container alt, porta
+# 18110, con i percorsi /f5b/* (aperto, chiuso, lento, 500, grande,
+# redirect); scrive ogni richiesta con tutte le intestazioni.
+#
+# Dati della sezione, verificati liberi nell'intero script il 2026-12-17:
+# interni 690 e 691, attuatori 600-609 e 620, DID 0612000600-0612000606,
+# porte 5143-5145 e 18110, nomi f5b-*, audio f5b_ok, f5b_ko e f5b_lungo,
+# segreto f5b-cancello, utenti e ruoli f5b-senza, f5b-novault, f5b-lettore e
+# f5b-privacy, rete SIPP_ALT_IP/32 aperta per acme, voce di /etc/hosts
+# f5b-bloccato.test (127.0.0.1) e f5b-ricevitore.test (SIPP_ALT_IP), canale di log asterisk-f5b.log.
+#
+# Verifiche della revisione del Task 6 (f5b-must-cover.md) e dove stanno:
+#  1 argomenti non validi, manomessi e tenant sospeso: caso 11
+#  2 CHANNEL(state): non risposto = 180 prima della risposta (caso 3); il canale
+#    ;2 di una consultazione (caso 14) passa dalla stessa lettura
+#  3 server fermo: all'ingresso (T dopo 3 s) e a metà (T a total_s + 15 s), caso
+#    15; riavvio con un'esecuzione in corso: caso 16 (gli orfani senza sessione
+#    non si provano: il riavvio del servizio riavvia anche Asterisk)
+#  4 chiamata durante l'avvio o la riconnessione: non provabile dal test (finestra
+#    di pochi millisecondi); la coprono i test dell'insieme delle esecuzioni vive
+#  5 goto verso g… esistente: il Dial sopravvive oltre total_s + 15: caso 8
+#  6 goto verso g… mancante: caso 9
+#  7 riaggancio durante play, permesso liberato, 21ª rifiutata: caso 13
+#  8 goto verso un altro attuatore: caso 10
+#  9 canale ;2 di consultazione: caso 14
+# 10 HTTP: blocked, redirect non seguito, too_large (caso 12); bearer assente dal
+#    giornale (caso 18)
+f5b_tmp=/var/tmp/f5b
+f5b_port=18110
+f5b_ext_a=690
+f5b_ext_b=691
+f5b_did=0612000600
+f5b_admin_password=password123
+f5b_log=/var/log/yggdrasil/asterisk-f5b.log
+f5b_log_start=1
+f5b_mark=0
+f5b_admin=
+f5b_ck=
+f5b_nets_old='[]'
+declare -A f5b_id=()
+f5b_marker=f5b-$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')-A1b2C3
+export F5B_MARKER="$f5b_marker"
+# Un URL con un IP privato letterale non si salva (422, §12): il destinatario
+# ha un nome in /etc/hosts, che a tempo di esecuzione risolve alla rete aperta.
+export F5B_URL="http://f5b-ricevitore.test:$f5b_port"
+export F5B_SECRET=
+
+f5b_v() {
+    v1d "f5b-$1" "${@:2}"
+}
+# L'id del comando è unico: il date di busybox (Alpine) non ha %N, e due
+# comandi nello stesso secondo si scambierebbero l'esito.
+f5b_cmd_n=0
+f5b_ph() {
+    f5b_cmd_n=$((f5b_cmd_n + 1))
+    sipp_relay tel ctl "$1" "$((f5b_cmd_n * 1000000000 + RANDOM * 10000 + RANDOM % 10000))" "${@:2}"
+}
+f5b_pv() {
+    f5b_cmd_n=$((f5b_cmd_n + 1))
+    sipp_relay prov ctl f5bpv "$((f5b_cmd_n * 1000000000 + RANDOM * 10000 + RANDOM % 10000))" "$@"
+}
+f5b_login_admin() {
+    f5b_admin=$(v_login f5b "login-admin-$1" "$tenant_slug" mrossi "$f5b_admin_password")
+    [ -n "$f5b_admin" ]
+}
+# f5b_make_user <utente> <grants JSON>: ruolo e utente con lo stesso nome, la
+# password generata cambiata e la sessione in f5b_ck_<nome senza f5b->.
+f5b_make_user() {
+    local name=$1 status first second
+    second="F5b-$name-2"
+    status=$(f5b_v "ruolo-$name" POST /api/v1/roles "$f5b_admin" "{\"slug\":\"$name\",\"name\":\"Prova $name\",\"grants\":$2}")
+    [ "$status" = 201 ] || return 1
+    status=$(f5b_v "utente-$name" POST /api/v1/users "$f5b_admin" "{\"username\":\"$name\",\"display_name\":\"Prova $name\",\"roles\":[\"$name\"]}")
+    [ "$status" = 201 ] || return 1
+    first=$(v_get f5b "utente-$name" 'd["generated_password"]')
+    printf -v "f5b_uid_${name#f5b-}" '%s' "$(v_get f5b "utente-$name" 'd["user"]["id"]')"
+    printf -v "f5b_ck_${name#f5b-}" '%s' "$(v_login f5b "login-$name-0" "$tenant_slug" "$name" "$first")"
+    local var="f5b_ck_${name#f5b-}"
+    [ -n "${!var}" ] || return 1
+    status=$(v1 "f5b-cambio-$name" POST /api/v1/me/password "${!var}" \
+        "$(python3 -c 'import json, sys; print(json.dumps({"current_password": sys.argv[1], "new_password": sys.argv[2]}))' "$first" "$second")")
+    [ "$status" = 204 ] || return 1
+    printf -v "f5b_ck_${name#f5b-}" '%s' "$(v_login f5b "login-$name-1" "$tenant_slug" "$name" "$second")"
+    [ -n "${!var}" ]
+}
+# f5b_make_privacy: mrossi non può dare PersonalData (è sopra i suoi livelli):
+# la piattaforma crea l'utente e gli dà tenant-admin e privacy-admin.
+f5b_make_privacy() {
+    local first second="F5b-f5b-privacy-2" status
+    status=$(v1d f5b-utente-f5b-privacy POST "/api/v1/platform/tenants/$tenant_slug/users" "$platform_cookie" \
+        '{"username":"f5b-privacy","display_name":"Privacy f5b"}')
+    [ "$status" = 201 ] || return 1
+    first=$(v_get f5b utente-f5b-privacy 'd["generated_password"]')
+    f5b_uid_privacy=$(v_get f5b utente-f5b-privacy 'd["user"]["id"]')
+    status=$(v1d f5b-ruoli-privacy PUT "/api/v1/platform/tenants/$tenant_slug/users/$f5b_uid_privacy/roles" "$platform_cookie" \
+        '{"roles":["tenant-admin","privacy-admin"]}')
+    [ "$status" = 200 ] || return 1
+    f5b_ck_privacy=$(v_login f5b login-privacy-0 "$tenant_slug" f5b-privacy "$first")
+    [ -n "$f5b_ck_privacy" ] || return 1
+    status=$(v1 f5b-cambio-privacy POST /api/v1/me/password "$f5b_ck_privacy" \
+        "$(python3 -c 'import json, sys; print(json.dumps({"current_password": sys.argv[1], "new_password": sys.argv[2]}))' "$first" "$second")")
+    [ "$status" = 204 ] || return 1
+    f5b_ck_privacy=$(v_login f5b login-privacy-1 "$tenant_slug" f5b-privacy "$second")
+    [ -n "$f5b_ck_privacy" ]
+}
+# f5b_json <espressione Python>: il corpo JSON; con act(numero, nome, passi, …),
+# http(percorso, …), play(audio), goto(tipo, numero), bearer() e catch(var).
+f5b_json() {
+    python3 -c '
+import json, os, sys
+E = os.environ
+U = E["F5B_URL"]
+def play(sound):
+    return {"type": "play", "sound": sound}
+def http(path, **extra):
+    step = {"type": "http", "method": "GET", "url": U + path}
+    step.update(extra)
+    return step
+def act(number, name, steps, **extra):
+    body = {"number": number, "name": name, "steps": steps}
+    body.update(extra)
+    return body
+def bearer():
+    return {"secret_id": E["F5B_SECRET"], "mode": "bearer"}
+def catch(var):
+    return [{"type": "set", "var": var, "value": "{{error.code}}"}]
+def goto(kind, number):
+    return {"type": "goto", "destination": {"kind": kind, "number": number}}
+print(json.dumps(eval(sys.argv[1]), ensure_ascii=False))
+' "$1"
+}
+f5b_create() {
+    local status
+    status=$(f5b_v "crea-$1" POST /api/v1/actuators "$f5b_admin" "$2")
+    [ "$status" = 201 ] || { echo "   POST /api/v1/actuators $1 -> $status"; return 1; }
+    f5b_id[$1]=$(v_get f5b "crea-$1" 'd["id"]')
+    [ -n "${f5b_id[$1]}" ]
+}
+f5b_route() {
+    local status
+    status=$(f5b_v "rotta-$1" POST /api/v1/inbound-routes "$f5b_admin" \
+        "{\"name\":\"f5b_$1\",\"trunk\":\"prov\",\"did\":\"$2\",\"destination\":{\"kind\":\"actuator\",\"number\":\"$3\"}}")
+    [ "$status" = 201 ] || { echo "   POST /api/v1/inbound-routes $1 -> $status"; return 1; }
+}
+f5b_upload() {
+    local post put
+    post=$(f5b_v "suono-$1-voce" POST /api/v1/sounds "$f5b_admin" "{\"name\":\"$1\",\"description\":\"Prova f5b\"}")
+    put=$(v1_file "f5b-suono-$1" "/api/v1/sounds/$1/file" "$f5b_admin" audio/wav "$2")
+    echo "$post/$put"
+}
+f5b_phone() {
+    local status user password
+    status=$(f5b_v "int-$2" POST /api/v1/extensions "$f5b_admin" "{\"number\":\"$2\",\"display_name\":\"Prova f5b $2\"}")
+    [ "$status" = 201 ] || return 1
+    user=$(v_get f5b "int-$2" 'd["sip_username"]')
+    password=$(v_get f5b "int-$2" 'd["sip_password"]')
+    printf -v "f5b_user_$2" '%s' "$user"
+    wait_for 30 ca_endpoint_loaded "$user" || return 1
+    sipp_relay tel pystart "$1" vmphone.py --pbx "$pbx" "--user=$user" "--password=$password" \
+        --port "$3" --name "$1" || return 1
+    f5b_ph "$1" reg
+}
+# Il registro del destinatario: f5b_rx_mark segna l'ultima richiesta letta;
+# f5b_rx <espressione> valuta con r (le richieste dopo il segno) e rows (tutte)
+# e stampa il valore; f5b_rx_is è vero se vale True.
+f5b_pull() {
+    sipp_relay alt pyout f5b-rx >"$f5b_tmp/rx.raw" || return 1
+    sed 's/^   | //' "$f5b_tmp/rx.raw" >"$f5b_tmp/rx.jsonl"
+}
+f5b_rx_mark() {
+    f5b_pull || return 1
+    f5b_mark=$(python3 -c '
+import json, sys
+last = 0
+for line in open(sys.argv[1]):
+    try:
+        last = max(last, json.loads(line)["n"])
+    except (ValueError, KeyError):
+        pass
+print(last)' "$f5b_tmp/rx.jsonl")
+}
+f5b_rx() {
+    f5b_pull || return 1
+    python3 -c '
+import json, os, sys
+rows = []
+for line in open(sys.argv[1]):
+    try:
+        rows.append(json.loads(line))
+    except ValueError:
+        pass
+r = [x for x in rows if x["n"] > int(sys.argv[2])]
+print(eval(sys.argv[3]))' "$f5b_tmp/rx.jsonl" "$f5b_mark" "$1"
+}
+f5b_rx_is() {
+    [ "$(f5b_rx "$1")" = "True" ]
+}
+# Il registro delle esecuzioni di un attuatore (con la sessione f5b_ck, o
+# quella di mrossi).
+f5b_runs() {
+    [ "$(v1 "f5b-runs-$1" GET "/api/v1/actuators/${f5b_id[$1]}/runs?limit=200${2:+&outcome=$2}" "${f5b_ck:-$f5b_admin}")" = 200 ]
+}
+f5b_nruns() {
+    f5b_runs "$@" && json_get "/root/ui-f5b-runs-$1.body" 'len(d["items"])'
+}
+# f5b_last <numero> [da quante dalla più recente]: il dettaglio dell'esecuzione
+# in /root/ui-f5b-run-<numero>.body.
+f5b_last() {
+    local id
+    f5b_runs "$1" || return 1
+    id=$(json_get "/root/ui-f5b-runs-$1.body" "d['items'][${2:-0}]['id']")
+    [ -n "$id" ] && [ "$(v1 "f5b-run-$1" GET "/api/v1/actuators/${f5b_id[$1]}/runs/$id" "${f5b_ck:-$f5b_admin}")" = 200 ]
+}
+f5b_run_is() {
+    f5b_last "$1" && [ "$(json_get "/root/ui-f5b-run-$1.body" "$2")" = "True" ]
+}
+# f5b_new_run_is <numero> <quante prima> <espressione>: c'è un'esecuzione in
+# più e l'ultima soddisfa l'espressione (d è il dettaglio).
+f5b_new_run_is() {
+    [ "$(f5b_nruns "$1")" -gt "$2" ] 2>/dev/null && f5b_run_is "$1" "$3"
+}
+# f5b_as <sessione> <comando…>: il comando con la sessione data per il registro.
+f5b_as() {
+    local f5b_ck=$1
+    shift
+    "$@"
+}
+f5b_log_mark() {
+    f5b_log_start=$(($(wc -l <"$f5b_log") + 1))
+}
+f5b_played() {
+    tail -n "+$f5b_log_start" "$f5b_log" | grep -F -- "Playing '/var/lib/yggdrasil/asterisk/sounds/$tenant_slug/$1." >/dev/null
+}
+# Il giornale del servizio: il suo log (/var/log/yggdrasil/yggdrasil.log) e
+# quello raccolto dall'init.
+f5b_logs() {
+    cat /var/log/yggdrasil/yggdrasil.log 2>/dev/null || true
+    svc_logs 2>&1 || true
+}
+f5b_journal_count() {
+    f5b_logs | grep -cF -- "$1" || true
+}
+f5b_leaks() {
+    local n
+    mongo_rec f5b-dump >/dev/null || { echo "dump di MongoDB non riuscito" >&2; return 1; }
+    cp "$rec_relay_file" /root/f5b-dump.txt
+    f5b_logs >/root/f5b-giornale.txt 2>&1 || true
+    n=$( (cat /root/ui-f5b-* /root/f5b-dump.txt /root/f5b-giornale.txt 2>/dev/null || true) | grep -cF -- "$f5b_marker" || true)
+    echo "   | f5b-fughe: $n (risposte, giornale, audit, actuators, flow_runs)" >&2
+    echo "$n"
+}
+# f5b_call <telefono> <numero> [S]: chiama, aspetta l'audio e il BYE del server.
+f5b_call_ends() {
+    f5b_ph "$1" call "$2" "${3:-20}" && f5b_ph "$1" waitbye "${4:-12}"
+}
+f5b_calls_at_least() {
+    local n
+    n=$(calls_count /api/v1/calls/active "$f5b_admin")
+    [ "$n" -ge "$1" ] 2>/dev/null
+}
+f5b_asterisk_up() {
+    wait_for 60 ari_info_is_200 && wait_for 60 eval 'ast_cli "ari show apps" | grep -qw yggdrasil-heimdall'
+}
+
+rm -rf "$f5b_tmp"
+mkdir -p "$f5b_tmp"
+chmod 0700 "$f5b_tmp"
+
+echo "-- 1. preparazione: sessione, ruoli e utenti, audio, segreto, rete e destinatario, telefoni"
+check "login di mrossi in $tenant_slug" f5b_login_admin 1
+check "login della piattaforma (sessione nuova)" bk_login_platform
+check "ruolo e utente f5b-senza (Extensions: Lettura)" f5b_make_user f5b-senza '[{"module":"Extensions","level":"Lettura"}]'
+check "ruolo e utente f5b-novault (Actuators: Scrittura, senza Vault)" f5b_make_user f5b-novault '[{"module":"Actuators","level":"Scrittura"}]'
+check "ruolo e utente f5b-lettore (Actuators: Lettura, senza PersonalData)" f5b_make_user f5b-lettore '[{"module":"Actuators","level":"Lettura"}]'
+check "ruolo e utente f5b-velenco (Actuators: Scrittura, Vault: Elenco)" f5b_make_user f5b-velenco '[{"module":"Actuators","level":"Scrittura"},{"module":"Vault","level":"Elenco"}]'
+check "utente f5b-privacy (tenant-admin e privacy-admin dati dalla piattaforma: vede i dati personali)" f5b_make_privacy
+python3 - "$f5b_tmp" <<'PYEOF'
+import math, struct, sys, wave
+for name, seconds, step in (("ok", 3, 0.2), ("ko", 2, 0.35), ("lungo", 22, 0.15)):
+    with wave.open("%s/f5b-%s.wav" % (sys.argv[1], name), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(16000)
+        w.writeframes(b"".join(struct.pack("<h", int(9000 * math.sin(i * step))) for i in range(16000 * seconds)))
+PYEOF
+for f5b_sound in ok ko lungo; do
+    ui_status=$(f5b_upload "f5b_$f5b_sound" "$f5b_tmp/f5b-$f5b_sound.wav")
+    check "audio f5b_$f5b_sound caricato: POST e PUT -> 201/200 (stato $ui_status)" test "$ui_status" = "201/200"
+done
+ui_status=$(f5b_v segreto POST /api/v1/vault/secrets "$f5b_admin" "{\"name\":\"f5b-cancello\",\"kind\":\"token\",\"value\":\"$f5b_marker\"}")
+export F5B_SECRET
+F5B_SECRET=$(v_get f5b segreto 'd["id"]')
+check "segreto f5b-cancello (token con il marcatore) -> 201 (stato $ui_status)" test "$ui_status" = "201" -a -n "$F5B_SECRET"
+printf 'ok\n' >"$f5b_tmp/cmd.txt"
+printf '\n' >"$f5b_tmp/segreti.txt"
+f5b_push() {
+    sipp_relay alt put-file "$1" "$(base64 <"$2" | tr -d '\n')"
+}
+check "file di comando (ok) al destinatario" f5b_push f5b-cmd.txt "$f5b_tmp/cmd.txt"
+check "file dei segreti (vuoto) al destinatario" f5b_push f5b-secrets.txt "$f5b_tmp/segreti.txt"
+check "destinatario whreceiver.py avviato (HTTP $f5b_port)" \
+    sipp_relay alt pystart f5b-rx whreceiver.py "$f5b_port" 0 - - /work/f5b-secrets.txt /work/f5b-cmd.txt -
+f5b_rx_up() {
+    [ "$(http_status -X POST "http://$SIPP_ALT_IP:$f5b_port/f5b/open")" = "200" ]
+}
+check "il destinatario risponde 200 su /f5b/open entro 20 s" wait_for 20 f5b_rx_up
+f5b_nets_put() {
+    v1 f5b-reti PUT /api/v1/platform/webhook-networks "$platform_cookie" "{\"networks\":$1}"
+}
+ui_status=$(v1 f5b-reti-lette GET /api/v1/platform/webhook-networks "$platform_cookie")
+f5b_nets_old=$(json_get /root/ui-f5b-reti-lette.body '__import__("json").dumps(d["networks"])')
+check "GET .../webhook-networks -> 200, reti di partenza $f5b_nets_old (stato $ui_status)" test "$ui_status" = "200" -a -n "$f5b_nets_old"
+ui_status=$(f5b_nets_put "$(python3 -c 'import json, sys; n = json.loads(sys.argv[1]); n.append({"network": sys.argv[2] + "/32", "tenants": [sys.argv[3]]}); print(json.dumps(n))' "$f5b_nets_old" "$SIPP_ALT_IP" "$tenant_slug")")
+check "PUT: la rete $SIPP_ALT_IP/32 è aperta per $tenant_slug -> 200 (stato $ui_status)" test "$ui_status" = "200"
+printf '%s f5b-ricevitore.test\n127.0.0.1 f5b-bloccato.test\n' "$SIPP_ALT_IP" >>/etc/hosts
+ast_cli "logger add channel $f5b_log notice,warning,error,verbose(3)" >/dev/null || true
+check "canale di log verboso $f5b_log attivo" wait_for 5 test -f "$f5b_log"
+f5b_t=$(date +%s)
+check "interno $f5b_ext_a e telefono f5bpa (porta 5143)" f5b_phone f5bpa "$f5b_ext_a" 5143
+check "interno $f5b_ext_b e telefono f5bpb (porta 5144)" f5b_phone f5bpb "$f5b_ext_b" 5144
+check "691 risponde da solo alle chiamate in arrivo" f5b_ph f5bpb mode answer
+check "telefono del provider f5bpv avviato (porta 5145)" sipp_relay prov pystart f5bpv vmphone.py --pbx "$pbx" \
+    --user=0699887766 --password=nessuna --port 5145 --name f5bpv
+check "il provider manda il tono" f5b_pv tone on
+check "reload riuscito entro 40 s" wait_for 40 reload_ok_since "$f5b_t"
+
+echo "-- 2. creazione: 201, 422 con le righe per percorso, 409 con il numero di un interno, 403 senza modulo e senza Vault"
+check "attuatore 600 Cancello (http POST con bearer, extract, if, play): 201" f5b_create 600 "$(f5b_json 'act("600", "Cancello", [http("/f5b/open", method="POST", auth=bearer(), extract=[{"var": "stato", "pointer": "/status"}]), {"type": "if", "match": "all", "conditions": [{"var": "stato", "op": "eq", "value": "open"}], "then": [play("f5b_ok")], "else": [play("f5b_ko")]}], description="Cancello di prova", error_sound="f5b_ko")')"
+check "corpo del 201: numero, nome, abilitato, 2 passi di primo livello, nessun problema (id ${f5b_id[600]})" \
+    test "$(v_get f5b crea-600 '(d["number"], d["name"], d["enabled"], len(d["steps"]), d["problems"])')" = "('600', 'Cancello', True, 2, [])"
+ui_status=$(f5b_v rotto POST /api/v1/actuators "$f5b_admin" "$(f5b_json 'act("629", "Rotto", [play("non-esiste"), http("/f5b/open", url="ftp://x.example/y"), {"type": "wait", "seconds": 0}])')")
+check "passi rotti: 422 validation, field steps, una riga per errore con il percorso (stato $ui_status)" \
+    test "$ui_status $(v_get f5b rotto '(d["error"]["code"], d["error"]["field"], len(d["error"]["rows"]) >= 3, all(r["path"].startswith("steps.") and r["message"] for r in d["error"]["rows"]))')" = "422 ('validation', 'steps', True, True)"
+ui_status=$(f5b_v conflitto POST /api/v1/actuators "$f5b_admin" "$(f5b_json 'act("690", "Come un interno", [play("f5b_ok")])')")
+check "numero di un interno (690): 409 conflict (stato $ui_status)" test "$ui_status $(v_get f5b conflitto 'd["error"]["code"]')" = "409 conflict"
+ui_status=$(f5b_v nome-doppio POST /api/v1/actuators "$f5b_admin" "$(f5b_json 'act("628", "CANCELLO", [play("f5b_ok")])')")
+check "stesso nome con altre maiuscole: 409 conflict (stato $ui_status)" test "$ui_status $(v_get f5b nome-doppio 'd["error"]["code"]')" = "409 conflict"
+ui_status=$(f5b_v senza-modulo POST /api/v1/actuators "$f5b_ck_senza" "$(f5b_json 'act("627", "Senza modulo", [play("f5b_ok")])')")
+check "utente senza Actuators: 403 forbidden (stato $ui_status)" test "$ui_status $(v_get f5b senza-modulo 'd["error"]["code"]')" = "403 forbidden"
+ui_status=$(f5b_v senza-vault POST /api/v1/actuators "$f5b_ck_novault" "$(f5b_json 'act("626", "Senza Vault", [http("/f5b/open", auth=bearer())])')")
+check "Actuators: Scrittura ma senza Vault, con un secret_id: 403 (stato $ui_status)" test "$ui_status" = "403"
+# Scrivere un auth vuole Vault: Scrittura (Ruling P6): con Elenco basterebbe un
+# host proprio per leggere il valore.
+ui_status=$(f5b_v velenco-crea POST /api/v1/actuators "$f5b_ck_velenco" "$(f5b_json 'act("626", "Solo elenco", [http("/f5b/open", auth=bearer())])')")
+check "Actuators: Scrittura e Vault: Elenco, creazione con un secret_id: 403 (stato $ui_status)" test "$ui_status" = "403"
+ui_status=$(f5b_v velenco-modifica PATCH "/api/v1/actuators/${f5b_id[600]}" "$f5b_ck_velenco" "$(f5b_json '{"steps": [http("/f5b/evil", auth=bearer())]}')")
+check "Actuators: Scrittura e Vault: Elenco, PATCH dei passi con un secret_id: 403 (stato $ui_status)" test "$ui_status" = "403"
+ui_status=$(f5b_v lettore-scrive POST /api/v1/actuators "$f5b_ck_lettore" "$(f5b_json 'act("625", "Lettore", [play("f5b_ok")])')")
+check "Actuators: Lettura non crea: 403 (stato $ui_status)" test "$ui_status" = "403"
+ui_status=$(f5b_v elenco-600 GET "/api/v1/actuators?limit=200" "$f5b_ck_lettore")
+check "il lettore elenca gli attuatori: 200 con 600, senza passi (stato $ui_status)" \
+    test "$ui_status $(v_get f5b elenco-600 '[("steps" in a, a["number"]) for a in d["items"] if a["number"] == "600"]')" = "200 [(False, '600')]"
+check "attuatore 601 Lento (timeout_s 2, on_error play f5b_ko)" f5b_create 601 "$(f5b_json 'act("601", "Lento", [http("/f5b/slow", timeout_s=2, on_error=[play("f5b_ko")])], error_sound="f5b_ko")')"
+check "attuatore 602 Errore500 (nessun on_error)" f5b_create 602 "$(f5b_json 'act("602", "Errore500", [http("/f5b/500")], error_sound="f5b_ko")')"
+check "attuatore 603 Attesa (wait 30, total_s 10)" f5b_create 603 "$(f5b_json 'act("603", "Attesa", [{"type": "wait", "seconds": 30}], limits={"total_s": 10}, error_sound="f5b_ko")')"
+check "attuatore 604 Vai (goto interno 691, total_s 10)" f5b_create 604 "$(f5b_json 'act("604", "Vai", [goto("extension", "691")], limits={"total_s": 10}, error_sound="f5b_ko")')"
+check "attuatore 605 Rimanda (goto attuatore 600)" f5b_create 605 "$(f5b_json 'act("605", "Rimanda", [goto("actuator", "600")], error_sound="f5b_ko")')"
+check "attuatore 606 Lungo (play f5b_lungo, 22 s)" f5b_create 606 "$(f5b_json 'act("606", "Lungo", [play("f5b_lungo")], error_sound="f5b_ko")')"
+check "attuatore 607 Rete (host bloccato, redirect, corpo grande, ok)" f5b_create 607 "$(f5b_json 'act("607", "Rete", [{"type": "http", "method": "GET", "url": "http://f5b-bloccato.test:18110/f5b/open", "on_error": catch("e0")}, http("/f5b/redirect", on_error=catch("e1")), http("/f5b/big", extract=[{"var": "x", "pointer": "/status"}], on_error=catch("e2")), http("/f5b/open"), play("f5b_ok")], error_sound="f5b_ko")')"
+check "attuatore 608 Spento (enabled false)" f5b_create 608 "$(f5b_json 'act("608", "Spento", [http("/f5b/open", method="POST"), play("f5b_ok")], enabled=False, error_sound="f5b_ko")')"
+check "attuatore 609 Limitato (allowed_extensions 691)" f5b_create 609 "$(f5b_json 'act("609", "Limitato", [http("/f5b/open", method="POST"), play("f5b_ok")], allowed_extensions=["691"], error_sound="f5b_ko")')"
+check "attuatore 620 Chiuso (extract closed, ramo else)" f5b_create 620 "$(f5b_json 'act("620", "Chiuso", [http("/f5b/closed", extract=[{"var": "stato", "pointer": "/status"}]), {"type": "if", "match": "all", "conditions": [{"var": "stato", "op": "eq", "value": "open"}], "then": [play("f5b_ok")], "else": [play("f5b_ko")]}], error_sound="f5b_ko")')"
+check "attuatore 619 Mancante (wait 15, goto interno 691; poi i passi cambiano)" f5b_create 619 "$(f5b_json 'act("619", "Mancante", [{"type": "wait", "seconds": 15}, goto("extension", "691")], error_sound="f5b_ko")')"
+f5b_t=$(date +%s)
+check "rotta in entrata $f5b_did -> attuatore 600" f5b_route 600 "$f5b_did" 600
+check "rotta in entrata 0612000606 -> attuatore 606" f5b_route 606 0612000606 606
+check "rotta in entrata 0612000603 -> attuatore 603" f5b_route 603 0612000603 603
+check "reload riuscito entro 40 s" wait_for 40 reload_ok_since "$f5b_t"
+check "il dialplan ha il context dell'attuatore 600 con Stasis(yggdrasil-heimdall" \
+    wait_for 20 eval 'ast_cli "dialplan show tenant-acme-act_600" | grep -q "Stasis(yggdrasil-heimdall"'
+ui_status=$(f5b_v dettaglio-600 GET "/api/v1/actuators/${f5b_id[600]}" "$f5b_admin")
+check "GET /api/v1/actuators/<id>: 200, passi e nessun problema (stato $ui_status)" \
+    test "$ui_status $(v_get f5b dettaglio-600 '(len(d["steps"]), d["problems"], d["limits"]["total_s"], d["error_sound"])')" = "200 (2, [], 120, 'f5b_ko')"
+
+echo "-- 3. chiamata al 600: Bearer ricevuto, squillo, risposta, RTP, BYE, registro completed con il ramo then"
+f5b_rx_mark
+f5b_before=$(f5b_nruns 600)
+f5b_r180=$(sipp_count tel f5bpa 'SIP/2.0 180')
+f5b_log_mark
+check "690 chiama 600 e riceve risposta (audio)" f5b_ph f5bpa call 600 20
+check "RTP in arrivo: almeno 20 pacchetti in 4 s" f5b_ph f5bpa rtpin 4 20
+check "BYE dal server entro 10 s" f5b_ph f5bpa waitbye 10
+check "il chiamante ha sentito lo squillo (180) prima della risposta: $f5b_r180 -> $(sipp_count tel f5bpa 'SIP/2.0 180')" \
+    test "$(sipp_count tel f5bpa 'SIP/2.0 180')" -gt "$f5b_r180"
+check "il destinatario ha ricevuto una sola richiesta: POST /f5b/open con Authorization: Bearer <marcatore>" \
+    wait_for 10 f5b_rx_is 'len(r) == 1 and r[0]["method"] == "POST" and r[0]["path"] == "/f5b/open" and r[0]["headers"].get("authorization") == "Bearer " + os.environ["F5B_MARKER"]'
+check "registro: completed, 3 passi (http, if, play), ramo then, stato HTTP 200" \
+    wait_for 20 f5b_new_run_is 600 "$f5b_before" 'd["outcome"] == "completed" and [(s["path"], s["type"]) for s in d["steps"]] == [("0", "http"), ("1", "if"), ("1.then.0", "play")] and d["steps"][1]["branch"] == "then" and d["steps"][0]["http"]["status"] == 200 and d["error"] is None'
+check "registro: 600 raggiunto da un interno: dialed e call_id presenti, durata fra 2 e 15 s" \
+    f5b_run_is 600 'd["call_id"] != "" and 2000 <= d["duration_ms"] <= 15000'
+
+echo "-- 4. ramo else (/f5b/closed), percorso lento con timeout_s 2 e on_error, percorso 500 senza on_error"
+f5b_rx_mark
+f5b_before=$(f5b_nruns 620)
+check "690 chiama 620: risposta e BYE" f5b_call_ends f5bpa 620
+check "registro di 620: completed, ramo else, play f5b_ko al percorso 1.else.0" \
+    wait_for 20 f5b_new_run_is 620 "$f5b_before" 'd["outcome"] == "completed" and d["steps"][1]["branch"] == "else" and d["steps"][2]["path"] == "1.else.0"'
+f5b_before=$(f5b_nruns 601)
+f5b_rx_mark
+check "690 chiama 601: risposta (audio di on_error) e BYE" f5b_call_ends f5bpa 601 25
+check "registro di 601: il passo http è handled_error con codice timeout e dura fra 2 e 3 s, la sequenza completa" \
+    wait_for 20 f5b_new_run_is 601 "$f5b_before" 'd["outcome"] == "completed" and d["steps"][0]["result"] == "handled_error" and d["steps"][0]["error"] == "timeout" and 2000 <= d["steps"][0]["duration_ms"] < 3000'
+check "il destinatario ha ricevuto la richiesta lenta una volta" wait_for 10 f5b_rx_is 'len(r) == 1 and r[0]["path"] == "/f5b/slow"'
+f5b_before=$(f5b_nruns 602)
+f5b_log_mark
+check "690 chiama 602: il server chiude con l'audio d'errore, la chiamata finisce" f5b_call_ends f5bpa 602
+check "il chiamante ha sentito l'audio d'errore f5b_ko" wait_for 5 f5b_played f5b_ko
+check "registro di 602: failed, codice status al passo 0" \
+    wait_for 20 f5b_new_run_is 602 "$f5b_before" 'd["outcome"] == "failed" and d["error"]["code"] == "status" and d["error"]["step"] == "0"'
+
+echo "-- 5. wait 30 con total_s 10: chiusura entro 11 s, timed_out, il chiamante sente lo squillo"
+f5b_before=$(f5b_nruns 603)
+f5b_r180=$(sipp_count tel f5bpa 'SIP/2.0 180')
+f5b_log_mark
+f5b_t0=$SECONDS
+check "690 chiama 603: dopo il tempo complessivo arriva l'audio d'errore" f5b_ph f5bpa call 603 30
+f5b_elapsed=$((SECONDS - f5b_t0))
+check "risposta fra 9 e 14 s dalla chiamata ($f5b_elapsed s)" test "$f5b_elapsed" -ge 9 -a "$f5b_elapsed" -le 14
+check "BYE dal server" f5b_ph f5bpa waitbye 12
+check "squillo (180) durante l'attesa" test "$(sipp_count tel f5bpa 'SIP/2.0 180')" -gt "$f5b_r180"
+check "audio d'errore f5b_ko" wait_for 5 f5b_played f5b_ko
+check "registro di 603: timed_out, durata da 9,5 a 11 s" \
+    wait_for 20 f5b_new_run_is 603 "$f5b_before" 'd["outcome"] == "timed_out" and 9500 <= d["duration_ms"] <= 11000'
+
+echo "-- 6. attuatore spento e interni ammessi: audio d'errore, nessuna voce nel registro, nessuna richiesta al destinatario"
+f5b_rx_mark
+f5b_before=$(f5b_nruns 608)
+f5b_log_mark
+check "690 chiama 608 (spento): risposta con l'audio d'errore e BYE" f5b_call_ends f5bpa 608
+check "audio d'errore f5b_ko" wait_for 5 f5b_played f5b_ko
+check "608: nessuna nuova voce nel registro ($f5b_before -> $(f5b_nruns 608))" test "$(f5b_nruns 608)" = "$f5b_before"
+f5b_before=$(f5b_nruns 609)
+f5b_log_mark
+check "690 chiama 609 (ammessa solo 691): audio d'errore e BYE" f5b_call_ends f5bpa 609
+check "audio d'errore f5b_ko" wait_for 5 f5b_played f5b_ko
+check "609: nessuna nuova voce nel registro ($f5b_before -> $(f5b_nruns 609))" test "$(f5b_nruns 609)" = "$f5b_before"
+check "609 e 608: nessuna richiesta al destinatario" f5b_rx_is 'len(r) == 0'
+check "691 chiama 609 (interno ammesso): risposta e BYE" f5b_call_ends f5bpb 609
+check "609 da 691: completed, 2 passi, una richiesta POST al destinatario" \
+    wait_for 20 f5b_new_run_is 609 "$f5b_before" 'd["outcome"] == "completed" and len(d["steps"]) == 2'
+check "una sola richiesta al destinatario (quella di 691)" wait_for 10 f5b_rx_is 'len(r) == 1 and r[0]["path"] == "/f5b/open"'
+
+echo "-- 7. rotta in entrata dal trunk verso 600: stesso esito del caso 3"
+f5b_rx_mark
+f5b_before=$(f5b_nruns 600)
+check "il provider chiama $f5b_did e riceve risposta" f5b_pv call "$f5b_did" 20
+check "RTP in arrivo al provider: almeno 20 pacchetti in 4 s" f5b_pv rtpin 4 20
+check "BYE dal server" f5b_pv waitbye 10
+check "una richiesta POST con Bearer al destinatario" wait_for 10 f5b_rx_is 'len(r) == 1 and r[0]["headers"].get("authorization") == "Bearer " + os.environ["F5B_MARKER"]'
+check "registro: completed con 3 passi e ramo then" \
+    wait_for 20 f5b_new_run_is 600 "$f5b_before" 'd["outcome"] == "completed" and len(d["steps"]) == 3 and d["steps"][1]["branch"] == "then"'
+
+echo "-- 8. goto verso un interno: 691 squilla, la chiamata compare fra le attive, e dura oltre total_s + 15 (10 + 15 = 25 s)"
+f5b_before=$(f5b_nruns 604)
+f5b_invites=$(sipp_count tel f5bpb 'INVITE sip:')
+check "690 chiama 604: 691 risponde (la chiamata arriva dal dialplan)" f5b_ph f5bpa call 604 20
+check "691 ha ricevuto un INVITE in più ($f5b_invites -> $(sipp_count tel f5bpb 'INVITE sip:'))" \
+    test "$(sipp_count tel f5bpb 'INVITE sip:')" -gt "$f5b_invites"
+check "la chiamata compare fra le chiamate attive della v1 (almeno 2 canali)" wait_for 10 f5b_calls_at_least 2
+v1 f5b-attive GET /api/v1/calls/active "$f5b_admin" >/dev/null
+echo "   | chiamate attive: $(head -c 400 /root/ui-f5b-attive.body)"
+check "registro di 604: goto verso l'interno 691, non caller_hangup" \
+    wait_for 20 f5b_new_run_is 604 "$f5b_before" 'd["outcome"] == "goto" and d["destination"]["number"] == "691"'
+echo "   | attendo 28 s con la chiamata in corso"
+sleep 28
+check "dopo 28 s la conversazione regge: nessun BYE" not f5b_ph f5bpa waitbye 1
+check "ancora 2 canali fra le chiamate attive" f5b_calls_at_least 2
+check "690 chiude" f5b_ph f5bpa bye
+check "registro di 604: l'esito resta goto" f5b_run_is 604 'd["outcome"] == "goto" and d["error"] is None'
+
+echo "-- 9. goto verso un exten che sparisce: audio d'errore ed esito failed con codice call"
+f5b_before=$(f5b_nruns 619)
+f5b_warn=$(f5b_journal_count 'assente dal dialplan')
+f5b_log_mark
+f5b_patch_619() {
+    sleep 3
+    f5b_t=$(date +%s)
+    v1 f5b-patch-619 PATCH "/api/v1/actuators/${f5b_id[619]}" "$f5b_admin" \
+        "{\"steps\":$(f5b_json '[{"type": "wait", "seconds": 15}, goto("extension", "690")]')}" >/dev/null
+    wait_for 30 reload_ok_since "$f5b_t" || true
+}
+f5b_patch_619 &
+f5b_patcher=$!
+check "690 chiama 619 (aspetta 15 s): intanto i passi cambiano e il dialplan si rigenera; poi risponde l'audio d'errore" f5b_ph f5bpa call 619 45
+wait "$f5b_patcher" || true
+check "BYE dal server" f5b_ph f5bpa waitbye 12
+check "PATCH dei passi di 619 -> 200" test "$(json_get /root/ui-f5b-patch-619.body 'd["steps"][1]["destination"]["number"]')" = "690"
+check "audio d'errore f5b_ko" wait_for 5 f5b_played f5b_ko
+f5b_diag() {
+    echo "   | giornale (attuatori):"
+    f5b_logs | grep 'attuatori' | tail -n "${1:-6}" | cut -c1-260 | sed 's/^/   |   /' || true
+    f5b_last "$2" >/dev/null 2>&1 && echo "   | ultima esecuzione di $2: $(head -c 900 "/root/ui-f5b-run-$2.body")" || true
+}
+f5b_diag 6 619
+check "giornale: una riga in più «destinazione … assente dal dialplan» ($f5b_warn)" \
+    test "$(f5b_journal_count 'assente dal dialplan')" -gt "$f5b_warn"
+check "registro di 619: failed con codice call" \
+    wait_for 20 f5b_new_run_is 619 "$f5b_before" 'd["outcome"] == "failed" and d["error"]["code"] == "call"'
+
+echo "-- 10. goto verso un altro attuatore: lo stesso canale rientra in Stasis"
+f5b_rx_mark
+f5b_b605=$(f5b_nruns 605)
+f5b_b600=$(f5b_nruns 600)
+check "690 chiama 605: risposta con l'audio di 600 e BYE" f5b_call_ends f5bpa 605
+check "registro di 605: goto verso l'attuatore 600" \
+    wait_for 20 f5b_new_run_is 605 "$f5b_b605" 'd["outcome"] == "goto" and d["destination"]["kind"] == "actuator" and d["destination"]["number"] == "600"'
+f5b_last 605
+f5b_call605=$(json_get /root/ui-f5b-run-605.body 'd["call_id"]')
+check "registro di 600: una nuova esecuzione completed sullo stesso canale ($f5b_call605)" \
+    wait_for 20 f5b_new_run_is 600 "$f5b_b600" "d['outcome'] == 'completed' and d['call_id'] == '$f5b_call605' and len(d['steps']) == 3"
+check "il destinatario ha ricevuto una sola richiesta" f5b_rx_is 'len(r) == 1 and r[0]["path"] == "/f5b/open"'
+
+echo "-- 11. argomenti non validi, manomessi e tenant sospeso: un solo ingresso in Stasis, la chiamata finisce, nessun giro"
+f5b_originate() {
+    local code
+    code=$(ari_curl -o /root/ui-f5b-originate.body -w '%{http_code}' -X POST \
+        "$ari_url/channels?endpoint=PJSIP/$f5b_user_691&app=yggdrasil-heimdall&appArgs=$1&timeout=20" || true)
+    [ "$code" = 200 ]
+}
+f5b_tenant() {
+    mongo_rec stato-tenant "$tenant_slug:$1" && grep -q 'trovati=1' "$rec_relay_file"
+}
+f5b_rx_mark
+f5b_b600=$(f5b_nruns 600)
+f5b_warn=$(f5b_journal_count 'argomenti non validi o attuatore inesistente')
+check "ARI: un canale entra in yggdrasil-heimdall con un id di attuatore inesistente (691 risponde)" \
+    f5b_originate actuator,acme,000000000000000000000000
+check "la chiamata di 691 finisce (BYE entro 15 s)" f5b_ph f5bpb waitbye 15
+check "giornale: esattamente una riga «argomenti non validi» in più ($f5b_warn)" \
+    test "$(f5b_journal_count 'argomenti non validi o attuatore inesistente')" = "$((f5b_warn + 1))"
+f5b_warn=$(f5b_journal_count 'canale fuori dal context dell')
+check "ARI: un canale entra con l'id vero di 600 ma fuori dal suo context" f5b_originate "actuator,acme,${f5b_id[600]}"
+check "la chiamata di 691 finisce (BYE entro 15 s)" f5b_ph f5bpb waitbye 15
+check "giornale: esattamente una riga «fuori dal context» in più ($f5b_warn)" \
+    test "$(f5b_journal_count 'canale fuori dal context dell')" = "$((f5b_warn + 1))"
+check "nessuna nuova esecuzione di 600 e nessuna richiesta al destinatario" \
+    test "$(f5b_nruns 600)" = "$f5b_b600"
+check "nessuna richiesta al destinatario dalle prove manomesse" f5b_rx_is 'len(r) == 0'
+check "il tenant $tenant_slug è sospeso" f5b_tenant suspended
+f5b_warn=$(f5b_journal_count 'argomenti non validi o attuatore inesistente')
+f5b_log_mark
+check "690 chiama 600 con il tenant sospeso: la chiamata finisce su err (audio d'errore e BYE)" f5b_call_ends f5bpa 600
+check "il tenant $tenant_slug torna attivo" f5b_tenant active
+check "audio d'errore f5b_ko" wait_for 5 f5b_played f5b_ko
+check "giornale: una sola riga «argomenti non validi» in più per la chiamata" \
+    test "$(f5b_journal_count 'argomenti non validi o attuatore inesistente')" = "$((f5b_warn + 1))"
+check "login di mrossi dopo la sospensione" wait_for 20 f5b_login_admin 2
+check "nessuna nuova esecuzione di 600 e nessuna richiesta al destinatario" \
+    test "$(f5b_nruns 600)" = "$f5b_b600"
+check "nessuna richiesta al destinatario con il tenant sospeso" f5b_rx_is 'len(r) == 0'
+
+echo "-- 12. rete in uscita: host che risolve a un indirizzo vietato, redirect non seguito, risposta troppo grande, il resto della sequenza prosegue"
+f5b_rx_mark
+f5b_before=$(f5b_nruns 607)
+check "690 chiama 607: risposta (audio finale) e BYE" f5b_call_ends f5bpa 607
+check "il destinatario: /f5b/redirect una volta, /f5b/big una volta, /f5b/open una volta (il redirect non è seguito); nulla dall'host vietato" \
+    wait_for 10 f5b_rx_is '[x["path"] for x in r] == ["/f5b/redirect", "/f5b/big", "/f5b/open"]'
+check "registro di 607 (con PersonalData): errori gestiti blocked, status, too_large e variabili e0, e1, e2" \
+    f5b_as "$f5b_ck_privacy" wait_for 20 f5b_new_run_is 607 "$f5b_before" '[s["error"] for s in d["steps"] if s["type"] == "http"][:3] == ["blocked", "status", "too_large"] and {v["name"]: v["value"] for s in d["steps"] for v in s["vars"]}.get("e0") == "blocked" and {v["name"]: v["value"] for s in d["steps"] for v in s["vars"]}.get("e2") == "too_large" and d["outcome"] == "completed"'
+
+echo "-- 13. concorrenza: 22 chiamate di fila che riagganciano durante la riproduzione, poi 21 insieme: la ventunesima è rifiutata"
+f5b_log_mark
+check "22 chiamate di fila dal provider al 606 (22 s di audio), BYE dopo 1,5 s ciascuna" \
+    sipp_relay prov run 170 -sf /sipp/call-noauth.xml -s 0612000606 -d 1500 -m 22 -l 1 -r 2 "$pbx"
+f5b_outcome_is() {
+    [ "$(f5b_nruns "$1" "$2")" "$3" "$4" ]
+}
+f5b_hist() {
+    f5b_runs "$1" && echo "   | esiti di $1: $(json_get "/root/ui-f5b-runs-$1.body" '__import__("collections").Counter(i["outcome"] for i in d["items"])')" || true
+}
+sleep 5
+f5b_hist 606
+f5b_diag 8 606
+check "registro di 606: almeno 22 esecuzioni caller_hangup entro 20 s" wait_for 20 f5b_outcome_is 606 caller_hangup -ge 22
+check "registro di 606: nessuna rifiutata (il permesso si libera a ogni riaggancio), nessuna running" \
+    test "$(f5b_nruns 606 rejected) $(f5b_nruns 606 running)" = "0 0"
+f5b_log_mark
+sipp_relay prov run 90 -sf /sipp/call-noauth.xml -s 0612000606 -d 6000 -m 21 -l 25 -r 25 "$pbx" || true
+check "registro di 606: esattamente una esecuzione rejected su 21 chiamate insieme" wait_for 40 f5b_outcome_is 606 rejected -eq 1
+sleep 10
+f5b_hist 606
+check "registro di 606: almeno 42 caller_hangup in tutto (22 + 20), nessuna running" \
+    wait_for 40 eval '[ "$(f5b_nruns 606 caller_hangup)" -ge 42 ] && [ "$(f5b_nruns 606 running)" = 0 ]'
+check "la rifiutata ha sentito l'audio d'errore f5b_ko" f5b_played f5b_ko
+
+echo "-- 14. consultazione: il trasferimento cieco dall'API verso 600 manda il canale ;2 in Stasis con l'audio al trasferito"
+f5b_b600=$(f5b_nruns 600)
+f5b_rx_mark
+check "690 chiama 691: risposta" f5b_ph f5bpa call "$f5b_ext_b" 20
+# Il ;2 entra in Stasis già risposto: niente ring, quindi nessun 180 in più
+# verso 690 dopo il trasferimento.
+f5b_r180=$(sipp_count tel f5bpa 'SIP/2.0 180')
+v1 f5b-calls GET /api/v1/calls "$f5b_admin" >/dev/null
+f5b_cid=$(json_get /root/ui-f5b-calls.body 'd["items"][0]["id"]')
+check "GET /api/v1/calls: una chiamata controllabile ($f5b_cid)" test -n "$f5b_cid"
+ui_status=$(f5b_v trasferimento POST "/api/v1/calls/$f5b_cid/transfer" "$f5b_admin" "{\"extension\":\"$f5b_ext_b\",\"to\":\"600\",\"mode\":\"blind\"}")
+check "POST …/transfer (cieco, da 691 verso 600) -> 202 (stato $ui_status)" test "$ui_status" = "202"
+check "690 sente l'audio di 600: almeno 20 pacchetti RTP in 6 s" f5b_ph f5bpa rtpin 6 20
+check "registro di 600: completed con 3 passi per la gamba ;2" \
+    wait_for 30 f5b_new_run_is 600 "$f5b_b600" 'd["outcome"] == "completed" and len(d["steps"]) == 3'
+check "il destinatario ha ricevuto una sola richiesta con Bearer" \
+    wait_for 10 f5b_rx_is 'len(r) == 1 and r[0]["headers"].get("authorization") == "Bearer " + os.environ["F5B_MARKER"]'
+check "690 riceve il BYE a fine audio" f5b_ph f5bpa waitbye 12
+check "nessun 180 sulla gamba ;2 già risposta: $f5b_r180 -> $(sipp_count tel f5bpa 'SIP/2.0 180')" \
+    test "$(sipp_count tel f5bpa 'SIP/2.0 180')" = "$f5b_r180"
+
+echo "-- 15. server fermo: all'ingresso (3 s) e a metà sequenza (rete di sicurezza total_s + 15 s)"
+f5b_pid=$(svc_pid)
+check "PID del servizio ($f5b_pid)" test -n "$f5b_pid"
+f5b_log_mark
+kill -STOP "$f5b_pid"
+f5b_t0=$SECONDS
+check "690 chiama 600 col server fermo: dopo 3 s l'exten T manda la chiamata a err" f5b_ph f5bpa call 600 20
+f5b_elapsed=$((SECONDS - f5b_t0))
+kill -CONT "$f5b_pid"
+echo "   | log Asterisk dalla chiamata (ultime 25 righe):"
+tail -n "+$f5b_log_start" "$f5b_log" | tail -n 25 | cut -c1-220 | sed 's/^/   |   /' || true
+check "risposta (audio d'errore) fra 2 e 9 s ($f5b_elapsed s)" test "$f5b_elapsed" -ge 2 -a "$f5b_elapsed" -le 9
+check "BYE" f5b_ph f5bpa waitbye 12
+check "audio d'errore f5b_ko" wait_for 5 f5b_played f5b_ko
+check "il servizio riprende: sano entro 30 s" wait_for 30 health_is_200
+f5b_log_mark
+( sleep 4; kill -STOP "$f5b_pid" ) &
+f5b_stopper=$!
+f5b_t0=$SECONDS
+check "690 chiama 603 (wait 30, total_s 10) e il server si ferma a metà: T a total_s + 15 = 25 s manda la chiamata a err" f5b_ph f5bpa call 603 45
+f5b_elapsed=$((SECONDS - f5b_t0))
+kill -CONT "$f5b_pid"
+wait "$f5b_stopper" || true
+check "risposta (audio d'errore) fra 22 e 32 s ($f5b_elapsed s)" test "$f5b_elapsed" -ge 22 -a "$f5b_elapsed" -le 32
+check "BYE" f5b_ph f5bpa waitbye 12
+check "audio d'errore f5b_ko" wait_for 5 f5b_played f5b_ko
+check "il servizio riprende: sano entro 30 s" wait_for 30 health_is_200
+check "nessuna esecuzione resta running (603, 600) entro 40 s dalla ripresa" \
+    wait_for 40 eval '[ "$(f5b_nruns 603 running)" = 0 ] && [ "$(f5b_nruns 600 running)" = 0 ]'
+
+echo "-- 16. riavvio con un'esecuzione in corso: la riga running diventa interrupted"
+f5b_b603=$(f5b_nruns 603)
+check "il provider chiama 0612000603 (wait 30) e resta in attesa" \
+    sipp_relay prov start f5b-int -sf /sipp/call-noauth.xml -s 0612000603 -d 20000 -m 1 "$pbx"
+check "registro di 603: una esecuzione running" wait_for 15 f5b_new_run_is 603 "$f5b_b603" 'd["outcome"] == "running"'
+check "il servizio ($init_system) si ferma" svc_stop
+check "servizio e Asterisk fermi entro 60 s" wait_for 60 bk_stopped
+sipp_relay prov stop f5b-int >/dev/null || true
+check "il servizio ($init_system) riparte: sano, con Asterisk e ARI" bk_up
+check "yggdrasil-heimdall connessa ad ARI" f5b_asterisk_up
+f5b_relogin() {
+    f5b_login_admin "$1" && bk_login_platform &&
+        f5b_ck_lettore=$(v_login f5b "login-lettore-$1" "$tenant_slug" f5b-lettore "F5b-f5b-lettore-2") &&
+        f5b_ck_privacy=$(v_login f5b "login-privacy-$1" "$tenant_slug" f5b-privacy "F5b-f5b-privacy-2") &&
+        [ -n "$f5b_ck_lettore" ] && [ -n "$f5b_ck_privacy" ]
+}
+f5b_rereg() {
+    wait_for 60 ca_endpoint_loaded "$f5b_user_690" && wait_for 60 ca_endpoint_loaded "$f5b_user_691" &&
+        f5b_ph f5bpa reg && f5b_ph f5bpb reg
+}
+check "sessioni di nuovo valide (mrossi, piattaforma, lettore, privacy)" f5b_relogin 3
+check "i telefoni 690 e 691 si registrano di nuovo" f5b_rereg
+ast_cli "logger add channel $f5b_log notice,warning,error,verbose(3)" >/dev/null || true
+sleep 8
+f5b_last 603 && echo "   | 603 dopo il riavvio: $(head -c 700 /root/ui-f5b-run-603.body)"
+# Allo stop pulito il server può fare in tempo a chiudere la riga da sé
+# (il canale cade con Asterisk: caller_hangup); altrimenti la chiude la
+# riconciliazione all'avvio con interrupted. In ogni caso non resta running.
+check "registro di 603: la riga running è chiusa (interrupted, o caller_hangup se chiusa allo stop)" \
+    wait_for 30 f5b_run_is 603 'd["outcome"] in ("interrupted", "caller_hangup") and d["ended_at"] is not None'
+f5b_last 603 && echo "   | 603 dopo il riavvio: $(head -c 600 /root/ui-f5b-run-603.body)"
+check "nessuna esecuzione running in nessun attuatore (603 e 600)" test "$(f5b_nruns 603 running) $(f5b_nruns 600 running)" = "0 0"
+main_pid=$(svc_pid)
+pid_before=$(asterisk_pid)
+
+echo "-- 17. permessi sul registro: senza PersonalData numeri mascherati e corpi null; 409 sul segreto, sull'audio e sull'attuatore citati"
+check "privacy: l'elenco del registro di 600" f5b_as "$f5b_ck_privacy" f5b_runs 600
+check "privacy: caller_number $f5b_ext_a presente" \
+    test "$(json_get /root/ui-f5b-runs-600.body 'any(i["caller_number"] == "690" for i in d["items"])')" = "True"
+f5b_run690=$(json_get /root/ui-f5b-runs-600.body '[i["id"] for i in d["items"] if i["caller_number"] == "690" and i["outcome"] == "completed"][0]')
+ui_status=$(f5b_v run-privacy GET "/api/v1/actuators/${f5b_id[600]}/runs/$f5b_run690" "$f5b_ck_privacy")
+check "privacy: dettaglio con l'URL, il corpo della risposta, i valori delle variabili e il corpo della richiesta null (credenziale) (stato $ui_status)" \
+    test "$ui_status $(v_get f5b run-privacy '((d["steps"][0]["http"]["url"] or "").endswith("/f5b/open"), d["steps"][0]["http"]["response_body"], d["steps"][0]["http"]["request_body"], [v["value"] for s in d["steps"] for v in s["vars"] if v["name"] == "stato"])')" = "200 (True, '{\"status\":\"open\"}', None, ['open'])"
+check "lettore: l'elenco del registro di 600" f5b_as "$f5b_ck_lettore" f5b_runs 600
+# Gli interni (690) restano leggibili; i numeri esterni sono mascherati.
+check "lettore: numeri esterni mascherati (nessun 0699887766, nessun DID 0612000600 in chiaro; qualche valore con «•»)" \
+    test "$(json_get /root/ui-f5b-runs-600.body '(not any(i["caller_number"] == "0699887766" or i["dialed"] == "0612000600" for i in d["items"])) and any("•" in (i["caller_number"] or "") + (i["dialed"] or "") for i in d["items"])')" = "True"
+ui_status=$(f5b_v run-lettore GET "/api/v1/actuators/${f5b_id[600]}/runs/$f5b_run690" "$f5b_ck_lettore")
+check "lettore: dettaglio senza URL, corpi né valori delle variabili (null) (stato $ui_status)" \
+    test "$ui_status $(v_get f5b run-lettore '(d["steps"][0]["http"]["url"], d["steps"][0]["http"]["response_body"], d["steps"][0]["http"]["request_body"], [v["value"] for s in d["steps"] for v in s["vars"] if v["value"] is not None])')" = "200 (None, None, None, [])"
+ui_status=$(f5b_v segreto-in-uso DELETE "/api/v1/vault/secrets/$F5B_SECRET" "$f5b_admin")
+check "DELETE del segreto f5b-cancello: 409 in_use con users [«actuator 600 Cancello»] (stato $ui_status)" \
+    test "$ui_status $(v_get f5b segreto-in-uso '(d["error"]["code"], d["error"]["users"])')" = "409 ('in_use', ['actuator 600 Cancello'])"
+ui_status=$(f5b_v audio-in-uso DELETE /api/v1/sounds/f5b_ok "$f5b_admin")
+check "DELETE dell'audio f5b_ok: 409 in_use (stato $ui_status)" test "$ui_status $(v_get f5b audio-in-uso 'd["error"]["code"]')" = "409 in_use"
+ui_status=$(f5b_v attuatore-in-uso DELETE "/api/v1/actuators/${f5b_id[600]}" "$f5b_admin")
+check "DELETE dell'attuatore 600, citato da 605 e dalla rotta: 409 in_use (stato $ui_status)" \
+    test "$ui_status $(v_get f5b attuatore-in-uso 'd["error"]["code"]')" = "409 in_use"
+ui_status=$(f5b_v elenco-v1 GET "/api/v1/actuators?limit=200" "$f5b_admin")
+check "elenco degli attuatori: 12 attuatori f5b (600-609, 619, 620), nessun passo nell'elenco (stato $ui_status)" \
+    test "$ui_status $(v_get f5b elenco-v1 '(len([a for a in d["items"] if a["number"][:2] in ("60", "61", "62")]), any("steps" in a for a in d["items"]))')" = "200 (12, False)"
+
+echo "-- 18. il marcatore del segreto non compare: risposte v1, giornale del servizio, audit, actuators e flow_runs"
+check "marcatore assente da risposte, giornale, audit, actuators e flow_runs" test "$(f5b_leaks)" = "0"
+check "MongoDB: attuatori ed esecuzioni presenti, audit actuator.create per ogni attuatore (la prova non è vuota)" \
+    grep -qE '^attuatori=12 esecuzioni=[1-9][0-9]* audit=[0-9]+ audit-attuatori=([1-9][0-9]+)' /root/f5b-dump.txt
+check "l'audit ha actuator.create e actuator.update (619) con soggetto «numero nome»" \
+    test "$(grep -c '^voce .*"action":"actuator.create".*"subject":"600 Cancello' /root/f5b-dump.txt || true) $(grep -c '^voce .*"action":"actuator.update".*"subject":"619 Mancante' /root/f5b-dump.txt || true)" = "1 1"
+check "l'audit non scrive i passi: nessun «/f5b/open» in una voce actuator.*" \
+    not grep -qE '^voce .*"action":"actuator\.[a-z]+".*f5b/open' /root/f5b-dump.txt
+check "flow_runs: nessun valore Bearer e nessun corpo di richiesta per il passo con credenziale" \
+    not grep -qE '^esecuzione .*Bearer' /root/f5b-dump.txt
+check "il giornale ha le righe del Task (non è vuoto: «assente dal dialplan» e «fuori dal context»)" \
+    test "$(grep -c 'assente dal dialplan' /root/f5b-giornale.txt || true)" -ge 1
+
+echo "-- 19. backup: actuators presente, flow_runs assente; ripristino a freddo e nuova chiamata al 600"
+f5b_status=$(f5b_v backup POST /api/v1/platform/backup/run "$platform_cookie")
+check "POST /api/v1/platform/backup/run -> 202 (stato $f5b_status)" test "$f5b_status" = "202"
+f5b_backup=$(v_get f5b backup 'd["name"]')
+check "il backup $f5b_backup finisce entro 90 s ed è leggibile" \
+    wait_for 90 bk_state_is "[(f['readable']) for f in d['files'] if f['name'] == '$f5b_backup'] + [(d['last_run'] or {}).get('succeeded')]" "[True, True]"
+f5b_age=$(bk_age_dir || true)
+grep '^AGE-SECRET-KEY-PQ-1' "$bk_keys" | head -n 1 >"$f5b_tmp/identita.txt"
+chmod 0600 "$f5b_tmp/identita.txt"
+check "decifratura del backup con l'identità della macchina" \
+    "$f5b_age/age" -d -i "$f5b_tmp/identita.txt" -o "$f5b_tmp/backup.tar.gz" "$bk_dir/$f5b_backup"
+rm -f "$f5b_tmp/identita.txt"
+tar -tzf "$f5b_tmp/backup.tar.gz" >"$f5b_tmp/backup.list" 2>/dev/null || true
+check "il backup contiene mongo/tenant_$tenant_slug/actuators.bson" \
+    test "$(grep -cxF "mongo/tenant_$tenant_slug/actuators.bson" "$f5b_tmp/backup.list")" = "1"
+check "il backup non contiene flow_runs (dati di esercizio)" test "$(grep -c 'flow_runs' "$f5b_tmp/backup.list" || true)" = "0"
+check "il backup contiene il portafoglio (vault_secrets.bson)" \
+    test "$(grep -cxF "mongo/tenant_$tenant_slug/vault_secrets.bson" "$f5b_tmp/backup.list")" = "1"
+check "il marcatore del segreto non è in chiaro nel backup" \
+    test "$(tar -xzOf "$f5b_tmp/backup.tar.gz" | grep -acF -- "$f5b_marker" || true)" = "0"
+rm -f "$f5b_tmp/backup.tar.gz"
+check "il servizio ($init_system) si ferma" svc_stop
+check "servizio e Asterisk fermi entro 60 s" wait_for 60 bk_stopped
+f5b_status=$(bk_cli f5b-ripristino "$tui_bin" restore "$bk_dir/$f5b_backup" --si --config "$config_file")
+bk_show f5b-ripristino
+check "yggdrasil restore --si: codice 0 (codice $f5b_status)" test "$f5b_status" = "0"
+check "il servizio ($init_system) riparte: sano, con Asterisk e ARI" bk_up
+check "yggdrasil-heimdall connessa ad ARI" f5b_asterisk_up
+check "sessioni di nuovo valide" f5b_relogin 4
+check "i telefoni 690 e 691 si registrano di nuovo" f5b_rereg
+ast_cli "logger add channel $f5b_log notice,warning,error,verbose(3)" >/dev/null || true
+check "il dialplan ha di nuovo il context dell'attuatore 600" \
+    wait_for 40 eval 'ast_cli "dialplan show tenant-acme-act_600" | grep -q "Stasis(yggdrasil-heimdall"'
+ui_status=$(f5b_v dopo-ripristino GET "/api/v1/actuators/${f5b_id[600]}" "$f5b_admin")
+check "attuatore 600 tornato con lo stesso id e 2 passi (stato $ui_status)" \
+    test "$ui_status $(v_get f5b dopo-ripristino '(d["number"], len(d["steps"]), d["problems"])')" = "200 ('600', 2, [])"
+f5b_before=$(f5b_nruns 600)
+f5b_rx_mark
+f5b_log_mark
+check "690 chiama 600 dopo il ripristino: risposta, RTP e BYE" f5b_call_ends f5bpa 600
+check "una richiesta POST con Bearer (il segreto si decifra dopo il ripristino)" \
+    wait_for 10 f5b_rx_is 'len(r) == 1 and r[0]["headers"].get("authorization") == "Bearer " + os.environ["F5B_MARKER"]'
+check "registro di 600: una esecuzione in più, completed con 3 passi" \
+    wait_for 20 f5b_new_run_is 600 "$f5b_before" 'd["outcome"] == "completed" and len(d["steps"]) == 3'
+check "marcatore ancora assente da risposte, giornale, audit, actuators e flow_runs" test "$(f5b_leaks)" = "0"
+main_pid=$(svc_pid)
+pid_before=$(asterisk_pid)
+
+echo "-- 20. pulizia: rotte, attuatori, audio, segreto, utenti, ruoli, interni, rete, destinatario"
+for f5b_name in 600 606 603; do
+    ui_status=$(f5b_v "pulizia-rotta-$f5b_name" DELETE "/api/v1/inbound-routes/f5b_$f5b_name" "$f5b_admin")
+    check "DELETE della rotta f5b_$f5b_name -> 204 (stato $ui_status)" test "$ui_status" = "204"
+done
+for f5b_name in 605 600 601 602 603 604 606 607 608 609 619 620; do
+    ui_status=$(f5b_v "pulizia-$f5b_name" DELETE "/api/v1/actuators/${f5b_id[$f5b_name]}" "$f5b_admin")
+    check "DELETE dell'attuatore $f5b_name -> 204 (stato $ui_status)" test "$ui_status" = "204"
+done
+ui_status=$(f5b_v pulizia-elenco GET "/api/v1/actuators?limit=200" "$f5b_admin")
+check "nessun attuatore resta (stato $ui_status)" test "$ui_status $(v_get f5b pulizia-elenco 'len(d["items"])')" = "200 0"
+ui_status=$(f5b_v pulizia-segreto DELETE "/api/v1/vault/secrets/$F5B_SECRET" "$f5b_admin")
+check "DELETE del segreto f5b-cancello -> 204 (stato $ui_status)" test "$ui_status" = "204"
+for f5b_sound in f5b_ok f5b_ko f5b_lungo; do
+    ui_status=$(f5b_v "pulizia-$f5b_sound" DELETE "/api/v1/sounds/$f5b_sound" "$f5b_admin")
+    check "DELETE dell'audio $f5b_sound -> 204 (stato $ui_status)" test "$ui_status" = "204"
+done
+f5b_ph f5bpa quit >/dev/null || true
+f5b_ph f5bpb quit >/dev/null || true
+f5b_pv quit >/dev/null || true
+for f5b_ext in "$f5b_ext_a" "$f5b_ext_b"; do
+    ui_status=$(f5b_v "pulizia-int-$f5b_ext" DELETE "/api/v1/extensions/$f5b_ext" "$f5b_admin")
+    check "DELETE dell'interno $f5b_ext -> 204 (stato $ui_status)" test "$ui_status" = "204"
+done
+ui_status=$(f5b_v pulizia-ruoli-privacy PUT "/api/v1/platform/tenants/$tenant_slug/users/$f5b_uid_privacy/roles" "$platform_cookie" '{"roles":[]}')
+check "la piattaforma toglie i ruoli a f5b-privacy -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(f5b_v pulizia-utente-privacy DELETE "/api/v1/users/$f5b_uid_privacy" "$f5b_admin")
+check "DELETE dell'utente f5b-privacy -> 204 (stato $ui_status)" test "$ui_status" = "204"
+for f5b_name in senza novault lettore velenco; do
+    f5b_uid_var="f5b_uid_$f5b_name"
+    ui_status=$(f5b_v "pulizia-utente-$f5b_name" DELETE "/api/v1/users/${!f5b_uid_var}" "$f5b_admin")
+    check "DELETE dell'utente f5b-$f5b_name -> 204 (stato $ui_status)" test "$ui_status" = "204"
+    ui_status=$(f5b_v "pulizia-ruolo-$f5b_name" DELETE "/api/v1/roles/f5b-$f5b_name" "$f5b_admin")
+    check "DELETE del ruolo f5b-$f5b_name -> 204 (stato $ui_status)" test "$ui_status" = "204"
+done
+ui_status=$(f5b_nets_put "$f5b_nets_old")
+check "PUT: le reti tornano com'erano -> 200 (stato $ui_status)" test "$ui_status" = "200"
+sipp_relay alt stop f5b-rx >/dev/null || true
+# /etc/hosts è un bind mount del container: sed -i non può rinominarlo.
+grep -v -e ' f5b-bloccato.test$' -e ' f5b-ricevitore.test$' /etc/hosts >/root/f5b-hosts || true
+cat /root/f5b-hosts >/etc/hosts
+rm -f /root/f5b-hosts
+check "nessuna voce f5b-*.test in /etc/hosts" not grep -q 'f5b-[a-z]*.test' /etc/hosts
+ast_cli "logger remove channel $f5b_log" >/dev/null || true
+f5b_no_logger() {
+    ! ast_cli "logger show channels" | grep -qF "$f5b_log"
+}
+check "canale di log $f5b_log tolto" f5b_no_logger
+rm -f "$f5b_log"
+rm -rf "$f5b_tmp"
+rm -f /root/ui-f5b-* /root/f5b-*
+check "nessun file f5b-* resta in /root né in /var/tmp (cookie, dump, giornale, audio)" \
+    test "$(find /root /var/tmp -maxdepth 1 \( -name 'f5b-*' -o -name 'ui-f5b-*' -o -name f5b \) | wc -l)" = "0"
+
+else
+    skip_section f5b
 fi
 if [ "$e2e_filtered" = 1 ]; then
     # Sezioni 16 saltate o riavvii di sezioni scelte: i PID di riferimento

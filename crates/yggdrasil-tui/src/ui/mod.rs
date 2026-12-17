@@ -7,6 +7,8 @@
 //! Il terminale è ripristinato (modalità raw, schermo alternativo) a ogni
 //! uscita, anche d'errore o di panico.
 
+pub mod actuator_steps;
+pub mod actuators;
 pub mod app;
 pub mod applications;
 pub mod backup;

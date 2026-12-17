@@ -634,6 +634,14 @@ pub async fn delete_extension(db: &Database, number: &str) -> Result<bool, Telep
     db.collection::<crate::queue::QueueAgentCopy>(crate::queue::QUEUE_AGENTS_COLLECTION)
         .delete_many(doc! { "extension": number })
         .await?;
+    // Un nuovo interno con lo stesso numero non eredita l'accesso agli
+    // attuatori.
+    db.collection::<crate::actuator::Actuator>(crate::actuator::ACTUATORS_COLLECTION)
+        .update_many(
+            doc! { "allowed_extensions": number },
+            doc! { "$pull": { "allowed_extensions": number } },
+        )
+        .await?;
     Ok(result.deleted_count > 0)
 }
 

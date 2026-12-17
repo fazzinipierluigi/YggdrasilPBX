@@ -83,6 +83,9 @@ pub const TENANT_INCLUDED: &[&str] = &[
     // Portafoglio credenziali: solo il valore cifrato; la chiave sta nel
     // file `vault/master.key` della cartella dati, non in MongoDB.
     yggdrasil_vault::VAULT_SECRETS_COLLECTION,
+    // Attuatori (passi e impostazioni): configurazione, non dati di
+    // esercizio.
+    yggdrasil_telephony::actuator::ACTUATORS_COLLECTION,
     "_schema_migrations",
 ];
 
@@ -104,6 +107,9 @@ pub const TENANT_EXCLUDED: &[&str] = &[
     yggdrasil_auth::webhook::WEBHOOK_DELIVERIES_COLLECTION,
     // Blocco di esercizio degli amministratori degli utenti: mai da ripristinare.
     crate::services::users::ADMIN_LOCK_COLLECTION,
+    // Registro delle esecuzioni degli attuatori: dati di esercizio (scadono
+    // in 7 giorni), mai da ripristinare.
+    yggdrasil_heimdall::runs::FLOW_RUNS_COLLECTION,
 ];
 
 /// Documenti di `platform_config` (per `_id`) che non si salvano mai: lo stato
@@ -193,6 +199,29 @@ mod tests {
             assert_eq!(
                 classify(DbKind::Tenant, name),
                 Classification::Included,
+                "{name}"
+            );
+        }
+    }
+
+    /// Gli attuatori entrano nel backup del tenant, il registro delle
+    /// esecuzioni no.
+    #[test]
+    fn actuators_backed_up_flow_runs_excluded() {
+        for name in [
+            yggdrasil_telephony::actuator::ACTUATORS_COLLECTION,
+            "actuators",
+        ] {
+            assert_eq!(
+                classify(DbKind::Tenant, name),
+                Classification::Included,
+                "{name}"
+            );
+        }
+        for name in [yggdrasil_heimdall::runs::FLOW_RUNS_COLLECTION, "flow_runs"] {
+            assert_eq!(
+                classify(DbKind::Tenant, name),
+                Classification::Excluded,
                 "{name}"
             );
         }

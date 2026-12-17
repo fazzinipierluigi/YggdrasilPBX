@@ -312,14 +312,11 @@ fn form(settings: &TenantSettingsForm) -> Form {
 /// Operazione dai valori del modulo. Un numero di mesi che non è un numero
 /// è fuori intervallo, come per la web.
 pub fn op(form: &Form) -> Result<Op, ManageError> {
-    let retention_months =
-        form.value("retention_months")
-            .trim()
-            .parse()
-            .map_err(|_| ManageError {
-                field: Some("retention_months".to_string()),
-                message: INVALID_RETENTION.to_string(),
-            })?;
+    let retention_months = form
+        .value("retention_months")
+        .trim()
+        .parse()
+        .map_err(|_| ManageError::at("retention_months", INVALID_RETENTION))?;
     Ok(Op::TenantSettingsUpdate {
         input: TenantSettingsForm {
             retention_months,

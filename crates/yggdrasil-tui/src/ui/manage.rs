@@ -25,6 +25,7 @@ use yggdrasil_ui::server::{
 };
 
 use crate::protocol::{Identity, ManageError, Op};
+use crate::ui::actuators::Actuators;
 use crate::ui::app::{Action, Ctx, Effects, FormOverlay, Notice, Overlay, Poll, Purpose, decode};
 use crate::ui::applications::Applications;
 use crate::ui::classes::Classes;
@@ -1498,6 +1499,7 @@ pub enum ManageView {
     Roles(Manage<Roles>),
     Applications(Manage<Applications>),
     Vault(Manage<Vault>),
+    Actuators(Manage<Actuators>),
     MyTokens(Manage<MyTokens>),
     PersonalTokens(Manage<PersonalTokens>),
 }
@@ -1525,6 +1527,7 @@ macro_rules! each {
             ManageView::Roles($inner) => $body,
             ManageView::Applications($inner) => $body,
             ManageView::Vault($inner) => $body,
+            ManageView::Actuators($inner) => $body,
             ManageView::MyTokens($inner) => $body,
             ManageView::PersonalTokens($inner) => $body,
         }
@@ -1554,6 +1557,7 @@ impl ManageView {
             Section::Roles => Self::Roles(Manage::new()),
             Section::Applications => Self::Applications(Manage::new()),
             Section::Vault => Self::Vault(Manage::new()),
+            Section::Actuators => Self::Actuators(Manage::new()),
             Section::MyTokens => Self::MyTokens(Manage::new()),
             Section::PersonalTokens => Self::PersonalTokens(Manage::new()),
             _ => return None,
@@ -1581,6 +1585,7 @@ impl ManageView {
             Self::Roles(_) => Roles::SECTION,
             Self::Applications(_) => Applications::SECTION,
             Self::Vault(_) => Vault::SECTION,
+            Self::Actuators(_) => Actuators::SECTION,
             Self::MyTokens(_) => MyTokens::SECTION,
             Self::PersonalTokens(_) => PersonalTokens::SECTION,
         }

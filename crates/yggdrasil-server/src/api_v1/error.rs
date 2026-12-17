@@ -44,7 +44,7 @@ pub struct ErrorDetail {
     /// `duplicate`, `in_use`, `last_user_manager`, `unsupported_auth_source`,
     /// `method_not_allowed`, `user_required`, `token_expired`,
     /// `token_revoked`, `application_disabled`, `rate_limited`,
-    /// `limit_reached`, `import_rejected`, `too_many_connections`,
+    /// `limit_reached`, `cycle`, `import_rejected`, `too_many_connections`,
     /// `unavailable`, `insufficient_storage`, `operation_failed`,
     /// `restart_required`, `internal`; dei comandi sulle chiamate
     /// `extension_not_allowed`, `call_not_controllable`,
@@ -410,6 +410,14 @@ impl From<ServiceError> for ApiError {
                 api.rows = Some(rows_of(&errors));
                 api
             }
+            // I passi di un attuatore: una riga per ogni errore (heimdall,
+            // telephony e segreti), con il percorso del campo.
+            ServiceError::StepsInvalid { rows } => {
+                let mut api = Self::new(status, "validation", "Alcuni passi non sono validi.")
+                    .with_field("steps");
+                api.rows = Some(rows_of(&rows));
+                api
+            }
             ServiceError::NotFound => Self::new(status, "not_found", "Elemento non trovato."),
             ServiceError::FileMissing { message } => Self::new(status, "not_found", message),
             ServiceError::Duplicate { field } => Self::new(
@@ -418,6 +426,11 @@ impl From<ServiceError> for ApiError {
                 "Esiste già un elemento con questo valore.",
             )
             .with_field(field),
+            // Un giro chiuso fra le destinazioni (spec degli attuatori §17).
+            ServiceError::Conflict {
+                field: "cycle",
+                message,
+            } => Self::new(status, "cycle", message),
             ServiceError::Conflict { message, .. }
             | ServiceError::HostUnavailable { message }
             | ServiceError::Busy { message } => Self::new(status, "conflict", message),
@@ -467,7 +480,11 @@ impl From<ServiceError> for ApiError {
             // riprovare (spec 7a §6.4).
             ServiceError::Unavailable { message } => Self::new(status, "unavailable", message),
             ServiceError::VaultUnavailable => Self::vault_unavailable(),
-            ServiceError::SecretInUse { message } => Self::in_use(message),
+            ServiceError::SecretInUse { references } => {
+                let mut api = Self::in_use(crate::services::secret_in_use_message(&references));
+                api.users = Some(crate::services::secret_in_use_users(&references));
+                api
+            }
             // Lo spazio della libreria è finito: il messaggio del servizio dice
             // quanto serve e quanto resta, senza percorsi (spec 8a §19).
             ServiceError::NoSpace { message } => Self::new(status, "insufficient_storage", message),

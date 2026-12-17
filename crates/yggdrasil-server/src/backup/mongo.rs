@@ -41,7 +41,7 @@ pub enum BackupDbError {
 
 /// Tutte le migrazioni che il binario può applicare, come `(owner, versione)`.
 pub fn known_migrations() -> Vec<(&'static str, u32)> {
-    let sets: [&yggdrasil_db::MigrationSet; 7] = [
+    let sets: [&yggdrasil_db::MigrationSet; 8] = [
         &yggdrasil_acl::SEED_MIGRATIONS,
         &yggdrasil_telephony::TELEPHONY_MIGRATIONS,
         &yggdrasil_auth::user::USER_MIGRATIONS,
@@ -49,6 +49,7 @@ pub fn known_migrations() -> Vec<(&'static str, u32)> {
         &yggdrasil_auth::platform_admin::PLATFORM_ADMIN_MIGRATIONS,
         &yggdrasil_telephony::provisioning::FIRMWARE_MIGRATIONS,
         &yggdrasil_vault::VAULT_MIGRATIONS,
+        &yggdrasil_heimdall::HEIMDALL_MIGRATIONS,
     ];
     sets.iter()
         .flat_map(|set| set.steps.iter().map(|step| (set.owner, step.version)))
@@ -367,4 +368,28 @@ pub async fn drop_temp_database(client: &Client, name: &str) -> Result<(), Backu
         temp.collection::<Document>(&coll_name).drop().await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::known_migrations;
+    use crate::tenant_migrations::TENANT_MIGRATIONS;
+
+    /// Un backup porta le migrazioni che il tenant ha applicato: ogni passo
+    /// delle migrazioni dei tenant dev'essere noto al ripristino, se no un
+    /// backup del binario stesso sarebbe «di una versione più nuova».
+    #[test]
+    fn every_tenant_migration_is_known_to_the_restore() {
+        let known = known_migrations();
+        for set in TENANT_MIGRATIONS {
+            for step in set.steps {
+                assert!(
+                    known.contains(&(set.owner, step.version)),
+                    "{}:{} manca da known_migrations",
+                    set.owner,
+                    step.version
+                );
+            }
+        }
+    }
 }

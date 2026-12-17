@@ -662,6 +662,9 @@ print("tenant-beta-creato");
 #   precedute da "acme " (azione, oggetto, attore), poi le stesse voci intere
 #   in EJSON precedute da "voce " (la sezione vi cerca i segreti, senza
 #   stamparli).
+# - f5b-dump (f5b, attuatori): le collezioni actuators e flow_runs e l audit di
+#   acme, un documento EJSON per riga ("attuatore ", "esecuzione ", "voce "),
+#   dopo una riga di conteggi;
 # - fm-copia <numero> (16i): la copia dello stato «attivo» del follow-me
 #   (follow_me.active_copy) dell'interno di acme, "copia=true" o
 #   "copia=false" ("copia=assente" senza follow-me): la v1 dà lo stato di
@@ -957,6 +960,18 @@ if (op === "utenti") {
     print("segreti=" + secrets.length + " audit=" + audit.length +
         " audit-vault=" + audit.filter(e => /^vault\./.test(e.action)).length);
     secrets.forEach(e => print("segreto " + EJSON.stringify(e)));
+    audit.forEach(e => print("voce " + EJSON.stringify(e)));
+} else if (op === "f5b-dump") {
+    // Attuatori (f5b): quello che un mongoexport di actuators e di flow_runs
+    // di acme e l audit di acme mostrerebbero, una riga EJSON per documento
+    // (il test cerca il marcatore del segreto e i numeri in chiaro).
+    const attuatori = acme.actuators.find().sort({_id: 1}).toArray();
+    const esecuzioni = acme.flow_runs.find().sort({_id: 1}).toArray();
+    const audit = acme.audit_log.find().sort({at: 1, _id: 1}).toArray();
+    print("attuatori=" + attuatori.length + " esecuzioni=" + esecuzioni.length + " audit=" + audit.length +
+        " audit-attuatori=" + audit.filter(e => /^actuator\./.test(e.action)).length);
+    attuatori.forEach(e => print("attuatore " + EJSON.stringify(e)));
+    esecuzioni.forEach(e => print("esecuzione " + EJSON.stringify(e)));
     audit.forEach(e => print("voce " + EJSON.stringify(e)));
 } else if (op === "elimina") {
     // Backup (16n): cancella tutte le collezioni del database <arg>, indici

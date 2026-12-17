@@ -499,6 +499,25 @@ fn revoke_vault_from_all_roles(db: &Database) -> BoxFuture<'_, Result<(), DbErro
     Box::pin(revoke_modules(db, &VAULT_MODULES))
 }
 
+/// Grant del modulo Actuators, aggiunta dalla versione 16 del seed: solo
+/// `tenant-admin` (spec degli attuatori, §15).
+const ACTUATORS_GRANTS: [(&str, Module, Level); 1] =
+    [("tenant-admin", Module::Actuators, Level::Scrittura)];
+
+/// Moduli introdotti dalla versione 16.
+const ACTUATORS_MODULES: [Module; 1] = [Module::Actuators];
+
+/// Aggiunge la grant di Actuators a `tenant-admin`, se non ne ha già una
+/// (idempotente).
+fn grant_actuators_to_builtin_roles(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(grant_modules(db, &ACTUATORS_GRANTS))
+}
+
+/// Toglie la grant di Actuators da TUTTI i ruoli del tenant.
+fn revoke_actuators_from_all_roles(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(revoke_modules(db, &ACTUATORS_MODULES))
+}
+
 pub const SEED_MIGRATIONS: MigrationSet = MigrationSet {
     owner: "yggdrasil-acl",
     steps: &[
@@ -591,6 +610,12 @@ pub const SEED_MIGRATIONS: MigrationSet = MigrationSet {
             description: "modulo Vault: Scrittura a tenant-admin",
             up: grant_vault_to_builtin_roles,
             down: revoke_vault_from_all_roles,
+        },
+        MigrationStep {
+            version: 16,
+            description: "modulo Actuators: Scrittura a tenant-admin",
+            up: grant_actuators_to_builtin_roles,
+            down: revoke_actuators_from_all_roles,
         },
     ],
 };

@@ -16,6 +16,7 @@
 //! Nel log solo nomi delle operazioni e tipi di errore: mai credenziali,
 //! argomenti delle operazioni o valori delle risposte.
 
+mod actuators;
 mod applications;
 mod backup;
 mod contacts;

@@ -84,6 +84,7 @@ pub(crate) fn destination_choices(options: &InboundFormOptions) -> DestinationCh
         sounds: options.sounds.clone(),
         voicemail: None,
         conferences: None,
+        actuators: None,
         classes: options.classes.clone(),
     }
 }

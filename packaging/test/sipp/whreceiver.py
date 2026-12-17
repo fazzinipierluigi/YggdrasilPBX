@@ -22,6 +22,17 @@ un contenuto o una data di modifica diversi, riparte da zero):
   ok                   200 a ogni richiesta (anche file assente o vuoto)
   fail <n> <stato>     le prossime <n> richieste con quello stato, poi 200
   fail-all <stato>     ogni richiesta con quello stato
+
+Percorsi propri della sezione f5b (attuatori), che rispondono sempre allo stesso
+modo (il file di comando non li tocca; ogni richiesta finisce comunque nel
+registro, con tutte le intestazioni ricevute):
+  /f5b/open      200 con {"status":"open"}
+  /f5b/closed    200 con {"status":"closed"}
+  /f5b/slow      risponde dopo 10 s con {"status":"open"} (la riga è scritta
+                 all'arrivo della richiesta)
+  /f5b/500       500
+  /f5b/big       200 con un JSON di oltre 300 KiB
+  /f5b/redirect  302 verso /f5b/open
 """
 
 import base64
@@ -34,6 +45,15 @@ import ssl
 import sys
 import threading
 import time
+
+F5B_PATHS = {
+    "/f5b/open": (200, b'{"status":"open"}', None, 0),
+    "/f5b/closed": (200, b'{"status":"closed"}', None, 0),
+    "/f5b/slow": (200, b'{"status":"open"}', None, 10),
+    "/f5b/500": (500, b'{"status":"errore"}', None, 0),
+    "/f5b/big": (200, b'{"status":"open","riempimento":"' + b"x" * 307200 + b'"}', None, 0),
+    "/f5b/redirect": (302, b"", "/f5b/open", 0),
+}
 
 lock = threading.Lock()
 counter = 0
@@ -123,8 +143,9 @@ def make_handler(scheme, secrets_path, command_path, out):
                 parsed = json.loads(body.decode("utf-8"))
             except ValueError:
                 parsed = None
+            special = F5B_PATHS.get(path)
             with lock:
-                status = next_status(command_path)
+                status = next_status(command_path) if special is None else special[0]
                 counter += 1
                 row = {
                     "n": counter, "t": time.time(), "scheme": scheme, "method": self.command,
@@ -140,8 +161,17 @@ def make_handler(scheme, secrets_path, command_path, out):
                     with open(out, "a", encoding="utf-8") as f:
                         f.write(line)
             payload = b"ok" if status == 200 else b"fail"
+            content_type = "text/plain"
+            location = None
+            if special is not None:
+                _, payload, location, delay = special
+                content_type = "application/json"
+                if delay:
+                    time.sleep(delay)
             self.send_response(status)
-            self.send_header("Content-Type", "text/plain")
+            if location:
+                self.send_header("Location", location)
+            self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(payload)))
             self.end_headers()
             self.wfile.write(payload)

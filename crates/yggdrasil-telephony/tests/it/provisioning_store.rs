@@ -700,7 +700,7 @@ async fn migration_13_up_and_down() {
 
     assert_eq!(
         apply_pending(&db, &TELEPHONY_MIGRATIONS).await.unwrap(),
-        vec![13, 14, 15, 16, 17, 18, 19, 20]
+        vec![13, 14, 15, 16, 17, 18, 19, 20, 21]
     );
     assert!(
         indexes(&db, PHONES_COLLECTION)
@@ -1245,7 +1245,7 @@ async fn migration_14_up_and_down() {
     assert_eq!(list_phones(&db).await.unwrap().len(), 1);
     assert_eq!(
         apply_pending(&db, &TELEPHONY_MIGRATIONS).await.unwrap(),
-        vec![14, 15, 16, 17, 18, 19, 20]
+        vec![14, 15, 16, 17, 18, 19, 20, 21]
     );
     assert!(
         indexes(&db, PHONES_COLLECTION)
@@ -1555,7 +1555,7 @@ mod file_templates_and_choices {
         );
         assert_eq!(
             apply_pending(&db, &TELEPHONY_MIGRATIONS).await.unwrap(),
-            vec![15, 16, 17, 18, 19, 20]
+            vec![15, 16, 17, 18, 19, 20, 21]
         );
         assert!(get_firmware_choices(&db).await.unwrap().choices.is_empty());
     }
@@ -1661,7 +1661,7 @@ mod sip_tls_phones {
 
         assert_eq!(
             apply_pending(&db, &TELEPHONY_MIGRATIONS).await.unwrap(),
-            vec![16, 17, 18, 19, 20]
+            vec![16, 17, 18, 19, 20, 21]
         );
         let ext = db
             .collection::<Document>("extensions")
@@ -1736,7 +1736,7 @@ mod sip_tls_phones {
         // `up` non cambia nulla (la 18 è la rubrica).
         assert_eq!(
             apply_pending(&db, &TELEPHONY_MIGRATIONS).await.unwrap(),
-            vec![17, 18, 19, 20]
+            vec![17, 18, 19, 20, 21]
         );
         let get = |id: &'static str| {
             let phones = phones.clone();

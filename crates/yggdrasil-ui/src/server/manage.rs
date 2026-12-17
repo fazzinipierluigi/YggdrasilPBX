@@ -85,6 +85,9 @@ pub struct Permissions {
     /// Portafoglio credenziali (Fase 5, pezzo 1).
     #[serde(default)]
     pub vault: AccessLevel,
+    /// Attuatori (Fase 5, pezzo 2).
+    #[serde(default)]
+    pub actuators: AccessLevel,
 }
 
 impl Permissions {
@@ -114,6 +117,7 @@ impl Permissions {
             presence: level,
             web_cti: level,
             vault: level,
+            actuators: level,
         }
     }
 }
@@ -143,6 +147,11 @@ pub fn current_permissions() -> Permissions {
 pub struct ManageError {
     pub field: Option<String>,
     pub message: String,
+    /// Chi blocca l'operazione, uno per voce («Attuatore 600 Cancello»):
+    /// solo con [`crate::vault::IN_USE`], mostrato come elenco dall'avviso
+    /// ([`ManageError::sanitized`] lo toglie da ogni altro messaggio).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub users: Vec<String>,
 }
 
 impl ManageError {
@@ -151,6 +160,7 @@ impl ManageError {
         Self {
             field: None,
             message: message.to_string(),
+            users: Vec::new(),
         }
     }
 
@@ -159,7 +169,15 @@ impl ManageError {
         Self {
             field: Some(field.to_string()),
             message: message.to_string(),
+            users: Vec::new(),
         }
+    }
+
+    /// Lo stesso errore con l'elenco di chi blocca l'operazione (vedi
+    /// [`ManageError::users`]).
+    pub fn with_users(mut self, users: Vec<String>) -> Self {
+        self.users = users;
+        self
     }
 
     /// Messaggio da un modello di [`MANAGE_MESSAGES`] con un segnaposto `{}`,
@@ -178,6 +196,7 @@ impl ManageError {
         Self {
             field: field.map(str::to_string),
             message: template.replacen("{}", &params.join(", "), 1),
+            users: Vec::new(),
         }
     }
 
@@ -187,12 +206,29 @@ impl ManageError {
         if !is_manage_message(&self.message) {
             return Self::general(SERVICE_UNAVAILABLE);
         }
+        // L'elenco di chi blocca viaggia solo con il suo messaggio, in poche
+        // voci di testo corto senza caratteri di controllo.
+        let users = if self.message == crate::vault::IN_USE {
+            self.users
+                .iter()
+                .filter(|user| {
+                    !user.is_empty()
+                        && user.chars().count() <= MAX_USER_LABEL
+                        && !user.chars().any(char::is_control)
+                })
+                .take(MAX_PARAMETERS)
+                .cloned()
+                .collect()
+        } else {
+            Vec::new()
+        };
         Self {
             field: self
                 .field
                 .clone()
                 .filter(|field| MANAGE_FIELDS.contains(&field.as_str())),
             message: self.message.clone(),
+            users,
         }
     }
 }
@@ -250,6 +286,8 @@ impl From<ServerFnError> for ManageError {
 
 /// Parametri al più in un messaggio.
 const MAX_PARAMETERS: usize = 64;
+/// Lunghezza massima di una voce di [`ManageError::users`], in caratteri.
+const MAX_USER_LABEL: usize = 160;
 /// Lunghezza massima di un parametro (identificatori: 64, slug e nomi
 /// composti `tenant/trunk`: meno di 128).
 const MAX_PARAMETER_LEN: usize = 128;
@@ -786,8 +824,23 @@ pub const MANAGE_MESSAGES: &[&str] = &[
     crate::vault::DUPLICATE_NAME,
     crate::vault::LIMIT_REACHED,
     crate::vault::VAULT_UNAVAILABLE,
-    crate::vault::IN_USE_TEMPLATE,
     crate::vault::IN_USE,
+    // Attuatori (Fase 5, pezzo 2): testi condivisi con la TUI.
+    crate::actuators::NOT_FOUND,
+    crate::actuators::INVALID_NUMBER,
+    crate::actuators::INVALID_NAME,
+    crate::actuators::INVALID_DESCRIPTION,
+    crate::actuators::INVALID_EXTENSIONS,
+    crate::actuators::INVALID_ERROR_SOUND,
+    crate::actuators::INVALID_TOTAL,
+    crate::actuators::INVALID_CLASS,
+    crate::actuators::CLASS_REQUIRED,
+    crate::actuators::DUPLICATE_NUMBER,
+    crate::actuators::DUPLICATE_NAME,
+    crate::actuators::LIMIT_REACHED,
+    crate::actuators::INVALID_STEPS,
+    crate::actuators::INVALID_PAYLOAD,
+    crate::actuators::VAULT_WRITE_REQUIRED,
     INVALID_RECORDING_RETENTION,
     INVALID_RECORD_MODE,
     MISSING_ANNOUNCE_SOUND,
@@ -997,6 +1050,10 @@ pub const MANAGE_FIELDS: &[&str] = &[
     "external_class",
     "queue_exits",
     "steps",
+    // Attuatori (Fase 5, pezzo 2).
+    "allowed_extensions",
+    "error_sound",
+    "limits",
     "phone_code",
     "language",
     "active",
@@ -1150,6 +1207,8 @@ mod backend {
         pub webhooks: crate::server::webhooks::WebhooksBackend,
         /// Portafoglio credenziali (Fase 5, pezzo 1).
         pub vault: crate::server::vault::VaultBackend,
+        /// Attuatori e registro delle esecuzioni (Fase 5, pezzo 2).
+        pub actuators: crate::server::actuators::ActuatorsBackend,
         /// Contatti personali dell'utente (Fase 3, pezzo 7).
         pub personal: crate::server::personal_contacts::PersonalContactsBackend,
         /// Non disturbare e stato manuale (Fase 4, pezzo 6).

@@ -183,6 +183,7 @@ fn kind_to_ui(kind: DestinationKind) -> DestinationType {
         DestinationKind::Voicemail => DestinationType::Voicemail,
         DestinationKind::VoicemailMain => DestinationType::VoicemailMain,
         DestinationKind::Conference => DestinationType::Conference,
+        DestinationKind::Actuator => DestinationType::Actuator,
     }
 }
 
@@ -232,6 +233,7 @@ fn destination_from_form(
         Some(DestinationType::Voicemail) => DestinationKind::Voicemail,
         Some(DestinationType::VoicemailMain) => DestinationKind::VoicemailMain,
         Some(DestinationType::Conference) => DestinationKind::Conference,
+        Some(DestinationType::Actuator) => DestinationKind::Actuator,
         Some(DestinationType::Unsupported) | None => {
             return Err(rejected_field("destination_type", INVALID_DESTINATION_TYPE));
         }

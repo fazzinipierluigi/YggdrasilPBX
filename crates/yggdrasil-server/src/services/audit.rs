@@ -130,6 +130,13 @@ pub const VAULT_SECRET_UPDATE: &str = "vault.secret.update";
 pub const VAULT_SECRET_VALUE: &str = "vault.secret.value";
 pub const VAULT_SECRET_DELETE: &str = "vault.secret.delete";
 
+/// Attuatori (Fase 5, pezzo 2, spec §21): il soggetto è `<numero> <nome>`;
+/// per [`ACTUATOR_UPDATE`] anche i campi cambiati, con `steps` scritto come
+/// «passi». Mai i passi, gli URL o i valori delle variabili.
+pub const ACTUATOR_CREATE: &str = "actuator.create";
+pub const ACTUATOR_UPDATE: &str = "actuator.update";
+pub const ACTUATOR_DELETE: &str = "actuator.delete";
+
 /// Webhook delle applicazioni (Fase 4, pezzo 9, spec §16): il soggetto è
 /// `<nome app>: <id webhook> (<origine dell'URL>)`; per [`WEBHOOK_UPDATE`]
 /// anche i campi cambiati. Mai l'URL intero, il segreto né il corpo di una

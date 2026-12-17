@@ -513,6 +513,19 @@ pub fn Loading() -> impl IntoView {
 pub fn ErrorAlert(error: ManageError, #[prop(into)] tenant: String) -> impl IntoView {
     let error = error.sanitized();
     let login = (error.message == SESSION_MISSING).then(|| format!("/{tenant}/login"));
+    // Chi blocca l'operazione (la credenziale usata da attuatori…): un
+    // elenco, una voce per riga, non il testo del messaggio.
+    let users = (!error.users.is_empty()).then(|| {
+        let items = error
+            .users
+            .iter()
+            .map(|user| view! { <li>{user.clone()}</li> })
+            .collect_view();
+        view! {
+            <span class="mt-1 block text-xs font-medium">{crate::vault::IN_USE_LIST}</span>
+            <ul class="mt-1 flex list-disc flex-col gap-0.5 pl-5" data-name="InUseList">{items}</ul>
+        }
+    });
     view! {
         <DestructiveAlert attr:role="alert">
             <AlertDescription>
@@ -526,6 +539,7 @@ pub fn ErrorAlert(error: ManageError, #[prop(into)] tenant: String) -> impl Into
                             </a>
                         }
                     })}
+                {users}
             </AlertDescription>
         </DestructiveAlert>
     }

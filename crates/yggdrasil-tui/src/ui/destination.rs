@@ -81,6 +81,7 @@ fn options_of(choices: &DestinationChoices, kind: DestinationType) -> Option<&[D
         DestinationType::Sound => choices.sounds.as_deref(),
         DestinationType::Voicemail => choices.voicemail.as_deref(),
         DestinationType::Conference => choices.conferences.as_deref(),
+        DestinationType::Actuator => choices.actuators.as_deref(),
         DestinationType::Hangup
         | DestinationType::External
         | DestinationType::VoicemailMain

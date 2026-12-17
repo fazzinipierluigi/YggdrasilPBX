@@ -13,6 +13,7 @@
 
 pub mod active_calls;
 pub mod actor;
+pub mod actuators;
 pub mod api_limits;
 pub mod applications;
 pub mod astdb;
@@ -63,7 +64,7 @@ pub mod vault;
 pub mod voicemail;
 pub mod webhooks;
 
-pub use error::{PASSWORD_UNCHANGED, ServiceError};
+pub use error::{PASSWORD_UNCHANGED, ServiceError, secret_in_use_message, secret_in_use_users};
 
 use crate::tenant::AppState;
 use mongodb::bson::DateTime;
@@ -371,7 +372,9 @@ pub(crate) async fn destination_blockers(
     number: &str,
 ) -> Result<Vec<String>, TelephonyError> {
     let mut by = yggdrasil_telephony::route::routes_with_destination(db, kind, number).await?;
-    if let Some(target) = yggdrasil_telephony::route::Destination::new(kind, number).target() {
+    if let Some(target) = yggdrasil_telephony::references::target_of(
+        &yggdrasil_telephony::route::Destination::new(kind, number),
+    ) {
         by.extend(yggdrasil_telephony::references::destination_users(db, &target).await?);
     }
     Ok(by)
