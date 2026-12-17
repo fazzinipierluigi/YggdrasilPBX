@@ -106,6 +106,7 @@ pub struct CReadDigits {
     pub var: String,
     pub prompt: Option<String>,
     pub max_digits: u8,
+    /// Attesa per ogni cifra (anche la prima), non per l'insieme.
     pub timeout_s: u8,
     pub terminator: Option<Terminator>,
 }

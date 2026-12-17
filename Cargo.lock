@@ -7942,6 +7942,7 @@ dependencies = [
  "tokio",
  "tracing",
  "yggdrasil-db",
+ "yggdrasil-testkit",
  "yggdrasil-vault",
  "yggdrasil-wire",
  "zeroize",
