@@ -385,12 +385,20 @@ async fn reject(
 ) {
     let now = DateTime::now();
     let flow_id = flow.id;
+    let caller_number = read_var(ari, channel, "CALLERID(num)").await;
+    let dialed = read_var(ari, channel, "CALLERID(dnid)").await;
+    // Il ripiego conta solo se il canale arriva davvero a `err`.
+    let fallback = if to_err(ari, channel, err_context).await {
+        fallback
+    } else {
+        None
+    };
     let document = FlowRun {
         id: ObjectId::new(),
         flow,
         call_id: channel.to_string(),
-        caller_number: read_var(ari, channel, "CALLERID(num)").await,
-        dialed: read_var(ari, channel, "CALLERID(dnid)").await,
+        caller_number,
+        dialed,
         started_at: now,
         ended_at: Some(now),
         duration_ms: Some(0),
@@ -400,7 +408,6 @@ async fn reject(
         steps: Vec::new(),
         fallback: fallback.is_some(),
     };
-    to_err(ari, channel, err_context).await;
     if let Err(error) = start_run(db, &document).await {
         tracing::warn!(
             tenant = slug,
@@ -482,18 +489,23 @@ async fn tenant_zone(db: &Database, slug: &TenantSlug) -> TimeZone {
 }
 
 /// Azzera la rete di sicurezza e manda il canale a `err` del suo context;
-/// se il `continue` non riesce, lo chiude.
-async fn to_err(ari: &dyn ServicesAri, channel: &str, err_context: &str) {
+/// se il `continue` non riesce (per esempio il chiamante ha appena
+/// riagganciato), lo chiude. Dice se il canale è arrivato a `err`.
+async fn to_err(ari: &dyn ServicesAri, channel: &str, err_context: &str) -> bool {
     reset_timeout(ari, channel).await;
-    if let Err(error) = ari
+    match ari
         .continue_in_dialplan(channel, err_context, ERR_EXTEN, 1)
         .await
     {
-        tracing::warn!(
-            "flussi: ramo d'errore non raggiunto ({}); canale chiuso",
-            error.without_url()
-        );
-        hangup(ari, channel).await;
+        Ok(()) => true,
+        Err(error) => {
+            tracing::warn!(
+                "flussi: ramo d'errore non raggiunto ({}); canale chiuso",
+                error.without_url()
+            );
+            hangup(ari, channel).await;
+            false
+        }
     }
 }
 
@@ -547,7 +559,7 @@ async fn hangup(ari: &dyn ServicesAri, channel: &str) {
 /// `continue` Asterisk rifiuta, finisce a `err` ed è registrato come
 /// `failed` con codice `call` sul percorso del passo `goto`. Per un
 /// instradamento `err` è il ripiego: ci va anche la fine senza `goto`, e
-/// ogni uscita da lì è `fallback`.
+/// ogni uscita da lì è `fallback`, purché il `continue` verso `err` riesca.
 async fn leave(
     ari: &dyn ServicesAri,
     channel: &str,
@@ -558,8 +570,8 @@ async fn leave(
     let route = kind == FlowKind::DynamicRoute;
     match end {
         RunEnd::Completed if route => {
-            to_err(ari, channel, err_context).await;
-            (end, true)
+            let reached = to_err(ari, channel, err_context).await;
+            (end, reached)
         }
         RunEnd::Completed | RunEnd::Hangup | RunEnd::CallerHangup => {
             hangup(ari, channel).await;
@@ -591,18 +603,18 @@ async fn leave(
                     "flussi: destinazione {exten} assente dal dialplan di {err_context}; ramo d'errore"
                 );
             }
-            to_err(ari, channel, err_context).await;
+            let reached = to_err(ari, channel, err_context).await;
             (
                 RunEnd::Failed {
                     code: StepErrorCode::Call,
                     path,
                 },
-                route,
+                route && reached,
             )
         }
         RunEnd::Failed { .. } | RunEnd::TimedOut => {
-            to_err(ari, channel, err_context).await;
-            (end, route)
+            let reached = to_err(ari, channel, err_context).await;
+            (end, route && reached)
         }
     }
 }

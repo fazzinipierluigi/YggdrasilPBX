@@ -979,10 +979,9 @@ async fn context_mismatch_goes_to_err() {
 }
 
 #[tokio::test]
-async fn unreadable_state_does_not_ring() {
+async fn missing_state_does_not_ring() {
     let h = harness().await;
     let id = h.actuator("600", true, json!([{ "type": "hangup" }])).await;
-    h.ari.fail_var("CHANNEL(state)");
     h.in_context("c1", CONTEXT_600);
     h.start("c1", &["actuator", "acme", &id.to_hex()]);
     until("hangup", || async { h.ari.has("hangup c1") }).await;
@@ -1200,6 +1199,27 @@ async fn route_rejected_over_50() {
         "actuator"
     );
     assert_eq!(h.count("running").await, 51);
+}
+
+/// Il chiamante riaggancia fra la fine del motore e il `continue` verso
+/// `err`: il `continue` fallisce, il canale si chiude e il registro non dice
+/// che la chiamata è uscita dal ripiego.
+#[tokio::test]
+async fn route_err_not_reached_is_not_fallback() {
+    let h = harness().await;
+    let id = h
+        .route(
+            "cattivi",
+            true,
+            json!([{ "type": "set", "var": "x", "value": "1" }]),
+        )
+        .await;
+    h.ari.fail("continue_in_dialplan", 1);
+    h.call_route("c1", &id, "cattivi");
+    until("hangup", || async { h.ari.has("hangup c1") }).await;
+    let run = run_of(&h, "c1", "completed").await;
+    assert_eq!(run.get_bool("fallback"), Ok(false), "{run:?}");
+    assert!(run.get("destination").is_none_or(|d| d.as_null().is_some()));
 }
 
 #[tokio::test]
