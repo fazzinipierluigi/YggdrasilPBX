@@ -1,0 +1,21 @@
+---
+source: crates/yggdrasil-telephony/tests/it/dynamic_routes.rs
+assertion_line: 1039
+expression: "section(&generated.text, CONTEXT)"
+---
+exten => s,1,Set(YGG_HOPS=$[0${YGG_HOPS} + 1])
+same => n,GotoIf($[${YGG_HOPS} <= 20]?go)
+same => n,UserEvent(YggStep,kind: hop_limit,element: dynamic_route,name: morosi,number: ,hops: 20)
+same => n,Hangup(${YGG_DIALCAUSE})
+same => n(go),Set(YGG_FLOW_HANDLED=)
+same => n,Set(TIMEOUT(absolute)=3)
+same => n,Stasis(yggdrasil-heimdall,route,acme,0123456789abcdef01234567)
+same => n,GotoIf($["${STASISSTATUS}"="FAILED"]?err,1)
+same => n,GotoIf($["${YGG_FLOW_HANDLED}"=""]?err,1)
+same => n,Hangup()
+exten => g3d3637396480,1,Set(TIMEOUT(absolute)=0)
+same => n,Goto(tenant-acme-sys_internal,201,1)
+exten => err,1,Set(TIMEOUT(absolute)=0)
+same => n,Goto(tenant-acme-sys_internal,202,1)
+exten => T,1,Goto(err,1)
+exten => i,1,Goto(err,1)

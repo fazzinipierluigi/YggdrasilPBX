@@ -359,6 +359,7 @@ use crate::conference::{ConferenceRoom, list_rooms};
 use crate::config_gen_contacts::{cnam_context, cnam_gosub};
 use crate::contacts::{CallerNameMode, ContactStore, load_contacts_settings};
 use crate::context_names::{MAX_CONTEXT_LEN, hashed_name};
+use crate::dynamic_route::{DynamicRoute, list_dynamic_routes};
 use crate::error::TelephonyError;
 use crate::extension::{
     EXTENSIONS_COLLECTION, Extension, MAX_DEVICES_RANGE, MOBILE_DELAY_RANGE, MobileMode,
@@ -3191,6 +3192,8 @@ struct TenantData {
     rooms: Vec<ConferenceRoom>,
     /// Attuatori (Fase 5, pezzo 2).
     actuators: Vec<Actuator>,
+    /// Instradamenti dinamici (Fase 5, pezzo 3).
+    dynamic_routes: Vec<DynamicRoute>,
     /// Audio dell'avviso delle registrazioni scelto dal tenant (Fase 2,
     /// pezzo 6).
     recording_announce_sound: Option<String>,
@@ -3301,6 +3304,7 @@ async fn load_tenant(
         boxes,
         rooms,
         actuators,
+        dynamic_routes,
         extensions,
         outbound_routes,
         inbound_routes,
@@ -3320,6 +3324,7 @@ async fn load_tenant(
         list_boxes(&db),
         list_rooms(&db),
         list_actuators(&db),
+        list_dynamic_routes(&db),
         list_extensions(&db),
         list_outbound_routes(&db),
         list_inbound_routes(&db),
@@ -3464,6 +3469,7 @@ async fn load_tenant(
         boxes,
         rooms,
         actuators,
+        dynamic_routes,
         recording_announce_sound,
         tls_trunks_skipped,
         extensions,
@@ -4330,6 +4336,7 @@ pub async fn generate_config_with_ca_root(
             .collect();
         let rooms = services::usable_rooms(slug_str, &tenant.rooms);
         let actuators = apps::usable_actuators(slug_str, &tenant.actuators);
+        let dynamic_routes = apps::usable_dynamic_routes(slug_str, &tenant.dynamic_routes);
         // Interni il cui `Dial` aggiunge cellulare, postazione o altri
         // telefoni: le rotte in entrata passano dal loro `exten`.
         let follow_me: HashMap<&str, &crate::follow_me::FollowMe> = plans
@@ -4389,6 +4396,7 @@ pub async fn generate_config_with_ca_root(
             boxes,
             rooms,
             actuators,
+            dynamic_routes,
             &recording,
         );
         let extended: HashSet<&str> = plans
@@ -4634,6 +4642,11 @@ pub async fn generate_config_with_ca_root(
             }
         }
         tenant_contexts.push_str(&actuator_contexts);
+        // Instradamenti dinamici: un context ciascuno, senza numero interno
+        // (si raggiungono solo come destinazione).
+        for route in apps.dynamic_routes.values().copied() {
+            tenant_contexts.push_str(&apps.dynamic_route_dialplan(route));
+        }
         // Parcheggio, paging e filtro segretaria (vedi
         // `config_gen_services.rs`): i numeri si aggiungono a quelli presi.
         let services = services::services_dialplan(

@@ -29,10 +29,17 @@ pub const DEFAULT_ERROR_SOUND: &str = "ss-noservice";
 /// lasciato il canale senza `continue` né riaggancio (variabile vuota). Il
 /// primo passo porta l'etichetta `go` dove punta il controllo dei salti.
 pub fn entry_steps(slug: &str, id: &str) -> Vec<String> {
+    flow_entry_steps(ACTUATOR_ARG, slug, id)
+}
+
+/// Come [`entry_steps`] per un flusso di tipo `kind_arg` (primo argomento
+/// di `Stasis()`: [`ACTUATOR_ARG`] o
+/// [`crate::config_gen_dynamic_routes::ROUTE_ARG`]).
+pub fn flow_entry_steps(kind_arg: &str, slug: &str, id: &str) -> Vec<String> {
     vec![
         format!("(go)Set({FLOW_HANDLED_VAR}=)"),
         format!("Set(TIMEOUT(absolute)={ENTRY_TIMEOUT_S})"),
-        format!("Stasis({FLOWS_APP},{ACTUATOR_ARG},{slug},{id})"),
+        format!("Stasis({FLOWS_APP},{kind_arg},{slug},{id})"),
         format!("GotoIf($[\"${{STASISSTATUS}}\"=\"FAILED\"]?{ERR_EXTEN},1)"),
         format!("GotoIf($[\"${{{FLOW_HANDLED_VAR}}}\"=\"\"]?{ERR_EXTEN},1)"),
         "Hangup()".to_string(),

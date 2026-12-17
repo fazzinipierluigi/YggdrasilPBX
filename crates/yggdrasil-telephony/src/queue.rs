@@ -11,7 +11,7 @@
 
 use crate::error::TelephonyError;
 use crate::recording::RecordOption;
-use crate::references::{CallStep, Ref, StepKind, reject_cycle};
+use crate::references::{CallStep, Ref, StepKind, check_call_graph};
 use crate::route::{Destination, DestinationKind, check_destinations, validate_destination};
 use crate::validation::{validate_identifier, validate_name};
 use mongodb::Database;
@@ -362,7 +362,7 @@ async fn check_queue_references(db: &Database, queue: &Queue) -> Result<(), Tele
         }
     }
     let steps: Vec<CallStep<'_>> = queue.steps().collect();
-    reject_cycle(db, own.clone(), &steps).await?;
+    check_call_graph(db, own.clone(), &steps).await?;
     let exits: Vec<&Destination> = queue.exits().collect();
     check_destinations(db, &exits, None).await?;
     crate::conference::check_exposure_of(db, &own, queue.references()).await

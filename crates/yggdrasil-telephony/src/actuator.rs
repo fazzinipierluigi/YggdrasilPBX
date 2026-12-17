@@ -11,7 +11,7 @@
 //! (`steps.2.then.0.destination`).
 
 use crate::error::TelephonyError;
-use crate::references::{CallStep, Ref, StepKind, ensure_number_free, reject_cycle};
+use crate::references::{CallStep, Ref, StepKind, check_call_graph, ensure_number_free};
 use crate::route::{Destination, DestinationKind, ensure_destination_exists, validate_destination};
 use crate::validation::{validate_identifier, validate_name};
 use mongodb::Database;
@@ -138,7 +138,7 @@ impl Actuator {
     }
 }
 
-fn issue(path: impl Into<String>, message: impl Into<String>) -> StepIssue {
+pub(crate) fn issue(path: impl Into<String>, message: impl Into<String>) -> StepIssue {
     StepIssue {
         path: path.into(),
         message: message.into(),
@@ -147,7 +147,7 @@ fn issue(path: impl Into<String>, message: impl Into<String>) -> StepIssue {
 
 /// Il testo di un errore di formato o di esistenza di una voce, o l'errore
 /// stesso se non è di questo tipo (database).
-fn text_of(error: TelephonyError) -> Result<String, TelephonyError> {
+pub(crate) fn text_of(error: TelephonyError) -> Result<String, TelephonyError> {
     match error {
         TelephonyError::NotFound(message)
         | TelephonyError::InvalidValue(message)
@@ -156,16 +156,23 @@ fn text_of(error: TelephonyError) -> Result<String, TelephonyError> {
     }
 }
 
-/// Le righe dei passi: struttura (heimdall), audio e destinazioni (formato
-/// ed esistenza), ognuna col percorso del campo.
-async fn step_issues(db: &Database, actuator: &Actuator) -> Result<Vec<StepIssue>, TelephonyError> {
-    let mut issues = match compile(&actuator.steps, Mode::Actuator) {
+/// Le righe dei passi: struttura (heimdall, in `mode`), audio e
+/// destinazioni (formato ed esistenza), ognuna col percorso del campo. Una
+/// destinazione verso `own` (l'elemento che si scrive, magari non ancora
+/// salvato) non si cerca: è un giro, che il controllo dei giri rifiuta.
+pub(crate) async fn step_issues(
+    db: &Database,
+    steps: &[Step],
+    mode: Mode,
+    own: Option<&Ref>,
+) -> Result<Vec<StepIssue>, TelephonyError> {
+    let mut issues = match compile(steps, mode) {
         Ok(_) => Vec::new(),
         Err(issues) => issues,
     };
     let mut sounds: Vec<(String, &str)> = Vec::new();
     let mut destinations: Vec<(String, &Destination)> = Vec::new();
-    walk_steps(&actuator.steps, &mut |path, step| match step {
+    walk_steps(steps, &mut |path, step| match step {
         Step::Play(play) => sounds.push((format!("steps.{path}.sound"), play.sound.as_str())),
         Step::ReadDigits(digits) => {
             if let Some(prompt) = &digits.prompt {
@@ -188,6 +195,11 @@ async fn step_issues(db: &Database, actuator: &Actuator) -> Result<Vec<StepIssue
     }
     for (path, destination) in destinations {
         let checked = match validate_destination(destination) {
+            Ok(())
+                if own.is_some() && crate::references::target_of(destination).as_ref() == own =>
+            {
+                Ok(())
+            }
             Ok(()) => ensure_destination_exists(db, destination).await,
             Err(error) => Err(error),
         };
@@ -251,7 +263,7 @@ pub async fn check_actuator(
     }
 
     let own = Ref::Actuator(actuator.number.clone());
-    let mut issues = step_issues(db, actuator).await?;
+    let mut issues = step_issues(db, &actuator.steps, Mode::Actuator, None).await?;
     if let Some(sound) = &actuator.error_sound
         && crate::sound::find_sound(db, sound).await?.is_none()
     {
@@ -287,7 +299,7 @@ pub async fn check_actuator(
         ));
     }
     let steps: Vec<CallStep<'_>> = actuator.steps().collect();
-    reject_cycle(db, own.clone(), &steps).await?;
+    check_call_graph(db, own.clone(), &steps).await?;
     crate::conference::check_exposure_of(db, &own, actuator.references()).await
 }
 

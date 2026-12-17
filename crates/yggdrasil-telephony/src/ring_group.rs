@@ -8,7 +8,7 @@
 //! l'indice unico parziale su `number` viene dalla migrazione 7.
 
 use crate::error::TelephonyError;
-use crate::references::{CallStep, Ref, StepKind, ensure_number_free, reject_cycle};
+use crate::references::{CallStep, Ref, StepKind, check_call_graph, ensure_number_free};
 use crate::route::{Destination, check_destinations, validate_destination};
 use crate::validation::{
     validate_cid_prefix, validate_external_number, validate_identifier, validate_name,
@@ -173,7 +173,7 @@ async fn check_ring_group(db: &Database, group: &RingGroup) -> Result<(), Teleph
     }
     validate_destination(&group.no_answer)?;
     let steps: Vec<CallStep<'_>> = group.steps().collect();
-    reject_cycle(db, own.clone(), &steps).await?;
+    check_call_graph(db, own.clone(), &steps).await?;
     check_destinations(db, &[&group.no_answer], group.external_class.as_deref()).await?;
     crate::conference::check_exposure_of(db, &own, group.references()).await?;
     let external_member = group

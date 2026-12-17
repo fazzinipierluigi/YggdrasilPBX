@@ -222,6 +222,10 @@ async fn exits_of(db: &Database, node: &Ref) -> Result<Vec<Ref>, TelephonyError>
             .await?
             .map(|actuator| actuator.references())
             .unwrap_or_default(),
+        Ref::DynamicRoute(name) => crate::dynamic_route::find_dynamic_route_by_name(db, name)
+            .await?
+            .map(|route| route.references())
+            .unwrap_or_default(),
         Ref::Extension(number) => {
             let mut refs = crate::extension::find_extension(db, number)
                 .await?
