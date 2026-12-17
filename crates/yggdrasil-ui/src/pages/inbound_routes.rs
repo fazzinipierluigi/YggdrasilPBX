@@ -88,10 +88,10 @@ fn can_open(permissions: &Permissions, kind: DestinationType) -> bool {
         DestinationType::Sound => permissions.sounds,
         DestinationType::Voicemail => permissions.voicemail,
         DestinationType::Conference => permissions.conferences,
+        DestinationType::Actuator => permissions.actuators,
         DestinationType::Hangup
         | DestinationType::External
         | DestinationType::VoicemailMain
-        | DestinationType::Actuator
         | DestinationType::Unsupported => {
             return false;
         }
@@ -477,6 +477,7 @@ fn DestinationField(
         // scelte: si scrive il numero.
         voicemail: None,
         conferences: None,
+        actuators: None,
         classes: options.classes,
     });
     let first = RuleDestination {
@@ -841,6 +842,7 @@ pub fn InboundRouteEditor(
             sounds: options.sounds.clone(),
             voicemail: None,
             conferences: None,
+            actuators: None,
             classes: options.classes.clone(),
         },
     });

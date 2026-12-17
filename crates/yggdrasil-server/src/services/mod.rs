@@ -64,7 +64,7 @@ pub mod vault;
 pub mod voicemail;
 pub mod webhooks;
 
-pub use error::{PASSWORD_UNCHANGED, ServiceError};
+pub use error::{PASSWORD_UNCHANGED, ServiceError, secret_in_use_message, secret_in_use_users};
 
 use crate::tenant::AppState;
 use mongodb::bson::DateTime;

@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 /// struttura vuota: una variante unitaria di un'enum con tag accetterebbe
 /// campi in più, e qui nessun campo sconosciuto si legge.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 #[serde(from = "StepIn")]
 pub enum Step {
@@ -67,6 +68,7 @@ impl From<StepIn> for Step {
 
 /// Metodo di una richiesta `http`, in maiuscolo come nel JSON.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "UPPERCASE")]
 pub enum HttpMethod {
     Get,
@@ -79,6 +81,7 @@ pub enum HttpMethod {
 
 /// Come una credenziale del portafoglio entra nella richiesta.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum AuthMode {
     /// `Authorization: Bearer <valore>`.
@@ -94,6 +97,7 @@ pub enum AuthMode {
 /// Credenziale del portafoglio usata da un passo `http`. Porta solo
 /// l'identificatore: il valore si risolve al momento del passo.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(deny_unknown_fields)]
 pub struct HttpAuth {
     pub secret_id: String,
@@ -108,6 +112,7 @@ pub struct HttpAuth {
 
 /// Intestazione della richiesta: il valore è un modello.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(deny_unknown_fields)]
 pub struct HeaderTemplate {
     pub name: String,
@@ -116,6 +121,7 @@ pub struct HeaderTemplate {
 
 /// Coppia di un corpo `form`: il valore è un modello.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(deny_unknown_fields)]
 pub struct FormField {
     pub name: String,
@@ -124,6 +130,7 @@ pub struct FormField {
 
 /// Corpo della richiesta (Ruling P1). `content_type` solo per `text`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum HttpBody {
     Json {
@@ -140,6 +147,7 @@ pub enum HttpBody {
 
 /// Valore estratto dalla risposta JSON con un JSON Pointer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Extract {
     pub var: String,
@@ -148,6 +156,7 @@ pub struct Extract {
 
 /// Una richiesta HTTP.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(deny_unknown_fields)]
 pub struct HttpStep {
     pub method: HttpMethod,
@@ -170,11 +179,13 @@ pub struct HttpStep {
     pub extract: Vec<Extract>,
     /// Eseguito se il passo fallisce; poi la sequenza prosegue.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "openapi", schema(no_recursion))]
     pub on_error: Vec<Step>,
 }
 
 /// Come si combinano le condizioni di un `if`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum Match {
     All,
@@ -183,6 +194,7 @@ pub enum Match {
 
 /// Operatore di una condizione.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum CondOp {
     Eq,
@@ -198,6 +210,7 @@ pub enum CondOp {
 
 /// Una condizione di un `if`: `value` manca solo per `exists`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Condition {
     pub var: String,
@@ -208,19 +221,23 @@ pub struct Condition {
 
 /// Esegue un ramo o l'altro, poi prosegue col passo successivo.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(deny_unknown_fields)]
 pub struct IfStep {
     #[serde(rename = "match")]
     pub match_: Match,
     pub conditions: Vec<Condition>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "openapi", schema(no_recursion))]
     pub then: Vec<Step>,
     #[serde(rename = "else", default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "openapi", schema(no_recursion))]
     pub else_: Vec<Step>,
 }
 
 /// Assegna una variabile; `value` è un modello.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SetStep {
     pub var: String,
@@ -229,6 +246,7 @@ pub struct SetStep {
 
 /// Attesa, da 1 a 60 secondi.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(deny_unknown_fields)]
 pub struct WaitStep {
     pub seconds: u8,
@@ -236,6 +254,7 @@ pub struct WaitStep {
 
 /// Riproduce un audio della libreria del tenant (nome statico).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PlayStep {
     pub sound: String,
@@ -243,6 +262,7 @@ pub struct PlayStep {
 
 /// Terminatore di `read_digits`: `#` o `*`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub enum Terminator {
     #[serde(rename = "#")]
     Hash,
@@ -252,6 +272,7 @@ pub enum Terminator {
 
 /// Legge le cifre digitate da chi chiama.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ReadDigitsStep {
     pub var: String,
@@ -266,6 +287,7 @@ pub struct ReadDigitsStep {
 
 /// Termina la sequenza e torna al dialplan verso `destination`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(deny_unknown_fields)]
 pub struct GotoStep {
     pub destination: Destination,

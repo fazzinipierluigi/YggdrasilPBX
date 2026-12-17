@@ -5,6 +5,9 @@
 // `Suspense`) superano la profondità predefinita del compilatore.
 #![recursion_limit = "256"]
 
+/// Testi, etichette e regole dell'editor dei passi degli attuatori (Fase 5,
+/// pezzo 2), condivisi con la TUI.
+pub mod actuators;
 pub mod app;
 /// Testi delle applicazioni del tenant e dei loro token (Fase 4, pezzo 2),
 /// condivisi con la TUI.

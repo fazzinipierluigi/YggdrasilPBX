@@ -264,8 +264,7 @@ pub enum DestinationType {
     VoicemailMain,
     /// Sala di conferenza.
     Conference,
-    /// Attuatore (sequenza di passi). Non è ancora fra le scelte
-    /// ([`DestinationType::ALL`]): le offre il selettore del Task 8.
+    /// Attuatore (sequenza di passi), con l'elenco degli attuatori.
     Actuator,
     /// Destinazione che il pannello non sa leggere: mostrata come tale, mai
     /// fra le scelte ([`DestinationType::ALL`]) né riscritta.
@@ -273,7 +272,7 @@ pub enum DestinationType {
 }
 
 impl DestinationType {
-    pub const ALL: [DestinationType; 10] = [
+    pub const ALL: [DestinationType; 11] = [
         DestinationType::Extension,
         DestinationType::Queue,
         DestinationType::Ivr,
@@ -284,6 +283,7 @@ impl DestinationType {
         DestinationType::Voicemail,
         DestinationType::VoicemailMain,
         DestinationType::Conference,
+        DestinationType::Actuator,
     ];
 
     /// Valore nel modulo e nelle API REST.

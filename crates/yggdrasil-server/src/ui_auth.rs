@@ -613,6 +613,19 @@ pub const UI_PAGES: &[UiPage] = &[
         access: UiAccess::Tenant(crate::ui_vault::VAULT_ELENCO),
         operation: "ui.vault",
     },
+    // Attuatori (Fase 5, pezzo 2): elenco con `Actuators: Elenco`, pagina di
+    // un attuatore con `Lettura`; le scritture le controllano le server
+    // function.
+    UiPage {
+        path: "/{tenant}/admin/actuators",
+        access: UiAccess::Tenant(crate::ui_actuators::ACTUATORS_ELENCO),
+        operation: "ui.actuators",
+    },
+    UiPage {
+        path: "/{tenant}/admin/actuators/{id}",
+        access: UiAccess::Tenant(crate::ui_actuators::ACTUATORS_LETTURA),
+        operation: "ui.actuator_detail",
+    },
     UiPage {
         path: "/{tenant}/password",
         access: UiAccess::TenantSelf,
@@ -2451,6 +2464,50 @@ ui_server_fns! {
             op: "ui.manage.vault_delete",
             probe: "tenant=acme&id=0123456789abcdef01234567",
         },
+        // Attuatori (Fase 5, pezzo 2): `Actuators` del tenant. Nessuna di
+        // queste funzioni esegue un passo.
+        {
+            path: "/api/ui_actuators_list",
+            access: Tenant(crate::ui_actuators::ACTUATORS_ELENCO),
+            op: "ui.manage.actuators_list",
+            probe: "tenant=acme&after=",
+        },
+        {
+            path: "/api/ui_actuator_get",
+            access: Tenant(crate::ui_actuators::ACTUATORS_LETTURA),
+            op: "ui.manage.actuator_get",
+            probe: "tenant=acme&id=0123456789abcdef01234567",
+        },
+        {
+            path: "/api/ui_actuator_create",
+            access: Tenant(crate::ui_actuators::ACTUATORS_SCRITTURA),
+            op: "ui.manage.actuator_create",
+            probe: "tenant=acme&number=sonda&name=sonda&description=",
+        },
+        {
+            path: "/api/ui_actuator_update",
+            access: Tenant(crate::ui_actuators::ACTUATORS_SCRITTURA),
+            op: "ui.manage.actuator_update",
+            probe: "tenant=acme&id=0123456789abcdef01234567&payload=%7B%7D",
+        },
+        {
+            path: "/api/ui_actuator_delete",
+            access: Tenant(crate::ui_actuators::ACTUATORS_SCRITTURA),
+            op: "ui.manage.actuator_delete",
+            probe: "tenant=acme&id=0123456789abcdef01234567",
+        },
+        {
+            path: "/api/ui_actuator_runs",
+            access: Tenant(crate::ui_actuators::ACTUATORS_LETTURA),
+            op: "ui.manage.actuator_runs",
+            probe: "tenant=acme&id=0123456789abcdef01234567&after=&outcome=",
+        },
+        {
+            path: "/api/ui_actuator_run",
+            access: Tenant(crate::ui_actuators::ACTUATORS_LETTURA),
+            op: "ui.manage.actuator_run",
+            probe: "tenant=acme&id=0123456789abcdef01234567&run_id=0123456789abcdef01234567",
+        },
         {
             path: "/api/ui_change_password",
             access: TenantSelf,
@@ -2859,6 +2916,7 @@ pub fn ui_permissions(roles: &[Role], elevated: bool) -> yggdrasil_ui::server::P
         presence: level(Module::Presence),
         web_cti: level(Module::WebCti),
         vault: level(Module::Vault),
+        actuators: level(Module::Actuators),
     }
 }
 
@@ -3729,6 +3787,7 @@ mod tests {
                 presence: AccessLevel::Nessuno,
                 web_cti: AccessLevel::Nessuno,
                 vault: AccessLevel::Nessuno,
+                actuators: AccessLevel::Nessuno,
             }
         );
         assert_eq!(

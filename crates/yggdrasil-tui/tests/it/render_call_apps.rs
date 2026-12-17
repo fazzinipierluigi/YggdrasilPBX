@@ -162,6 +162,7 @@ fn choices() -> DestinationChoices {
         sounds: Some(vec![option("benvenuto", "Saluto")]),
         voicemail: None,
         conferences: None,
+        actuators: None,
         classes: vec!["italia".into()],
     }
 }

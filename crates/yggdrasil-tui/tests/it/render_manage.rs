@@ -1863,6 +1863,7 @@ mod cdr {
             Err(ClientError::Manage(ManageError {
                 field: Some("from".into()),
                 message: "Data non valida".into(),
+                users: Vec::new(),
             })),
         );
         assert!(screen(&app).contains("Data non valida"));

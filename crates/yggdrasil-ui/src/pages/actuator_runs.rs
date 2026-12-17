@@ -1,0 +1,492 @@
+//! Registro delle esecuzioni di un attuatore (Fase 5, pezzo 2, spec §14 e
+//! §18): la scheda «Esecuzioni» di `/{t}/admin/actuators/{id}`.
+//!
+//! L'elenco (dalla più recente, per sette giorni) si filtra per esito; una
+//! riga apre l'esecuzione sopra l'elenco (`?scheda=esecuzioni&esecuzione=…`)
+//! con i passi eseguiti. Numeri, corpi e valori delle variabili ci sono solo
+//! con `PersonalData: Lettura`: senza, il server li maschera o li toglie e
+//! la pagina lo dice.
+
+use crate::actuators as texts;
+use crate::components::ui::alert::{Alert, AlertDescription};
+use crate::components::ui::badge::{Badge, BadgeVariant};
+use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
+use crate::components::ui::select_native::SelectNative;
+use crate::components::ui::table::{
+    Table, TableBody, TableCell, TableHead, TableHeader, TableRow, TableWrapper,
+};
+use crate::pages::dashboard::format_restart;
+use crate::pages::manage::{
+    EmptyState, ErrorAlert, GridColumn, ListGrid, Loading, SectionCard, encode_query,
+    link_button_class,
+};
+use crate::server::{
+    RunDetailView, RunRow, RunStepRow, RunsPage, ui_actuator_run, ui_actuator_runs,
+};
+use leptos::prelude::*;
+use std::sync::Arc;
+
+/// Valori ammessi del filtro «esito» dell'URL: i codici degli esiti.
+pub fn outcome_filter(value: Option<String>) -> String {
+    value
+        .filter(|value| texts::OUTCOMES.iter().any(|(code, _)| code == value))
+        .unwrap_or_default()
+}
+
+/// Identificatore di un'esecuzione dall'URL (esadecimale).
+pub fn run_id_param(value: Option<String>) -> Option<String> {
+    value.filter(|value| {
+        !value.is_empty() && value.len() <= 24 && value.chars().all(|c| c.is_ascii_hexdigit())
+    })
+}
+
+fn runs_href(tenant: &str, id: &str, outcome: &str) -> String {
+    let mut href = format!("/{tenant}/admin/actuators/{id}?scheda=esecuzioni");
+    if !outcome.is_empty() {
+        href.push_str(&format!("&stato={outcome}"));
+    }
+    href
+}
+
+fn next_href(tenant: &str, id: &str, outcome: &str, cursor: &str) -> String {
+    format!(
+        "{}&dopo={}",
+        runs_href(tenant, id, outcome),
+        encode_query(cursor)
+    )
+}
+
+fn open_href(tenant: &str, id: &str, outcome: &str, run: &str) -> String {
+    format!("{}&esecuzione={run}", runs_href(tenant, id, outcome))
+}
+
+fn outcome_badge(code: &str) -> AnyView {
+    let variant = if texts::outcome_is_bad(code) {
+        BadgeVariant::Destructive
+    } else {
+        BadgeVariant::Secondary
+    };
+    let label = texts::outcome_label(code);
+    view! { <Badge variant=variant>{label}</Badge> }.into_any()
+}
+
+fn duration_label(millis: Option<i64>) -> String {
+    match millis {
+        None => texts::NONE.to_string(),
+        Some(millis) if millis < 1000 => format!("{millis} ms"),
+        Some(millis) => format!("{:.1} s", millis as f64 / 1000.0),
+    }
+}
+
+/// La scheda «Esecuzioni»: filtro, elenco e, se scelta, l'esecuzione
+/// aperta.
+#[component]
+pub fn RunsTab(
+    tenant: String,
+    id: String,
+    outcome: String,
+    after: String,
+    run: Option<String>,
+) -> impl IntoView {
+    let data = OnceResource::new(ui_actuator_runs(
+        tenant.clone(),
+        id.clone(),
+        after,
+        outcome.clone(),
+    ));
+    let detail = run
+        .clone()
+        .map(|run_id| OnceResource::new(ui_actuator_run(tenant.clone(), id.clone(), run_id)));
+    let detail_context = (tenant.clone(), id.clone(), outcome.clone());
+    view! {
+        <div class="flex flex-col gap-3" data-name="RunsTab">
+            <Suspense fallback=Loading>
+                {move || {
+                    let (tenant, id, outcome) = (tenant.clone(), id.clone(), outcome.clone());
+                    Suspend::new(async move {
+                        match data.await {
+                            Ok(page) => {
+                                view! { <RunsBody page=page tenant=tenant id=id outcome=outcome /> }
+                                    .into_any()
+                            }
+                            Err(error) => {
+                                view! { <ErrorAlert error=error tenant=tenant /> }.into_any()
+                            }
+                        }
+                    })
+                }}
+            </Suspense>
+            {detail
+                .map(|detail| {
+                    let (tenant, id, outcome) = detail_context;
+                    view! {
+                        <Suspense fallback=Loading>
+                            {move || {
+                                let (tenant, id, outcome) = (tenant.clone(), id.clone(), outcome.clone());
+                                Suspend::new(async move {
+                                    match detail.await {
+                                        Ok(view) => {
+                                            view! { <RunDetail view=view tenant=tenant id=id outcome=outcome /> }
+                                                .into_any()
+                                        }
+                                        Err(error) => {
+                                            view! { <ErrorAlert error=error tenant=tenant /> }.into_any()
+                                        }
+                                    }
+                                })
+                            }}
+                        </Suspense>
+                    }
+                })}
+        </div>
+    }
+    .into_any()
+}
+
+#[component]
+fn RunsBody(page: RunsPage, tenant: String, id: String, outcome: String) -> impl IntoView {
+    let filter = {
+        let action = format!("/{tenant}/admin/actuators/{id}");
+        let current = outcome.clone();
+        let value = RwSignal::new(outcome.clone());
+        let on_change =
+            Callback::new(move |event: leptos::ev::Event| value.set(event_target_value(&event)));
+        let mut options = vec![(String::new(), texts::RUN_FILTER_ALL.to_string())];
+        options.extend(
+            texts::OUTCOMES
+                .iter()
+                .map(|(code, label)| ((*code).to_string(), (*label).to_string())),
+        );
+        let items = options
+            .into_iter()
+            .map(|(code, label)| {
+                let chosen = code == current;
+                view! {
+                    <option value=code selected=chosen>
+                        {label}
+                    </option>
+                }
+            })
+            .collect_view();
+        view! {
+            <form method="get" action=action class="flex items-center gap-2" data-name="RunsFilter">
+                <input type="hidden" name="scheda" value="esecuzioni" />
+                <div class="w-64">
+                    <SelectNative id="runs-outcome" name="stato" value=value.read_only() on_change=on_change>
+                        {items}
+                    </SelectNative>
+                </div>
+                <Button variant=ButtonVariant::Outline size=ButtonSize::Sm attr:r#type="submit">
+                    "Filtra"
+                </Button>
+            </form>
+        }
+    };
+    let note = (!page.personal_data).then(|| {
+        view! {
+            <Alert attr:role="status" attr:data-name="RunsMasked">
+                <AlertDescription>{texts::RUN_PERSONAL_NOTE}</AlertDescription>
+            </Alert>
+        }
+    });
+    let next = page.next_after.clone().map(|cursor| {
+        let href = next_href(&tenant, &id, &outcome, &cursor);
+        view! {
+            <div>
+                <a href=href rel="external" class=link_button_class(ButtonVariant::Outline)>
+                    {texts::LOAD_MORE}
+                </a>
+            </div>
+        }
+    });
+    let grid = if page.items.is_empty() {
+        view! { <EmptyState title=texts::NO_RUNS_TITLE description=texts::NO_RUNS_DESCRIPTION /> }
+            .into_any()
+    } else {
+        let columns = vec![
+            GridColumn::new("started", texts::COL_STARTED, 200)
+                .primary()
+                .class("tabular-nums"),
+            GridColumn::new("outcome", texts::COL_OUTCOME, 220),
+            GridColumn::new("duration", texts::COL_DURATION, 100).class("tabular-nums"),
+            GridColumn::new("caller", texts::COL_CALLER, 170).class("font-mono"),
+            GridColumn::new("dialed", texts::COL_DIALED, 170).class("font-mono"),
+        ];
+        let cell = Arc::new(|row: &RunRow, column: &'static str| match column {
+            "started" => format_restart(row.started_at).into_any(),
+            "outcome" => outcome_badge(&row.outcome),
+            "duration" => duration_label(row.duration_ms).into_any(),
+            "caller" => row
+                .caller_number
+                .clone()
+                .unwrap_or_else(|| texts::NONE.to_string())
+                .into_any(),
+            _ => row
+                .dialed
+                .clone()
+                .unwrap_or_else(|| texts::NONE.to_string())
+                .into_any(),
+        });
+        let key = Arc::new(|row: &RunRow| row.id.clone());
+        let href = {
+            let (tenant, id, outcome) = (tenant.clone(), id.clone(), outcome.clone());
+            Arc::new(move |row: &RunRow| Some(open_href(&tenant, &id, &outcome, &row.id)))
+        };
+        view! {
+            <ListGrid
+                label="Esecuzioni"
+                columns=columns
+                rows=Signal::stored(page.items)
+                row_key=key
+                cell=cell
+                row_href=href
+                empty=|| ()
+                unbounded=true
+            />
+        }
+        .into_any()
+    };
+    view! {
+        {filter}
+        {note}
+        {grid}
+        {next}
+    }
+    .into_any()
+}
+
+/// Una voce di sola lettura: etichetta e valore.
+#[component]
+fn Fact(label: &'static str, children: Children) -> impl IntoView {
+    view! {
+        <div class="flex flex-col gap-0.5">
+            <span class="text-xs text-muted-foreground">{label}</span>
+            <span class="text-sm">{children()}</span>
+        </div>
+    }
+    .into_any()
+}
+
+/// L'esecuzione aperta: dati generali e passi eseguiti.
+#[component]
+fn RunDetail(view: RunDetailView, tenant: String, id: String, outcome: String) -> impl IntoView {
+    let run = view.run;
+    let summary = run.summary;
+    let destination = run.destination.map(|destination| {
+        view! {
+            <Fact label=texts::RUN_DESTINATION>
+                {format!("{} {}", destination.kind.as_storage_str(), destination.number)}
+            </Fact>
+        }
+    });
+    let error = run.error.map(|error| {
+        let step = texts::step_path_label(&error.step);
+        view! {
+            <Fact label=texts::RUN_ERROR>
+                {format!("{} ({})", texts::error_label(&error.code), step)}
+            </Fact>
+        }
+    });
+    let ended = run.ended_at.map(|at| {
+        view! { <Fact label=texts::RUN_ENDED>{format_restart(at.0.div_euclid(1000))}</Fact> }
+    });
+    let started = summary.started_at.map_or_else(
+        || texts::NONE.to_string(),
+        |at| format_restart(at.0.div_euclid(1000)),
+    );
+    let steps = if run.steps.is_empty() {
+        view! { <p class="text-sm text-muted-foreground">{texts::RUN_NO_STEPS}</p> }.into_any()
+    } else {
+        let rows = run
+            .steps
+            .iter()
+            .map(|step| step_row(step, view.personal_data))
+            .collect_view();
+        view! {
+            <TableWrapper>
+                <Table>
+                    <TableHeader>
+                        <TableRow>
+                            <TableHead>{texts::RUN_COL_STEP}</TableHead>
+                            <TableHead>{texts::RUN_COL_TYPE}</TableHead>
+                            <TableHead>{texts::RUN_COL_RESULT}</TableHead>
+                            <TableHead>{texts::RUN_COL_DURATION}</TableHead>
+                            <TableHead>{texts::RUN_COL_DETAIL}</TableHead>
+                        </TableRow>
+                    </TableHeader>
+                    <TableBody>{rows}</TableBody>
+                </Table>
+            </TableWrapper>
+        }
+        .into_any()
+    };
+    let close = runs_href(&tenant, &id, &outcome);
+    view! {
+        <div data-name="RunDetail">
+            <SectionCard title=texts::RUN_TITLE>
+                <div class="flex flex-col gap-4">
+                    <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                        <Fact label=texts::COL_OUTCOME>{outcome_badge(&summary.outcome)}</Fact>
+                        <Fact label=texts::COL_STARTED>{started}</Fact>
+                        {ended}
+                        <Fact label=texts::COL_DURATION>{duration_label(summary.duration_ms)}</Fact>
+                        <Fact label=texts::COL_CALLER>
+                            {summary.caller_number.unwrap_or_else(|| texts::NONE.to_string())}
+                        </Fact>
+                        <Fact label=texts::COL_DIALED>
+                            {summary.dialed.unwrap_or_else(|| texts::NONE.to_string())}
+                        </Fact>
+                        <Fact label=texts::RUN_CALL_ID>{run.call_id}</Fact>
+                        {destination}
+                        {error}
+                    </div>
+                    <h3 class="text-sm font-semibold">{texts::RUN_STEPS_TITLE}</h3>
+                    {steps}
+                    <div>
+                        <a href=close rel="external" class=link_button_class(ButtonVariant::Outline)>
+                            {texts::BACK_TO_RUNS}
+                        </a>
+                    </div>
+                </div>
+            </SectionCard>
+        </div>
+    }
+    .into_any()
+}
+
+/// Una riga di un passo eseguito, con richiesta, risposta e variabili.
+fn step_row(step: &RunStepRow, personal_data: bool) -> AnyView {
+    let result_variant = match step.result.as_str() {
+        "ok" => BadgeVariant::Secondary,
+        "handled_error" | "cancelled" => BadgeVariant::Outline,
+        _ => BadgeVariant::Destructive,
+    };
+    let mut detail: Vec<AnyView> = Vec::new();
+    if let Some(error) = &step.error {
+        detail.push(view! { <p>{texts::error_label(error)}</p> }.into_any());
+    }
+    if let Some(branch) = &step.branch {
+        let label = if branch == "then" {
+            texts::BRANCH_THEN
+        } else {
+            texts::BRANCH_ELSE
+        };
+        let results = step
+            .condition_results
+            .iter()
+            .map(|ok| if *ok { "vera" } else { "falsa" })
+            .collect::<Vec<_>>()
+            .join(", ");
+        detail.push(
+            view! { <p>{format!("{}: {label} ({results})", texts::RUN_BRANCH)}</p> }.into_any(),
+        );
+    }
+    if let Some(http) = &step.http {
+        let status = http
+            .status
+            .map_or_else(String::new, |status| format!(" → {status}"));
+        let bytes = http
+            .bytes
+            .map_or_else(String::new, |bytes| format!(", {bytes} byte"));
+        detail.push(
+            view! { <p class="font-mono text-xs">{format!("{} {}{status}{bytes}", http.method, http.url)}</p> }
+                .into_any(),
+        );
+        if personal_data {
+            for (title, body) in [
+                (texts::RUN_REQUEST, &http.request_body),
+                (texts::RUN_RESPONSE, &http.response_body),
+            ] {
+                if let Some(body) = body {
+                    detail.push(
+                        view! {
+                            <div>
+                                <span class="text-xs text-muted-foreground">{title}</span>
+                                <pre class="max-h-40 overflow-auto rounded-md border bg-muted/40 p-2 font-mono text-xs whitespace-pre-wrap">
+                                    {body.clone()}
+                                </pre>
+                            </div>
+                        }
+                        .into_any(),
+                    );
+                }
+            }
+        }
+    }
+    if !step.vars.is_empty() {
+        let vars = step
+            .vars
+            .iter()
+            .map(|var| {
+                format!(
+                    "{} = {}",
+                    var.name,
+                    var.value
+                        .clone()
+                        .unwrap_or_else(|| texts::MASKED.to_string())
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        detail.push(
+            view! { <p class="text-xs">{format!("{}: {vars}", texts::RUN_VARS)}</p> }.into_any(),
+        );
+    }
+    let path = texts::step_path_label(&step.path);
+    let kind = texts::step_kind_label(&step.kind);
+    let result = texts::result_label(&step.result);
+    let duration = duration_label(Some(step.duration_ms));
+    view! {
+        <TableRow>
+            <TableCell>{path}</TableCell>
+            <TableCell>{kind}</TableCell>
+            <TableCell>
+                <Badge variant=result_variant>{result}</Badge>
+            </TableCell>
+            <TableCell class="tabular-nums">{duration}</TableCell>
+            <TableCell>{detail}</TableCell>
+        </TableRow>
+    }
+    .into_any()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn filters_come_from_closed_lists() {
+        assert_eq!(outcome_filter(Some("failed".to_string())), "failed");
+        assert_eq!(outcome_filter(Some("<x>".to_string())), "");
+        assert_eq!(outcome_filter(None), "");
+        assert_eq!(
+            run_id_param(Some("6760a1b2c3d4e5f607182930".to_string())).as_deref(),
+            Some("6760a1b2c3d4e5f607182930")
+        );
+        assert_eq!(run_id_param(Some("zz".to_string())), None);
+        assert_eq!(run_id_param(Some(String::new())), None);
+    }
+
+    #[test]
+    fn links_keep_the_filter() {
+        assert_eq!(
+            runs_href("acme", "a1", "failed"),
+            "/acme/admin/actuators/a1?scheda=esecuzioni&stato=failed"
+        );
+        assert_eq!(
+            open_href("acme", "a1", "", "r1"),
+            "/acme/admin/actuators/a1?scheda=esecuzioni&esecuzione=r1"
+        );
+        assert_eq!(
+            next_href("acme", "a1", "", "1 2"),
+            "/acme/admin/actuators/a1?scheda=esecuzioni&dopo=1%202"
+        );
+    }
+
+    #[test]
+    fn durations_read_in_ms_or_seconds() {
+        assert_eq!(duration_label(None), "—");
+        assert_eq!(duration_label(Some(250)), "250 ms");
+        assert_eq!(duration_label(Some(1500)), "1.5 s");
+    }
+}

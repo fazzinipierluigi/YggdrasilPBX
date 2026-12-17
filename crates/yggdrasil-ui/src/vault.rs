@@ -142,11 +142,21 @@ pub const DUPLICATE_NAME: &str = "Esiste già una credenziale con questo nome.";
 pub const LIMIT_REACHED: &str = "Al massimo 500 credenziali per tenant.";
 /// Chiave del portafoglio mancante (503 `vault_unavailable`).
 pub const VAULT_UNAVAILABLE: &str = "Chiave del portafoglio mancante: ripristinala dal backup.";
-/// Credenziale usata (409 `in_use`) con l'elenco di chi la usa: i nomi
-/// ammessi come parametro.
-pub const IN_USE_TEMPLATE: &str = "La credenziale è usata da: {}.";
-/// Credenziale usata da elementi i cui nomi non passano come parametro.
+/// Credenziale usata (409 `in_use`): il messaggio sta sopra l'elenco di chi
+/// la usa (`ManageError::users`, una voce per riga, mai nel testo: i nomi
+/// possono avere spazi).
 pub const IN_USE: &str = "La credenziale è usata da altri elementi: toglila prima da lì.";
+/// Intestazione dell'elenco di chi usa la credenziale.
+pub const IN_USE_LIST: &str = "Usata da";
+
+/// Chi usa un segreto come voce dell'elenco: «Attuatore 600 Cancello». Un
+/// tipo che il pannello non conosce lascia il codice.
+pub fn usage_label(kind: &str, name: &str) -> String {
+    match kind {
+        "actuator" => format!("Attuatore {name}"),
+        other => format!("{other} {name}"),
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -158,6 +168,15 @@ mod tests {
         assert_eq!(kind_label("basic"), "Utente e password");
         assert_eq!(kind_label("database"), "Database");
         assert_eq!(kind_label("altro"), "altro");
+    }
+
+    #[test]
+    fn usage_labels_name_the_kind() {
+        assert_eq!(
+            usage_label("actuator", "600 Cancello"),
+            "Attuatore 600 Cancello"
+        );
+        assert_eq!(usage_label("altro", "x"), "altro x");
     }
 
     #[test]

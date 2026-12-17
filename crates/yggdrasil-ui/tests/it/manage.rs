@@ -127,6 +127,7 @@ const ADMIN_NAV: &[(&str, &str)] = &[
     ("/acme/admin/classes", "Classi di servizio"),
     ("/acme/admin/settings", "Impostazioni"),
     ("/acme/admin/vault", "Credenziali"),
+    ("/acme/admin/actuators", "Attuatori"),
     ("/acme/admin/users", "Utenti"),
     ("/acme/admin/roles", "Ruoli"),
     ("/acme/admin/personal-tokens", "Token personali"),
@@ -307,7 +308,7 @@ fn tenant_entries_are_grouped() {
                 ]
             ),
             ("Sistema", vec!["Impostazioni"]),
-            ("Automazioni", vec!["Credenziali"]),
+            ("Automazioni", vec!["Credenziali", "Attuatori"]),
             (
                 "Utenti e ruoli",
                 vec!["Utenti", "Ruoli", "Token personali", "Applicazioni"]
@@ -356,6 +357,7 @@ fn tenant_entries_are_grouped() {
             NavIcon::Classes,
             NavIcon::Settings,
             NavIcon::Vault,
+            NavIcon::Actuators,
             NavIcon::Users,
             NavIcon::Roles,
             NavIcon::PersonalTokens,
@@ -651,6 +653,7 @@ fn forged_errors_become_the_generic_message() {
         let forged = ManageError {
             field: field.map(str::to_string),
             message: message.to_string(),
+            users: Vec::new(),
         };
         assert_eq!(
             forged.sanitized(),
@@ -662,6 +665,7 @@ fn forged_errors_become_the_generic_message() {
     let forged = ManageError {
         field: Some("<script>".to_string()),
         message: INVALID_PASSWORD.to_string(),
+        users: Vec::new(),
     };
     assert_eq!(forged.sanitized(), ManageError::general(INVALID_PASSWORD));
 }
