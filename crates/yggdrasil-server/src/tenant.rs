@@ -175,7 +175,9 @@ impl AppState {
             vault: yggdrasil_vault::Vault::without_key(
                 &std::env::temp_dir().join(format!("yggdrasil-vault-{}", uuid::Uuid::new_v4())),
             ),
-            secret_references: std::sync::Arc::new(yggdrasil_vault::NoReferences),
+            secret_references: std::sync::Arc::new(
+                crate::services::actuators::ActuatorSecretReferences,
+            ),
         }
     }
 }

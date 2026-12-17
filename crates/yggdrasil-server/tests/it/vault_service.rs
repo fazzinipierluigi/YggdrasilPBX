@@ -576,11 +576,23 @@ async fn delete_in_use() {
         .await
         .unwrap_err();
     assert!(
-        matches!(&error, ServiceError::SecretInUse { message }
-            if message == "La credenziale è usata da: Notifica CRM."),
+        matches!(&error, ServiceError::SecretInUse { references }
+            if references.len() == 1
+                && references[0].kind == "actuator"
+                && references[0].name == "Notifica CRM"),
         "{error:?}"
     );
     assert_eq!(error.status(), axum::http::StatusCode::CONFLICT);
+    if let ServiceError::SecretInUse { references } = &error {
+        assert_eq!(
+            yggdrasil_server::services::secret_in_use_message(references),
+            "La credenziale è usata da: Notifica CRM."
+        );
+        assert_eq!(
+            yggdrasil_server::services::secret_in_use_users(references),
+            vec!["actuator Notifica CRM".to_string()]
+        );
+    }
     assert!(vault::get(&state, vx.tenant(), &view.id).await.is_ok());
 
     refs.0.store(false, Ordering::SeqCst);

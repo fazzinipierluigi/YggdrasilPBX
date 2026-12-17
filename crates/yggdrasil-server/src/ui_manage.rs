@@ -277,12 +277,14 @@ pub fn manage_error(error: ServiceError, entity: Entity) -> (StatusCode, ManageE
         | ServiceError::TooMany { .. }
         | ServiceError::FileMissing { .. }
         | ServiceError::CallRefused { .. }
+        // Le righe dei passi le mostra la pagina degli attuatori (Task 8).
+        | ServiceError::StepsInvalid { .. }
         | ServiceError::Internal => ManageError::general(ui::SERVICE_UNAVAILABLE),
         // Portafoglio credenziali (Fase 5): i testi condivisi con la TUI.
         ServiceError::VaultUnavailable => {
             ManageError::general(yggdrasil_ui::vault::VAULT_UNAVAILABLE)
         }
-        ServiceError::SecretInUse { message } => crate::ui_vault::in_use_error(&message),
+        ServiceError::SecretInUse { references } => crate::ui_vault::in_use_error(&references),
     };
     (status, error)
 }

@@ -24,7 +24,7 @@ use yggdrasil_ui::server::{
     SecretDetailView, SecretRow, SecretUpdateInput, SecretUsage, VaultBackend, VaultPage,
 };
 use yggdrasil_ui::vault as texts;
-use yggdrasil_vault::SecretKind;
+use yggdrasil_vault::{Reference, SecretKind};
 use zeroize::Zeroizing;
 
 const fn permission(level: Level) -> RequiredPermission {
@@ -52,15 +52,14 @@ pub const BACKEND: VaultBackend = VaultBackend {
 
 // -------------------------------------------------------------- errori ----
 
-/// Il messaggio del servizio per un segreto in uso, «La credenziale è usata
-/// da: <elenco>.», diventa il testo con i nomi come parametri se tutti
+/// L'elenco di chi usa un segreto, letto dalle voci e non dal testo del
+/// servizio, diventa il messaggio con i nomi come parametri se tutti
 /// ammessi; altrimenti (nomi con spazi) il testo senza elenco.
-pub(crate) fn in_use_error(message: &str) -> ManageError {
-    let names: Vec<&str> = message
-        .strip_prefix("La credenziale è usata da: ")
-        .and_then(|rest| rest.strip_suffix('.'))
-        .map(|list| list.split(", ").collect())
-        .unwrap_or_default();
+pub(crate) fn in_use_error(references: &[Reference]) -> ManageError {
+    let names: Vec<&str> = references
+        .iter()
+        .map(|reference| reference.name.as_str())
+        .collect();
     if names.is_empty() {
         return ManageError::general(texts::IN_USE);
     }
@@ -92,7 +91,7 @@ pub(crate) fn vault_error(error: ServiceError) -> ManageError {
         }
         ServiceError::LimitReached { .. } => ManageError::general(texts::LIMIT_REACHED),
         ServiceError::VaultUnavailable => ManageError::general(texts::VAULT_UNAVAILABLE),
-        ServiceError::SecretInUse { message } => in_use_error(&message),
+        ServiceError::SecretInUse { references } => in_use_error(&references),
         ServiceError::Forbidden => ManageError::general(yggdrasil_ui::users::FORBIDDEN),
         _ => ManageError::general(SERVICE_UNAVAILABLE),
     }
@@ -292,20 +291,28 @@ inventory::submit! {
 mod tests {
     use super::*;
 
+    fn reference(name: &str) -> Reference {
+        Reference {
+            kind: "actuator",
+            id: "a1".to_string(),
+            name: name.to_string(),
+        }
+    }
+
     #[test]
     fn in_use_message_keeps_safe_names_only() {
-        let error = in_use_error("La credenziale è usata da: Notifica, Backup.");
+        let error = in_use_error(&[reference("Notifica"), reference("Backup")]);
         assert_eq!(
             error.message,
             "La credenziale è usata da: Notifica, Backup."
         );
         // Nomi con spazi: il testo senza elenco.
         assert_eq!(
-            in_use_error("La credenziale è usata da: Notifica CRM.").message,
+            in_use_error(&[reference("600 Cancello")]).message,
             texts::IN_USE
         );
-        // Un messaggio che non ha la forma attesa non esce.
-        assert_eq!(in_use_error("altro").message, texts::IN_USE);
+        // Nessuna voce: il testo senza elenco.
+        assert_eq!(in_use_error(&[]).message, texts::IN_USE);
     }
 
     #[test]

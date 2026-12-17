@@ -203,8 +203,10 @@ async fn step_issues(db: &Database, actuator: &Actuator) -> Result<Vec<StepIssue
 }
 
 /// Formati, poi passi, classe esterna, interni ammessi, numero, giri e
-/// riferimenti. `create`: limite degli attuatori del tenant.
-async fn check_actuator(
+/// riferimenti. `create`: limite degli attuatori del tenant. Pubblica perché
+/// il server unisce le righe dei passi a quelle dei segreti (P3) senza
+/// scrivere.
+pub async fn check_actuator(
     db: &Database,
     actuator: &Actuator,
     create: bool,

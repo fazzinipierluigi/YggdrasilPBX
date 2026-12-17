@@ -3,13 +3,33 @@
 
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use yggdrasil_heimdall::error::StepIssue;
 use yggdrasil_telephony::TelephonyError;
 use yggdrasil_telephony::provisioning::KeyError;
 use yggdrasil_telephony::provisioning::custom::TemplateError;
 use yggdrasil_telephony::trunk::HostHolder;
+use yggdrasil_vault::Reference;
 
 /// Messaggio di [`ServiceError::PasswordUnchanged`] verso la REST.
 pub const PASSWORD_UNCHANGED: &str = "la nuova password deve essere diversa da quella attuale";
+
+/// Messaggio di un segreto in uso: i nomi di chi lo usa.
+pub fn secret_in_use_message(references: &[Reference]) -> String {
+    let names: Vec<&str> = references
+        .iter()
+        .map(|reference| reference.name.as_str())
+        .collect();
+    format!("La credenziale è usata da: {}.", names.join(", "))
+}
+
+/// Chi usa un segreto, uno per riga, come `<tipo> <nome>` (per esempio
+/// `actuator 600 Cancello`): l'elenco `users` del 409 `in_use` della v1.
+pub fn secret_in_use_users(references: &[Reference]) -> Vec<String> {
+    references
+        .iter()
+        .map(|reference| format!("{} {}", reference.kind, reference.name))
+        .collect()
+}
 
 /// Errore di un'operazione dello strato di servizio.
 ///
@@ -131,9 +151,15 @@ pub enum ServiceError {
     /// valido) e non si può cifrare né decifrare (503, `vault_unavailable`
     /// nella v1).
     VaultUnavailable,
-    /// Portafoglio credenziali: il segreto è usato da altre risorse; il
-    /// messaggio ne elenca i nomi (409, `in_use` nella v1).
-    SecretInUse { message: String },
+    /// Portafoglio credenziali: il segreto è usato da altre risorse (409,
+    /// `in_use` nella v1 con `users`). Chi risponde legge l'elenco, non un
+    /// testo: [`secret_in_use_message`] e [`secret_in_use_users`] ne
+    /// ricavano le forme per la REST e per la v1.
+    SecretInUse { references: Vec<Reference> },
+    /// Passi di un attuatore non validi, con la riga di ogni errore (422,
+    /// `validation` su `steps` con `rows` nella v1): heimdall, telephony e
+    /// il servizio (segreti) sommano le loro righe (Ruling P3 e P11).
+    StepsInvalid { rows: Vec<StepIssue> },
     /// Errore interno, dettagli solo nel log (500).
     Internal,
 }
@@ -148,6 +174,7 @@ impl ServiceError {
             | ServiceError::ReferenceMissing { .. }
             | ServiceError::TooMany { .. }
             | ServiceError::KeyErrors(_)
+            | ServiceError::StepsInvalid { .. }
             | ServiceError::TemplateErrors(_) => StatusCode::UNPROCESSABLE_ENTITY,
             ServiceError::Malformed { .. } => StatusCode::BAD_REQUEST,
             ServiceError::NotFound | ServiceError::FileMissing { .. } => StatusCode::NOT_FOUND,
@@ -239,7 +266,6 @@ impl IntoResponse for ServiceError {
             | ServiceError::Failed { message }
             | ServiceError::NoSpace { message }
             | ServiceError::LimitReached { message }
-            | ServiceError::SecretInUse { message }
             | ServiceError::TokenLimit { message, .. }
             | ServiceError::CallRefused { message, .. }
             | ServiceError::Unavailable { message } => (status, message).into_response(),
@@ -256,6 +282,9 @@ impl IntoResponse for ServiceError {
             ServiceError::TemplateErrors(errors) => {
                 (status, axum::Json(serde_json::json!({ "errors": errors }))).into_response()
             }
+            ServiceError::StepsInvalid { rows } => {
+                (status, axum::Json(serde_json::json!({ "errors": rows }))).into_response()
+            }
             ServiceError::RenderBusy => (
                 status,
                 [(
@@ -265,6 +294,9 @@ impl IntoResponse for ServiceError {
                 crate::provisioning::render::BUSY_MESSAGE,
             )
                 .into_response(),
+            ServiceError::SecretInUse { references } => {
+                (status, secret_in_use_message(&references)).into_response()
+            }
             ServiceError::InUse { by } => {
                 tracing::info!("cancellazione rifiutata: in uso da {}", by.join(", "));
                 (status, axum::Json(serde_json::json!({ "in_use_by": by }))).into_response()

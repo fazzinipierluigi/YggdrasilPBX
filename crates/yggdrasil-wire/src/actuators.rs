@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 /// Tempo complessivo di un attuatore, in secondi (`limits.total_s`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ActuatorLimits {
     pub total_s: u32,
@@ -125,6 +126,7 @@ pub struct FlowRunSummary {
 
 /// Errore che ha chiuso un'esecuzione.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct FlowRunError {
     pub code: String,
     /// Percorso del passo (`2.then.0`); vuoto se non c'è un passo.
@@ -133,6 +135,7 @@ pub struct FlowRunError {
 
 /// Una variabile dopo un passo.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct VarRow {
     pub name: String,
     pub value: Option<String>,
@@ -140,6 +143,7 @@ pub struct VarRow {
 
 /// La richiesta HTTP di un passo, come si registra.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct HttpRunRow {
     pub method: String,
     pub url: String,
@@ -151,6 +155,7 @@ pub struct HttpRunRow {
 
 /// Un passo eseguito.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct RunStepRow {
     pub path: String,
     #[serde(rename = "type")]
