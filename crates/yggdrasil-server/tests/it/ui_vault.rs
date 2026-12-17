@@ -610,13 +610,12 @@ impl SecretReferences for UsedBy {
 
 #[tokio::test]
 async fn delete_in_use_says_who_uses_it() {
+    // I nomi degli attuatori hanno spazi («<numero> <nome>»): ogni
+    // riferimento resta una voce dell'elenco strutturato `users`, mai testo
+    // nel messaggio.
     for (name, expected) in [
-        (
-            "Notifica",
-            "La credenziale è usata da: Notifica.".to_string(),
-        ),
-        // Un nome con spazi non passa come parametro: testo generico.
-        ("Notifica CRM", texts::IN_USE.to_string()),
+        ("Notifica", "Attuatore Notifica"),
+        ("600 Notifica CRM", "Attuatore 600 Notifica CRM"),
     ] {
         let fx = fixture_with(Some(Arc::new(UsedBy(name)))).await;
         let admin = person(&fx.state, "admin", &["tenant-admin"]).await;
@@ -636,8 +635,10 @@ async fn delete_in_use_says_who_uses_it() {
         )
         .await;
         assert_eq!(reply.status, StatusCode::CONFLICT, "{}", reply.body);
-        assert_eq!(reply.message(), expected);
+        assert_eq!(reply.message(), texts::IN_USE);
         assert!(is_manage_message(&reply.message()), "{}", reply.message());
+        let users = reply.json()["users"].clone();
+        assert_eq!(users, serde_json::json!([expected]), "{}", reply.body);
         // Il segreto c'è ancora.
         let list = call(&fx, "ui_vault_list", "tenant=acme", &admin).await;
         assert_eq!(list.json()["items"].as_array().unwrap().len(), 1);

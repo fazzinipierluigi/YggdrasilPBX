@@ -34,10 +34,10 @@ fn options_of(
         DestinationType::Sound => choices.sounds.clone(),
         DestinationType::Voicemail => choices.voicemail.clone(),
         DestinationType::Conference => choices.conferences.clone(),
+        DestinationType::Actuator => choices.actuators.clone(),
         DestinationType::Hangup
         | DestinationType::External
         | DestinationType::VoicemailMain
-        | DestinationType::Actuator
         | DestinationType::Unsupported => Some(Vec::new()),
     }
 }

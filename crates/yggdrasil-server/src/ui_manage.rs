@@ -63,6 +63,7 @@ pub const MANAGE_BACKEND: ManageBackend = ManageBackend {
     personal_tokens: crate::ui_personal_tokens::BACKEND,
     webhooks: crate::ui_webhooks::BACKEND,
     vault: crate::ui_vault::BACKEND,
+    actuators: crate::ui_actuators::BACKEND,
     firmware: crate::ui_firmware::BACKEND,
     sip_tls: crate::ui_sip_tls::BACKEND,
     call_apps: crate::ui_call_apps::BACKEND,
@@ -277,14 +278,19 @@ pub fn manage_error(error: ServiceError, entity: Entity) -> (StatusCode, ManageE
         | ServiceError::TooMany { .. }
         | ServiceError::FileMissing { .. }
         | ServiceError::CallRefused { .. }
-        // Le righe dei passi le mostra la pagina degli attuatori (Task 8).
-        | ServiceError::StepsInvalid { .. }
         | ServiceError::Internal => ManageError::general(ui::SERVICE_UNAVAILABLE),
         // Portafoglio credenziali (Fase 5): i testi condivisi con la TUI.
         ServiceError::VaultUnavailable => {
             ManageError::general(yggdrasil_ui::vault::VAULT_UNAVAILABLE)
         }
         ServiceError::SecretInUse { references } => crate::ui_vault::in_use_error(&references),
+        // Passi di un attuatore non validi: il messaggio generico sul campo
+        // `steps`; le righe col percorso di ogni errore («Passo 3 → Allora →
+        // passo 1: …») le mostra l'editor, che le riceve come dati da
+        // `crate::ui_actuators`.
+        ServiceError::StepsInvalid { .. } => {
+            ManageError::at("steps", yggdrasil_ui::actuators::INVALID_STEPS)
+        }
     };
     (status, error)
 }

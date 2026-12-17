@@ -24,6 +24,9 @@ pub struct DestinationChoices {
     /// Sale di conferenza, con `Conferences: Elenco`.
     #[serde(default)]
     pub conferences: Option<Vec<DestinationOption>>,
+    /// Attuatori, con `Actuators: Elenco`.
+    #[serde(default)]
+    pub actuators: Option<Vec<DestinationOption>>,
     /// Classi di servizio per le uscite esterne.
     pub classes: Vec<String>,
 }

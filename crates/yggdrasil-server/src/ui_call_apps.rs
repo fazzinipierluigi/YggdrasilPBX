@@ -281,6 +281,28 @@ pub(crate) async fn choices(guard: &TenantGuard) -> Result<DestinationChoices, M
     } else {
         None
     };
+    let actuator_rows = if guard.allowed(crate::ui_actuators::ACTUATORS_ELENCO) {
+        let page = crate::services::actuators::list(
+            state,
+            context,
+            crate::services::page::PageRequest {
+                limit: 200,
+                after: None,
+            },
+            None,
+            None,
+        )
+        .await
+        .map_err(bad)?;
+        Some(
+            page.items
+                .into_iter()
+                .map(|row| option(row.number, row.name))
+                .collect(),
+        )
+    } else {
+        None
+    };
     let classes = classes::list(state, context)
         .await
         .map_err(bad)?
@@ -295,6 +317,7 @@ pub(crate) async fn choices(guard: &TenantGuard) -> Result<DestinationChoices, M
         sounds: sound_rows,
         voicemail: boxes,
         conferences: rooms,
+        actuators: actuator_rows,
         classes,
     })
 }

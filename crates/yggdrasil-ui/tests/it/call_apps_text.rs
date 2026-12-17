@@ -20,7 +20,7 @@ fn every_context_offers_only_the_kinds_that_make_sense_there() {
         !destination_kinds(DestinationContext::QueueExit).contains(&DestinationType::External),
         "Ruling 6"
     );
-    assert_eq!(destination_kinds(DestinationContext::QueueExit).len(), 9);
+    assert_eq!(destination_kinds(DestinationContext::QueueExit).len(), 10);
     // Casella vocale, accesso alle caselle e conferenza ovunque si sceglie
     // una destinazione del pezzo 3, compresa l'uscita del filtro segretaria.
     for context in [

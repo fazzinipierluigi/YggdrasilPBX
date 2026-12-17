@@ -52,25 +52,17 @@ pub const BACKEND: VaultBackend = VaultBackend {
 
 // -------------------------------------------------------------- errori ----
 
-/// L'elenco di chi usa un segreto, letto dalle voci e non dal testo del
-/// servizio, diventa il messaggio con i nomi come parametri se tutti
-/// ammessi; altrimenti (nomi con spazi) il testo senza elenco.
+/// Chi usa un segreto: il messaggio dell'elenco chiuso e, nelle voci
+/// strutturate di `ManageError::users`, un elemento per riferimento
+/// («Attuatore 600 Cancello»). I nomi non passano come parametri del testo:
+/// possono avere spazi (gli attuatori si chiamano `"<numero> <nome>"`) e il
+/// pannello li mostra come elenco dentro l'avviso.
 pub(crate) fn in_use_error(references: &[Reference]) -> ManageError {
-    let names: Vec<&str> = references
+    let users = references
         .iter()
-        .map(|reference| reference.name.as_str())
+        .map(|reference| texts::usage_label(reference.kind, &reference.name))
         .collect();
-    if names.is_empty() {
-        return ManageError::general(texts::IN_USE);
-    }
-    let error = ManageError::with_params(None, texts::IN_USE_TEMPLATE, &names);
-    // Un nome non ammesso come parametro dà il messaggio generico di
-    // `with_params`: qui il testo nostro senza elenco.
-    if error.message == SERVICE_UNAVAILABLE {
-        ManageError::general(texts::IN_USE)
-    } else {
-        error
-    }
+    ManageError::general(texts::IN_USE).with_users(users)
 }
 
 /// Messaggio dell'elenco chiuso (con il campo) per un esito del servizio del
@@ -300,19 +292,19 @@ mod tests {
     }
 
     #[test]
-    fn in_use_message_keeps_safe_names_only() {
-        let error = in_use_error(&[reference("Notifica"), reference("Backup")]);
+    fn in_use_lists_every_reference_even_with_spaces() {
+        let error = in_use_error(&[reference("Notifica"), reference("600 Cancello")]);
+        assert_eq!(error.message, texts::IN_USE);
         assert_eq!(
-            error.message,
-            "La credenziale è usata da: Notifica, Backup."
+            error.users,
+            ["Attuatore Notifica", "Attuatore 600 Cancello"]
         );
-        // Nomi con spazi: il testo senza elenco.
-        assert_eq!(
-            in_use_error(&[reference("600 Cancello")]).message,
-            texts::IN_USE
-        );
+        // L'elenco sopravvive al filtro dell'elenco chiuso.
+        assert_eq!(error.sanitized(), error);
         // Nessuna voce: il testo senza elenco.
-        assert_eq!(in_use_error(&[]).message, texts::IN_USE);
+        let empty = in_use_error(&[]);
+        assert_eq!(empty.message, texts::IN_USE);
+        assert!(empty.users.is_empty());
     }
 
     #[test]

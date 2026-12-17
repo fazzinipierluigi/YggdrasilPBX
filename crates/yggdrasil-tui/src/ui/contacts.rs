@@ -412,10 +412,9 @@ impl ContactsView {
                 settings.busy = false;
                 match result.and_then(decode::<LookupOutcome>) {
                     Ok(outcome) => settings.outcome = Some(outcome),
-                    Err(error) => settings.form.apply_error(&ManageError {
-                        field: Some("number".to_string()),
-                        message: error.message,
-                    }),
+                    Err(error) => settings
+                        .form
+                        .apply_error(&ManageError::at("number", &error.message)),
                 }
                 Effects::default()
             }
@@ -453,10 +452,7 @@ impl ContactsView {
                 self.page = Some(page);
             }
             Err(error) => match &mut self.mode {
-                Mode::Search(form) => form.apply_error(&ManageError {
-                    field: Some("q".to_string()),
-                    message: error.message,
-                }),
+                Mode::Search(form) => form.apply_error(&ManageError::at("q", &error.message)),
                 _ => self.error = Some(error.message),
             },
         }
@@ -512,10 +508,9 @@ impl ContactsView {
             }
             Err(error) => {
                 if call == ContactsCall::SettingsSave {
-                    settings.form.apply_error(&ManageError {
-                        field: Some("caller_name".to_string()),
-                        message: error.message,
-                    });
+                    settings
+                        .form
+                        .apply_error(&ManageError::at("caller_name", &error.message));
                     Effects::default()
                 } else {
                     Effects::notice(Notice::error(error.message))
