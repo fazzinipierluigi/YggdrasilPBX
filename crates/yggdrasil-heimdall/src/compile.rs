@@ -185,6 +185,21 @@ fn is_token_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || "!#$%&'*+-.^_`|~".contains(c)
 }
 
+/// Intestazioni che il client gestisce da sé.
+fn denied_header(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "host"
+            | "content-length"
+            | "transfer-encoding"
+            | "connection"
+            | "upgrade"
+            | "te"
+            | "trailer"
+    ) || lower.starts_with("proxy-")
+}
+
 fn valid_header_name(name: &str) -> bool {
     !name.is_empty() && name.chars().all(is_token_char)
 }
@@ -456,7 +471,7 @@ impl Compiler {
         let mut headers = Vec::new();
         for (index, header) in http.headers.iter().enumerate() {
             let hpath = format!("{path}.headers.{index}");
-            if !valid_header_name(&header.name) {
+            if header.name.is_empty() || !valid_header_name(&header.name) {
                 self.issue(&format!("{hpath}.name"), "nome d'intestazione non valido");
             } else if auth_header.as_deref() == Some(&header.name.to_lowercase()) {
                 self.issue(
@@ -464,7 +479,19 @@ impl Compiler {
                     "l'intestazione è già impostata da `auth`",
                 );
             }
+            if denied_header(&header.name) {
+                self.issue(
+                    &format!("{hpath}.name"),
+                    "intestazione gestita dal client: non ammessa",
+                );
+            }
             if let Some(value) = self.template(&header.value, &format!("{hpath}.value")) {
+                if value.literal_has_control() {
+                    self.issue(
+                        &format!("{hpath}.value"),
+                        "il valore non può contenere caratteri di controllo",
+                    );
+                }
                 headers.push((header.name.clone(), value));
             }
         }
@@ -654,6 +681,13 @@ impl Compiler {
             );
             return None;
         }
+        if authority.contains('\\') || authority.contains('%') || !authority.is_ascii() {
+            self.issue(
+                path,
+                "host non valido: niente `\\`, `%` o caratteri non ASCII",
+            );
+            return None;
+        }
         if authority.contains('@') {
             self.issue(path, "l'URL non può contenere credenziali: usare `auth`");
             return None;
@@ -747,7 +781,12 @@ fn forbidden_v6(ip: Ipv6Addr) -> bool {
     if let Some(v4) = ip.to_ipv4_mapped() {
         return forbidden_v4(v4);
     }
-    let first = ip.segments()[0];
+    let segments = ip.segments();
+    // `::/96` (compatibile IPv4) e NAT64 `64:ff9b::/96`
+    if segments[..6] == [0; 6] || segments[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
+        return true;
+    }
+    let first = segments[0];
     ip.is_loopback()
         || ip.is_unspecified()
         || (first & 0xffc0) == 0xfe80
@@ -1125,6 +1164,55 @@ mod tests {
         ] {
             assert_eq!(paths(&issues(json!([http(url)]))), ["steps.0.url"], "{url}");
         }
+    }
+
+    #[test]
+    fn authority_tricks_rejected() {
+        for url in [
+            "http://127.0.0.1\\x/",
+            "http://%31%32%37.0.0.1/",
+            "http://１２７．０．０．１/",
+            "http://[::127.0.0.1]/",
+            "http://[64:ff9b::7f00:1]/",
+            "http://[::7f00:1]/",
+        ] {
+            assert_eq!(paths(&issues(json!([http(url)]))), ["steps.0.url"], "{url}");
+        }
+    }
+
+    #[test]
+    fn header_literals_and_names_checked() {
+        let found = issues(json!([
+            {"type": "http", "method": "GET", "url": "https://a.example/",
+             "headers": [{"name": "X-A", "value": "a\r\nX-Evil: 1"},
+                         {"name": "X-B", "value": "ok{{caller.name}}"}]},
+        ]));
+        assert_eq!(paths(&found), ["steps.0.headers.0.value"]);
+        for name in [
+            "Host",
+            "content-length",
+            "Transfer-Encoding",
+            "CONNECTION",
+            "Upgrade",
+            "te",
+            "Trailer",
+            "Proxy-Authorization",
+            "proxy-x",
+        ] {
+            let found = issues(json!([{"type": "http", "method": "GET",
+                "url": "https://a.example/", "headers": [{"name": name, "value": "x"}]}]));
+            assert_eq!(paths(&found), ["steps.0.headers.0.name"], "{name}");
+        }
+        assert!(
+            compile(
+                &steps(
+                    json!([{"type": "http", "method": "POST", "url": "https://a.example/",
+                    "headers": [{"name": "Content-Type", "value": "application/json"}]}])
+                ),
+                Mode::Actuator
+            )
+            .is_ok()
+        );
     }
 
     #[test]
