@@ -117,6 +117,14 @@ impl Drop for PlaybackGuard {
     }
 }
 
+/// Attesa, dopo un audio finito troppo presto, della caduta del canale che
+/// l'ha interrotto (vedi [`AriCallPort::play`]).
+const HANGUP_GRACE: Duration = Duration::from_millis(1500);
+
+/// Scarto sulla durata dell'audio oltre il quale una fine anticipata si
+/// attribuisce a una caduta.
+const EARLY_END_MARGIN: Duration = Duration::from_millis(400);
+
 /// La porta della chiamata su un canale.
 pub struct AriCallPort {
     pub ari: Arc<dyn ServicesAri>,
@@ -132,7 +140,7 @@ impl AriCallPort {
     /// `sound:{percorso}` dell'audio `name` della libreria; `SoundMissing`
     /// se non c'è, se è ancora da registrare o se manca la cartella dei
     /// dati.
-    async fn media(&self, name: &str) -> Result<String, CallError> {
+    async fn media(&self, name: &str) -> Result<(String, Duration), CallError> {
         if validate_identifier(name).is_err() {
             return Err(CallError::SoundMissing);
         }
@@ -140,9 +148,12 @@ impl AriCallPort {
             return Err(CallError::SoundMissing);
         };
         match find_sound(&self.db, name).await {
-            Ok(Some(sound)) if sound.origin != SoundOrigin::Pending => Ok(format!(
-                "sound:{}",
-                sound_dir(data_dir, &self.slug).join(name).display()
+            Ok(Some(sound)) if sound.origin != SoundOrigin::Pending => Ok((
+                format!(
+                    "sound:{}",
+                    sound_dir(data_dir, &self.slug).join(name).display()
+                ),
+                Duration::from_millis(u64::from(sound.duration_ms)),
             )),
             Ok(_) => Err(CallError::SoundMissing),
             Err(error) => {
@@ -170,7 +181,8 @@ impl CallPort for AriCallPort {
     ) -> BoxFuture<'_, Result<Option<char>, CallError>> {
         let sound = sound.to_string();
         Box::pin(async move {
-            let media = self.media(&sound).await?;
+            let (media, length) = self.media(&sound).await?;
+            let started = tokio::time::Instant::now();
             let id = format!("ygg-flow-{}", uuid::Uuid::new_v4().simple());
             let mut finished = self.finished_receiver();
             self.ari
@@ -199,6 +211,15 @@ impl CallPort for AriCallPort {
                 None
             };
             let ended = finished.borrow().contains(&id);
+            if ended && started.elapsed() + EARLY_END_MARGIN < length {
+                // Un audio finito prima del tempo è stato troncato dalla
+                // caduta del canale: Asterisk manda `PlaybackFinished` e solo
+                // dopo la fine del canale. Si attende la caduta, così l'esito
+                // è `caller_hangup` e non `completed` (il motore la guarda
+                // per prima).
+                let mut hung_up = self.inbox.hung_up.subscribe();
+                let _ = tokio::time::timeout(HANGUP_GRACE, hung_up.wait_for(|value| *value)).await;
+            }
             self.inbox.finished.send_modify(|set| {
                 set.remove(&id);
             });

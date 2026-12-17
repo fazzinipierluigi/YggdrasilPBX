@@ -811,6 +811,33 @@ async fn playback_finished_is_not_stopped() {
     assert_eq!(h.ari.count("stop_playback"), 0);
 }
 
+/// Il riaggancio durante un audio arriva come `PlaybackFinished` e poi, dopo
+/// un attimo, come fine del canale: l'esito è `caller_hangup`, non `completed`.
+#[tokio::test]
+async fn hangup_right_after_playback_finished_is_caller_hangup() {
+    let h = harness().await;
+    library_sound(&h, "musica").await;
+    let id = h
+        .actuator("600", true, json!([{ "type": "play", "sound": "musica" }]))
+        .await;
+    h.call("c1", &id);
+    until("audio avviato", || async { h.playback_id("c1").is_some() }).await;
+    let playback = h.playback_id("c1").unwrap();
+    h.events
+        .send(StasisMessage {
+            channel: "c1".to_string(),
+            event: StasisEvent::PlaybackFinished { id: playback },
+        })
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    h.end("c1");
+    until("riaggancio", || async {
+        h.count("caller_hangup").await == 1
+    })
+    .await;
+    assert_eq!(h.count("completed").await, 0);
+}
+
 #[tokio::test]
 async fn context_mismatch_goes_to_err() {
     let h = harness().await;
