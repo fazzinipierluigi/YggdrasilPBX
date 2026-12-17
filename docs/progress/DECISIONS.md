@@ -379,9 +379,15 @@
     `YGG_FLOW_HANDLED`, scrive `TIMEOUT(absolute)=3` ed entra in Stasis. L'exten del numero nel
     context interno (`tenant-{slug}-sys_internal`) e ogni destinazione `actuator` fanno
     `Goto(tenant-{slug}-act_{numero},s,1)`.
-  - **Presa del canale**: la prima azione del server è sostituire il `TIMEOUT(absolute)` con una
-    **rete di sicurezza** pari al limite complessivo della sequenza più 15 s (Ruling 5); poi
-    manda `ring` (indicazione di squillo) se il canale non ha risposto.
+  - **Presa del canale**: la prima azione del server **sul canale** è sostituire il
+    `TIMEOUT(absolute)` con una **rete di sicurezza** pari al limite complessivo della sequenza
+    più 15 s (Ruling 5); poi manda `ring` (indicazione di squillo) se il canale non ha risposto.
+    Ordine reale dell'ammissione, prima della rete: `CONTEXT` del canale via ARI, tenant e
+    attuatore da MongoDB, controllo che il canale stia nel context del suo attuatore (altrimenti
+    `err` senza documento), attuatore acceso, permesso di concorrenza; tutto entro i 3 s di `s`,
+    con un `warn` oltre 2 s. Se il canale cade in quel tempo (`T` dopo un MongoDB lento), la
+    sessione esce senza toccarlo: niente rete, niente `continue`, niente riaggancio, nessun
+    documento.
   - **Risposta pigra** (Ruling 15): il server risponde (`answer`) solo al primo passo che usa
     l'audio (Riproduci, Leggi cifre); una sequenza di soli HTTP e destinazioni non risponde mai
     (nessun addebito per chi chiama da un trunk, la destinazione squilla normalmente).
@@ -412,7 +418,8 @@
     senza sessione e segna `interrupted` le esecuzioni rimaste `running`;
   - nessun rifiuto: un attuatore che non risponde dice «servizio non disponibile» e chiude.
 - **Comportamenti di Asterisk 22.11 provati** (Task 1, 2026-12-17, 128 PASS e 0 FAIL; nessun
-  ripiego del §7.4 della spec serve):
+  ripiego del §7.4 della spec serve; una correzione del §7.2: `DIALPLAN_EXISTS` ed exten `i`
+  prima del `continue` verso `g…`):
   1. `TIMEOUT(absolute)` riscritto via ARI con il canale in Stasis, anche non risposto:
      **realizzabile**. `T` scatta all'ora nuova (8,02 s su 8 s) con il WebSocket aperto o
      chiuso; la priorità dopo `Stasis()` non gira. Confermati i tre ripieghi del §7.3
@@ -442,8 +449,23 @@
     destinazioni dichiarate nel passo, mai una qualunque.
   - Il 204 di un `continue` non dice che la destinazione esiste: il server la controlla prima.
   - Un `g…` eseguito dal `;2` di una consultazione passa da `sys_dial` al `Dial()` classico
-    (regola dei `Local` di ADR-0005): la chiamata resta controllabile dal bridge del server che
-    tiene il `;1`.
+    (regola dei `Local` di ADR-0005; **non provato**): la chiamata resta controllabile dal bridge
+    del server che tiene il `;1`.
+  - Un `goto` la cui destinazione non si raggiunge chiude `failed`, codice `call`, sul percorso
+    del passo `goto`.
+  - **Segreti verso host remoti**: un passo `http` con `auth` manda il valore della credenziale
+    all'host scelto da chi scrive il passo, per costruzione. Scrivere o cambiare un `auth` (v1,
+    pannello, TUI) richiede quindi `Vault: Scrittura`, non `Vault: Elenco` (Ruling P6 del piano,
+    rivisto dalla revisione finale): solo chi gestisce già i valori del portafoglio può indicare
+    dove mandarli. `Vault: Elenco` serve a elencare le credenziali nei selettori. La difesa vera
+    (segreto legato alle origini ammesse) è nel backlog del pezzo 4.
+  - **Registro**: l'URL di un passo `http` si registra sempre senza query né frammento; il
+    percorso (che può portare valori di variabili) si mostra solo con `PersonalData: Lettura`,
+    come corpi e valori.
+  - **`HANGUP_GRACE`**: Asterisk manda `PlaybackFinished` prima della caduta del canale; se un
+    audio finisce prima della sua durata nota, la porta aspetta fino a 1,5 s la caduta, così
+    un riaggancio durante l'audio chiude `caller_hangup` e non `completed` (`ce4655e`). Un
+    `duration_ms` sbagliato nella libreria costa fino a 1,5 s per `play`.
 - **Scartate**:
   - passi compilati nel dialplan (`CURL()`, `GotoIf`): niente SSRF, segreti in chiaro nel
     dialplan e nei log di Asterisk, tempi non controllabili;
