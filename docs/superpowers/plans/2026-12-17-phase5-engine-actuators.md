@@ -161,7 +161,7 @@ Scelte che la spec lascia aperte, nel formato della spec (§24). Numerate `P` pe
 - [x] **Step 3: Implementare** i Produces.
 - [x] **Step 4: Eseguire e vedere passare.** Lo stesso comando. Atteso: PASS.
 - [x] **Step 5: fmt e clippy puliti**
-- [ ] **Step 6: Commit.** `feat(heimdall): compilazione dei passi, modelli e condizioni`
+- [x] **Step 6: Commit.** `feat(heimdall): compilazione dei passi, modelli e condizioni`
 
 ### Task 4: Attuatori in telephony (worktree A, dopo il Task 3, parallelo al Task 5)
 
