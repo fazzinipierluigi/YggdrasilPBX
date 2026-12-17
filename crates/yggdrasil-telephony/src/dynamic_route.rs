@@ -169,7 +169,8 @@ pub async fn check_dynamic_route(
             .any(|c| c.is_control() && c != '\n')
     {
         return Err(TelephonyError::InvalidValue(format!(
-            "descrizione dell'instradamento: al massimo {MAX_DESCRIPTION_CHARS} caratteri"
+            "descrizione dell'instradamento: al massimo {MAX_DESCRIPTION_CHARS} caratteri, \
+             senza caratteri di controllo"
         )));
     }
     if !TOTAL_S.contains(&route.limits.total_s) {

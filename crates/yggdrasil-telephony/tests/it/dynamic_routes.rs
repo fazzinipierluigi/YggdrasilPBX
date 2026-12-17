@@ -488,7 +488,7 @@ async fn invalid_steps_rows() {
         "{rows:?}"
     );
     assert!(rows.iter().any(|row| row.0 == "steps.1.sound"), "{rows:?}");
-    // Nessun passo: la struttura lo rifiuta.
+    // Nessun passo: telephony lo rifiuta (la compilazione di heimdall lo accetterebbe).
     let empty = dynamic("vuoto", vec![], hangup());
     assert!(matches!(
         create_dynamic_route(&db, &empty).await,
