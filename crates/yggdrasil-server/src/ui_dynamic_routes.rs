@@ -176,6 +176,7 @@ fn ui_dynamic_routes_list(tenant: String, after: String) -> ManageFuture<Dynamic
             },
             None,
             None,
+            guard.allowed(PERSONAL_DATA_LETTURA),
         )
         .await
         .map_err(fail)?;

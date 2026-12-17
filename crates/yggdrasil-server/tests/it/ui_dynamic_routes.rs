@@ -811,6 +811,79 @@ async fn ui_runs_masked_without_personal_data() {
     assert_eq!(list.json()["items"][0]["last_outcome"], json!("completed"));
 }
 
+/// Il numero di un ripiego esterno: nell'elenco di pannello e TUI (stessa
+/// server function) si vede solo con `PersonalData: Lettura`.
+#[tokio::test]
+async fn ui_list_masks_external_fallback_without_personal_data() {
+    use yggdrasil_telephony::dynamic_route::{DYNAMIC_ROUTES_COLLECTION, DynamicRoute, FlowLimits};
+    const EXTERNAL: &str = "0612345678";
+    let fx = fixture().await;
+    let now = DateTime::now();
+    db(&fx.state)
+        .collection::<DynamicRoute>(DYNAMIC_ROUTES_COLLECTION)
+        .insert_one(DynamicRoute {
+            id: ObjectId::new(),
+            name: "f5c_esterno".to_string(),
+            description: String::new(),
+            enabled: true,
+            fallback: Destination::new(DestinationKind::External, EXTERNAL),
+            external_class: None,
+            limits: FlowLimits { total_s: 120 },
+            steps: serde_json::from_value(json!([{"type": "hangup"}])).unwrap(),
+            created_at: now,
+            updated_at: now,
+        })
+        .await
+        .unwrap();
+    role(
+        &fx.state,
+        "elenco",
+        &[(Module::DynamicRoutes, Level::Elenco)],
+    )
+    .await;
+    let lister = person(&fx.state, "elenco", &["elenco"]).await;
+    role(
+        &fx.state,
+        "privacy",
+        &[
+            (Module::DynamicRoutes, Level::Elenco),
+            (Module::PersonalData, Level::Lettura),
+        ],
+    )
+    .await;
+    let auditor = person(&fx.state, "privacy", &["privacy"]).await;
+
+    let list = call(
+        &fx,
+        "ui_dynamic_routes_list",
+        &form(&[("after", "")]),
+        &lister,
+    )
+    .await;
+    assert_eq!(list.status, StatusCode::OK, "{}", list.body);
+    let fallback = &list.json()["items"][0]["fallback"];
+    assert_eq!(fallback["kind"], json!("external"));
+    let shown = fallback["number"].as_str().unwrap().to_string();
+    assert!(!shown.is_empty());
+    assert!(!shown.contains("2345678"), "{shown}");
+    assert!(!list.body.contains(EXTERNAL), "{}", list.body);
+    let html = page(&fx, "/acme/admin/dynamic-routes", &lister).await;
+    assert_eq!(html.status, StatusCode::OK, "{}", html.body);
+    assert!(!html.body.contains(EXTERNAL), "{}", html.body);
+
+    let list = call(
+        &fx,
+        "ui_dynamic_routes_list",
+        &form(&[("after", "")]),
+        &auditor,
+    )
+    .await;
+    assert_eq!(
+        list.json()["items"][0]["fallback"]["number"],
+        json!(EXTERNAL)
+    );
+}
+
 #[tokio::test]
 async fn vault_used_by_label_dynamic_route() {
     let fx = fixture().await;

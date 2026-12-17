@@ -309,6 +309,8 @@ pub(crate) async fn choices(guard: &TenantGuard) -> Result<DestinationChoices, M
         let mut rows = Vec::new();
         let mut after = None;
         loop {
+            // Il selettore usa solo nome e descrizione: il ripiego resta
+            // mascherato.
             let page = crate::services::dynamic_routes::list(
                 state,
                 context,
@@ -318,6 +320,7 @@ pub(crate) async fn choices(guard: &TenantGuard) -> Result<DestinationChoices, M
                 },
                 None,
                 None,
+                false,
             )
             .await
             .map_err(bad)?;

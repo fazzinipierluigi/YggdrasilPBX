@@ -158,7 +158,8 @@ lista principale, `\"0.else\"` per un ramo).\n\n\
 dinamici in fila (con passi `goto` o ripieghi) sono 409 `chain_too_long`, con la catena in \
 `users`. Un instradamento citato da altri non si cancella (409 `in_use` con `users`).\n\n\
 **Errori**: 422 `validation` con `field: \"steps\"` e `rows` (`path`, `message`) per i passi; \
-`field: \"fallback\"` per un ripiego non valido o inesistente. Nome già usato: 409 `conflict`. \
+`field: \"fallback\"` per un ripiego non valido o inesistente. Nell'elenco il numero di un \
+ripiego esterno è mascherato senza `PersonalData: Lettura`. Nome già usato: 409 `conflict`. \
 Al più 200 instradamenti per tenant (409 `limit_reached`) e 50 esecuzioni insieme per tenant.\n\n\
 **Registro**: come gli attuatori (7 giorni, esiti, passi, richieste e variabili; numeri, URL, \
 corpi e valori completi solo con `PersonalData: Lettura`), con `fallback: true` quando la \
@@ -372,7 +373,8 @@ const RUN_NOT_FOUND: &str = "L'esecuzione non esiste.";
 // --- Handler ---
 
 /// Instradamenti dinamici del tenant, per nome, a cursore. Senza passi,
-/// segnalazioni né rami aperti.
+/// segnalazioni né rami aperti; il numero di un ripiego esterno è
+/// mascherato senza `PersonalData: Lettura`.
 #[utoipa::path(
     get, path = "/api/v1/dynamic-routes", tag = "dynamic-routes",
     params(DynamicRouteListQuery),
@@ -392,7 +394,16 @@ pub async fn list(
     V1Query(query): V1Query<DynamicRouteListQuery>,
 ) -> Result<Json<ListResponse<DynamicRouteBody>>, ApiError> {
     let page = ListQuery::page(query.limit, query.cursor)?;
-    let page = service::list(&state, &session.ctx, page, query.q, query.enabled).await?;
+    let personal_data = session.caller.permits(Module::PersonalData, Level::Lettura);
+    let page = service::list(
+        &state,
+        &session.ctx,
+        page,
+        query.q,
+        query.enabled,
+        personal_data,
+    )
+    .await?;
     Ok(Json(ListResponse {
         items: page.items.into_iter().map(DynamicRouteBody::from).collect(),
         next_cursor: page.next_after.as_deref().map(Cursor::encode),

@@ -175,13 +175,14 @@ async fn create_get_update_delete_with_audit() {
         page(),
         Some("MOROSO".into()),
         Some(true),
+        true,
     )
     .await
     .unwrap();
     assert_eq!(listed.items.len(), 1);
     assert_eq!(listed.items[0].step_count, 1);
     assert_eq!(listed.items[0].last_outcome, None);
-    let none = dynamic_routes::list(&rx.state, rx.tenant(), page(), None, Some(false))
+    let none = dynamic_routes::list(&rx.state, rx.tenant(), page(), None, Some(false), true)
         .await
         .unwrap();
     assert!(none.items.is_empty());
@@ -515,7 +516,7 @@ async fn runs_masked_without_personal_data() {
         .await,
         Err(ServiceError::NotFound)
     ));
-    let listed = dynamic_routes::list(&rx.state, rx.tenant(), page(), None, None)
+    let listed = dynamic_routes::list(&rx.state, rx.tenant(), page(), None, None, true)
         .await
         .unwrap();
     assert_eq!(listed.items[0].last_outcome.as_deref(), Some("completed"));

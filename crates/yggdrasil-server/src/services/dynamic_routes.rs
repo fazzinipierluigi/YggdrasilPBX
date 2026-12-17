@@ -18,7 +18,7 @@
 use super::actor::Actor;
 use super::actuators::{
     RunQuery, flow_run, flow_runs, last_outcome, non_empty, outcome_code, parse_id, problems_of,
-    require_vault_write, secret_issues, steps_invalid, timestamp,
+    require_vault_write, secret_issues, settings_country, steps_invalid, timestamp,
 };
 use super::page::{Page, PageRequest, invalid_cursor, split_key};
 use super::users::{record_audit, with_admin_lock};
@@ -31,7 +31,9 @@ use yggdrasil_heimdall::limits::DEFAULT_TOTAL_S;
 use yggdrasil_heimdall::open_ends::open_ends;
 use yggdrasil_heimdall::runs::{FlowFilter, FlowKind, RunOutcome};
 use yggdrasil_telephony::TelephonyError;
+use yggdrasil_telephony::cdr::number::normalize;
 use yggdrasil_telephony::dynamic_route::{self as domain, DynamicRoute};
+use yggdrasil_wire::destination::DestinationKind;
 
 pub use yggdrasil_wire::actuators::{FlowRunDetail, FlowRunSummary, StepIssueRow};
 pub use yggdrasil_wire::dynamic_routes::{
@@ -154,13 +156,16 @@ async fn detail_with_problems(
 
 /// Elenco per nome, a cursore (il nome dell'ultima voce), con filtro per
 /// testo (nome o descrizione, maiuscole ignorate) e per stato. Senza passi,
-/// segnalazioni né rami aperti; con l'esito dell'ultima esecuzione.
+/// segnalazioni né rami aperti; con l'esito dell'ultima esecuzione. Senza
+/// `personal_data` il numero di un ripiego esterno è mascherato come nel
+/// registro chiamate (`DynamicRoutes: Elenco` vede nomi e stato, §14).
 pub async fn list(
     _state: &AppState,
     tenant: &TenantContext,
     page: PageRequest,
     q: Option<String>,
     enabled: Option<bool>,
+    personal_data: bool,
 ) -> Result<Page<DynamicRouteSummary>, ServiceError> {
     let limit = page.limit.clamp(1, MAX_PAGE);
     let after = match &page.after {
@@ -197,10 +202,27 @@ pub async fn list(
     found.sort_by(|a, b| a.name.cmp(&b.name));
     found.truncate(usize::try_from(limit).unwrap_or(usize::MAX) + 1);
     let page = Page::from_overfetch(found, limit, |route: &DynamicRoute| route.name.clone());
+    let masks = !personal_data
+        && page
+            .items
+            .iter()
+            .any(|route| route.fallback.kind == DestinationKind::External);
+    let country = if masks {
+        Some(settings_country(tenant).await?)
+    } else {
+        None
+    };
     let mut items = Vec::with_capacity(page.items.len());
     for route in &page.items {
         let last = last_outcome(tenant, FlowKind::DynamicRoute.as_str(), route.id).await?;
-        items.push(summary_of(route, last));
+        let mut summary = summary_of(route, last);
+        if let Some(country) = country.as_deref()
+            && summary.fallback.kind == DestinationKind::External
+        {
+            summary.fallback.number =
+                super::cdr::shown_number(&normalize(&summary.fallback.number, country), false);
+        }
+        items.push(summary);
     }
     Ok(Page {
         items,

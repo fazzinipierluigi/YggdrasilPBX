@@ -661,7 +661,7 @@ pub async fn delete(
 // ---------------------------------------------------------------------------
 
 /// Paese predefinito del tenant, per normalizzare i numeri da mascherare.
-async fn settings_country(tenant: &TenantContext) -> Result<String, ServiceError> {
+pub(crate) async fn settings_country(tenant: &TenantContext) -> Result<String, ServiceError> {
     Ok(yggdrasil_telephony::settings::get_settings(&tenant.db)
         .await
         .map_err(ServiceError::internal)?

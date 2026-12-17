@@ -394,6 +394,59 @@ async fn permissions_and_vault_write() {
     assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
 }
 
+/// Il numero di un ripiego esterno, scritto direttamente (nessuna classe da
+/// preparare): nell'elenco si vede solo con `PersonalData: Lettura`.
+const EXTERNAL: &str = "0612345678";
+
+#[tokio::test]
+async fn list_masks_external_fallback_without_personal_data() {
+    let env = env().await;
+    let now = DateTime::now();
+    env.cfx
+        .acme()
+        .db
+        .collection::<DynamicRoute>(DYNAMIC_ROUTES_COLLECTION)
+        .insert_one(DynamicRoute {
+            id: ObjectId::new(),
+            name: "f5c_esterno".to_string(),
+            description: String::new(),
+            enabled: true,
+            fallback: Destination::new(DestinationKind::External, EXTERNAL),
+            external_class: None,
+            limits: FlowLimits { total_s: 120 },
+            steps: serde_json::from_value(hangup()).unwrap(),
+            created_at: now,
+            updated_at: now,
+        })
+        .await
+        .unwrap();
+    let lister = env
+        .cfx
+        .app("elenco", &[(Module::DynamicRoutes, Level::Elenco)])
+        .await;
+    let reply = env.call_as(&lister.auth, "GET", BASE, None).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let fallback = &reply.body["items"][0]["fallback"];
+    assert_eq!(fallback["kind"], "external");
+    let shown = fallback["number"].as_str().unwrap();
+    assert!(!shown.is_empty());
+    assert!(!shown.contains("2345678"), "{shown}");
+    assert!(!reply.body.to_string().contains(EXTERNAL), "{}", reply.body);
+
+    let auditor = env
+        .cfx
+        .app(
+            "dati-personali",
+            &[
+                (Module::DynamicRoutes, Level::Elenco),
+                (Module::PersonalData, Level::Lettura),
+            ],
+        )
+        .await;
+    let reply = env.call_as(&auditor.auth, "GET", BASE, None).await;
+    assert_eq!(reply.body["items"][0]["fallback"]["number"], EXTERNAL);
+}
+
 #[tokio::test]
 async fn vault_delete_in_use_has_dynamic_route() {
     let env = env().await;
