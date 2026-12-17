@@ -234,12 +234,17 @@ fn clamp_steps(mut steps: Vec<StepRecord>) -> Vec<StepRecord> {
 
 /// Chiude l'esecuzione con un solo aggiornamento. Un documento sparito (TTL)
 /// non è un errore.
+///
+/// `fallback` è il ripiego dell'instradamento dinamico quando la chiamata è
+/// uscita da `err` (spec del pezzo 3, §10.3, Ruling P6): il documento
+/// riceve `fallback: true` e il ripiego in `destination`.
 pub async fn finish_run(
     db: &Database,
     id: ObjectId,
     end: &RunEnd,
     steps: Vec<StepRecord>,
     ended_at: DateTime,
+    fallback: Option<&Destination>,
 ) -> Result<(), DbError> {
     let collection = db.collection::<Document>(FLOW_RUNS_COLLECTION);
     let Some(started) = collection
@@ -276,7 +281,10 @@ pub async fn finish_run(
             ended_at.timestamp_millis() - started_at.timestamp_millis(),
         );
     }
-    if let Some(destination) = destination {
+    if let Some(fallback) = fallback {
+        set.insert("fallback", true);
+        set.insert("destination", to_b(fallback)?);
+    } else if let Some(destination) = destination {
         set.insert("destination", to_b(destination)?);
     }
     if let Some(error) = error {

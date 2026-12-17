@@ -1,4 +1,5 @@
-//! Riconciliazione degli attuatori con Asterisk (spec §7.3, §14), a ogni
+//! Riconciliazione dei flussi (attuatori e instradamenti dinamici) con
+//! Asterisk (spec degli attuatori §7.3, §14; spec del pezzo 3 §10), a ogni
 //! connessione del WebSocket, come `call_services::reconcile`:
 //!
 //! - un canale legato a una sessione ma sparito da Asterisk: la sessione
@@ -84,8 +85,9 @@ pub async fn reconcile(
         if sessions.is_live(&channel.id) {
             continue;
         }
-        // Il canale è nell'exten `s` del context dell'attuatore: `err` sta
-        // nello stesso context (controllato con `DIALPLAN_EXISTS`).
+        // Il canale è nell'exten `s` del context del suo flusso: `err` sta
+        // nello stesso context (controllato con `DIALPLAN_EXISTS`); per un
+        // instradamento è il ripiego.
         let context_name = channel
             .dialplan
             .as_ref()
@@ -119,7 +121,7 @@ pub async fn interrupt_all(context: &FlowsContext) -> Result<u64, String> {
             Ok(count) => total += count,
             Err(error) => {
                 tracing::warn!(
-                    "attuatori: esecuzioni interrotte del tenant {} non segnate: {error}",
+                    "flussi: esecuzioni interrotte del tenant {} non segnate: {error}",
                     slug.as_str()
                 );
                 failed = true;
@@ -142,7 +144,7 @@ pub async fn interrupt_until_done(context: FlowsContext) {
             match interrupt_all(live_context).await {
                 Ok(count) => Some(count),
                 Err(error) => {
-                    tracing::warn!("attuatori: {error}; nuovo tentativo");
+                    tracing::warn!("flussi: {error}; nuovo tentativo");
                     None
                 }
             }
@@ -152,7 +154,7 @@ pub async fn interrupt_until_done(context: FlowsContext) {
     if count > 0 {
         tracing::info!(
             count,
-            "attuatori: esecuzioni di un avvio precedente interrotte"
+            "flussi: esecuzioni di un avvio precedente interrotte"
         );
     }
 }

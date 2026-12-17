@@ -164,6 +164,7 @@ async fn logged_run(fx: &Fixture, body: String, with_body: bool) -> FlowRun {
         &end,
         records,
         DateTime::from_millis(1_700_000_001_000),
+        None,
     )
     .await
     .unwrap();
@@ -229,6 +230,7 @@ async fn truncations() {
         &RunEnd::Completed,
         vec![step; 250],
         DateTime::from_millis(1_700_000_002_000),
+        None,
     )
     .await
     .unwrap();

@@ -1,9 +1,9 @@
-//! Nessun valore sensibile nei log del motore (Task 6, §21): un'esecuzione
-//! completa con un segreto e un numero di prova riconoscibili, log catturato
-//! a `trace`.
+//! Nessun valore sensibile nei log del motore (Task 6, §21; per gli
+//! instradamenti dinamici spec del pezzo 3, §19): un'esecuzione completa con
+//! un segreto e un numero di prova riconoscibili, log catturato a `trace`.
 
 use crate::config_v1::capture_logs;
-use crate::flows_app::{harness_with, test_webhooks, until};
+use crate::flows_app::{Harness, harness_with, test_webhooks, until};
 
 use axum::Router;
 use axum::extract::Request;
@@ -42,9 +42,9 @@ async fn serve(app: Router) -> SocketAddr {
     addr
 }
 
-#[tokio::test]
-async fn never_logs_secret_or_number() {
-    let logs = capture_logs();
+/// Harness con un segreto `crm` di valore [`SECRET_MARK`] nel vault, un
+/// server che riflette l'`Authorization` e i passi che lo usano.
+async fn secret_harness() -> (Harness, serde_json::Value, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let vault = Vault::without_key(dir.path());
     vault.install_key(MasterKey::generate());
@@ -73,26 +73,24 @@ async fn never_logs_secret_or_number() {
         .unwrap();
 
     let addr = serve(Router::new().fallback(echo)).await;
-    let id = h
-        .actuator(
-            "600",
-            true,
-            json!([
-                { "type": "http", "method": "POST",
-                  "url": format!("http://echo.test:{}/eco?da={{{{caller.number}}}}", addr.port()),
-                  "headers": [{ "name": "X-Chiamante", "value": "{{caller.number}}" }],
-                  "auth": { "secret_id": secret_id.to_hex(), "mode": "bearer" },
-                  "body": { "kind": "json", "template": "{\"da\":\"{{caller.number}}\"}" },
-                  "status_var": "codice",
-                  "extract": [{ "var": "eco", "pointer": "/eco" }] },
-                { "type": "set", "var": "chi", "value": "{{caller.number}} {{eco}}" },
-                { "type": "hangup" }
-            ]),
-        )
-        .await;
+    let steps = json!([
+        { "type": "http", "method": "POST",
+          "url": format!("http://echo.test:{}/eco?da={{{{caller.number}}}}", addr.port()),
+          "headers": [{ "name": "X-Chiamante", "value": "{{caller.number}}" }],
+          "auth": { "secret_id": secret_id.to_hex(), "mode": "bearer" },
+          "body": { "kind": "json", "template": "{\"da\":\"{{caller.number}}\"}" },
+          "status_var": "codice",
+          "extract": [{ "var": "eco", "pointer": "/eco" }] },
+        { "type": "set", "var": "chi", "value": "{{caller.number}} {{eco}}" },
+        { "type": "hangup" }
+    ]);
     h.ari.set_var("c1", "CALLERID(num)", NUMBER_MARK);
     h.ari.set_var("c1", "CALLERID(dnid)", NUMBER_MARK);
-    h.call("c1", &id);
+    (h, steps, dir)
+}
+
+/// Il passo HTTP è andato e il registro non ha il segreto.
+async fn assert_run_clean(h: &Harness) {
     until("esito hangup", || async { h.count("hangup").await == 1 }).await;
     let run = h.runs(doc! {}).await.remove(0);
     let first = run.get_array("steps").unwrap()[0]
@@ -106,20 +104,53 @@ async fn never_logs_secret_or_number() {
             .is_none_or(|b| b.as_null().is_some())
     );
     assert!(!http.get_str("response_body").unwrap().contains(SECRET_MARK));
+}
 
-    // La riga `info` di fine esecuzione arriva dopo la scrittura del registro.
+/// La riga `info` di fine esecuzione del flusso `id`, che arriva dopo la
+/// scrittura del registro; poi nessun segreto né numero nel log.
+async fn end_line(logs: &crate::config_v1::LogCapture, id: &ObjectId) -> String {
+    let hex = id.to_hex();
     until("riga di fine esecuzione", || async {
-        logs.text().contains("attuatore: esecuzione finita")
+        logs.text()
+            .lines()
+            .any(|line| line.contains("flussi: esecuzione finita") && line.contains(&hex))
     })
     .await;
     let text = logs.text();
-    let line = text
-        .lines()
-        .find(|line| line.contains("attuatore: esecuzione finita") && line.contains(&id.to_hex()))
-        .unwrap_or_else(|| panic!("riga di fine esecuzione assente"));
+    assert!(!text.contains(SECRET_MARK), "segreto nel log");
+    assert!(!text.contains(NUMBER_MARK), "numero nel log");
+    text.lines()
+        .find(|line| line.contains("flussi: esecuzione finita") && line.contains(&hex))
+        .map(str::to_string)
+        .unwrap_or_else(|| panic!("riga di fine esecuzione assente"))
+}
+
+#[tokio::test]
+async fn never_logs_secret_or_number() {
+    let logs = capture_logs();
+    let (h, steps, _dir) = secret_harness().await;
+    let id = h.actuator("600", true, steps).await;
+    h.call("c1", &id);
+    assert_run_clean(&h).await;
+    let line = end_line(&logs, &id).await;
     assert!(line.contains("INFO"), "{line}");
     assert!(line.contains("acme"), "{line}");
     assert!(line.contains("hangup"), "{line}");
-    assert!(!text.contains(SECRET_MARK), "segreto nel log");
-    assert!(!text.contains(NUMBER_MARK), "numero nel log");
+    assert!(line.contains("kind=actuator"), "{line}");
+    assert!(line.contains("fallback=false"), "{line}");
+}
+
+#[tokio::test]
+async fn route_never_logs_secret_or_number() {
+    let logs = capture_logs();
+    let (h, steps, _dir) = secret_harness().await;
+    let id = h.route("cattivi", true, steps).await;
+    h.call_route("c1", &id, "cattivi");
+    assert_run_clean(&h).await;
+    let line = end_line(&logs, &id).await;
+    assert!(line.contains("INFO"), "{line}");
+    assert!(line.contains("acme"), "{line}");
+    assert!(line.contains("outcome=\"hangup\""), "{line}");
+    assert!(line.contains("kind=dynamic_route"), "{line}");
+    assert!(line.contains("fallback=false"), "{line}");
 }

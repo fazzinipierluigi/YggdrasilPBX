@@ -1,18 +1,23 @@
-//! La sessione di un attuatore (spec §7.2, §11, §14, Ruling P4, P7, P8):
+//! La sessione di un flusso, attuatore o instradamento dinamico (spec degli
+//! attuatori §7.2, §11, §14, Ruling P4, P7, P8; spec del pezzo 3 §10, Ruling
+//! P6):
 //!
-//! 1. `CONTEXT` del canale (via ARI), poi argomenti `actuator,{slug},{id}`,
-//!    tenant attivo, attuatore esistente e canale nel context di quel suo
-//!    attuatore; altrimenti `err` (senza context noto: il `continue` alla
-//!    priorità successiva di `Stasis()`, che con `YGG_FLOW_HANDLED` vuoto va
-//!    a `err`). Se il canale è già caduto durante queste letture, la
-//!    sessione esce senza toccarlo;
-//! 2. attuatore spento: `err`, nessun documento;
-//! 3. permesso di concorrenza, tenuto fino alla fine della sessione;
-//!    altrimenti documento `rejected` ed `err`;
+//! 1. argomenti `actuator,{slug},{id}` o `route,{slug},{id}`, tenant attivo,
+//!    flusso esistente e canale nel context di quel flusso, letto dallo
+//!    `StasisStart` (nessuna lettura ARI); altrimenti `err` del context del
+//!    canale se è di un tenant e ce l'ha, o il `continue` alla priorità
+//!    successiva di `Stasis()`, che con `YGG_FLOW_HANDLED` vuoto va a `err`.
+//!    Se il canale è già caduto durante l'ammissione, la sessione esce senza
+//!    toccarlo;
+//! 2. flusso spento: `err`, nessun documento;
+//! 3. permesso di concorrenza per tipo, tenuto fino alla fine della
+//!    sessione; altrimenti documento `rejected` ed `err`;
 //! 4. rete di sicurezza `TIMEOUT(absolute)` = `total_s` + 15, poi `ring` se
-//!    il canale non ha risposto;
+//!    lo `StasisStart` dice che il canale non ha risposto;
 //! 5. variabili predefinite dal canale, documento `running`, motore;
-//! 6. fine: `hangup`, `continue` verso `g…` o verso `err`; registro e riga
+//! 6. fine ([`leave`]): `hangup`, `continue` verso `g…` o verso `err`; per un
+//!    instradamento anche la fine senza `goto` va a `err` (il ripiego), e
+//!    ogni uscita da `err` è registrata con `fallback: true`; registro e riga
 //!    `info`.
 
 use super::ari_port::{AriCallPort, Inbox};
@@ -37,59 +42,78 @@ use yggdrasil_heimdall::exten::goto_exten;
 use yggdrasil_heimdall::limits::SAFETY_MARGIN_S;
 use yggdrasil_heimdall::runs::{FlowKind, FlowRef, FlowRun, RunOutcome, finish_run, start_run};
 use yggdrasil_heimdall::vars::Predefined;
-use yggdrasil_telephony::actuator::{Actuator, find_actuator};
+use yggdrasil_telephony::actuator::find_actuator;
 use yggdrasil_telephony::config_gen_actuators::{
-    ACTUATOR_ARG, ENTRY_TIMEOUT_S, ERR_EXTEN, FLOW_HANDLED_VAR, actuator_context,
+    ENTRY_TIMEOUT_S, ERR_EXTEN, FLOW_HANDLED_VAR, actuator_context,
 };
+use yggdrasil_telephony::config_gen_dynamic_routes::dynamic_route_context;
+use yggdrasil_telephony::dynamic_route::find_dynamic_route;
 use yggdrasil_telephony::settings::{DEFAULT_TIMEZONE, get_settings};
+use yggdrasil_wire::destination::Destination;
+use yggdrasil_wire::flow::Step;
 
 const TIMEOUT_VAR: &str = "TIMEOUT(absolute)";
-/// Oltre questo tempo la lettura di tenant e attuatore è vicina alla
-/// scadenza di `s` ([`ENTRY_TIMEOUT_S`]): un `warn`.
+/// Oltre questo tempo la lettura di tenant e flusso è vicina alla scadenza
+/// di `s` ([`ENTRY_TIMEOUT_S`]): un `warn`.
 const SLOW_ADMIT: Duration = Duration::from_secs(2);
-/// Tipo di flusso nel registro e nella variabile `flow.kind`.
-const FLOW_KIND: &str = "actuator";
 
-/// Esegue la sessione del canale `channel` entrato con `args`.
+/// Il canale entrato in `Stasis()`: id, argomenti e quello che ne dice lo
+/// `StasisStart` (spec del pezzo 3, §10.1).
+pub(crate) struct Entry {
+    pub channel: String,
+    pub args: Vec<String>,
+    /// `channel.dialplan.context`: dove il canale esegue `Stasis()`.
+    pub context: Option<String>,
+    /// `channel.state` (`Up`, `Ring`, …).
+    pub state: Option<String>,
+}
+
+/// Esegue la sessione del canale entrato con `entry`.
 pub(crate) async fn run_session(
     ari: Arc<dyn ServicesAri>,
     context: FlowsContext,
     sessions: Sessions,
     sender: UnboundedSender<StasisEvent>,
-    channel: String,
-    args: Vec<String>,
+    entry: Entry,
     inbox: Arc<Inbox>,
 ) {
-    session(&ari, &context, &channel, &args, &inbox).await;
+    session(&ari, &context, &entry, &inbox).await;
     sessions.release(&sender);
+}
+
+/// Un flusso ammesso: i soli dati comuni ai due tipi (spec del pezzo 3,
+/// §10.2).
+struct Admitted {
+    slug: TenantSlug,
+    db: Database,
+    flow: FlowRef,
+    /// Il context atteso del canale: quello del flusso.
+    context: String,
+    enabled: bool,
+    steps: Vec<Step>,
+    mode: Mode,
+    total_s: u32,
+    kind: FlowKind,
+    /// Il ripiego di un instradamento, copiato nel registro quando la
+    /// chiamata esce da `err`; `None` per un attuatore.
+    fallback: Option<Destination>,
 }
 
 async fn session(
     ari: &Arc<dyn ServicesAri>,
     context: &FlowsContext,
-    channel: &str,
-    args: &[String],
+    entry: &Entry,
     inbox: &Arc<Inbox>,
 ) {
-    // Il context in cui il canale esegue `Stasis()`: quello dell'attuatore,
-    // se il canale viene dal dialplan generato.
-    let channel_context = match ari.get_variable(channel, "CONTEXT").await {
-        Ok(context) => context,
-        Err(error) => {
-            tracing::debug!(
-                "attuatori: context del canale non letto: {}",
-                error.without_url()
-            );
-            None
-        }
-    };
+    let channel = entry.channel.as_str();
+    let channel_context = entry.context.as_deref();
     let reading = std::time::Instant::now();
-    let admitted = admit(&context.mongo, args).await;
+    let admitted = admit(&context.mongo, &entry.args).await;
     let elapsed = reading.elapsed();
     if elapsed > SLOW_ADMIT {
         tracing::warn!(
             elapsed_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
-            "attuatori: lettura lenta di tenant e attuatore, vicina alla scadenza di {ENTRY_TIMEOUT_S} s del dialplan"
+            "flussi: lettura lenta di tenant e flusso, vicina alla scadenza di {ENTRY_TIMEOUT_S} s del dialplan"
         );
     }
     // Il chiamante è già andato via (per esempio `T` è scattato dopo una
@@ -97,49 +121,58 @@ async fn session(
     // sicurezza, niente `continue`, niente riaggancio (taglierebbe l'audio
     // d'errore del dialplan) e nessun documento.
     if inbox.is_hung_up() {
-        tracing::info!("attuatori: canale chiuso durante l'ammissione; nessuna esecuzione");
+        tracing::info!("flussi: canale chiuso durante l'ammissione; nessuna esecuzione");
         return;
     }
-    let Some((slug, db, actuator)) = admitted else {
-        tracing::warn!("attuatori: argomenti non validi o attuatore inesistente; ramo d'errore");
-        leave_in_place(ari.as_ref(), channel, channel_context.as_deref()).await;
+    let Some(admitted) = admitted else {
+        // Il testo resta quello che la f5b cerca nel giornale.
+        tracing::warn!(
+            "flussi: argomenti non validi o attuatore inesistente o instradamento dinamico inesistente; ramo d'errore"
+        );
+        leave_in_place(ari.as_ref(), channel, channel_context).await;
         return;
     };
-    let err_context = actuator_context(slug.as_str(), &actuator.number);
+    let Admitted {
+        slug,
+        db,
+        flow,
+        context: err_context,
+        enabled,
+        steps,
+        mode,
+        total_s,
+        kind,
+        fallback,
+    } = admitted;
     // Difesa in profondità: gli argomenti devono venire dal context del loro
-    // attuatore. Ogni canale del dialplan generato entra in `Stasis()` dall'exten
+    // flusso. Ogni canale del dialplan generato entra in `Stasis()` dall'exten
     // `s` di quel context, anche il `;2` di una consultazione (che ci arriva con
     // il `Goto` dell'exten del numero); i canali entrati con un trasferimento
     // non hanno argomenti e non passano di qui (`Transfer` nel dispatcher).
-    if channel_context.as_deref() != Some(err_context.as_str()) {
+    // Uno `StasisStart` senza context non passa.
+    if channel_context != Some(err_context.as_str()) {
         tracing::warn!(
             tenant = slug.as_str(),
-            actuator = %actuator.id.to_hex(),
-            "attuatori: canale fuori dal context dell'attuatore; ramo d'errore"
+            kind = %kind.as_str(),
+            id = %flow.id.to_hex(),
+            "flussi: canale fuori dal context dell'{}; ramo d'errore",
+            kind_label(kind)
         );
-        leave_in_place(ari.as_ref(), channel, channel_context.as_deref()).await;
+        leave_in_place(ari.as_ref(), channel, channel_context).await;
         return;
     }
-    let flow = FlowRef {
-        kind: FLOW_KIND.to_string(),
-        id: actuator.id,
-        number: actuator.number.clone(),
-        name: actuator.name.clone(),
-    };
-    if !actuator.enabled {
+    if !enabled {
         tracing::info!(
             tenant = slug.as_str(),
-            actuator = %actuator.id.to_hex(),
-            "attuatore spento: ramo d'errore"
+            kind = %kind.as_str(),
+            id = %flow.id.to_hex(),
+            "flussi: flusso spento, ramo d'errore"
         );
         to_err(ari.as_ref(), channel, &err_context).await;
         return;
     }
     // Il permesso resta fino all'uscita da questa funzione (anche su panic).
-    let Some(_permit) = context
-        .limiter
-        .try_acquire(slug.as_str(), FlowKind::Actuator)
-    else {
+    let Some(_permit) = context.limiter.try_acquire(slug.as_str(), kind) else {
         reject(
             ari.as_ref(),
             &db,
@@ -147,38 +180,36 @@ async fn session(
             channel,
             flow,
             &err_context,
+            kind,
+            fallback.as_ref(),
         )
         .await;
         return;
     };
 
-    let total_s = actuator.limits.total_s;
     let safety = (u64::from(total_s) + u64::from(SAFETY_MARGIN_S)).to_string();
     if let Err(error) = ari.set_variable(channel, TIMEOUT_VAR, &safety).await {
         tracing::debug!(
-            "attuatori: rete di sicurezza non scritta: {}",
+            "flussi: rete di sicurezza non scritta: {}",
             error.without_url()
         );
     }
-    // Stato illeggibile: nessuno squillo (potrebbe aver già risposto); il
-    // motore risponde comunque al primo audio.
-    let answered = match ari.get_variable(channel, "CHANNEL(state)").await {
-        Ok(state) => {
-            let up = state.as_deref() == Some("Up");
-            if !up && let Err(error) = ari.ring(channel).await {
-                tracing::debug!("attuatori: squillo non inviato: {}", error.without_url());
+    // Stato ignoto: nessuno squillo (potrebbe aver già risposto); il motore
+    // risponde comunque al primo audio.
+    let answered = match entry.state.as_deref() {
+        Some("Up") => true,
+        Some(_) => {
+            if let Err(error) = ari.ring(channel).await {
+                tracing::debug!("flussi: squillo non inviato: {}", error.without_url());
             }
-            up
+            false
         }
-        Err(error) => {
-            tracing::debug!(
-                "attuatori: stato del canale non letto, nessuno squillo: {}",
-                error.without_url()
-            );
+        None => {
+            tracing::debug!("flussi: stato del canale ignoto, nessuno squillo");
             false
         }
     };
-    let predefined = predefined(ari.as_ref(), context, &db, &slug, channel, &actuator).await;
+    let predefined = predefined(ari.as_ref(), context, &db, &slug, channel, &flow).await;
 
     let run_id = ObjectId::new();
     let _live = context.live().hold(run_id);
@@ -201,11 +232,11 @@ async fn session(
     if let Err(error) = start_run(&db, &document).await {
         tracing::warn!(
             tenant = slug.as_str(),
-            "attuatori: registro dell'esecuzione non scritto: {error}"
+            "flussi: registro dell'esecuzione non scritto: {error}"
         );
     }
 
-    let (end, steps) = match compile(&actuator.steps, Mode::Actuator) {
+    let (end, records) = match compile(&steps, mode) {
         // Ruling P4: nessuna chiamata esegue passi non validati.
         Err(_) => (
             RunEnd::Failed {
@@ -243,54 +274,105 @@ async fn session(
         }
     };
 
-    let end = leave(ari.as_ref(), channel, &err_context, end).await;
-    let step_count = steps.len();
-    if let Err(error) = finish_run(&db, run_id, &end, steps, DateTime::now()).await {
+    let (end, fell_back) = leave(ari.as_ref(), channel, &err_context, kind, end).await;
+    let step_count = records.len();
+    let fallback = if fell_back { fallback.as_ref() } else { None };
+    if let Err(error) = finish_run(&db, run_id, &end, records, DateTime::now(), fallback).await {
         tracing::warn!(
             tenant = slug.as_str(),
-            "attuatori: fine dell'esecuzione non scritta nel registro: {error}"
+            "flussi: fine dell'esecuzione non scritta nel registro: {error}"
         );
     }
     log_end(
         slug.as_str(),
-        &actuator,
+        &flow,
+        kind,
         &end,
+        fell_back,
         started.elapsed(),
         step_count,
     );
 }
 
-/// Tenant attivo e attuatore degli argomenti `actuator,{slug},{id}`.
-async fn admit(mongo: &MongoContext, args: &[String]) -> Option<(TenantSlug, Database, Actuator)> {
-    let [kind, slug, id] = args else {
+/// Tenant attivo e flusso degli argomenti `actuator,{slug},{id}` o
+/// `route,{slug},{id}` (spec del pezzo 3, §10.2).
+async fn admit(mongo: &MongoContext, args: &[String]) -> Option<Admitted> {
+    let [arg, slug, id] = args else {
         return None;
     };
-    if kind != ACTUATOR_ARG {
-        return None;
-    }
+    let kind = FlowKind::from_stasis_arg(arg)?;
     let slug = TenantSlug::parse(slug).ok()?;
     let id = ObjectId::parse_str(id).ok()?;
     match yggdrasil_db::get_tenant(mongo, &slug).await {
         Ok(Some(tenant)) if tenant.status == TenantStatus::Active => {}
         Ok(_) => return None,
         Err(error) => {
-            tracing::warn!("attuatori: tenant {} non letto: {error}", slug.as_str());
+            tracing::warn!("flussi: tenant {} non letto: {error}", slug.as_str());
             return None;
         }
     }
     let db = mongo.tenant(&slug);
-    match find_actuator(&db, &id).await {
-        Ok(Some(actuator)) => Some((slug, db, actuator)),
-        Ok(None) => None,
-        Err(error) => {
-            tracing::warn!("attuatori: attuatore non letto: {error}");
-            None
+    match kind {
+        FlowKind::Actuator => {
+            let actuator = match find_actuator(&db, &id).await {
+                Ok(found) => found?,
+                Err(error) => {
+                    tracing::warn!("flussi: attuatore non letto: {error}");
+                    return None;
+                }
+            };
+            Some(Admitted {
+                context: actuator_context(slug.as_str(), &actuator.number),
+                flow: FlowRef {
+                    kind: kind.as_str().to_string(),
+                    id: actuator.id,
+                    number: actuator.number,
+                    name: actuator.name,
+                },
+                enabled: actuator.enabled,
+                steps: actuator.steps,
+                mode: Mode::Actuator,
+                total_s: actuator.limits.total_s,
+                kind,
+                fallback: None,
+                slug,
+                db,
+            })
+        }
+        FlowKind::DynamicRoute => {
+            let route = match find_dynamic_route(&db, &id).await {
+                Ok(found) => found?,
+                Err(error) => {
+                    tracing::warn!("flussi: instradamento dinamico non letto: {error}");
+                    return None;
+                }
+            };
+            Some(Admitted {
+                context: dynamic_route_context(slug.as_str(), &route.name),
+                // Spec del pezzo 3, §8.4: `flow.number` vuoto.
+                flow: FlowRef {
+                    kind: kind.as_str().to_string(),
+                    id: route.id,
+                    number: String::new(),
+                    name: route.name,
+                },
+                enabled: route.enabled,
+                steps: route.steps,
+                mode: Mode::DynamicRoute,
+                total_s: route.limits.total_s,
+                kind,
+                fallback: Some(route.fallback),
+                slug,
+                db,
+            })
         }
     }
 }
 
 /// Oltre il limite di concorrenza: documento `rejected` senza passi ed
-/// `err` (spec §11, Ruling P8).
+/// `err` (spec degli attuatori §11, Ruling P8); per un instradamento
+/// `fallback: true` con il ripiego (spec del pezzo 3, §10.2-§10.3).
+#[allow(clippy::too_many_arguments)]
 async fn reject(
     ari: &dyn ServicesAri,
     db: &Database,
@@ -298,9 +380,11 @@ async fn reject(
     channel: &str,
     flow: FlowRef,
     err_context: &str,
+    kind: FlowKind,
+    fallback: Option<&Destination>,
 ) {
     let now = DateTime::now();
-    let actuator_id = flow.id;
+    let flow_id = flow.id;
     let document = FlowRun {
         id: ObjectId::new(),
         flow,
@@ -311,23 +395,25 @@ async fn reject(
         ended_at: Some(now),
         duration_ms: Some(0),
         outcome: RunOutcome::Rejected,
-        destination: None,
+        destination: fallback.cloned(),
         error: None,
         steps: Vec::new(),
-        fallback: false,
+        fallback: fallback.is_some(),
     };
     to_err(ari, channel, err_context).await;
     if let Err(error) = start_run(db, &document).await {
         tracing::warn!(
             tenant = slug,
-            "attuatori: rifiuto non scritto nel registro: {error}"
+            "flussi: rifiuto non scritto nel registro: {error}"
         );
     }
     tracing::info!(
         tenant = slug,
-        actuator = %actuator_id.to_hex(),
+        kind = %kind.as_str(),
+        id = %flow_id.to_hex(),
         outcome = "rejected",
-        "attuatore: esecuzione rifiutata, limite di concorrenza"
+        fallback = fallback.is_some(),
+        "flussi: esecuzione rifiutata, limite di concorrenza"
     );
 }
 
@@ -338,7 +424,7 @@ async fn read_var(ari: &dyn ServicesAri, channel: &str, name: &str) -> String {
         Ok(value) => value.unwrap_or_default(),
         Err(error) => {
             tracing::debug!(
-                "attuatori: variabile di canale non letta: {}",
+                "flussi: variabile di canale non letta: {}",
                 error.without_url()
             );
             String::new()
@@ -353,7 +439,7 @@ async fn predefined(
     db: &Database,
     slug: &TenantSlug,
     channel: &str,
-    actuator: &Actuator,
+    flow: &FlowRef,
 ) -> Predefined {
     let number = read_var(ari, channel, "CALLERID(num)").await;
     let provider_name = read_var(ari, channel, "CALLERID(name)").await;
@@ -370,9 +456,9 @@ async fn predefined(
         caller_extension: agent,
         dialed,
         call_id: channel.to_string(),
-        flow_kind: FLOW_KIND.to_string(),
-        flow_name: actuator.name.clone(),
-        flow_number: actuator.number.clone(),
+        flow_kind: flow.kind.clone(),
+        flow_name: flow.name.clone(),
+        flow_number: flow.number.clone(),
         tenant_slug: slug.as_str().to_string(),
         now: Zoned::now().with_time_zone(tenant_zone(db, slug).await),
     }
@@ -384,7 +470,7 @@ async fn tenant_zone(db: &Database, slug: &TenantSlug) -> TimeZone {
         Ok(settings) => settings.timezone,
         Err(error) => {
             tracing::warn!(
-                "attuatori: impostazioni del tenant {} non lette: {error}",
+                "flussi: impostazioni del tenant {} non lette: {error}",
                 slug.as_str()
             );
             DEFAULT_TIMEZONE.to_string()
@@ -404,14 +490,14 @@ async fn to_err(ari: &dyn ServicesAri, channel: &str, err_context: &str) {
         .await
     {
         tracing::warn!(
-            "attuatori: ramo d'errore non raggiunto ({}); canale chiuso",
+            "flussi: ramo d'errore non raggiunto ({}); canale chiuso",
             error.without_url()
         );
         hangup(ari, channel).await;
     }
 }
 
-/// Il canale va a `err` senza un attuatore noto: se il suo context
+/// Il canale va a `err` senza un flusso noto: se il suo context
 /// (`context`) è di un tenant e ha l'exten `err`, `continue` lì (con
 /// l'azzeramento); altrimenti `continue` alla priorità dopo `Stasis()`
 /// (context, exten e priorità vuoti), che con `YGG_FLOW_HANDLED` vuoto va a
@@ -427,7 +513,7 @@ pub(crate) async fn leave_in_place(ari: &dyn ServicesAri, channel: &str, context
     }
     if let Err(error) = ari.continue_in_dialplan(channel, "", "", 0).await {
         tracing::warn!(
-            "attuatori: canale non rimesso nel dialplan ({}); chiuso",
+            "flussi: canale non rimesso nel dialplan ({}); chiuso",
             error.without_url()
         );
         hangup(ari, channel).await;
@@ -443,7 +529,7 @@ pub(crate) async fn leave_from_channel(ari: &dyn ServicesAri, channel: &str) {
 async fn reset_timeout(ari: &dyn ServicesAri, channel: &str) {
     if let Err(error) = ari.set_variable(channel, TIMEOUT_VAR, "0").await {
         tracing::debug!(
-            "attuatori: rete di sicurezza non azzerata: {}",
+            "flussi: rete di sicurezza non azzerata: {}",
             error.without_url()
         );
     }
@@ -451,19 +537,33 @@ async fn reset_timeout(ari: &dyn ServicesAri, channel: &str) {
 
 async fn hangup(ari: &dyn ServicesAri, channel: &str) {
     if let Err(error) = ari.hangup(channel).await {
-        tracing::debug!("attuatori: riaggancio: {}", error.without_url());
+        tracing::debug!("flussi: riaggancio: {}", error.without_url());
     }
 }
 
-/// Rimette il canale dove l'esecuzione dice (§7.2). Un `goto` la cui
-/// destinazione manca nel dialplan, o il cui `continue` Asterisk rifiuta,
-/// finisce a `err` ed è registrato come `failed` con codice `call` sul
-/// percorso del passo `goto`.
-async fn leave(ari: &dyn ServicesAri, channel: &str, err_context: &str, end: RunEnd) -> RunEnd {
+/// Rimette il canale dove l'esecuzione dice (spec degli attuatori §7.2,
+/// spec del pezzo 3 §10.2, Ruling P6) e dice se la chiamata è uscita dal
+/// ripiego. Un `goto` la cui destinazione manca nel dialplan, o il cui
+/// `continue` Asterisk rifiuta, finisce a `err` ed è registrato come
+/// `failed` con codice `call` sul percorso del passo `goto`. Per un
+/// instradamento `err` è il ripiego: ci va anche la fine senza `goto`, e
+/// ogni uscita da lì è `fallback`.
+async fn leave(
+    ari: &dyn ServicesAri,
+    channel: &str,
+    err_context: &str,
+    kind: FlowKind,
+    end: RunEnd,
+) -> (RunEnd, bool) {
+    let route = kind == FlowKind::DynamicRoute;
     match end {
+        RunEnd::Completed if route => {
+            to_err(ari, channel, err_context).await;
+            (end, true)
+        }
         RunEnd::Completed | RunEnd::Hangup | RunEnd::CallerHangup => {
             hangup(ari, channel).await;
-            end
+            (end, false)
         }
         RunEnd::Goto { destination, path } => {
             let exten = goto_exten(&destination);
@@ -471,7 +571,7 @@ async fn leave(ari: &dyn ServicesAri, channel: &str, err_context: &str, end: Run
             if read_var(ari, channel, &probe).await == "1" {
                 if let Err(error) = ari.set_variable(channel, FLOW_HANDLED_VAR, "1").await {
                     tracing::debug!(
-                        "attuatori: {FLOW_HANDLED_VAR} non scritta: {}",
+                        "flussi: {FLOW_HANDLED_VAR} non scritta: {}",
                         error.without_url()
                     );
                 }
@@ -480,27 +580,38 @@ async fn leave(ari: &dyn ServicesAri, channel: &str, err_context: &str, end: Run
                     .continue_in_dialplan(channel, err_context, &exten, 1)
                     .await
                 {
-                    Ok(()) => return RunEnd::Goto { destination, path },
+                    Ok(()) => return (RunEnd::Goto { destination, path }, false),
                     Err(error) => tracing::warn!(
-                        "attuatori: destinazione {exten} non raggiunta ({}); ramo d'errore",
+                        "flussi: destinazione {exten} non raggiunta ({}); ramo d'errore",
                         error.without_url()
                     ),
                 }
             } else {
                 tracing::warn!(
-                    "attuatori: destinazione {exten} assente dal dialplan di {err_context}; ramo d'errore"
+                    "flussi: destinazione {exten} assente dal dialplan di {err_context}; ramo d'errore"
                 );
             }
             to_err(ari, channel, err_context).await;
-            RunEnd::Failed {
-                code: StepErrorCode::Call,
-                path,
-            }
+            (
+                RunEnd::Failed {
+                    code: StepErrorCode::Call,
+                    path,
+                },
+                route,
+            )
         }
         RunEnd::Failed { .. } | RunEnd::TimedOut => {
             to_err(ari, channel, err_context).await;
-            end
+            (end, route)
         }
+    }
+}
+
+/// Il tipo di flusso nei messaggi del log.
+fn kind_label(kind: FlowKind) -> &'static str {
+    match kind {
+        FlowKind::Actuator => "attuatore",
+        FlowKind::DynamicRoute => "instradamento dinamico",
     }
 }
 
@@ -515,29 +626,42 @@ fn outcome_name(end: &RunEnd) -> &'static str {
     }
 }
 
-/// La riga `info` di fine esecuzione (§21): tenant, attuatore, esito,
-/// durata, passi; per un errore codice e percorso. Mai numeri né valori.
-fn log_end(slug: &str, actuator: &Actuator, end: &RunEnd, elapsed: Duration, steps: usize) {
+/// La riga `info` di fine esecuzione (spec degli attuatori §21, spec del
+/// pezzo 3 §19): tenant, tipo, id, esito, `fallback`, durata, passi; per un
+/// errore codice e percorso. Mai numeri né valori.
+fn log_end(
+    slug: &str,
+    flow: &FlowRef,
+    kind: FlowKind,
+    end: &RunEnd,
+    fallback: bool,
+    elapsed: Duration,
+    steps: usize,
+) {
     let duration_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
     let outcome = outcome_name(end);
     match end {
         RunEnd::Failed { code, path } => tracing::info!(
             tenant = slug,
-            actuator = %actuator.id.to_hex(),
+            kind = %kind.as_str(),
+            id = %flow.id.to_hex(),
             outcome,
+            fallback,
             duration_ms,
             steps,
             error_code = code.as_str(),
             step = %path,
-            "attuatore: esecuzione finita"
+            "flussi: esecuzione finita"
         ),
         _ => tracing::info!(
             tenant = slug,
-            actuator = %actuator.id.to_hex(),
+            kind = %kind.as_str(),
+            id = %flow.id.to_hex(),
             outcome,
+            fallback,
             duration_ms,
             steps,
-            "attuatore: esecuzione finita"
+            "flussi: esecuzione finita"
         ),
     }
 }

@@ -26,9 +26,20 @@ use yggdrasil_server::webhooks::WebhooksShared;
 use yggdrasil_server::webhooks::net::DestinationPolicy;
 use yggdrasil_telephony::TELEPHONY_MIGRATIONS;
 use yggdrasil_telephony::actuator::{ACTUATORS_COLLECTION, Actuator, ActuatorLimits};
+use yggdrasil_telephony::dynamic_route::{DYNAMIC_ROUTES_COLLECTION, DynamicRoute, FlowLimits};
 use yggdrasil_vault::Vault;
 
 pub(crate) const CONTEXT_600: &str = "tenant-acme-act_600";
+
+/// Context dell'instradamento `name` del tenant `acme`.
+pub(crate) fn route_context(name: &str) -> String {
+    format!("tenant-acme-dyn_{name}")
+}
+
+/// Il ripiego degli instradamenti di prova: l'interno 200.
+pub(crate) fn fallback_200() -> Value {
+    json!({ "kind": "extension", "number": "200" })
+}
 
 pub(crate) struct Harness {
     pub _mongo: common::TestMongo,
@@ -131,6 +142,9 @@ impl Harness {
         actuator.id
     }
 
+    /// Lo `StasisStart` di `channel`: context e stato sono quelli dati al
+    /// finto (`CONTEXT`, `CHANNEL(state)`), come li porta l'evento di
+    /// Asterisk (spec del pezzo 3, §10.1); nessuno dei due, se mancano.
     pub(crate) fn start(&self, channel: &str, args: &[&str]) {
         self.events
             .send(StasisMessage {
@@ -138,11 +152,53 @@ impl Harness {
                 event: StasisEvent::Start {
                     channel: channel.to_string(),
                     args: args.iter().map(|a| (*a).to_string()).collect(),
-                    context: None,
-                    state: None,
+                    context: self.ari.var(channel, "CONTEXT"),
+                    state: self.ari.var(channel, "CHANNEL(state)"),
                 },
             })
             .unwrap();
+    }
+
+    /// Instradamento dinamico `name` scritto direttamente, con ripiego
+    /// l'interno 200 e `total_s` 30.
+    pub(crate) async fn route(&self, name: &str, enabled: bool, steps: Value) -> ObjectId {
+        self.route_with(name, enabled, steps, 30).await
+    }
+
+    pub(crate) async fn route_with(
+        &self,
+        name: &str,
+        enabled: bool,
+        steps: Value,
+        total_s: u32,
+    ) -> ObjectId {
+        let now = DateTime::now();
+        let route = DynamicRoute {
+            id: ObjectId::new(),
+            name: name.to_string(),
+            description: String::new(),
+            enabled,
+            fallback: serde_json::from_value(fallback_200()).unwrap(),
+            external_class: None,
+            limits: FlowLimits { total_s },
+            steps: serde_json::from_value(steps).unwrap(),
+            created_at: now,
+            updated_at: now,
+        };
+        self.db
+            .collection::<DynamicRoute>(DYNAMIC_ROUTES_COLLECTION)
+            .insert_one(&route)
+            .await
+            .unwrap();
+        route.id
+    }
+
+    /// Chiamata `channel` già risposta verso l'instradamento `id`, nel
+    /// context dell'instradamento `name`.
+    pub(crate) fn call_route(&self, channel: &str, id: &ObjectId, name: &str) {
+        self.ari.set_var(channel, "CHANNEL(state)", "Up");
+        self.in_context(channel, &route_context(name));
+        self.start(channel, &["route", "acme", &id.to_hex()]);
     }
 
     /// Chiamata `channel` già risposta verso l'attuatore `id` (numero 600).
@@ -467,7 +523,35 @@ async fn every_continue_resets_timeout() {
     h.ari.set_var("c5", "CHANNEL(state)", "Up");
     h.in_context("c5", CONTEXT_600);
     h.start("c5", &["actuator"]);
-    for channel in ["c1", "c2", "c3", "c4", "c5"] {
+    // Gli stessi casi per gli instradamenti, più la fine senza `goto`.
+    let r_goto = h.route("r_goto", true, goto_201()).await;
+    let r_off = h.route("r_off", false, goto_201()).await;
+    let r_broken = h
+        .route(
+            "r_broken",
+            true,
+            json!([{ "type": "http", "method": "GET", "url": "https://blocked.test/" }]),
+        )
+        .await;
+    let r_open = h
+        .route(
+            "r_open",
+            true,
+            json!([{ "type": "set", "var": "x", "value": "1" }]),
+        )
+        .await;
+    h.ari.set_var(
+        "r1",
+        &format!("DIALPLAN_EXISTS({},{G_201},1)", route_context("r_goto")),
+        "1",
+    );
+    h.call_route("r1", &r_goto, "r_goto");
+    h.call_route("r2", &r_goto, "r_goto");
+    h.call_route("r3", &r_off, "r_off");
+    h.call_route("r4", &r_broken, "r_broken");
+    h.call_route("r5", &r_open, "r_open");
+    let channels = ["c1", "c2", "c3", "c4", "c5", "r1", "r2", "r3", "r4", "r5"];
+    for channel in channels {
         until(channel, || async {
             h.actions_of(channel)
                 .iter()
@@ -477,7 +561,7 @@ async fn every_continue_resets_timeout() {
     }
     // Il tempo di finire i rami d'errore.
     tokio::time::sleep(Duration::from_millis(300)).await;
-    for channel in ["c1", "c2", "c3", "c4", "c5"] {
+    for channel in channels {
         let actions = h.actions_of(channel);
         for (index, action) in actions.iter().enumerate() {
             if action.starts_with("continue ") {
@@ -907,5 +991,264 @@ async fn unreadable_state_does_not_ring() {
     assert!(
         !actions.iter().any(|a| a.starts_with("ring ")),
         "{actions:?}"
+    );
+}
+
+// --- Instradamenti dinamici (spec del pezzo 3, §10) ---
+
+/// Il documento di `channel`, quando ha l'esito `outcome`.
+async fn run_of(h: &Harness, channel: &str, outcome: &str) -> Document {
+    until(&format!("{channel} {outcome}"), || async {
+        h.runs(doc! { "call_id": channel, "outcome": outcome })
+            .await
+            .len()
+            == 1
+    })
+    .await;
+    h.runs(doc! { "call_id": channel }).await.remove(0)
+}
+
+/// Il documento dice che la chiamata è uscita dal ripiego: `fallback` e la
+/// copia del ripiego in `destination`.
+fn assert_fallback(run: &Document) {
+    assert_eq!(run.get_bool("fallback"), Ok(true), "{run:?}");
+    let destination = run.get_document("destination").unwrap();
+    assert_eq!(destination.get_str("kind").unwrap(), "extension");
+    assert_eq!(destination.get_str("number").unwrap(), "200");
+}
+
+#[tokio::test]
+async fn route_admitted() {
+    let h = harness().await;
+    let id = h.route("cattivi", true, goto_201()).await;
+    h.ari.set_var(
+        "c1",
+        &format!("DIALPLAN_EXISTS({},{G_201},1)", route_context("cattivi")),
+        "1",
+    );
+    h.call_route("c1", &id, "cattivi");
+    let run = run_of(&h, "c1", "goto").await;
+    let flow = run.get_document("flow").unwrap();
+    assert_eq!(flow.get_str("kind").unwrap(), "dynamic_route");
+    assert_eq!(flow.get_object_id("id").unwrap(), id);
+    assert_eq!(flow.get_str("name").unwrap(), "cattivi");
+    assert_eq!(flow.get_str("number").unwrap(), "");
+    assert_eq!(run.get_bool("fallback"), Ok(false));
+    // total_s 30 + 15 di margine, prima di tutto.
+    assert_eq!(h.actions_of("c1")[0], "setvar c1 TIMEOUT(absolute)=45");
+}
+
+#[tokio::test]
+async fn route_context_mismatch_left_in_place() {
+    let h = harness().await;
+    let id = h.route("cattivi", true, goto_201()).await;
+    // Argomenti di `cattivi` da un canale nel context di un altro.
+    let other = route_context("altro");
+    h.ari.set_var("c1", "CHANNEL(state)", "Up");
+    h.in_context("c1", &other);
+    h.start("c1", &["route", "acme", &id.to_hex()]);
+    let wanted = format!("continue c1 {other},err,1");
+    until(&wanted, || async { h.ari.has(&wanted) }).await;
+    assert_eq!(
+        h.actions_of("c1"),
+        vec!["setvar c1 TIMEOUT(absolute)=0".to_string(), wanted]
+    );
+    // Lo `StasisStart` senza context: sul posto, senza eseguire nulla.
+    h.ari.set_var("c2", "CHANNEL(state)", "Up");
+    h.start("c2", &["route", "acme", &id.to_hex()]);
+    until("c2 sul posto", || async { h.ari.has("continue c2 ,,0") }).await;
+    assert_eq!(h.actions_of("c2"), vec!["continue c2 ,,0".to_string()]);
+    // Un attuatore negli argomenti `route` non è un instradamento.
+    let actuator = h.actuator("600", true, goto_201()).await;
+    h.ari.set_var("c3", "CHANNEL(state)", "Up");
+    h.in_context("c3", CONTEXT_600);
+    h.start("c3", &["route", "acme", &actuator.to_hex()]);
+    let err3 = format!("continue c3 {CONTEXT_600},err,1");
+    until(&err3, || async { h.ari.has(&err3) }).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(h.runs(doc! {}).await.is_empty(), "nessuna esecuzione");
+}
+
+#[tokio::test]
+async fn no_context_or_state_reads_on_entry() {
+    let h = harness().await;
+    let route = h
+        .route("cattivi", true, json!([{ "type": "hangup" }]))
+        .await;
+    let actuator = h.actuator("600", true, json!([{ "type": "hangup" }])).await;
+    // Canali che squillano: lo stato arriva solo dallo `StasisStart`.
+    h.ari.set_var("r1", "CHANNEL(state)", "Ring");
+    h.in_context("r1", &route_context("cattivi"));
+    h.start("r1", &["route", "acme", &route.to_hex()]);
+    h.ari.set_var("a1", "CHANNEL(state)", "Ring");
+    h.in_context("a1", CONTEXT_600);
+    h.start("a1", &["actuator", "acme", &actuator.to_hex()]);
+    for channel in ["r1", "a1"] {
+        let hangup = format!("hangup {channel}");
+        until(&hangup, || async { h.ari.has(&hangup) }).await;
+        assert!(h.ari.has(&format!("ring {channel}")), "{channel}");
+        let reads = h.ari.reads_of(channel);
+        assert!(
+            !reads
+                .iter()
+                .any(|name| name == "CONTEXT" || name == "CHANNEL(state)"),
+            "{channel}: {reads:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn route_goto_continues_to_hashed_exten() {
+    let h = harness().await;
+    let id = h.route("cattivi", true, goto_201()).await;
+    let context = route_context("cattivi");
+    h.ari
+        .set_var("c1", &format!("DIALPLAN_EXISTS({context},{G_201},1)"), "1");
+    h.call_route("c1", &id, "cattivi");
+    let wanted = format!("continue c1 {context},{G_201},1");
+    until(&wanted, || async { h.ari.has(&wanted) }).await;
+    assert!(h.ari.has("setvar c1 YGG_FLOW_HANDLED=1"));
+    assert!(!h.ari.has(&format!("continue c1 {context},err,1")));
+    let run = run_of(&h, "c1", "goto").await;
+    let destination = run.get_document("destination").unwrap();
+    assert_eq!(destination.get_str("number").unwrap(), "201");
+    assert_eq!(run.get_bool("fallback"), Ok(false));
+}
+
+#[tokio::test]
+async fn route_completed_goes_to_fallback() {
+    let h = harness().await;
+    let id = h
+        .route(
+            "cattivi",
+            true,
+            json!([{ "type": "set", "var": "x", "value": "1" }]),
+        )
+        .await;
+    h.call_route("c1", &id, "cattivi");
+    let wanted = format!("continue c1 {},err,1", route_context("cattivi"));
+    until(&wanted, || async { h.ari.has(&wanted) }).await;
+    let run = run_of(&h, "c1", "completed").await;
+    assert_fallback(&run);
+    assert_eq!(run.get_array("steps").unwrap().len(), 1);
+    // Il ripiego decide: niente riaggancio.
+    assert!(!h.ari.has("hangup c1"));
+    let actions = h.actions_of("c1");
+    assert_eq!(actions[actions.len() - 2], "setvar c1 TIMEOUT(absolute)=0");
+}
+
+#[tokio::test]
+async fn route_failures_go_to_err() {
+    let h = harness().await;
+    let broken = h
+        .route(
+            "rotto",
+            true,
+            json!([{ "type": "http", "method": "GET", "url": "https://blocked.test/" }]),
+        )
+        .await;
+    let slow = h
+        .route_with("lento", true, json!([{ "type": "wait", "seconds": 60 }]), 1)
+        .await;
+    // La destinazione del `goto` manca dal dialplan (DIALPLAN_EXISTS vuoto).
+    let missing = h.route("assente", true, goto_201()).await;
+    h.call_route("c1", &broken, "rotto");
+    h.call_route("c2", &slow, "lento");
+    h.call_route("c3", &missing, "assente");
+    for (channel, name, outcome) in [
+        ("c1", "rotto", "failed"),
+        ("c2", "lento", "timed_out"),
+        ("c3", "assente", "failed"),
+    ] {
+        let wanted = format!("continue {channel} {},err,1", route_context(name));
+        until(&wanted, || async { h.ari.has(&wanted) }).await;
+        let run = run_of(&h, channel, outcome).await;
+        assert_fallback(&run);
+        assert!(!h.ari.has(&format!("hangup {channel}")), "{channel}");
+    }
+    let run = h.runs(doc! { "call_id": "c3" }).await.remove(0);
+    let error = run.get_document("error").unwrap();
+    assert_eq!(error.get_str("code").unwrap(), "call");
+    assert_eq!(error.get_str("step").unwrap(), "1");
+}
+
+#[tokio::test]
+async fn route_rejected_over_50() {
+    let h = harness().await;
+    let id = h
+        .route("attesa", true, json!([{ "type": "wait", "seconds": 60 }]))
+        .await;
+    for n in 0..50 {
+        h.call_route(&format!("w{n}"), &id, "attesa");
+    }
+    until("50 in corso", || async { h.count("running").await == 50 }).await;
+    h.call_route("w50", &id, "attesa");
+    let wanted = format!("continue w50 {},err,1", route_context("attesa"));
+    until(&wanted, || async { h.ari.has(&wanted) }).await;
+    let rejected = run_of(&h, "w50", "rejected").await;
+    assert_fallback(&rejected);
+    assert!(rejected.get_array("steps").unwrap().is_empty());
+    assert!(!h.ari.has("setvar w50 TIMEOUT(absolute)=45"));
+    // Un attuatore dello stesso tenant entra ancora.
+    let actuator = h
+        .actuator("600", true, json!([{ "type": "wait", "seconds": 60 }]))
+        .await;
+    h.call("a1", &actuator);
+    let run = run_of(&h, "a1", "running").await;
+    assert_eq!(
+        run.get_document("flow").unwrap().get_str("kind").unwrap(),
+        "actuator"
+    );
+    assert_eq!(h.count("running").await, 51);
+}
+
+#[tokio::test]
+async fn route_hangup_step_hangs_up() {
+    let h = harness().await;
+    let id = h
+        .route(
+            "nera",
+            true,
+            json!([{ "type": "set", "var": "x", "value": "1" }, { "type": "hangup" }]),
+        )
+        .await;
+    h.call_route("c1", &id, "nera");
+    until("hangup", || async { h.ari.has("hangup c1") }).await;
+    let run = run_of(&h, "c1", "hangup").await;
+    assert_eq!(run.get_bool("fallback"), Ok(false));
+    assert!(run.get("destination").is_none_or(|d| d.as_null().is_some()));
+    assert!(
+        !h.actions_of("c1")
+            .iter()
+            .any(|a| a.starts_with("continue "))
+    );
+}
+
+#[tokio::test]
+async fn reconcile_route_orphan_to_err() {
+    let h = harness().await;
+    let id = h
+        .route("cattivi", true, json!([{ "type": "wait", "seconds": 60 }]))
+        .await;
+    let context = route_context("cattivi");
+    let mut orphan = app_channel("orphan", &id);
+    if let Some(dialplan) = orphan.dialplan.as_mut() {
+        dialplan.context = context.clone();
+        dialplan.app_data = format!("yggdrasil-heimdall,route,acme,{}", id.to_hex());
+    }
+    h.ari.add_channel(orphan);
+    h.ari
+        .set_var("orphan", &format!("DIALPLAN_EXISTS({context},err,1)"), "1");
+    h.events
+        .send(StasisMessage {
+            channel: String::new(),
+            event: StasisEvent::Connected,
+        })
+        .unwrap();
+    let wanted = format!("continue orphan {context},err,1");
+    until(&wanted, || async { h.ari.has(&wanted) }).await;
+    assert_eq!(
+        h.actions_of("orphan"),
+        vec!["setvar orphan TIMEOUT(absolute)=0".to_string(), wanted]
     );
 }
