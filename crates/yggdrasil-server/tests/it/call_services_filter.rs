@@ -200,6 +200,8 @@ impl Harness {
                         "acme".to_string(),
                         extension.to_string(),
                     ],
+                    context: None,
+                    state: None,
                 },
             })
             .unwrap();
@@ -286,6 +288,8 @@ async fn unreadable_arguments_take_the_fallback() {
             event: StasisEvent::Start {
                 channel: "c1".to_string(),
                 args: vec!["filter".to_string(), "acme".to_string()],
+                context: None,
+                state: None,
             },
         })
         .unwrap();

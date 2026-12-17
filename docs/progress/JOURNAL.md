@@ -5640,3 +5640,50 @@ note. Prossima azione: **Fase 5, in attesa dell'utente**, e la prova visiva sopr
   locale al posto di `Then::Quit`; chiamata durante l'avvio e orfani al riavvio in e2e; codice v1
   dedicato invece di `forbidden` per l'`auth` senza `Vault: Scrittura`.
 - **Instabilità:** nessuna nuova.
+
+## 2026-12-17 — Fase 5, pezzo 3: instradamento dinamico (Task 1-9)
+
+- **Cosa:** collezione `dynamic_routes` (nome identificatore immutabile, ripiego obbligatorio, tempi
+  e passi come gli attuatori), `DestinationKind::DynamicRoute` scelto ovunque si sceglie una
+  destinazione (14 punti, follow-me escluso); ADR-0007 con un paragrafo nuovo: l'exten `err` del
+  context `tenant-{slug}-dyn_{nome}` è il ripiego, e ogni uscita anomala (server giù o fermo,
+  tempo scaduto, rifiuto, ramo senza «Vai a», instradamento spento) ci arriva senza codice nuovo
+  nel server; `check_call_graph` al posto di `reject_cycle` in ogni scrittore di un nodo (giri
+  vietati, al massimo 3 instradamenti su un cammino automatico, 409 `chain_too_long`);
+  cancellazione di un instradamento usato rifiutata con `users`; `StasisStart` con `context` e
+  `state` (la sessione non li legge più con `get_variable`); una sola sessione Stasis per i due
+  tipi di flusso, limitatore per tipo (20 attuatori, 50 instradamenti per tenant, 200 in comune);
+  registro con `fallback` e destinazione finale; modulo `DynamicRoutes` (seed 17, 27 moduli, 23
+  concedibili); 7 rotte v1; pagina «Instradamenti dinamici» nel pannello e schermata nella TUI con
+  l'editor dei passi comune, l'avviso di sola lettura e i rami aperti; rotte in entrata con le
+  scelte comuni (attuatori e instradamenti veri, non più a testo libero); prova f5c (cattivo
+  pagatore con un CRM di prova, 178 verifiche).
+- **Decisioni del controllore (Ruling):** ramo senza «Vai a» = avviso, non errore (al ripiego a
+  chiamata in corso, come dice la scomposizione); nessun campo `fallback` in `Mode`; il ripiego
+  si registra solo se il canale arriva davvero a `err`; il numero di un ripiego `external` è
+  nascosto nell'elenco senza `PersonalData`; un riaggancio del chiamante manda ancora `hangup`
+  all'ARI (innocuo); il registro degli attuatori mostra la destinazione in italiano.
+- **Difetti trovati dalle revisioni e corretti:** salvare un attuatore che allunga una catena
+  diceva «servizio non disponibile» nel pannello e nella TUI; gli orfani riconciliati non erano
+  registrati come ripiego; un errore di esposizione al trunk del ripiego finiva sul campo
+  `steps`; l'avviso di sola lettura perdeva l'ultima riga nei terminali stretti.
+- **Prove:** suite della workspace 5584 test verdi (2 saltati); f5c verde su debian-12 e
+  alpine-3.22; giri completi verdi con tutte le sezioni, 16s compresa (7325 verifiche su debian-12 e 7326 su alpine-3.22).
+- **Deviazioni:** soglie di tempo di f5c più larghe di 1 s (`SECONDS` intero e ritardo del relay
+  SIPp); caso 11 a 6-8 s: con il server fermo il ripiego verso un interno attraversa anche la
+  rete di sicurezza di `sys_dial` (3 s + 3 s, ADR-0005); P9 col comando del telefono in coda
+  (il relay SIPp serve una richiesta alla volta).
+- **Fuori dal pezzo, in `develop` (CI di GitHub di nuovo verde):** lettore di `security.log` con
+  un solo file aperto per giro (evento contato due volte a una rotazione); chiusura completa
+  verso Asterisk nel proxy WebRTC (un RST faceva perdere frame già inoltrati); tetto di 10 minuti
+  per le sonde delle server function, di 150 per il job, test sui tempi ripetuti nella CI, test
+  del rate limit senza ricarica.
+- **Backlog della Fase 11:** campo dell'errore dal testo del messaggio e `merged_issues` che
+  scarta errori non di validazione (attuatori e instradamenti); `open_ends` duplicato lato
+  client; uscite del filtro segretaria e ripiego dei parcheggi fuori dal grafo delle catene;
+  controllo del grafo non atomico fra scrittori diversi (IVR, code, ring group senza
+  `with_admin_lock`); filtro `fallback` del registro in pannello e TUI; `leave_from_channel` col
+  context dello `StasisStart` di trasferimento; elenco leggero per i selettori (N+1 di
+  `last_outcome`); destinazioni `external` mascherate anche nel dettaglio e nei `goto`; PATCH
+  senza cambi che riscrive `updated_at`; esecuzione di prova senza chiamata; codice v1 dedicato
+  per `auth` senza `Vault: Scrittura`.

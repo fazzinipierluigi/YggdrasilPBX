@@ -12,6 +12,7 @@ pub mod conferences;
 pub mod contacts;
 pub mod cti;
 pub mod destination;
+pub mod dynamic_routes;
 pub mod extensions;
 pub mod firmware;
 pub mod flow;

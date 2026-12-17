@@ -626,6 +626,19 @@ pub const UI_PAGES: &[UiPage] = &[
         access: UiAccess::Tenant(crate::ui_actuators::ACTUATORS_LETTURA),
         operation: "ui.actuator_detail",
     },
+    // Instradamenti dinamici (Fase 5, pezzo 3): elenco con `DynamicRoutes:
+    // Elenco`, pagina di un instradamento (dall'id o dal nome) con
+    // `Lettura`; le scritture le controllano le server function.
+    UiPage {
+        path: "/{tenant}/admin/dynamic-routes",
+        access: UiAccess::Tenant(crate::ui_dynamic_routes::DYNAMIC_ROUTES_ELENCO),
+        operation: "ui.dynamic_routes",
+    },
+    UiPage {
+        path: "/{tenant}/admin/dynamic-routes/{id}",
+        access: UiAccess::Tenant(crate::ui_dynamic_routes::DYNAMIC_ROUTES_LETTURA),
+        operation: "ui.dynamic_route_detail",
+    },
     UiPage {
         path: "/{tenant}/password",
         access: UiAccess::TenantSelf,
@@ -2508,6 +2521,50 @@ ui_server_fns! {
             op: "ui.manage.actuator_run",
             probe: "tenant=acme&id=0123456789abcdef01234567&run_id=0123456789abcdef01234567",
         },
+        // Instradamenti dinamici (Fase 5, pezzo 3): `DynamicRoutes` del
+        // tenant. Nessuna di queste funzioni esegue un passo.
+        {
+            path: "/api/ui_dynamic_routes_list",
+            access: Tenant(crate::ui_dynamic_routes::DYNAMIC_ROUTES_ELENCO),
+            op: "ui.manage.dynamic_routes_list",
+            probe: "tenant=acme&after=",
+        },
+        {
+            path: "/api/ui_dynamic_route_get",
+            access: Tenant(crate::ui_dynamic_routes::DYNAMIC_ROUTES_LETTURA),
+            op: "ui.manage.dynamic_route_get",
+            probe: "tenant=acme&id=0123456789abcdef01234567",
+        },
+        {
+            path: "/api/ui_dynamic_route_create",
+            access: Tenant(crate::ui_dynamic_routes::DYNAMIC_ROUTES_SCRITTURA),
+            op: "ui.manage.dynamic_route_create",
+            probe: "tenant=acme&payload=%7B%7D",
+        },
+        {
+            path: "/api/ui_dynamic_route_update",
+            access: Tenant(crate::ui_dynamic_routes::DYNAMIC_ROUTES_SCRITTURA),
+            op: "ui.manage.dynamic_route_update",
+            probe: "tenant=acme&id=0123456789abcdef01234567&payload=%7B%7D",
+        },
+        {
+            path: "/api/ui_dynamic_route_delete",
+            access: Tenant(crate::ui_dynamic_routes::DYNAMIC_ROUTES_SCRITTURA),
+            op: "ui.manage.dynamic_route_delete",
+            probe: "tenant=acme&id=0123456789abcdef01234567",
+        },
+        {
+            path: "/api/ui_dynamic_route_runs",
+            access: Tenant(crate::ui_dynamic_routes::DYNAMIC_ROUTES_LETTURA),
+            op: "ui.manage.dynamic_route_runs",
+            probe: "tenant=acme&id=0123456789abcdef01234567&after=&outcome=",
+        },
+        {
+            path: "/api/ui_dynamic_route_run",
+            access: Tenant(crate::ui_dynamic_routes::DYNAMIC_ROUTES_LETTURA),
+            op: "ui.manage.dynamic_route_run",
+            probe: "tenant=acme&id=0123456789abcdef01234567&run_id=0123456789abcdef01234567",
+        },
         {
             path: "/api/ui_change_password",
             access: TenantSelf,
@@ -2917,6 +2974,7 @@ pub fn ui_permissions(roles: &[Role], elevated: bool) -> yggdrasil_ui::server::P
         web_cti: level(Module::WebCti),
         vault: level(Module::Vault),
         actuators: level(Module::Actuators),
+        dynamic_routes: level(Module::DynamicRoutes),
     }
 }
 
@@ -3788,6 +3846,7 @@ mod tests {
                 web_cti: AccessLevel::Nessuno,
                 vault: AccessLevel::Nessuno,
                 actuators: AccessLevel::Nessuno,
+                dynamic_routes: AccessLevel::Nessuno,
             }
         );
         assert_eq!(

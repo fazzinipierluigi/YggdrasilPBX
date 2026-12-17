@@ -20,6 +20,7 @@ use yggdrasil_ui::server::{
 };
 pub use yggdrasil_ui::server::{ManageError, Permissions};
 use yggdrasil_wire::actuators::ActuatorPatchInput;
+use yggdrasil_wire::dynamic_routes::{DynamicRouteInput, DynamicRoutePatchInput};
 use yggdrasil_wire::voicemail::Folder;
 
 /// Versione del protocollo, scambiata nel primo messaggio.
@@ -1120,6 +1121,46 @@ pub enum Op {
         id: String,
         run_id: String,
     },
+    // Instradamenti dinamici (Fase 5, pezzo 3, spec §18): le stesse
+    // funzioni del pannello (`DynamicRoutesBackend`). Come per gli
+    // attuatori nessuna operazione esegue un passo e nessuna porta il valore
+    // di un segreto. `id` è l'identificatore o il nome.
+    /// Instradamenti del tenant, per nome, a pagine (`DynamicRoutes:
+    /// Elenco`).
+    DynamicRoutesList {
+        after: String,
+    },
+    /// Un instradamento con i dati dell'editor (`DynamicRoutes: Lettura`).
+    DynamicRouteGet {
+        id: String,
+    },
+    /// Instradamento nuovo (`DynamicRoutes: Scrittura`; con un `auth` nei
+    /// passi anche `Vault: Scrittura`).
+    DynamicRouteCreate {
+        input: DynamicRouteInput,
+    },
+    /// Modifica parziale; `steps` è la lista intera dei passi, il nome non
+    /// cambia. Risponde con le righe del 422 dei passi (vuote: salvato).
+    DynamicRouteUpdate {
+        id: String,
+        patch: DynamicRoutePatchInput,
+    },
+    /// Cancellazione; citato da altri: `in_use` con l'elenco.
+    DynamicRouteDelete {
+        id: String,
+    },
+    /// Registro delle esecuzioni, dalla più recente; `outcome` vuoto: tutti.
+    DynamicRouteRunsList {
+        id: String,
+        after: String,
+        outcome: String,
+    },
+    /// Un'esecuzione con i passi e la destinazione finale
+    /// (`DynamicRoutes: Lettura`).
+    DynamicRouteRunGet {
+        id: String,
+        run_id: String,
+    },
 }
 
 /// File scritto da `ContactsExportPath`.
@@ -1510,6 +1551,13 @@ impl Op {
             Self::ActuatorDelete { .. } => "actuator_delete",
             Self::ActuatorRunsList { .. } => "actuator_runs_list",
             Self::ActuatorRunGet { .. } => "actuator_run_get",
+            Self::DynamicRoutesList { .. } => "dynamic_routes_list",
+            Self::DynamicRouteGet { .. } => "dynamic_route_get",
+            Self::DynamicRouteCreate { .. } => "dynamic_route_create",
+            Self::DynamicRouteUpdate { .. } => "dynamic_route_update",
+            Self::DynamicRouteDelete { .. } => "dynamic_route_delete",
+            Self::DynamicRouteRunsList { .. } => "dynamic_route_runs_list",
+            Self::DynamicRouteRunGet { .. } => "dynamic_route_run_get",
         }
     }
 
@@ -1780,7 +1828,14 @@ impl Op {
             | Self::ActuatorUpdate { .. }
             | Self::ActuatorDelete { .. }
             | Self::ActuatorRunsList { .. }
-            | Self::ActuatorRunGet { .. } => false,
+            | Self::ActuatorRunGet { .. }
+            | Self::DynamicRoutesList { .. }
+            | Self::DynamicRouteGet { .. }
+            | Self::DynamicRouteCreate { .. }
+            | Self::DynamicRouteUpdate { .. }
+            | Self::DynamicRouteDelete { .. }
+            | Self::DynamicRouteRunsList { .. }
+            | Self::DynamicRouteRunGet { .. } => false,
         }
     }
 }
@@ -1907,6 +1962,7 @@ mod tests {
     use super::*;
     use tokio::io::BufReader;
     use yggdrasil_ui::server::RuleSettings;
+    use yggdrasil_wire::destination::{Destination, DestinationKind};
 
     fn ext() -> ExtensionInput {
         ExtensionInput {
@@ -2828,6 +2884,33 @@ mod tests {
                 id: s(),
                 run_id: s(),
             },
+            Op::DynamicRoutesList { after: s() },
+            Op::DynamicRouteGet { id: s() },
+            Op::DynamicRouteCreate {
+                input: DynamicRouteInput {
+                    name: s(),
+                    description: s(),
+                    enabled: true,
+                    fallback: Destination::new(DestinationKind::Hangup, ""),
+                    external_class: None,
+                    limits: None,
+                    steps: Vec::new(),
+                },
+            },
+            Op::DynamicRouteUpdate {
+                id: s(),
+                patch: DynamicRoutePatchInput::default(),
+            },
+            Op::DynamicRouteDelete { id: s() },
+            Op::DynamicRouteRunsList {
+                id: s(),
+                after: s(),
+                outcome: s(),
+            },
+            Op::DynamicRouteRunGet {
+                id: s(),
+                run_id: s(),
+            },
             Op::MyTokensList { after: s() },
             Op::MyTokenGet { id: s() },
             Op::MyTokenCreate {
@@ -2853,7 +2936,7 @@ mod tests {
     #[test]
     fn op_name_is_the_wire_tag_for_every_variant() {
         let ops = all_ops();
-        assert_eq!(ops.len(), 264);
+        assert_eq!(ops.len(), 271);
         let mut names = std::collections::HashSet::new();
         for op in ops {
             let wire = serde_json::to_value(&op).unwrap();
@@ -3165,6 +3248,50 @@ mod tests {
             serde_json::to_value(&update).unwrap(),
             serde_json::json!({"op": "actuator_update", "id": "a1",
                 "patch": {"enabled": false, "error_sound": null}})
+        );
+        let back: Op = serde_json::from_value(serde_json::to_value(&update).unwrap()).unwrap();
+        assert_eq!(back, update);
+    }
+
+    /// Nomi di filo degli instradamenti dinamici, gemello del test degli
+    /// attuatori: nessuna operazione della piattaforma, e la modifica
+    /// parziale viaggia come la v1 (campo assente: invariato).
+    #[test]
+    fn dynamic_route_ops_wire_shape() {
+        let names: Vec<&str> = all_ops()
+            .iter()
+            .map(Op::name)
+            .filter(|name| name.starts_with("dynamic_route"))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "dynamic_routes_list",
+                "dynamic_route_get",
+                "dynamic_route_create",
+                "dynamic_route_update",
+                "dynamic_route_delete",
+                "dynamic_route_runs_list",
+                "dynamic_route_run_get",
+            ]
+        );
+        assert!(
+            all_ops()
+                .iter()
+                .all(|op| !op.name().starts_with("dynamic_route") || !op.is_platform())
+        );
+        let update = Op::DynamicRouteUpdate {
+            id: "r1".into(),
+            patch: DynamicRoutePatchInput {
+                enabled: Some(false),
+                external_class: Some(None),
+                ..DynamicRoutePatchInput::default()
+            },
+        };
+        assert_eq!(
+            serde_json::to_value(&update).unwrap(),
+            serde_json::json!({"op": "dynamic_route_update", "id": "r1",
+                "patch": {"enabled": false, "external_class": null}})
         );
         let back: Op = serde_json::from_value(serde_json::to_value(&update).unwrap()).unwrap();
         assert_eq!(back, update);

@@ -137,6 +137,14 @@ pub const ACTUATOR_CREATE: &str = "actuator.create";
 pub const ACTUATOR_UPDATE: &str = "actuator.update";
 pub const ACTUATOR_DELETE: &str = "actuator.delete";
 
+/// Instradamenti dinamici (Fase 5, pezzo 3, spec §16): il soggetto è
+/// `<nome>`; per [`DYNAMIC_ROUTE_UPDATE`] anche i campi cambiati, con
+/// `steps` scritto come «passi». Mai i passi, gli URL o i valori delle
+/// variabili.
+pub const DYNAMIC_ROUTE_CREATE: &str = "dynamic_route.create";
+pub const DYNAMIC_ROUTE_UPDATE: &str = "dynamic_route.update";
+pub const DYNAMIC_ROUTE_DELETE: &str = "dynamic_route.delete";
+
 /// Webhook delle applicazioni (Fase 4, pezzo 9, spec §16): il soggetto è
 /// `<nome app>: <id webhook> (<origine dell'URL>)`; per [`WEBHOOK_UPDATE`]
 /// anche i campi cambiati. Mai l'URL intero, il segreto né il corpo di una

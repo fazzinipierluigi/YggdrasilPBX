@@ -35,6 +35,7 @@ fn options_of(
         DestinationType::Voicemail => choices.voicemail.clone(),
         DestinationType::Conference => choices.conferences.clone(),
         DestinationType::Actuator => choices.actuators.clone(),
+        DestinationType::DynamicRoute => choices.dynamic_routes.clone(),
         DestinationType::Hangup
         | DestinationType::External
         | DestinationType::VoicemailMain

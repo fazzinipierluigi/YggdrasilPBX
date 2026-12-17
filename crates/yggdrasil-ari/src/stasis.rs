@@ -24,8 +24,16 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 /// Evento di un canale dentro l'applicazione.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StasisEvent {
-    /// Il canale è entrato nell'applicazione, con gli argomenti di `Stasis()`.
-    Start { channel: String, args: Vec<String> },
+    /// Il canale è entrato nell'applicazione, con gli argomenti di `Stasis()`,
+    /// il context del dialplan da cui è entrato (`channel.dialplan.context`)
+    /// e il suo stato (`channel.state`, per esempio `Ring` o `Up`); `None`
+    /// se l'evento non li porta.
+    Start {
+        channel: String,
+        args: Vec<String>,
+        context: Option<String>,
+        state: Option<String>,
+    },
     /// Il canale è uscito dall'applicazione (riaggancio compreso).
     End { channel: String },
     /// Tasto premuto.
@@ -74,6 +82,15 @@ struct ChannelRef {
     id: String,
     #[serde(default)]
     state: Option<String>,
+    /// Posizione nel dialplan: serve solo il context.
+    #[serde(default)]
+    dialplan: Option<DialplanRef>,
+}
+
+#[derive(Deserialize)]
+struct DialplanRef {
+    #[serde(default)]
+    context: Option<String>,
 }
 
 /// Riproduzione o registrazione: `target_uri` è `channel:{id}`.
@@ -133,6 +150,11 @@ struct RawEvent {
 pub fn parse_stasis_event(text: &str) -> Option<StasisMessage> {
     let raw: RawEvent = serde_json::from_str(text).ok()?;
     let state = raw.channel.as_ref().and_then(|c| c.state.clone());
+    let context = raw
+        .channel
+        .as_ref()
+        .and_then(|c| c.dialplan.as_ref())
+        .and_then(|dialplan| dialplan.context.clone());
     let on_channel = raw.channel.map(|channel| channel.id);
     let (channel, event) = match raw.kind.as_str() {
         "StasisStart" => {
@@ -150,6 +172,8 @@ pub fn parse_stasis_event(text: &str) -> Option<StasisMessage> {
                     StasisEvent::Start {
                         channel,
                         args: raw.args,
+                        context,
+                        state,
                     },
                 ),
             }
@@ -330,7 +354,9 @@ mod tests {
             start.event,
             StasisEvent::Start {
                 channel: "c1".to_string(),
-                args: vec!["acme".to_string(), "12".to_string()]
+                args: vec!["acme".to_string(), "12".to_string()],
+                context: None,
+                state: None,
             }
         );
         let dtmf = parse_stasis_event(
@@ -460,8 +486,52 @@ mod tests {
             plain.event,
             StasisEvent::Start {
                 channel: "c2".to_string(),
-                args: vec!["park".to_string()]
+                args: vec!["park".to_string()],
+                context: None,
+                state: None,
             }
         );
+    }
+
+    /// Lo `StasisStart` porta context e stato del canale (spec del pezzo 3,
+    /// §10.1): la sessione dei flussi non li rilegge via ARI.
+    #[test]
+    fn start_carries_context_and_state() {
+        let start = parse_stasis_event(
+            r#"{"type":"StasisStart","args":["route","acme","0123456789abcdef01234567"],
+                "channel":{"id":"c1","state":"Ring",
+                  "dialplan":{"context":"tenant-acme-dyn_x","exten":"s","priority":4,
+                    "app_name":"Stasis","app_data":"yggdrasil-heimdall,route,acme,0123456789abcdef01234567"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(start.channel, "c1");
+        assert_eq!(
+            start.event,
+            StasisEvent::Start {
+                channel: "c1".to_string(),
+                args: vec![
+                    "route".to_string(),
+                    "acme".to_string(),
+                    "0123456789abcdef01234567".to_string()
+                ],
+                context: Some("tenant-acme-dyn_x".to_string()),
+                state: Some("Ring".to_string()),
+            }
+        );
+    }
+
+    /// Senza `dialplan` il context resta assente: la sessione lo tratta come
+    /// diverso da quello atteso.
+    #[test]
+    fn start_without_dialplan_has_no_context() {
+        let start = parse_stasis_event(
+            r#"{"type":"StasisStart","args":["route"],"channel":{"id":"c1","state":"Up"}}"#,
+        )
+        .unwrap();
+        let StasisEvent::Start { context, state, .. } = start.event else {
+            panic!("atteso Start");
+        };
+        assert_eq!(context, None);
+        assert_eq!(state.as_deref(), Some("Up"));
     }
 }

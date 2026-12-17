@@ -26,7 +26,7 @@
 
 use crate::error::TelephonyError;
 use crate::extension::{EXTENSIONS_COLLECTION, Extension, find_extension};
-use crate::references::{CallStep, Ref, StepKind, reject_cycle};
+use crate::references::{CallStep, Ref, StepKind, check_call_graph};
 use crate::route::{Destination, DestinationKind, ensure_destination_exists, validate_destination};
 use mongodb::Database;
 use mongodb::bson::doc;
@@ -212,7 +212,7 @@ async fn check_follow_me(
     }
     let steps: Vec<CallStep<'_>> = follow_me.steps().collect();
     let own = Ref::Extension(extension.number.clone());
-    reject_cycle(db, own.clone(), &steps).await?;
+    check_call_graph(db, own.clone(), &steps).await?;
     // Con le uscite del filtro segretaria salvato: stesso nodo del grafo.
     let mut refs = follow_me.references();
     if let Some(filter) = crate::secretary_filter::find_filter(db, &extension.number).await? {

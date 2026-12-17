@@ -1,8 +1,11 @@
 //! Applicazione Stasis `yggdrasil-heimdall` ([`FLOWS_APP`]): la sessione di
-//! un attuatore (ADR-0007, spec `2026-12-17-phase5-engine-actuators-design.md`,
-//! §7). Riceve le chiamate dal dialplan generato (`Stasis(yggdrasil-heimdall,
-//! actuator,{slug},{id})`), esegue i passi con il motore di
-//! `yggdrasil-heimdall` e rimette il canale nel dialplan con `continue`.
+//! un attuatore o di un instradamento dinamico (ADR-0007, spec
+//! `2026-12-17-phase5-engine-actuators-design.md` §7 e
+//! `2026-12-17-phase5-dynamic-routes-design.md` §10). Riceve le chiamate dal
+//! dialplan generato (`Stasis(yggdrasil-heimdall,actuator,{slug},{id})` o
+//! `Stasis(yggdrasil-heimdall,route,{slug},{id})`), esegue i passi con il
+//! motore di `yggdrasil-heimdall` e rimette il canale nel dialplan con
+//! `continue`.
 //!
 //! Il **dispatcher** ([`run_flows_with`]) segue lo stile di
 //! `call_services`: `Start` apre una sessione ([`session::run_session`]),
@@ -39,7 +42,9 @@ use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use yggdrasil_ari::{AriClient, StasisEvent, StasisMessage};
 use yggdrasil_db::MongoContext;
 use yggdrasil_heimdall::concurrency::ConcurrencyLimiter;
-use yggdrasil_heimdall::limits::{MAX_RUNS_PER_TENANT, MAX_RUNS_PLATFORM};
+use yggdrasil_heimdall::limits::{
+    MAX_ROUTE_RUNS_PER_TENANT, MAX_RUNS_PER_TENANT, MAX_RUNS_PLATFORM,
+};
 use yggdrasil_telephony::config_gen_actuators::FLOWS_APP;
 use yggdrasil_vault::Vault;
 
@@ -85,7 +90,8 @@ pub struct FlowsContext {
     /// Rete in uscita: client per tenant, reti aperte e politica dei webhook.
     pub webhooks: WebhooksShared,
     pub vault: Vault,
-    /// 20 esecuzioni per tenant, 200 per la piattaforma (§11).
+    /// Per tenant 20 esecuzioni di attuatori e 50 di instradamenti, 200 per
+    /// la piattaforma in comune (§11, spec del pezzo 3 §12).
     pub limiter: ConcurrencyLimiter,
     /// Cartella dei dati: gli audio della libreria. Senza, ogni `play` dà
     /// `sound_missing`.
@@ -99,7 +105,11 @@ impl FlowsContext {
             mongo,
             webhooks,
             vault,
-            limiter: ConcurrencyLimiter::new(MAX_RUNS_PER_TENANT, MAX_RUNS_PLATFORM),
+            limiter: ConcurrencyLimiter::new(
+                MAX_RUNS_PER_TENANT,
+                MAX_ROUTE_RUNS_PER_TENANT,
+                MAX_RUNS_PLATFORM,
+            ),
             data_dir: None,
             live: LiveRuns::default(),
         }
@@ -144,17 +154,27 @@ pub async fn run_flows_with(
                     sessions.clone(),
                 )));
             }
-            StasisEvent::Start { args, .. } => {
+            StasisEvent::Start {
+                args,
+                context: dialplan_context,
+                state,
+                ..
+            } => {
                 let (sender, receiver) = unbounded_channel();
                 sessions.bind(&channel, &sender);
                 let inbox = Inbox::start(receiver);
+                let entry = session::Entry {
+                    channel,
+                    args,
+                    context: dialplan_context,
+                    state,
+                };
                 tokio::spawn(session::run_session(
                     ari.clone(),
                     context.clone(),
                     sessions.clone(),
                     sender,
-                    channel,
-                    args,
+                    entry,
                     inbox,
                 ));
             }
@@ -162,8 +182,8 @@ pub async fn run_flows_with(
                 channel: entered, ..
             } => {
                 // Un canale entrato al posto di un altro non ha argomenti:
-                // senza tenant né attuatore va al ramo d'errore del dialplan.
-                tracing::warn!("attuatori: canale entrato con un trasferimento; ramo d'errore");
+                // senza tenant né flusso va al ramo d'errore del dialplan.
+                tracing::warn!("flussi: canale entrato con un trasferimento; ramo d'errore");
                 let ari = ari.clone();
                 tokio::spawn(
                     async move { session::leave_from_channel(ari.as_ref(), &entered).await },
@@ -197,15 +217,13 @@ async fn reconcile_until_done(
         match reconcile::reconcile(live_context, live_ari.as_ref(), live_sessions).await {
             Ok(report) => Some(report),
             Err(error) => {
-                tracing::warn!(
-                    "attuatori: riconciliazione non riuscita ({error}); nuovo tentativo"
-                );
+                tracing::warn!("flussi: riconciliazione non riuscita ({error}); nuovo tentativo");
                 None
             }
         }
     })
     .await;
-    tracing::info!(?report, "attuatori riconciliati");
+    tracing::info!(?report, "flussi riconciliati");
 }
 
 /// Tiene connessa l'applicazione [`FLOWS_APP`] e consegna i suoi eventi al

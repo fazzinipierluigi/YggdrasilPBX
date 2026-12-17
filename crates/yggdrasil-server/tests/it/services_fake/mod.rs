@@ -25,6 +25,8 @@ pub type UserEventCall = (String, String, String, BTreeMap<String, String>);
 pub struct FakeAri {
     actions: Mutex<Vec<String>>,
     vars: Mutex<HashMap<(String, String), String>>,
+    /// Letture di variabili (`get_variable`): canale e nome, in ordine.
+    reads: Mutex<Vec<(String, String)>>,
     channels: Mutex<Vec<AriChannel>>,
     pub bridges: Mutex<Vec<AriBridge>>,
     /// Stati scritti, per device, in ordine.
@@ -88,6 +90,27 @@ impl FakeAri {
             .lock()
             .unwrap()
             .insert((channel.to_string(), name.to_string()), value.to_string());
+    }
+
+    /// Il valore di una variabile del canale, senza passare da ARI (non è
+    /// una lettura registrata in [`FakeAri::reads_of`]).
+    pub fn var(&self, channel: &str, name: &str) -> Option<String> {
+        self.vars
+            .lock()
+            .unwrap()
+            .get(&(channel.to_string(), name.to_string()))
+            .cloned()
+    }
+
+    /// Le letture `get_variable` di `channel`: i nomi, in ordine.
+    pub fn reads_of(&self, channel: &str) -> Vec<String> {
+        self.reads
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(read, _)| read == channel)
+            .map(|(_, name)| name.clone())
+            .collect()
     }
 
     pub fn device(&self, slug: &str, slot: u32) -> Vec<String> {
@@ -294,6 +317,10 @@ impl ServicesAri for FakeAri {
         channel: &'a str,
         name: &'a str,
     ) -> AriFuture<'a, Option<String>> {
+        self.reads
+            .lock()
+            .unwrap()
+            .push((channel.to_string(), name.to_string()));
         if self.failing_vars.lock().unwrap().contains(name) {
             return Box::pin(async { Err(AriError::UnexpectedStatus(500)) });
         }

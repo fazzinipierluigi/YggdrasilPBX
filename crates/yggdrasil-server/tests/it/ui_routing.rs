@@ -1004,6 +1004,104 @@ async fn an_unknown_timezone_is_the_error_of_the_timezone_field() {
     );
 }
 
+/// Ruling 10 del pezzo 3: le scelte delle rotte in entrata vengono dal
+/// costruttore comune (`ui_call_apps::choices`); attuatori, instradamenti
+/// dinamici, caselle e sale ci sono solo con l'`Elenco` del loro modulo.
+#[tokio::test]
+async fn inbound_options_choices_by_permission() {
+    let fixture = fixture().await;
+    let state = &fixture.state;
+    let router = ui::router(state.clone());
+    let maker = user_with(
+        state,
+        "autore",
+        vec![
+            (Module::Actuators, Level::Scrittura),
+            (Module::DynamicRoutes, Level::Scrittura),
+        ],
+    )
+    .await;
+    let reply = call(
+        &router,
+        "ui_actuator_create",
+        &form(&[
+            ("tenant", "acme"),
+            ("number", "690"),
+            ("name", "Cancello"),
+            ("description", ""),
+        ]),
+        &maker,
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let payload = serde_json::json!({
+        "name": "f5c_moroso",
+        "fallback": {"kind": "hangup", "number": ""},
+        "steps": [{"type": "hangup"}],
+    });
+    let reply = call(
+        &router,
+        "ui_dynamic_route_create",
+        &form(&[("tenant", "acme"), ("payload", &payload.to_string())]),
+        &maker,
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+
+    let routes_only = user_with(state, "rotte", vec![(Module::Routes, Level::Scrittura)]).await;
+    let all = user_with(
+        state,
+        "tutto",
+        vec![
+            (Module::Routes, Level::Scrittura),
+            (Module::Actuators, Level::Elenco),
+            (Module::DynamicRoutes, Level::Elenco),
+            (Module::Voicemail, Level::Elenco),
+            (Module::Conferences, Level::Elenco),
+        ],
+    )
+    .await;
+
+    let reply = call(
+        &router,
+        "inbound_route_options",
+        "tenant=acme",
+        &routes_only,
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let choices = reply.json()["choices"].clone();
+    for list in [
+        "actuators",
+        "dynamic_routes",
+        "voicemail",
+        "conferences",
+        "extensions",
+    ] {
+        assert_eq!(choices[list], serde_json::Value::Null, "{list}: {choices}");
+    }
+    assert!(choices["classes"].is_array(), "{choices}");
+
+    let reply = call(&router, "inbound_route_options", "tenant=acme", &all).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let choices = reply.json()["choices"].clone();
+    assert_eq!(choices["actuators"][0]["number"], "690", "{choices}");
+    assert_eq!(
+        choices["dynamic_routes"][0]["number"], "f5c_moroso",
+        "{choices}"
+    );
+    assert!(choices["voicemail"].is_array(), "{choices}");
+    assert!(choices["conferences"].is_array(), "{choices}");
+    // Il selettore della pagina offre il tipo nuovo.
+    let page = page(&router, "/acme/admin/inbound-routes/new", &all).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert!(
+        page.body.contains(">Instradamento dinamico</option>"),
+        "{}",
+        page.body
+    );
+}
+
 // --- Forma dei tipi della UI ---------------------------------------------------
 
 /// `value` del dominio passa per il tipo della UI `U` e torna uguale: stessa

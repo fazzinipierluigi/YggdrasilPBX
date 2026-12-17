@@ -24,7 +24,7 @@ use yggdrasil_heimdall::runs::{
     FlowRef, FlowRun, HttpRecord, RunOutcome, StepRecord, StepResult, VarRecord, start_run,
 };
 use yggdrasil_server::auth::SESSION_COOKIE_NAME;
-use yggdrasil_server::services::actuators::ActuatorSecretReferences;
+use yggdrasil_server::services::FlowSecretReferences;
 use yggdrasil_server::ui_auth::{UI_PAGES, UI_SERVER_FNS, UiAccess};
 use yggdrasil_server::{AppState, ui};
 use yggdrasil_telephony::sound::{SoundOrigin, create_sound};
@@ -58,7 +58,7 @@ async fn fixture() -> Fixture {
         asterisk_data_dir: config.path().to_path_buf(),
         ..AppState::for_tests(ctx)
     }
-    .with_secret_references(Arc::new(ActuatorSecretReferences));
+    .with_secret_references(Arc::new(FlowSecretReferences));
     state
         .mongo
         .control()
@@ -606,6 +606,7 @@ fn run_doc(id: &str, started: i64) -> FlowRun {
                 value: CALLER.to_string(),
             }],
         }],
+        fallback: false,
     }
 }
 

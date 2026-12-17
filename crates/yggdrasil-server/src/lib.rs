@@ -84,6 +84,7 @@ pub mod ui_classes;
 pub mod ui_contacts;
 pub mod ui_cti;
 pub mod ui_dashboard;
+pub mod ui_dynamic_routes;
 pub mod ui_extensions;
 pub mod ui_firmware;
 pub mod ui_manage;

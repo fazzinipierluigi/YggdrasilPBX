@@ -1,7 +1,7 @@
 //! Destinazione di una chiamata: dove manda una rotta, un IVR, un ring
-//! group, una coda o un attuatore. Il tipo sta qui (e non in
-//! `yggdrasil-telephony`) perché lo citano anche i passi di un attuatore
-//! (`goto`, vedi [`crate::flow`]); `yggdrasil-telephony` lo riesporta dai
+//! group, una coda, un attuatore o un instradamento dinamico. Il tipo sta
+//! qui (e non in `yggdrasil-telephony`) perché lo citano anche i passi di un
+//! attuatore (`goto`, vedi [`crate::flow`]); `yggdrasil-telephony` lo riesporta dai
 //! percorsi di prima (`route`, `voicemail`).
 //!
 //! Qui solo i metodi puri. Quelli che dipendono da telephony (il
@@ -38,6 +38,8 @@ pub enum DestinationKind {
     Conference,
     /// Attuatore di numero `number`.
     Actuator,
+    /// Instradamento dinamico di nome `number`.
+    DynamicRoute,
 }
 
 impl DestinationKind {
@@ -55,6 +57,7 @@ impl DestinationKind {
             DestinationKind::VoicemailMain => "voicemail_main",
             DestinationKind::Conference => "conference",
             DestinationKind::Actuator => "actuator",
+            DestinationKind::DynamicRoute => "dynamic_route",
         }
     }
 }
@@ -143,6 +146,11 @@ mod tests {
             (DestinationKind::VoicemailMain, "voicemail_main", ""),
             (DestinationKind::Conference, "conference", "800"),
             (DestinationKind::Actuator, "actuator", "600"),
+            (
+                DestinationKind::DynamicRoute,
+                "dynamic_route",
+                "cattivi_pagatori",
+            ),
         ];
         for (kind, name, number) in plain {
             let destination = Destination::new(kind, number);

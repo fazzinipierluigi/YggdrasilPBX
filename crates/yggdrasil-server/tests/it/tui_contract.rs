@@ -24,6 +24,7 @@ use yggdrasil_tui::ui::actuators::Actuators;
 use yggdrasil_tui::ui::applications::Applications;
 use yggdrasil_tui::ui::classes::Classes;
 use yggdrasil_tui::ui::conferences::Conferences;
+use yggdrasil_tui::ui::dynamic_routes::DynamicRoutes;
 use yggdrasil_tui::ui::extensions::Extensions;
 use yggdrasil_tui::ui::inbound_routes::InboundRoutes;
 use yggdrasil_tui::ui::ivrs::Ivrs;
@@ -383,6 +384,17 @@ fn tui_reply(op: &Op) -> Reply {
         Op::ActuatorDelete { .. } => NoPayload,
         Op::ActuatorRunsList { .. } => Decode(decodes::<yggdrasil_ui::server::RunsPage>),
         Op::ActuatorRunGet { .. } => Decode(decodes::<yggdrasil_ui::server::RunDetailView>),
+        // Instradamenti dinamici: come gli attuatori, registro coi tipi
+        // comuni.
+        Op::DynamicRoutesList { .. } => Decode(decodes::<List<DynamicRoutes>>),
+        Op::DynamicRouteGet { .. } => Decode(decodes::<Detail<DynamicRoutes>>),
+        Op::DynamicRouteCreate { .. } => Decode(decodes::<yggdrasil_ui::server::DynamicRouteRow>),
+        Op::DynamicRouteUpdate { .. } => {
+            Decode(decodes::<Vec<yggdrasil_wire::actuators::StepIssueRow>>)
+        }
+        Op::DynamicRouteDelete { .. } => NoPayload,
+        Op::DynamicRouteRunsList { .. } => Decode(decodes::<yggdrasil_ui::server::RunsPage>),
+        Op::DynamicRouteRunGet { .. } => Decode(decodes::<yggdrasil_ui::server::RunDetailView>),
         Op::MyTokensList { .. } => Decode(decodes::<List<MyTokens>>),
         Op::MyTokenGet { .. } => Decode(decodes::<Detail<MyTokens>>),
         Op::MyTokenCreate { .. } => Decode(decodes::<CreatedPersonalTokenView>),
@@ -2667,6 +2679,7 @@ async fn tenant_people(c: &mut Contract, admin: &mut Client, root: &mut Client, 
         destination: None,
         error: None,
         steps: Vec::new(),
+        fallback: false,
     };
     yggdrasil_heimdall::runs::start_run(
         &f.service
@@ -2695,6 +2708,105 @@ async fn tenant_people(c: &mut Contract, admin: &mut Client, root: &mut Client, 
     )
     .await;
     c.run(admin, Op::ActuatorDelete { id: actuator_id }).await;
+
+    // Instradamenti dinamici: uno col solo riaggancio, il suo registro,
+    // poi via.
+    let hangup_fallback = yggdrasil_wire::destination::Destination::new(
+        yggdrasil_wire::destination::DestinationKind::Hangup,
+        "",
+    );
+    let route = c
+        .run(
+            admin,
+            Op::DynamicRouteCreate {
+                input: yggdrasil_wire::dynamic_routes::DynamicRouteInput {
+                    name: "moroso".to_string(),
+                    description: String::new(),
+                    enabled: true,
+                    fallback: hangup_fallback,
+                    external_class: None,
+                    limits: None,
+                    steps: vec![yggdrasil_wire::flow::Step::Hangup],
+                },
+            },
+        )
+        .await;
+    let route_id = text(&route, "/id");
+    c.run(
+        admin,
+        Op::DynamicRoutesList {
+            after: String::new(),
+        },
+    )
+    .await;
+    c.run(
+        admin,
+        Op::DynamicRouteGet {
+            id: route_id.clone(),
+        },
+    )
+    .await;
+    c.run(
+        admin,
+        Op::DynamicRouteUpdate {
+            id: route_id.clone(),
+            patch: yggdrasil_wire::dynamic_routes::DynamicRoutePatchInput {
+                steps: Some(vec![
+                    yggdrasil_wire::flow::Step::Wait(yggdrasil_wire::flow::WaitStep { seconds: 1 }),
+                    yggdrasil_wire::flow::Step::Hangup,
+                ]),
+                ..Default::default()
+            },
+        },
+    )
+    .await;
+    let route_run = yggdrasil_heimdall::runs::FlowRun {
+        id: mongodb::bson::oid::ObjectId::new(),
+        flow: yggdrasil_heimdall::runs::FlowRef {
+            kind: "dynamic_route".to_string(),
+            id: mongodb::bson::oid::ObjectId::parse_str(&route_id).unwrap(),
+            number: String::new(),
+            name: "moroso".to_string(),
+        },
+        call_id: "1700000000.2".to_string(),
+        caller_number: "+393331234567".to_string(),
+        dialed: "0612000700".to_string(),
+        started_at: mongodb::bson::DateTime::from_millis(1_700_000_000_000),
+        ended_at: Some(mongodb::bson::DateTime::from_millis(1_700_000_000_500)),
+        duration_ms: Some(500),
+        outcome: yggdrasil_heimdall::runs::RunOutcome::Completed,
+        destination: None,
+        error: None,
+        steps: Vec::new(),
+        fallback: true,
+    };
+    yggdrasil_heimdall::runs::start_run(
+        &f.service
+            .state
+            .mongo
+            .tenant(&yggdrasil_db::TenantSlug::parse("acme").unwrap()),
+        &route_run,
+    )
+    .await
+    .unwrap();
+    c.run(
+        admin,
+        Op::DynamicRouteRunsList {
+            id: route_id.clone(),
+            after: String::new(),
+            outcome: String::new(),
+        },
+    )
+    .await;
+    c.run(
+        admin,
+        Op::DynamicRouteRunGet {
+            id: route_id.clone(),
+            run_id: route_run.id.to_hex(),
+        },
+    )
+    .await;
+    c.run(admin, Op::DynamicRouteDelete { id: route_id }).await;
 }
 
 /// Le eliminazioni del tenant, dopo le letture che vogliono i dati.

@@ -52,6 +52,17 @@ pub enum TelephonyError {
     #[error("giro chiuso fra le destinazioni: {}", .0.join(" → "))]
     Cycle(Vec<String>),
 
+    /// Su un percorso di passi automatici ci sarebbero più instradamenti
+    /// dinamici di `MAX_DYNAMIC_CHAIN`. Porta il percorso più lungo, dal
+    /// primo nodo all'ultimo (`["dynamic_route a", "ivr menu", …]`).
+    #[error("catena di instradamenti dinamici troppo lunga: {}", .0.join(" → "))]
+    ChainTooLong(Vec<String>),
+
+    /// Il ripiego di un instradamento dinamico non è valido o porta a un
+    /// elemento che non esiste: 422 con `field: "fallback"`.
+    #[error("ripiego non valido: {0}")]
+    InvalidFallback(String),
+
     /// Un elemento con un'uscita esterna (destinazione `external` o membro
     /// esterno) non ha la classe per le uscite esterne: senza, la chiamata
     /// non saprebbe da quali rotte uscire.
@@ -68,7 +79,7 @@ pub enum TelephonyError {
     #[error("riferimento circolare fra orari: {}", .0.join(" → "))]
     ScheduleCycle(Vec<String>),
 
-    /// I passi di un attuatore non sono validi: una riga per ogni errore
+    /// I passi di un attuatore o di un instradamento non sono validi: una riga per ogni errore
     /// trovato, con il percorso (`steps.2.then.0.url`).
     #[error("passi non validi: {} errori", .0.len())]
     InvalidSteps(Vec<yggdrasil_heimdall::error::StepIssue>),

@@ -78,6 +78,7 @@ use crate::actuator::Actuator;
 use crate::astdb;
 use crate::conference::ConferenceRoom;
 use crate::config_gen_actuators::{DEFAULT_ERROR_SOUND, ERR_EXTEN};
+use crate::dynamic_route::DynamicRoute;
 use crate::extension::{Extension, MobileMode};
 use crate::follow_me::{FollowMe, INITIAL_RING_RANGE, STEP_RING_RANGE, validate_follow_me};
 use crate::ivr::{IVR_ATTEMPTS_RANGE, IVR_OPTION_KEYS, IVR_REPEATS_RANGE, IVR_TIMEOUT_RANGE, Ivr};
@@ -282,6 +283,10 @@ pub(super) fn destination_goto(slug: &str, destination: &Destination) -> String 
             "Goto({},s,1)",
             crate::config_gen_actuators::actuator_context(slug, number)
         ),
+        DestinationKind::DynamicRoute => format!(
+            "Goto({},s,1)",
+            crate::config_gen_dynamic_routes::dynamic_route_context(slug, number)
+        ),
     }
 }
 
@@ -341,6 +346,8 @@ pub(super) struct AppTargets<'a> {
     pub rooms: BTreeMap<&'a str, &'a ConferenceRoom>,
     /// Attuatori con un numero valido, per numero.
     pub actuators: BTreeMap<&'a str, &'a Actuator>,
+    /// Instradamenti dinamici con un nome valido, per nome.
+    pub dynamic_routes: BTreeMap<&'a str, &'a DynamicRoute>,
     /// Registrazioni del tenant (vedi `config_gen_recording.rs`).
     pub recording: &'a super::rec::TenantRecording<'a>,
     /// Quello che le destinazioni scritte chiedono. [`AppTargets::steps`]
@@ -425,6 +432,27 @@ pub(super) fn usable_actuators<'r>(
     usable
 }
 
+/// Instradamenti dinamici con un nome identificatore, per nome; gli altri
+/// (documenti modificati a mano) sono ignorati con un `warn`.
+pub(super) fn usable_dynamic_routes<'r>(
+    slug: &str,
+    routes: &'r [DynamicRoute],
+) -> BTreeMap<&'r str, &'r DynamicRoute> {
+    let mut usable = BTreeMap::new();
+    for route in routes {
+        let name = route.name.as_str();
+        if validate_identifier(name).is_err() {
+            tracing::warn!(
+                "tenant {slug}: l'instradamento dinamico {} ha un nome non valido; ignorato",
+                name.escape_debug()
+            );
+            continue;
+        }
+        usable.insert(name, route);
+    }
+    usable
+}
+
 /// Il numero interno di un IVR o di un ring group, se è un identificatore.
 fn element_number(number: Option<&String>) -> &str {
     number
@@ -452,6 +480,7 @@ impl<'a> AppTargets<'a> {
         boxes: BTreeMap<&'a str, &'a VoicemailBox>,
         rooms: BTreeMap<&'a str, &'a ConferenceRoom>,
         actuators: BTreeMap<&'a str, &'a Actuator>,
+        dynamic_routes: BTreeMap<&'a str, &'a DynamicRoute>,
         recording: &'a super::rec::TenantRecording<'a>,
     ) -> Self {
         Self {
@@ -474,6 +503,7 @@ impl<'a> AppTargets<'a> {
             boxes,
             rooms,
             actuators,
+            dynamic_routes,
             recording,
             used: RefCell::new(Used::default()),
             finished: Cell::new(false),
@@ -497,6 +527,7 @@ impl<'a> AppTargets<'a> {
             DestinationKind::VoicemailMain => true,
             DestinationKind::Conference => self.rooms.contains_key(number),
             DestinationKind::Actuator => self.actuators.contains_key(number),
+            DestinationKind::DynamicRoute => self.dynamic_routes.contains_key(number),
         }
     }
 
@@ -708,6 +739,56 @@ impl<'a> AppTargets<'a> {
                 "Hangup()".to_string(),
             ],
         );
+        for exten in ["T", "i"] {
+            exten_block_into(&mut text, exten, &[format!("Goto({ERR_EXTEN},1)")]);
+        }
+        text.push('\n');
+        text
+    }
+
+    /// Context di un instradamento dinamico (spec del pezzo 3, §7, ADR-0007):
+    /// come quello di un attuatore ([`AppTargets::actuator_dialplan`]), con
+    /// `route` negli argomenti di Stasis; `err` porta al ripiego (i passi di
+    /// [`AppTargets::steps`], classe esterna compresa) e un ripiego sparito
+    /// riaggancia con un `warn`. Spento: `s` va subito a `err`. Ogni `g…` ed
+    /// `err` azzera `TIMEOUT(absolute)` per primo. Nessun numero interno.
+    pub(super) fn dynamic_route_dialplan(&self, route: &DynamicRoute) -> String {
+        let slug = self.slug;
+        let name = route.name.as_str();
+        let owner = format!("l'instradamento dinamico {name}");
+        let context = crate::config_gen_dynamic_routes::dynamic_route_context(slug, name);
+        let class = route.external_class.as_deref();
+        let mut text = format!("[{context}]\n");
+
+        if route.enabled {
+            let mut steps = hop_guard("dynamic_route", name, "");
+            steps.extend(crate::config_gen_dynamic_routes::entry_steps(
+                slug,
+                &route.id.to_hex(),
+            ));
+            exten_block_into(&mut text, "s", &steps);
+        } else {
+            exten_block_into(&mut text, "s", &[format!("Goto({ERR_EXTEN},1)")]);
+        }
+
+        // Una destinazione distinta per exten, in ordine di nome.
+        let mut gotos: BTreeMap<String, &Destination> = BTreeMap::new();
+        for destination in route.destinations() {
+            gotos
+                .entry(yggdrasil_heimdall::exten::goto_exten(destination))
+                .or_insert(destination);
+        }
+        for (exten, destination) in gotos {
+            let target = self.or_hangup(&owner, "un passo «vai a destinazione»", destination);
+            let mut steps = vec![RESET_TIMEOUT.to_string()];
+            steps.extend(self.steps(&owner, &target, class));
+            exten_block_into(&mut text, &exten, &steps);
+        }
+
+        let fallback = self.or_hangup(&owner, "il ripiego", &route.fallback);
+        let mut err = vec![RESET_TIMEOUT.to_string()];
+        err.extend(self.steps(&owner, &fallback, class));
+        exten_block_into(&mut text, ERR_EXTEN, &err);
         for exten in ["T", "i"] {
             exten_block_into(&mut text, exten, &[format!("Goto({ERR_EXTEN},1)")]);
         }

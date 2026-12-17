@@ -336,6 +336,8 @@ async fn the_ivr_form_offers_every_destination_and_a_queue_exit_never_external()
         "Audio e riaggancio",
         "Riaggancia",
         "Numero esterno",
+        "Attuatore",
+        "Instradamento dinamico",
     ] {
         assert!(new.body.contains(&format!(">{label}</option>")), "{label}");
     }

@@ -1,6 +1,7 @@
 //! Grafo dei riferimenti fra gli elementi del tenant: chi usa un elemento
 //! (blocca la cancellazione con `InUse`), i giri chiusi fra le destinazioni
-//! (rifiutati in scrittura con `Cycle`) e lo spazio dei numeri interni
+//! (rifiutati in scrittura con `Cycle`), le catene di instradamenti dinamici
+//! (oltre [`MAX_DYNAMIC_CHAIN`], `ChainTooLong`) e lo spazio dei numeri interni
 //! condiviso da interni, code, IVR, ring group, gruppi di paging e lotti di
 //! parcheggio (con i loro slot) e sale di conferenza.
 //!
@@ -26,6 +27,7 @@ use mongodb::Database;
 use mongodb::bson::doc;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use yggdrasil_heimdall::limits::MAX_DYNAMIC_CHAIN;
 
 /// Elemento del tenant che può citare o essere citato. Il testo
 /// ([`fmt::Display`]) è `"{tipo} {nome}"` con il tipo in snake_case
@@ -44,6 +46,8 @@ pub enum Ref {
     Voicemail(String),
     /// Attuatore, per numero.
     Actuator(String),
+    /// Instradamento dinamico, per nome.
+    DynamicRoute(String),
     /// Sala di conferenza, per numero.
     Conference(String),
     Class(String),
@@ -69,6 +73,7 @@ impl fmt::Display for Ref {
             Ref::Voicemail(name) => ("voicemail", name),
             Ref::Conference(name) => ("conference", name),
             Ref::Actuator(number) => ("actuator", number),
+            Ref::DynamicRoute(name) => ("dynamic_route", name),
             Ref::Class(name) => ("class", name),
             Ref::Schedule(name) => ("schedule", name),
             Ref::InboundRoute(name) => ("inbound_route", name),
@@ -84,7 +89,12 @@ impl Ref {
     fn is_call_step(&self) -> bool {
         matches!(
             self,
-            Ref::Ivr(_) | Ref::RingGroup(_) | Ref::Queue(_) | Ref::Extension(_) | Ref::Actuator(_)
+            Ref::Ivr(_)
+                | Ref::RingGroup(_)
+                | Ref::Queue(_)
+                | Ref::Extension(_)
+                | Ref::Actuator(_)
+                | Ref::DynamicRoute(_)
         )
     }
 }
@@ -102,6 +112,7 @@ pub fn target_of(destination: &Destination) -> Option<Ref> {
         DestinationKind::Voicemail => Some(Ref::Voicemail(name)),
         DestinationKind::Conference => Some(Ref::Conference(name)),
         DestinationKind::Actuator => Some(Ref::Actuator(name)),
+        DestinationKind::DynamicRoute => Some(Ref::DynamicRoute(name)),
         DestinationKind::Hangup | DestinationKind::External | DestinationKind::VoicemailMain => {
             None
         }
@@ -177,18 +188,29 @@ async fn collect_uses(
         }
         inbound
     } else {
-        let (extensions, queues, ivrs, ring_groups, lots, page_groups, filters, actuators, inbound) =
-            futures::try_join!(
-                crate::extension::list_extensions(db),
-                crate::queue::list_queues(db),
-                list_ivrs(db),
-                list_ring_groups(db),
-                crate::parking::list_lots(db),
-                crate::page_group::list_page_groups(db),
-                crate::secretary_filter::list_filters(db),
-                crate::actuator::list_actuators(db),
-                inbound
-            )?;
+        let (
+            extensions,
+            queues,
+            ivrs,
+            ring_groups,
+            lots,
+            page_groups,
+            filters,
+            actuators,
+            dynamic_routes,
+            inbound,
+        ) = futures::try_join!(
+            crate::extension::list_extensions(db),
+            crate::queue::list_queues(db),
+            list_ivrs(db),
+            list_ring_groups(db),
+            crate::parking::list_lots(db),
+            crate::page_group::list_page_groups(db),
+            crate::secretary_filter::list_filters(db),
+            crate::actuator::list_actuators(db),
+            crate::dynamic_route::list_dynamic_routes(db),
+            inbound
+        )?;
         for extension in extensions {
             let references = extension.references();
             holders.push((Ref::Extension(extension.number), references));
@@ -220,6 +242,10 @@ async fn collect_uses(
         for actuator in actuators {
             let references = actuator.references();
             holders.push((Ref::Actuator(actuator.number), references));
+        }
+        for route in dynamic_routes {
+            let references = route.references();
+            holders.push((Ref::DynamicRoute(route.name), references));
         }
         inbound
     };
@@ -303,6 +329,10 @@ async fn call_steps(db: &Database) -> Result<HashMap<Ref, Vec<Ref>>, TelephonyEr
         let next = loop_steps(actuator.steps());
         graph.insert(Ref::Actuator(actuator.number), next);
     }
+    for route in crate::dynamic_route::list_dynamic_routes(db).await? {
+        let next = loop_steps(route.steps());
+        graph.insert(Ref::DynamicRoute(route.name), next);
+    }
     for extension in crate::extension::list_extensions(db).await? {
         if let Some(follow_me) = &extension.follow_me {
             let next = loop_steps(follow_me.steps());
@@ -312,15 +342,21 @@ async fn call_steps(db: &Database) -> Result<HashMap<Ref, Vec<Ref>>, TelephonyEr
     Ok(graph)
 }
 
-/// Percorso da `from` di nuovo a `from` se i suoi passi diventano `steps`
-/// (gli altri nodi restano quelli salvati), seguendo solo i passi
-/// [`StepKind::Automatic`]: `[from, …, from]`, il primo trovato nell'ordine
-/// dei passi. `None` senza giro.
-pub async fn would_cycle(
+/// Il grafo dei passi automatici salvato, con i passi di `from` sostituiti
+/// da `steps`.
+async fn graph_with(
     db: &Database,
-    from: Ref,
+    from: &Ref,
     steps: &[CallStep<'_>],
-) -> Result<Option<Vec<Ref>>, TelephonyError> {
+) -> Result<HashMap<Ref, Vec<Ref>>, TelephonyError> {
+    let mut graph = call_steps(db).await?;
+    graph.insert(from.clone(), loop_steps(steps.iter().copied()));
+    Ok(graph)
+}
+
+/// Percorso da `from` di nuovo a `from` nel grafo, seguendo i passi in
+/// ordine: `[from, …, from]`, il primo trovato. `None` senza giro.
+fn find_cycle(graph: &HashMap<Ref, Vec<Ref>>, from: &Ref) -> Option<Vec<Ref>> {
     fn walk(
         current: &Ref,
         start: &Ref,
@@ -346,25 +382,110 @@ pub async fn would_cycle(
         }
         false
     }
-    let mut graph = call_steps(db).await?;
-    graph.insert(from.clone(), loop_steps(steps.iter().copied()));
     let mut path = vec![from.clone()];
-    let found = walk(&from, &from, &graph, &mut path, &mut HashSet::new());
-    Ok(found.then_some(path))
+    walk(from, from, graph, &mut path, &mut HashSet::new()).then_some(path)
 }
 
-/// `Cycle` con il percorso se [`would_cycle`] ne trova uno.
-pub(crate) async fn reject_cycle(
+/// Percorso da `from` di nuovo a `from` se i suoi passi diventano `steps`
+/// (gli altri nodi restano quelli salvati), seguendo solo i passi
+/// [`StepKind::Automatic`]: `[from, …, from]`, il primo trovato nell'ordine
+/// dei passi. `None` senza giro.
+pub async fn would_cycle(
+    db: &Database,
+    from: Ref,
+    steps: &[CallStep<'_>],
+) -> Result<Option<Vec<Ref>>, TelephonyError> {
+    let graph = graph_with(db, &from, steps).await?;
+    Ok(find_cycle(&graph, &from))
+}
+
+/// Peso di un nodo nella catena: 1 per un instradamento dinamico.
+fn chain_weight(node: &Ref) -> usize {
+    usize::from(matches!(node, Ref::DynamicRoute(_)))
+}
+
+/// Il cammino che, partendo da `node` lungo `edges`, attraversa più
+/// instradamenti dinamici: `(conteggio, cammino da node in poi)`. `memo`
+/// tiene i risultati già calcolati; `stack` i nodi in visita, così un giro
+/// rimasto nei dati (documenti modificati a mano) non fa ricorsione
+/// infinita: l'arco che chiude il giro non si segue.
+fn longest_chain(
+    node: &Ref,
+    edges: &HashMap<Ref, Vec<Ref>>,
+    memo: &mut HashMap<Ref, (usize, Vec<Ref>)>,
+    stack: &mut HashSet<Ref>,
+) -> (usize, Vec<Ref>) {
+    if let Some(found) = memo.get(node) {
+        return found.clone();
+    }
+    stack.insert(node.clone());
+    let mut best: (usize, Vec<Ref>) = (0, Vec::new());
+    for next in edges.get(node).into_iter().flatten() {
+        if stack.contains(next) {
+            continue;
+        }
+        let candidate = longest_chain(next, edges, memo, stack);
+        if candidate.0 > best.0 {
+            best = candidate;
+        }
+    }
+    stack.remove(node);
+    let mut path = vec![node.clone()];
+    path.extend(best.1);
+    let result = (best.0 + chain_weight(node), path);
+    memo.insert(node.clone(), result.clone());
+    result
+}
+
+/// Il cammino di passi automatici attraverso `from` con più instradamenti
+/// dinamici, dal primo nodo all'ultimo, con il loro numero. Visita in
+/// profondità con memo dei massimi in avanti (da `from`) e all'indietro
+/// (fino a `from`): un cammino nuovo nasce solo dai passi cambiati di `from`.
+fn chain_through(graph: &HashMap<Ref, Vec<Ref>>, from: &Ref) -> (usize, Vec<Ref>) {
+    let mut reverse: HashMap<Ref, Vec<Ref>> = HashMap::new();
+    for (node, next) in graph {
+        for step in next {
+            reverse.entry(step.clone()).or_default().push(node.clone());
+        }
+    }
+    // Ordine stabile dei predecessori: a parità vince il primo per testo.
+    for previous in reverse.values_mut() {
+        previous.sort_by_cached_key(ToString::to_string);
+        previous.dedup();
+    }
+    let (forward, after) = longest_chain(from, graph, &mut HashMap::new(), &mut HashSet::new());
+    let (backward, before) =
+        longest_chain(from, &reverse, &mut HashMap::new(), &mut HashSet::new());
+    let mut path: Vec<Ref> = before.into_iter().rev().collect();
+    path.extend(after.into_iter().skip(1));
+    (forward + backward - chain_weight(from), path)
+}
+
+/// Controllo di chi scrive un nodo del percorso (`from`, con i passi nuovi
+/// `steps`): prima il giro (`Cycle`, come [`would_cycle`]), poi la catena:
+/// più di [`MAX_DYNAMIC_CHAIN`] instradamenti dinamici su un cammino di
+/// passi automatici che attraversa `from` → `ChainTooLong` con il cammino.
+/// Lo chiamano tutti gli scrittori di un nodo (IVR, ring group, code,
+/// follow-me, attuatori, instradamenti): anche un nodo in mezzo può
+/// allungare una catena.
+pub async fn check_call_graph(
     db: &Database,
     from: Ref,
     steps: &[CallStep<'_>],
 ) -> Result<(), TelephonyError> {
-    match would_cycle(db, from, steps).await? {
-        Some(path) => Err(TelephonyError::Cycle(
+    let graph = graph_with(db, &from, steps).await?;
+    if let Some(path) = find_cycle(&graph, &from) {
+        return Err(TelephonyError::Cycle(
             path.iter().map(ToString::to_string).collect(),
-        )),
-        None => Ok(()),
+        ));
     }
+    let (count, path) = chain_through(&graph, &from);
+    if count > MAX_DYNAMIC_CHAIN {
+        return Err(TelephonyError::ChainTooLong(
+            path.iter().map(ToString::to_string).collect(),
+        ));
+    }
+    Ok(())
 }
 
 /// Chi ha il numero interno `number`: un interno, una coda, un IVR o un

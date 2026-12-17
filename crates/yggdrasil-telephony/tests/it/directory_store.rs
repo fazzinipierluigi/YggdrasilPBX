@@ -78,7 +78,7 @@ async fn migration_20_up_is_noop_and_down_cleans() {
             .unwrap()
     };
     let applied = apply_pending(&db, &TELEPHONY_MIGRATIONS).await.unwrap();
-    assert_eq!(applied, vec![20, 21]);
+    assert_eq!(applied, vec![20, 21, 22]);
     let after: Vec<Document> = {
         use futures::TryStreamExt;
         phones
@@ -197,7 +197,7 @@ async fn migration_20_up_is_noop_and_down_cleans() {
     // Di nuovo su.
     assert_eq!(
         apply_pending(&db, &TELEPHONY_MIGRATIONS).await.unwrap(),
-        vec![20, 21]
+        vec![20, 21, 22]
     );
 }
 

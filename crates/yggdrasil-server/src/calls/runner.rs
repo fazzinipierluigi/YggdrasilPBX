@@ -369,7 +369,7 @@ pub(crate) async fn run_session(
                     runner.drive_gone(&mut session, input, &channel).await;
                 }
             }
-            CallEvent::Stasis(StasisEvent::Start { channel, args })
+            CallEvent::Stasis(StasisEvent::Start { channel, args, .. })
                 if args.first().map(String::as_str) == Some(C2C_ARG)
                     && channel == session.caller() =>
             {

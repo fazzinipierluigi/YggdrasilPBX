@@ -1138,9 +1138,14 @@ async fn inbound_routes_take_any_number_and_pick_destinations_with_permission() 
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
     let value = reply.json();
     assert_eq!(value["trunks"][0]["name"], "sede");
-    assert_eq!(value["extensions"][0]["number"], "100");
-    assert_eq!(value["extensions"][0]["display_name"], "Reception");
-    assert_eq!(value["queues"][0]["number"], "500");
+    // Ruling 10 del pezzo 3: gli elenchi delle destinazioni stanno in
+    // `choices`, dal costruttore comune.
+    assert_eq!(value["choices"]["extensions"][0]["number"], "100");
+    assert_eq!(
+        value["choices"]["extensions"][0]["display_name"],
+        "Reception"
+    );
+    assert_eq!(value["choices"]["queues"][0]["number"], "500");
     let reply = call(
         &router,
         "inbound_route_options",
@@ -1149,8 +1154,9 @@ async fn inbound_routes_take_any_number_and_pick_destinations_with_permission() 
     )
     .await;
     let value = reply.json();
-    for list in ["trunks", "extensions", "queues"] {
-        assert_eq!(value[list], serde_json::Value::Null, "{list}");
+    assert_eq!(value["trunks"], serde_json::Value::Null);
+    for list in ["extensions", "queues"] {
+        assert_eq!(value["choices"][list], serde_json::Value::Null, "{list}");
     }
 
     let reply = page(&router, "/acme/admin/inbound-routes/new", &full).await;

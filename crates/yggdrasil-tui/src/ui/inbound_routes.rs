@@ -74,19 +74,10 @@ pub(crate) const DESTINATION_SLOT: Slot = Slot {
     optional: false,
 };
 
-/// Gli elenchi delle destinazioni dai dati del modulo.
+/// Gli elenchi delle destinazioni dai dati del modulo: le scelte del
+/// costruttore comune (Ruling 10 del pezzo 3).
 pub(crate) fn destination_choices(options: &InboundFormOptions) -> DestinationChoices {
-    DestinationChoices {
-        extensions: options.extensions.clone(),
-        queues: options.queues.clone(),
-        ivrs: options.ivrs.clone(),
-        ring_groups: options.ring_groups.clone(),
-        sounds: options.sounds.clone(),
-        voicemail: None,
-        conferences: None,
-        actuators: None,
-        classes: options.classes.clone(),
-    }
+    options.choices.clone()
 }
 
 /// La destinazione di una rotta, com'è salvata.
@@ -135,7 +126,7 @@ fn route_fields(
     fields.push(class_field(
         row.and_then(|r| r.external_class.as_deref())
             .unwrap_or_default(),
-        &options.classes,
+        &options.choices.classes,
     ));
     fields
 }

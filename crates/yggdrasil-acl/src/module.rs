@@ -52,13 +52,16 @@ pub enum Module {
     /// Attuatori: interni che eseguono una sequenza di passi (chiamate HTTP,
     /// audio, cifre, destinazioni).
     Actuators,
+    /// Instradamenti dinamici: destinazioni che decidono dove va la chiamata
+    /// con una sequenza di passi.
+    DynamicRoutes,
 }
 
 impl Module {
     /// Tutti i moduli, nell'ordine delle varianti: il catalogo dei moduli
     /// (API e interfacce dei ruoli) si genera da qui, così un modulo nuovo
     /// compare da solo.
-    pub const ALL: [Module; 26] = [
+    pub const ALL: [Module; 27] = [
         Module::Extensions,
         Module::Trunks,
         Module::Queues,
@@ -85,6 +88,7 @@ impl Module {
         Module::WebCti,
         Module::Vault,
         Module::Actuators,
+        Module::DynamicRoutes,
     ];
 
     /// Nome italiano del modulo, per le interfacce dei ruoli.
@@ -116,6 +120,7 @@ impl Module {
             Module::WebCti => "Web CTI",
             Module::Vault => "Credenziali",
             Module::Actuators => "Attuatori",
+            Module::DynamicRoutes => "Instradamenti dinamici",
         }
     }
 
@@ -155,6 +160,9 @@ impl Module {
             Module::Vault => "Segreti usati da attuatori, instradamenti dinamici e script.",
             Module::Actuators => {
                 "Interni che eseguono una sequenza di passi: chiamate HTTP, audio, cifre, destinazioni"
+            }
+            Module::DynamicRoutes => {
+                "Destinazioni che decidono dove va la chiamata con una sequenza di passi: chiamate HTTP, condizioni, audio, cifre"
             }
         }
     }
@@ -261,7 +269,7 @@ mod tests {
     #[test]
     fn all_lists_every_module_once_in_order() {
         assert!(Module::ALL.windows(2).all(|pair| pair[0] < pair[1]));
-        assert_eq!(Module::ALL.last(), Some(&Module::Actuators));
+        assert_eq!(Module::ALL.last(), Some(&Module::DynamicRoutes));
         assert_eq!(Module::Users.label_it(), "Utenti e ruoli");
         assert_eq!(Module::Applications.label_it(), "Applicazioni");
         for module in Module::ALL {
@@ -327,12 +335,12 @@ mod tests {
         );
     }
 
-    /// `Actuators`: ultimo in `ALL` (26 moduli), con etichetta e descrizione
-    /// dei Valori; si scrive su MongoDB col nome della variante.
+    /// `Actuators`: penultimo in `ALL` (dopo di lui solo `DynamicRoutes`),
+    /// con etichetta e descrizione dei Valori; si scrive su MongoDB col nome
+    /// della variante.
     #[test]
-    fn actuators_module_is_last_of_26() {
-        assert_eq!(Module::ALL.len(), 26);
-        assert_eq!(Module::ALL.last(), Some(&Module::Actuators));
+    fn actuators_module_is_second_to_last() {
+        assert_eq!(Module::ALL[25], Module::Actuators);
         assert_eq!(Module::Actuators.label_it(), "Attuatori");
         assert_eq!(
             Module::Actuators.description_it(),
@@ -340,6 +348,24 @@ mod tests {
         );
         let value = mongodb::bson::to_bson(&Module::Actuators).unwrap();
         assert_eq!(value, mongodb::bson::Bson::String("Actuators".to_string()));
+    }
+
+    /// `DynamicRoutes`: ultimo in `ALL` (27 moduli), con etichetta e
+    /// descrizione dei Valori; si scrive su MongoDB col nome della variante.
+    #[test]
+    fn dynamic_routes_module_is_last_of_27() {
+        assert_eq!(Module::ALL.len(), 27);
+        assert_eq!(Module::ALL.last(), Some(&Module::DynamicRoutes));
+        assert_eq!(Module::DynamicRoutes.label_it(), "Instradamenti dinamici");
+        assert_eq!(
+            Module::DynamicRoutes.description_it(),
+            "Destinazioni che decidono dove va la chiamata con una sequenza di passi: chiamate HTTP, condizioni, audio, cifre"
+        );
+        let value = mongodb::bson::to_bson(&Module::DynamicRoutes).unwrap();
+        assert_eq!(
+            value,
+            mongodb::bson::Bson::String("DynamicRoutes".to_string())
+        );
     }
 
     #[test]

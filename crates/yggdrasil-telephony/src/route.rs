@@ -599,6 +599,12 @@ pub(crate) async fn ensure_destination_exists(
                 .is_some(),
             "l'attuatore",
         ),
+        DestinationKind::DynamicRoute => (
+            crate::dynamic_route::find_dynamic_route_by_name(db, number)
+                .await?
+                .is_some(),
+            "l'instradamento dinamico",
+        ),
         DestinationKind::Voicemail => {
             // Una casella spenta non registra: la destinazione è rifiutata
             // come un riferimento non valido.

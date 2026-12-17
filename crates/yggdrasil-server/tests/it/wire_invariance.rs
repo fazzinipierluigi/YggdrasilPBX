@@ -61,10 +61,11 @@ async fn write_openapi_reference() {
 
 /// Lo schema OpenAPI di `Destination`, `DestinationKind` e `Greeting` dopo lo
 /// spostamento in `yggdrasil-wire` (Task 2 della Fase 5, pezzo 2) è quello di
-/// prima, preso dal dump di riferimento sul commit di partenza, salvo il
-/// valore nuovo `actuator` di `DestinationKind`.
+/// prima, preso dal dump di riferimento sul commit di partenza, salvo i
+/// valori nuovi `actuator` (pezzo 2) e `dynamic_route` (pezzo 3) di
+/// `DestinationKind`.
 #[tokio::test]
-async fn destination_schemas_unchanged_except_actuator() {
+async fn destination_schemas_unchanged_except_new_kinds() {
     let document: serde_json::Value = serde_json::from_str(&openapi_dump().await).unwrap();
     let schemas = &document["components"]["schemas"];
     assert_eq!(
@@ -100,7 +101,7 @@ async fn destination_schemas_unchanged_except_actuator() {
             "description": "Tipo di destinazione. `number` di [`Destination`] porta il numero o il\nnome dell'elemento; i valori su MongoDB sono quelli di serde, in\nsnake_case, e un tipo nuovo (per esempio `voicemail`) si aggiunge senza\nmigrare i documenti.",
             "enum": [
                 "extension", "queue", "ivr", "ring_group", "sound", "hangup", "external",
-                "voicemail", "voicemail_main", "conference", "actuator"
+                "voicemail", "voicemail_main", "conference", "actuator", "dynamic_route"
             ]
         })
     );

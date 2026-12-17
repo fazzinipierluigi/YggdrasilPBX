@@ -19,11 +19,15 @@ use yggdrasil_wire::flow::{
     AuthMode, CondOp, HttpAuth, HttpBody, HttpMethod, IfStep, Match, Step, Terminator, walk_steps,
 };
 
-/// Dove gira la sequenza. Il pezzo 3 aggiunge `DynamicRoute`.
+/// Dove gira la sequenza. La modalità non cambia la validazione: cambia
+/// solo il significato della fine, che decide la sessione.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     /// Attuatore: arrivare in fondo equivale a `hangup` (§8.3).
     Actuator,
+    /// Instradamento dinamico: arrivare in fondo porta al ripiego (exten
+    /// `err`; spec del pezzo 3, §8.2-§8.3). Il ripiego non entra nel motore.
+    DynamicRoute,
 }
 
 /// Una sequenza già controllata, pronta per il motore.
@@ -115,7 +119,7 @@ pub struct CReadDigits {
 /// che cominciano per `steps`.
 pub fn compile(steps: &[Step], mode: Mode) -> Result<CompiledFlow, Vec<StepIssue>> {
     match mode {
-        Mode::Actuator => {}
+        Mode::Actuator | Mode::DynamicRoute => {}
     }
     let mut assigned = BTreeSet::new();
     let mut total = 0usize;
@@ -813,6 +817,33 @@ mod tests {
 
     fn http(url: &str) -> Value {
         json!({"type": "http", "method": "GET", "url": url})
+    }
+
+    /// `Mode::DynamicRoute` valida come `Mode::Actuator` (spec del pezzo 3,
+    /// §8.2): stesso risultato su una sequenza valida e stessi errori su una
+    /// non valida.
+    #[test]
+    fn route_mode_compiles_like_actuator() {
+        let valid = steps(json!([
+            { "type": "http", "method": "GET", "url": "https://crm.example/morosi/{{caller.number}}",
+              "extract": [{ "var": "moroso", "pointer": "/moroso" }],
+              "timeout_s": 2 },
+            { "type": "if", "match": "all",
+              "conditions": [{ "var": "moroso", "op": "eq", "value": "true" }],
+              "then": [{ "type": "goto", "destination": { "kind": "queue", "number": "600" } }],
+              "else": [{ "type": "hangup" }] }
+        ]));
+        let actuator = compile(&valid, Mode::Actuator).unwrap();
+        let route = compile(&valid, Mode::DynamicRoute).unwrap();
+        assert_eq!(format!("{route:?}"), format!("{actuator:?}"));
+        let invalid = steps(json!([
+            { "type": "http", "method": "GET", "url": "ftp://x" },
+            { "type": "set", "var": "", "value": "1" }
+        ]));
+        let actuator = compile(&invalid, Mode::Actuator).unwrap_err();
+        let route = compile(&invalid, Mode::DynamicRoute).unwrap_err();
+        assert!(!route.is_empty());
+        assert_eq!(route, actuator);
     }
 
     #[test]

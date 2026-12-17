@@ -16,7 +16,7 @@
 #   in-container-test.sh               esegue il test
 #   in-container-test.sh --diagnostica stampa i log, segreti oscurati
 # E2E_SECTIONS (facoltativa): elenco di id di sezione separati da virgola
-# (16c..16v, f4a, f4b, f4c, f4d, f4e, f4f, f4g, f4h, f4i, f4j, f4k, f4l, f4m, f4n, f5a, f5b, 17, 18, 19, 19b, 20, 21; "post" = 17,18,19,19b,20,21). Assente o
+# (16c..16v, f4a, f4b, f4c, f4d, f4e, f4f, f4g, f4h, f4i, f4j, f4k, f4l, f4m, f4n, f5a, f5b, f5c, 17, 18, 19, 19b, 20, 21; "post" = 17,18,19,19b,20,21). Assente o
 # "all": gira tutto, come sempre. Con un elenco girano sempre le sezioni 1-16b
 # (installazione, controlli di base, UI) e solo le sezioni scelte, più quelle
 # da cui dipendono; le altre stampano «SALTATA <id> (E2E_SECTIONS)». Una
@@ -128,6 +128,16 @@
 #        del provider) e whreceiver.py (container alt); ferma e riavvia il
 #        servizio due volte (esecuzione interrotta, ripristino a freddo) e rimette
 #        a posto i PID di riferimento
+#   f5c: 16c (tenant acme, trunk prov, container dei telefoni, del provider e
+#        di alt); gira dopo la f5b con login propri (utenti e ruoli f5c-*),
+#        usa gli aiuti delle 16b, 16c, 16e, 16i, 16m e 16n (v1d, v1_file,
+#        fn_call, sipp_relay, sipp_count, calls_count, reload_ok_since,
+#        mongo_rec, bk_*, ca_endpoint_loaded, ast_cli…) e v_login, v_get,
+#        v_call (definiti fuori dalle sezioni), che skip_section lascia
+#        definiti; avvia vmphone.py (container dei telefoni e del provider) e
+#        whreceiver.py (container alt); ferma il servizio con SIGSTOP (Asterisk
+#        vivo), lo ferma e lo riavvia per il ripristino a freddo e rimette a
+#        posto i PID di riferimento
 #   19b: 17 (sums_before)
 # Stato che una sezione saltata lascerebbe e che altre danno per scontato:
 # skip_prepare (oggi: la 16m toglie il trunk "reg" della 16c, che la 16r
@@ -535,9 +545,9 @@ e2e_filtered=0
 e2e_select() {
     local list="${E2E_SECTIONS:-all}" id dep
     local -a todo more
-    local -A deps=([16p]=16o [16q]=16p [16r]=16o [16s]=16o [16t]=16c [16u]=16c [16v]=16c [f4a]=16c [f4b]=16c [f4c]=16c [f4d]=16c [f4e]=16c [f4f]=16c [f4g]=16c [f4h]=16c [f4i]=16c [f4j]=16c [f4k]=16c [f4l]=16c [f4m]=16c [f4n]=16c [f5a]=f4a [f5b]=16c [19b]=17
+    local -A deps=([16p]=16o [16q]=16p [16r]=16o [16s]=16o [16t]=16c [16u]=16c [16v]=16c [f4a]=16c [f4b]=16c [f4c]=16c [f4d]=16c [f4e]=16c [f4f]=16c [f4g]=16c [f4h]=16c [f4i]=16c [f4j]=16c [f4k]=16c [f4l]=16c [f4m]=16c [f4n]=16c [f5a]=f4a [f5b]=16c [f5c]=16c [19b]=17
         [16f]=16d [16g]=16f [16k]="16i 16j" [16l]="16i 16j 16f" [16n]=16k)
-    local known=" 16c 16d 16e 16f 16g 16h 16i 16j 16k 16l 16m 16n 16o 16p 16q 16r 16s 16t 16u 16v f4a f4b f4c f4d f4e f4f f4g f4h f4i f4j f4k f4l f4m f4n f5a f5b 17 18 19 19b 20 21 "
+    local known=" 16c 16d 16e 16f 16g 16h 16i 16j 16k 16l 16m 16n 16o 16p 16q 16r 16s 16t 16u 16v f4a f4b f4c f4d f4e f4f f4g f4h f4i f4j f4k f4l f4m f4n f5a f5b f5c 17 18 19 19b 20 21 "
     list="${list// /}"
     case "$list" in "" | all) return 0 ;; esac
     e2e_filtered=1
@@ -11518,7 +11528,7 @@ check "grant, versioni di migrazione e indici letti da MongoDB" mongo_rec rubric
 sed 's/^/   | /' "$rec_relay_file"
 check "tenant-admin ha Contacts: Scrittura" grep -qx 'grant tenant-admin Contacts:Scrittura' "$rec_relay_file"
 check "privacy-admin ha Contacts: Nessuno" grep -qx 'grant privacy-admin Contacts:Nessuno' "$rec_relay_file"
-check "seed ACL con la versione 8 (poi la 9, la 10, la 11, la 12, la 13 e la 14, moduli Users, Applications, CallControl, Presence, PersonalTokens e WebCti della Fase 4)" grep -qE '^migrazioni yggdrasil-acl (.*,)?8,9,10,11,12,13,14,15,16$' "$rec_relay_file"
+check "seed ACL con la versione 8 (poi la 9, la 10, la 11, la 12, la 13 e la 14, moduli Users, Applications, CallControl, Presence, PersonalTokens e WebCti della Fase 4, la 15 e la 16 di Vault e Actuators e la 17 di DynamicRoutes della Fase 5)" grep -qE '^migrazioni yggdrasil-acl (.*,)?8,9,10,11,12,13,14,15,16,17$' "$rec_relay_file"
 check "migrazioni della telefonia fino alla 18" grep -qE '^migrazioni yggdrasil-telephony (.*,)?18(,.*)?$' "$rec_relay_file"
 check "indici di contacts: numbers.key e sort_key" \
     test "$(grep -c '^indici-contacts .*numbers\.key.*sort_key' "$rec_relay_file")" = "1"
@@ -12421,7 +12431,7 @@ echo "-- 1. migrazione 19: indici di personal_contacts ed extensions, seed delle
 check "versioni di migrazione e indici letti da MongoDB" mongo_rec personali-seed
 sed 's/^/   | /' "$rec_relay_file"
 check "migrazioni della telefonia fino alla 19" grep -qE '^migrazioni yggdrasil-telephony (.*,)?19(,.*)?$' "$rec_relay_file"
-check "seed ACL ancora alla versione 8 più la 9, la 10, la 11, la 12, la 13, la 14 e la 15 (moduli della Fase 4 e Vault della Fase 5)" grep -qE '^migrazioni yggdrasil-acl (.*,)?8,9,10,11,12,13,14,15,16$' "$rec_relay_file"
+check "seed ACL ancora alla versione 8 più la 9, la 10, la 11, la 12, la 13, la 14, la 15, la 16 e la 17 (moduli della Fase 4, Vault, Actuators e DynamicRoutes della Fase 5)" grep -qE '^migrazioni yggdrasil-acl (.*,)?8,9,10,11,12,13,14,15,16,17$' "$rec_relay_file"
 check "indice di personal_contacts { owner, numbers.key }" \
     grep -qF 'indice personal_contacts {"owner":1,"numbers.key":1} ' "$rec_relay_file"
 check "indice di personal_contacts { owner, sort_key, _id }" \
@@ -13303,7 +13313,7 @@ check "il file Yealink non ha righe remote_phonebook (directory spenta)" \
 echo "-- 1. migrazione 20 e predefiniti: seed ACL ancora 8 (più la 9, la 10, la 11, la 12 e la 13 della Fase 4); GET /api/v1/provisioning/directory spenta con i valori di §10.1; URL d'esempio con il token solo per Scrittura; valori fuori dai limiti -> 422"
 check "versioni di migrazione lette da MongoDB" mongo_rec personali-seed
 check "migrazioni della telefonia fino alla 20" grep -qE '^migrazioni yggdrasil-telephony (.*,)?20(,.*)?$' "$rec_relay_file"
-check "seed ACL ancora alla versione 8 più la 9, la 10, la 11, la 12, la 13, la 14 e la 15 (moduli della Fase 4 e Vault della Fase 5)" grep -qE '^migrazioni yggdrasil-acl (.*,)?8,9,10,11,12,13,14,15,16$' "$rec_relay_file"
+check "seed ACL ancora alla versione 8 più la 9, la 10, la 11, la 12, la 13, la 14, la 15, la 16 e la 17 (moduli della Fase 4, Vault, Actuators e DynamicRoutes della Fase 5)" grep -qE '^migrazioni yggdrasil-acl (.*,)?8,9,10,11,12,13,14,15,16,17$' "$rec_relay_file"
 ui_status=$(v1d dv-predefiniti GET "/api/v1/provisioning/directory" "$acme_cookie")
 check "GET /api/v1/provisioning/directory -> 200: spenta, tre elenchi, 1000 voci, 60 minuti, nessun prefisso, mai salvata (stato $ui_status)" \
     test "$ui_status $(json_get /root/ui-dv-predefiniti.body '(d["enabled"], d["extensions"], d["shared"], d["personal"], d["max_entries"], d["refresh_min"], d["outside_prefix"], d["updated_at"], d["url_masked"], d["plain_http"])')" \
@@ -14144,7 +14154,7 @@ check "OpenAPI 3.1 con la versione del pacchetto ($YGGDRASIL_VERSION)" \
 # platform/firmware) le sezioni 16o-16s e 16v e quelle del pezzo 8b (sicurezza,
 # backup, SIP TLS: /api/v1/platform/security, platform/backup,
 # platform/sip-tls): qui restano fuori dal confronto.
-f4a_routes=$(v_get f4a openapi '"|".join(sorted(m.upper() + " " + p for p, ops in d["paths"].items() for m in ops if m in ("get", "post", "put", "patch", "delete") and not p.startswith(("/api/v1/applications", "/api/v1/credential", "/api/v1/contacts", "/api/v1/me/contacts", "/api/v1/me/settings", "/api/v1/cdr", "/api/v1/calls", "/api/v1/platform/calls", "/api/v1/presence", "/api/v1/extensions", "/api/v1/hot-desks", "/api/v1/trunks", "/api/v1/outbound-routes", "/api/v1/inbound-routes", "/api/v1/classes-of-service", "/api/v1/schedules", "/api/v1/settings", "/api/v1/sounds", "/api/v1/ivrs", "/api/v1/ring-groups", "/api/v1/page-groups", "/api/v1/parking-lots", "/api/v1/conference-rooms", "/api/v1/voicemail-boxes", "/api/v1/recordings", "/api/v1/queues", "/api/v1/phones", "/api/v1/phone-models", "/api/v1/phone-templates", "/api/v1/phone-files", "/api/v1/provisioning", "/api/v1/firmware", "/api/v1/platform/provisioning", "/api/v1/platform/tftp", "/api/v1/platform/firmware", "/api/v1/platform/security", "/api/v1/platform/backup", "/api/v1/platform/sip-tls", "/api/v1/platform/webhook-networks", "/api/v1/me/tokens", "/api/v1/personal-tokens", "/api/v1/vault", "/api/v1/actuators")) and p not in ("/api/v1/events", "/api/v1/events/types")))')
+f4a_routes=$(v_get f4a openapi '"|".join(sorted(m.upper() + " " + p for p, ops in d["paths"].items() for m in ops if m in ("get", "post", "put", "patch", "delete") and not p.startswith(("/api/v1/applications", "/api/v1/credential", "/api/v1/contacts", "/api/v1/me/contacts", "/api/v1/me/settings", "/api/v1/cdr", "/api/v1/calls", "/api/v1/platform/calls", "/api/v1/presence", "/api/v1/extensions", "/api/v1/hot-desks", "/api/v1/trunks", "/api/v1/outbound-routes", "/api/v1/inbound-routes", "/api/v1/classes-of-service", "/api/v1/schedules", "/api/v1/settings", "/api/v1/sounds", "/api/v1/ivrs", "/api/v1/ring-groups", "/api/v1/page-groups", "/api/v1/parking-lots", "/api/v1/conference-rooms", "/api/v1/voicemail-boxes", "/api/v1/recordings", "/api/v1/queues", "/api/v1/phones", "/api/v1/phone-models", "/api/v1/phone-templates", "/api/v1/phone-files", "/api/v1/provisioning", "/api/v1/firmware", "/api/v1/platform/provisioning", "/api/v1/platform/tftp", "/api/v1/platform/firmware", "/api/v1/platform/security", "/api/v1/platform/backup", "/api/v1/platform/sip-tls", "/api/v1/platform/webhook-networks", "/api/v1/me/tokens", "/api/v1/personal-tokens", "/api/v1/vault", "/api/v1/actuators", "/api/v1/dynamic-routes")) and p not in ("/api/v1/events", "/api/v1/events/types")))')
 echo "   | rotte: $f4a_routes"
 check "le rotte dell'OpenAPI, tolte quelle dei pezzi 2, 7a, 7b, 8a e 8b (telefoni, provisioning, firmware, TFTP, sicurezza, backup, SIP TLS) e le due degli eventi, sono esattamente le 20 di §10.2 e §10.3" test "$f4a_routes" = "$f4a_routes_expected"
 
@@ -14196,9 +14206,9 @@ f4a_show sistema "$ui_status"
 check "PATCH del ruolo di sistema tenant-admin -> 403 forbidden (stato $ui_status)" test "$ui_status $(f4a_code sistema)" = "403 forbidden"
 ui_status=$(v_v1 f4a moduli GET /api/v1/permissions/modules "$f4a_admin")
 f4a_show moduli "$ui_status"
-check "GET /api/v1/permissions/modules -> 200, 26 moduli (con Applications del pezzo 2, CallControl del pezzo 5, Presence del pezzo 6, PersonalTokens del pezzo 10 WebCti del pezzo 11 Vault e Actuators della Fase 5), Users «Utenti e ruoli» con i quattro livelli (stato $ui_status)" \
+check "GET /api/v1/permissions/modules -> 200, 27 moduli (con Applications del pezzo 2, CallControl del pezzo 5, Presence del pezzo 6, PersonalTokens del pezzo 10 WebCti del pezzo 11 Vault, Actuators e DynamicRoutes della Fase 5), Users «Utenti e ruoli» con i quattro livelli (stato $ui_status)" \
     test "$ui_status $(v_get f4a moduli '(len(d["items"]), [(m["label"], m["levels"]) for m in d["items"] if m["module"] == "Users"])')" \
-    = "200 (26, [('Utenti e ruoli', ['Nessuno', 'Elenco', 'Lettura', 'Scrittura'])])"
+    = "200 (27, [('Utenti e ruoli', ['Nessuno', 'Elenco', 'Lettura', 'Scrittura'])])"
 
 echo "-- 4. operatore: password generata e ruolo centralinista; sessione limitata (403 password_change_required altrove, anche nella REST e nella TUI); cambio; poi legge gli interni e non li scrive"
 ui_status=$(v_v1 f4a operatore POST /api/v1/users "$f4a_admin" \
@@ -14743,8 +14753,8 @@ f4b_app_id=$(v_get f4b app 'd["id"]')
 check "POST /api/v1/applications f4b-gestionale -> 201, attiva, tre voci, nessun token (stato $ui_status)" \
     test "$ui_status $(v_get f4b app '(d["active"], sorted((g["module"], g["level"]) for g in d["grants"] if g["level"] != "Nessuno"), d["active_tokens"])')" \
     = "201 (True, [('ActiveCalls', 'Elenco'), ('Cdr', 'Lettura'), ('Contacts', 'Scrittura')], 0)"
-check "i grants escono per tutti i moduli concedibili (22: 20 dal pezzo 6 con Presence, più Vault e Actuators della Fase 5), senza Users né Applications" \
-    test "$(v_get f4b app '(len(d["grants"]), {"Users", "Applications"} & {g["module"] for g in d["grants"]})')" = "(22, set())"
+check "i grants escono per tutti i moduli concedibili (23: 20 dal pezzo 6 con Presence, più Vault, Actuators e DynamicRoutes della Fase 5), senza Users né Applications" \
+    test "$(v_get f4b app '(len(d["grants"]), {"Users", "Applications"} & {g["module"] for g in d["grants"]})')" = "(23, set())"
 ui_status=$(v_v1 f4b app-modifica PATCH "/api/v1/applications/$f4b_app_id" "$f4b_admin" '{"description":"Gestionale di prova (f4b)"}')
 f4b_show app-modifica "$ui_status"
 check "PATCH della descrizione -> 200 (stato $ui_status)" \
@@ -17205,8 +17215,8 @@ echo "-- 2. permessi e contratto: CallControl fra i moduli, nove rotte nell'Open
 ui_status=$(v_v1 f4e moduli GET /api/v1/permissions/modules "$f4e_admin")
 f4e_out=$(v_get f4e moduli '([(m["module"], m["label"]) for m in d["items"] if m["module"] == "CallControl"], len(d["items"]))')
 echo "   | f4e-moduli: $ui_status $f4e_out"
-check "GET /api/v1/permissions/modules -> 200 con CallControl «Controllo delle chiamate», 26 moduli (stato $ui_status)" \
-    test "$ui_status $f4e_out" = "200 ([('CallControl', 'Controllo delle chiamate')], 26)"
+check "GET /api/v1/permissions/modules -> 200 con CallControl «Controllo delle chiamate», 27 moduli (stato $ui_status)" \
+    test "$ui_status $f4e_out" = "200 ([('CallControl', 'Controllo delle chiamate')], 27)"
 ui_status=$(v_v1 f4e openapi GET /api/v1/openapi.json -)
 f4e_out=$(v_get f4e openapi '" ".join(sorted(m.upper() + ":" + p for p, ops in d["paths"].items() for m in ops if m in ("get", "post", "put", "patch", "delete") and (p == "/api/v1/calls" or p.startswith("/api/v1/calls/{id}"))))')
 echo "   | f4e-openapi: $ui_status $f4e_out"
@@ -18082,8 +18092,8 @@ echo "-- 2. permessi e contratto: Presence fra i moduli, tre rotte nell'OpenAPI,
 ui_status=$(v_v1 f4f moduli GET /api/v1/permissions/modules "$f4f_admin")
 f4f_out=$(v_get f4f moduli '([(m["module"], m["label"]) for m in d["items"] if m["module"] == "Presence"], len(d["items"]))')
 echo "   | f4f-moduli: $ui_status $f4f_out"
-check "GET /api/v1/permissions/modules -> 200 con Presence «Presenza», 26 moduli (stato $ui_status)" \
-    test "$ui_status $f4f_out" = "200 ([('Presence', 'Presenza')], 26)"
+check "GET /api/v1/permissions/modules -> 200 con Presence «Presenza», 27 moduli (stato $ui_status)" \
+    test "$ui_status $f4f_out" = "200 ([('Presence', 'Presenza')], 27)"
 ui_status=$(v_v1 f4f openapi GET /api/v1/openapi.json -)
 f4f_out=$(v_get f4f openapi '" ".join(sorted(m.upper() + ":" + p for p, ops in d["paths"].items() for m in ops if m in ("get", "post", "put", "patch", "delete") and p.startswith("/api/v1/presence")))')
 echo "   | f4f-openapi: $ui_status $f4f_out"
@@ -26219,6 +26229,731 @@ check "nessun file f5b-* resta in /root né in /var/tmp (cookie, dump, giornale,
 
 else
     skip_section f5b
+fi
+if want f5c; then
+echo "== f5c. instradamento dinamico: creazione e validazione, rotta in entrata, risposta pigra, CRM lento e giù, limite complessivo, ramo aperto, spento, server fermo, riferimenti, giri e catene, permessi, segreto, backup e ripristino"
+# Spec dell'instradamento dinamico (Fase 5, pezzo 3), §20.2, Ruling P8-P10 del
+# piano. Gira dopo la f5b e chiede solo la 16c (tenant acme, trunk prov
+# approvato, container dei telefoni, del provider e di alt, piattaforma); usa
+# gli aiuti delle 16b, 16c, 16e, 16i, 16m e 16n (v1, v1d, v1_file, fn_call,
+# sipp_relay, sipp_count, calls_count, reload_ok_since, mongo_rec, bk_*,
+# ast_cli, ca_endpoint_loaded…) e v_login, v_get, v_call, che skip_section
+# lascia definiti. Il server fermo del caso 11 è un SIGSTOP (Ruling P8: fermare
+# il servizio fermerebbe anche Asterisk); il ripristino a freddo del caso 16
+# ferma e riavvia il servizio e rimette a posto i PID di riferimento.
+#
+# Telefoni: due vmphone.py nel container dei telefoni (f5cpa, interno A 694,
+# porta 5146; f5cpb, interno B 695, porta 5147, risponde da solo) e due nel
+# container del provider che chiamano dal trunk prov (f5cpm, moroso
+# 0699887701, porta 5148; f5cpg, buono 0699887702, porta 5149). CRM di prova:
+# whreceiver.py nel container alt (f5c-rx, porta 18111) con il file dei morosi
+# /work/f5c-morosi.txt (Ruling P10): /f5c/crm/<numero> e /f5c/slow/<numero>.
+#
+# Risposta pigra (caso 4, Ruling P9): la chiamata del moroso non può girare in
+# una subshell, perché il canale SIPp (/relay/sipp-richiesta) serve una
+# richiesta alla volta e la «call» di vmphone.py torna solo al 2xx; il comando
+# «call» si scrive allora direttamente nella coda del telefono con run.sh
+# put-file (/work/f5cpm.cmd.<id>, scritto a parte e rinominato), senza
+# aspettarne l'esito, e la sezione lo segue con il registro del telefono
+# (righe «EVENTO …») mentre A squilla e poi risponde.
+#
+# Dati della sezione, verificati liberi nell'intero script il 2026-12-17:
+# interni 694 e 695, coda 696 (f5c-coda), DID 0612000700 e 0612000701,
+# chiamanti 0699887701 e 0699887702, porte 5146-5149 e 18111, nomi f5c*
+# (instradamenti f5c_moroso, f5c_aperto, f5c_b, f5c_c1-f5c_c4, rotte
+# f5c_moroso e f5c_aperto, utenti e ruoli f5c-senza, f5c-novault,
+# f5c-velenco, f5c-lettore, applicazione f5c-app), audio f5c_attesa, segreto
+# f5c-crm, rete SIPP_ALT_IP/32 aperta per acme, voce di /etc/hosts
+# f5c-crm.test (SIPP_ALT_IP).
+f5c_tmp=/var/tmp/f5c
+f5c_port=18111
+f5c_ext_a=694
+f5c_ext_b=695
+f5c_queue=696
+f5c_did=0612000700
+f5c_did_open=0612000701
+f5c_bad=0699887701
+f5c_good=0699887702
+f5c_admin_password=password123
+f5c_mark=0
+f5c_admin=
+f5c_ck=
+f5c_nets_old='[]'
+f5c_app_id=
+declare -A f5c_id=()
+f5c_marker=f5c-$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')-Z9y8X7
+export F5C_MARKER="$f5c_marker"
+# Un URL con un IP privato letterale non si salva (422): il CRM ha un nome in
+# /etc/hosts, che a tempo di esecuzione risolve alla rete aperta.
+export F5C_URL="http://f5c-crm.test:$f5c_port"
+export F5C_SECRET=
+
+f5c_v() {
+    v1d "f5c-$1" "${@:2}"
+}
+# L'id del comando è unico e cresce (vmphone.py esegue i comandi in ordine di
+# id); il date di busybox (Alpine) non ha %N.
+f5c_cmd_n=0
+f5c_cid=0
+f5c_next_id() {
+    f5c_cmd_n=$((f5c_cmd_n + 1))
+    f5c_cid=$((f5c_cmd_n * 1000000000 + RANDOM * 10000 + RANDOM % 10000))
+}
+f5c_ph() {
+    f5c_next_id
+    sipp_relay tel ctl "$1" "$f5c_cid" "${@:2}"
+}
+f5c_pv() {
+    f5c_next_id
+    sipp_relay prov ctl "$1" "$f5c_cid" "${@:2}"
+}
+# f5c_pv_async <telefono> <comando…>: il comando entra nella coda del telefono
+# del provider senza aspettarne l'esito (id in f5c_async_id).
+f5c_async_id=0
+f5c_pv_async() {
+    f5c_next_id
+    f5c_async_id=$f5c_cid
+    sipp_relay prov put-file "$1.cmd.$f5c_cid" "$(printf '%s\n' "${*:2}" | base64 | tr -d '\n')"
+}
+# f5c_count_above <tel|prov> <telefono> <testo> <quante prima>
+f5c_count_above() {
+    [ "$(sipp_count "$1" "$2" "$3")" -gt "$4" ] 2>/dev/null
+}
+# f5c_timed_call <telefono del provider> <numero> [S]: chiama e mette in
+# f5c_elapsed i secondi fino alla risposta.
+f5c_elapsed=0
+f5c_timed_call() {
+    local t0=$SECONDS status=0
+    f5c_pv "$1" call "$2" "${3:-20}" || status=$?
+    f5c_elapsed=$((SECONDS - t0))
+    return "$status"
+}
+f5c_login_admin() {
+    f5c_admin=$(v_login f5c "login-admin-$1" "$tenant_slug" mrossi "$f5c_admin_password")
+    [ -n "$f5c_admin" ]
+}
+# f5c_make_user <utente> <grants JSON>: ruolo e utente con lo stesso nome, la
+# password generata cambiata e la sessione in f5c_ck_<nome senza f5c->.
+f5c_make_user() {
+    local name=$1 status first second var
+    second="F5c-$name-2"
+    status=$(f5c_v "ruolo-$name" POST /api/v1/roles "$f5c_admin" "{\"slug\":\"$name\",\"name\":\"Prova $name\",\"grants\":$2}")
+    [ "$status" = 201 ] || return 1
+    status=$(f5c_v "utente-$name" POST /api/v1/users "$f5c_admin" "{\"username\":\"$name\",\"display_name\":\"Prova $name\",\"roles\":[\"$name\"]}")
+    [ "$status" = 201 ] || return 1
+    first=$(v_get f5c "utente-$name" 'd["generated_password"]')
+    printf -v "f5c_uid_${name#f5c-}" '%s' "$(v_get f5c "utente-$name" 'd["user"]["id"]')"
+    printf -v "f5c_ck_${name#f5c-}" '%s' "$(v_login f5c "login-$name-0" "$tenant_slug" "$name" "$first")"
+    var="f5c_ck_${name#f5c-}"
+    [ -n "${!var}" ] || return 1
+    status=$(v1 "f5c-cambio-$name" POST /api/v1/me/password "${!var}" \
+        "$(python3 -c 'import json, sys; print(json.dumps({"current_password": sys.argv[1], "new_password": sys.argv[2]}))' "$first" "$second")")
+    [ "$status" = 204 ] || return 1
+    printf -v "f5c_ck_${name#f5c-}" '%s' "$(v_login f5c "login-$name-1" "$tenant_slug" "$name" "$second")"
+    [ -n "${!var}" ]
+}
+# f5c_json <espressione Python>: il corpo JSON; con route(nome, passi, …),
+# crm(percorso, …), when(then, else), goto(tipo, numero), dest(tipo, numero),
+# http(percorso, …) e bearer().
+f5c_json() {
+    python3 -c '
+import json, os, sys
+E = os.environ
+U = E["F5C_URL"]
+def dest(kind, number):
+    return {"kind": kind, "number": number}
+def goto(kind, number):
+    return {"type": "goto", "destination": dest(kind, number)}
+def bearer():
+    return {"secret_id": E["F5C_SECRET"], "mode": "bearer"}
+def http(path, **extra):
+    step = {"type": "http", "method": "GET", "url": U + path}
+    step.update(extra)
+    return step
+def crm(path="/f5c/crm/", **extra):
+    return http(path + "{{caller.number}}", auth=bearer(), timeout_s=2,
+                extract=[{"var": "moroso", "pointer": "/moroso"}], **extra)
+def when(then, otherwise):
+    return {"type": "if", "match": "all", "conditions": [{"var": "moroso", "op": "eq", "value": "true"}],
+            "then": then, "else": otherwise}
+def route(name, steps, fallback=None, **extra):
+    body = {"name": name, "fallback": fallback or dest("extension", "695"), "steps": steps}
+    body.update(extra)
+    return body
+print(json.dumps(eval(sys.argv[1]), ensure_ascii=False))
+' "$1"
+}
+f5c_create() {
+    local status
+    status=$(f5c_v "crea-$1" POST /api/v1/dynamic-routes "$f5c_admin" "$2")
+    [ "$status" = 201 ] || { echo "   POST /api/v1/dynamic-routes $1 -> $status"; return 1; }
+    f5c_id[$1]=$(v_get f5c "crea-$1" 'd["id"]')
+    [ -n "${f5c_id[$1]}" ]
+}
+# f5c_patch <instradamento> <corpo JSON>: PATCH e attesa della rigenerazione.
+f5c_patch() {
+    local status t
+    t=$(date +%s)
+    status=$(f5c_v "patch-$1" PATCH "/api/v1/dynamic-routes/${f5c_id[$1]}" "$f5c_admin" "$2")
+    [ "$status" = 200 ] || { echo "   PATCH /api/v1/dynamic-routes $1 -> $status"; return 1; }
+    wait_for 40 reload_ok_since "$t"
+}
+f5c_route() {
+    local status
+    status=$(f5c_v "rotta-$1" POST /api/v1/inbound-routes "$f5c_admin" \
+        "{\"name\":\"$1\",\"trunk\":\"prov\",\"did\":\"$2\",\"destination\":{\"kind\":\"dynamic_route\",\"number\":\"$3\"}}")
+    [ "$status" = 201 ] || { echo "   POST /api/v1/inbound-routes $1 -> $status"; return 1; }
+}
+f5c_upload() {
+    local post put
+    post=$(f5c_v "suono-$1-voce" POST /api/v1/sounds "$f5c_admin" "{\"name\":\"$1\",\"description\":\"Prova f5c\"}")
+    put=$(v1_file "f5c-suono-$1" "/api/v1/sounds/$1/file" "$f5c_admin" audio/wav "$2")
+    echo "$post/$put"
+}
+f5c_phone() {
+    local status user password
+    status=$(f5c_v "int-$2" POST /api/v1/extensions "$f5c_admin" "{\"number\":\"$2\",\"display_name\":\"Prova f5c $2\"}")
+    [ "$status" = 201 ] || return 1
+    user=$(v_get f5c "int-$2" 'd["sip_username"]')
+    password=$(v_get f5c "int-$2" 'd["sip_password"]')
+    printf -v "f5c_user_$2" '%s' "$user"
+    wait_for 30 ca_endpoint_loaded "$user" || return 1
+    sipp_relay tel pystart "$1" vmphone.py --pbx "$pbx" "--user=$user" "--password=$password" \
+        --port "$3" --name "$1" || return 1
+    f5c_ph "$1" reg
+}
+# Il registro del CRM: f5c_rx_mark segna l'ultima richiesta letta; f5c_rx
+# <espressione> valuta con r (le richieste dopo il segno) e rows (tutte) e
+# stampa il valore; f5c_rx_is è vero se vale True.
+f5c_pull() {
+    sipp_relay alt pyout f5c-rx >"$f5c_tmp/rx.raw" || return 1
+    sed 's/^   | //' "$f5c_tmp/rx.raw" >"$f5c_tmp/rx.jsonl"
+}
+f5c_rx_mark() {
+    f5c_pull || return 1
+    f5c_mark=$(python3 -c '
+import json, sys
+last = 0
+for line in open(sys.argv[1]):
+    try:
+        last = max(last, json.loads(line)["n"])
+    except (ValueError, KeyError):
+        pass
+print(last)' "$f5c_tmp/rx.jsonl")
+}
+f5c_rx() {
+    f5c_pull || return 1
+    python3 -c '
+import json, os, sys
+rows = []
+for line in open(sys.argv[1]):
+    try:
+        rows.append(json.loads(line))
+    except ValueError:
+        pass
+r = [x for x in rows if x["n"] > int(sys.argv[2])]
+print(eval(sys.argv[3]))' "$f5c_tmp/rx.jsonl" "$f5c_mark" "$1"
+}
+f5c_rx_is() {
+    [ "$(f5c_rx "$1")" = "True" ]
+}
+f5c_rx_start() {
+    sipp_relay alt pystart f5c-rx whreceiver.py "$f5c_port" 0 - - /work/f5c-nessuno.txt /work/f5c-nessuno.txt - /work/f5c-morosi.txt
+}
+f5c_rx_up() {
+    [ "$(http_status "http://$SIPP_ALT_IP:$f5c_port/f5c/crm/0")" = "200" ]
+}
+# Il registro delle esecuzioni di un instradamento (con la sessione f5c_ck, o
+# quella di mrossi).
+f5c_runs() {
+    [ "$(v1 "f5c-runs-$1" GET "/api/v1/dynamic-routes/${f5c_id[$1]}/runs?limit=200${2:+&outcome=$2}" "${f5c_ck:-$f5c_admin}")" = 200 ]
+}
+f5c_nruns() {
+    f5c_runs "$@" && json_get "/root/ui-f5c-runs-$1.body" 'len(d["items"])'
+}
+# f5c_last <instradamento>: il dettaglio dell'esecuzione più recente in
+# /root/ui-f5c-run-<instradamento>.body.
+f5c_last() {
+    local id
+    f5c_runs "$1" || return 1
+    id=$(json_get "/root/ui-f5c-runs-$1.body" "d['items'][0]['id']")
+    [ -n "$id" ] && [ "$(v1 "f5c-run-$1" GET "/api/v1/dynamic-routes/${f5c_id[$1]}/runs/$id" "${f5c_ck:-$f5c_admin}")" = 200 ]
+}
+f5c_run_is() {
+    f5c_last "$1" && [ "$(json_get "/root/ui-f5c-run-$1.body" "$2")" = "True" ]
+}
+# f5c_new_run_is <instradamento> <quante prima> <espressione>: c'è
+# un'esecuzione in più e l'ultima soddisfa l'espressione (d è il dettaglio).
+f5c_new_run_is() {
+    [ "$(f5c_nruns "$1")" -gt "$2" ] 2>/dev/null && f5c_run_is "$1" "$3"
+}
+f5c_show_last() {
+    f5c_last "$1" >/dev/null 2>&1 && echo "   | ultima esecuzione di $1: $(head -c 900 "/root/ui-f5c-run-$1.body")" || true
+}
+f5c_logs() {
+    cat /var/log/yggdrasil/yggdrasil.log 2>/dev/null || true
+    svc_logs 2>&1 || true
+}
+f5c_leaks() {
+    local n
+    mongo_rec f5c-dump >/dev/null || { echo "dump di MongoDB non riuscito" >&2; return 1; }
+    cp "$rec_relay_file" /root/f5c-dump.txt
+    f5c_logs >/root/f5c-giornale.txt 2>&1 || true
+    n=$( (cat /root/ui-f5c-* /root/f5c-dump.txt /root/f5c-giornale.txt 2>/dev/null || true) | grep -cF -- "$f5c_marker" || true)
+    echo "   | f5c-fughe: $n (risposte, giornale, audit, dynamic_routes, flow_runs)" >&2
+    echo "$n"
+}
+f5c_calls_at_least() {
+    local n
+    n=$(calls_count /api/v1/calls/active "$f5c_admin")
+    [ "$n" -ge "$1" ] 2>/dev/null
+}
+f5c_b_invites() {
+    sipp_count tel f5cpb 'INVITE sip:'
+}
+f5c_asterisk_up() {
+    wait_for 60 ari_info_is_200 && wait_for 60 eval 'ast_cli "ari show apps" | grep -qw yggdrasil-heimdall'
+}
+f5c_relogin() {
+    f5c_login_admin "$1" && bk_login_platform &&
+        f5c_ck_lettore=$(v_login f5c "login-lettore-$1" "$tenant_slug" f5c-lettore "F5c-f5c-lettore-2") &&
+        [ -n "$f5c_ck_lettore" ]
+}
+f5c_rereg() {
+    wait_for 60 ca_endpoint_loaded "$f5c_user_694" && wait_for 60 ca_endpoint_loaded "$f5c_user_695" &&
+        f5c_ph f5cpa reg && f5c_ph f5cpb reg
+}
+
+rm -rf "$f5c_tmp"
+mkdir -p "$f5c_tmp"
+chmod 0700 "$f5c_tmp"
+
+echo "-- 1. piattaforma: sessioni, utenti, rete aperta, segreto f5c-crm, interni A e B, coda f5c-coda, audio f5c_attesa, CRM di prova, telefoni"
+check "login di mrossi in $tenant_slug" f5c_login_admin 1
+check "login della piattaforma (sessione nuova)" bk_login_platform
+check "ruolo e utente f5c-senza (Extensions: Lettura)" f5c_make_user f5c-senza '[{"module":"Extensions","level":"Lettura"}]'
+check "ruolo e utente f5c-novault (DynamicRoutes: Scrittura, senza Vault)" f5c_make_user f5c-novault '[{"module":"DynamicRoutes","level":"Scrittura"}]'
+check "ruolo e utente f5c-velenco (DynamicRoutes: Scrittura, Vault: Elenco)" f5c_make_user f5c-velenco '[{"module":"DynamicRoutes","level":"Scrittura"},{"module":"Vault","level":"Elenco"}]'
+check "ruolo e utente f5c-lettore (DynamicRoutes: Lettura, senza PersonalData)" f5c_make_user f5c-lettore '[{"module":"DynamicRoutes","level":"Lettura"}]'
+f5c_nets_put() {
+    v1 f5c-reti PUT /api/v1/platform/webhook-networks "$platform_cookie" "{\"networks\":$1}"
+}
+ui_status=$(v1 f5c-reti-lette GET /api/v1/platform/webhook-networks "$platform_cookie")
+f5c_nets_old=$(json_get /root/ui-f5c-reti-lette.body '__import__("json").dumps(d["networks"])')
+check "GET .../webhook-networks -> 200, reti di partenza $f5c_nets_old (stato $ui_status)" test "$ui_status" = "200" -a -n "$f5c_nets_old"
+ui_status=$(f5c_nets_put "$(python3 -c 'import json, sys; n = json.loads(sys.argv[1]); n.append({"network": sys.argv[2] + "/32", "tenants": [sys.argv[3]]}); print(json.dumps(n))' "$f5c_nets_old" "$SIPP_ALT_IP" "$tenant_slug")")
+check "PUT: la rete $SIPP_ALT_IP/32 è aperta per $tenant_slug -> 200 (stato $ui_status)" test "$ui_status" = "200"
+printf '%s f5c-crm.test\n' "$SIPP_ALT_IP" >>/etc/hosts
+ui_status=$(f5c_v segreto POST /api/v1/vault/secrets "$f5c_admin" "{\"name\":\"f5c-crm\",\"kind\":\"token\",\"value\":\"$f5c_marker\"}")
+export F5C_SECRET
+F5C_SECRET=$(v_get f5c segreto 'd["id"]')
+check "segreto f5c-crm (token con il marcatore) -> 201 (stato $ui_status)" test "$ui_status" = "201" -a -n "$F5C_SECRET"
+python3 - "$f5c_tmp" <<'PYEOF'
+import math, struct, sys, wave
+with wave.open("%s/f5c-attesa.wav" % sys.argv[1], "wb") as w:
+    w.setnchannels(1)
+    w.setsampwidth(2)
+    w.setframerate(16000)
+    w.writeframes(b"".join(struct.pack("<h", int(9000 * math.sin(i * 0.25))) for i in range(16000 * 2)))
+PYEOF
+ui_status=$(f5c_upload f5c_attesa "$f5c_tmp/f5c-attesa.wav")
+check "audio f5c_attesa caricato: POST e PUT -> 201/200 (stato $ui_status)" test "$ui_status" = "201/200"
+f5c_t=$(date +%s)
+check "interno A $f5c_ext_a e telefono f5cpa (porta 5146)" f5c_phone f5cpa "$f5c_ext_a" 5146
+check "interno B $f5c_ext_b e telefono f5cpb (porta 5147)" f5c_phone f5cpb "$f5c_ext_b" 5147
+check "B risponde da solo alle chiamate in arrivo" f5c_ph f5cpb mode answer
+ui_status=$(f5c_v coda POST /api/v1/queues "$f5c_admin" "{\"number\":\"$f5c_queue\",\"display_name\":\"f5c-coda\",\"strategy\":\"ring_all\",\"members\":[\"$f5c_ext_b\"]}")
+check "coda $f5c_queue f5c-coda con B come operatore -> 201 (stato $ui_status)" test "$ui_status" = "201"
+check "telefono del moroso f5cpm ($f5c_bad, porta 5148) nel container del provider" sipp_relay prov pystart f5cpm vmphone.py --pbx "$pbx" \
+    "--user=$f5c_bad" --password=nessuna --port 5148 --name f5cpm
+check "telefono del buono f5cpg ($f5c_good, porta 5149) nel container del provider" sipp_relay prov pystart f5cpg vmphone.py --pbx "$pbx" \
+    "--user=$f5c_good" --password=nessuna --port 5149 --name f5cpg
+printf '%s\n' "$f5c_bad" >"$f5c_tmp/morosi.txt"
+check "file dei morosi ($f5c_bad) al CRM di prova" \
+    sipp_relay alt put-file f5c-morosi.txt "$(base64 <"$f5c_tmp/morosi.txt" | tr -d '\n')"
+check "CRM di prova whreceiver.py avviato (HTTP $f5c_port, file dei morosi)" f5c_rx_start
+check "il CRM risponde 200 su /f5c/crm/0 entro 20 s" wait_for 20 f5c_rx_up
+check "il CRM dice moroso $f5c_bad e non $f5c_good" \
+    test "$(curl -s --max-time 5 "http://$SIPP_ALT_IP:$f5c_port/f5c/crm/$f5c_bad") $(curl -s --max-time 5 "http://$SIPP_ALT_IP:$f5c_port/f5c/crm/$f5c_good")" = '{"moroso": true} {"moroso": false}'
+check "reload riuscito entro 40 s" wait_for 40 reload_ok_since "$f5c_t"
+
+echo "-- 2. creazione: 201 con open_ends, ramo else vuoto annotato, 422 con le righe e sul ripiego, 403 senza Vault: Scrittura"
+check "f5c_moroso: http GET /f5c/crm/{{caller.number}} con bearer f5c-crm, timeout_s 2, extract /moroso; if eq true -> A, altrimenti coda f5c-coda; ripiego B -> 201" \
+    f5c_create f5c_moroso "$(f5c_json 'route("f5c_moroso", [crm(), when([goto("extension", "694")], [goto("queue", "696")])], description="Morosi all amministrazione")')"
+check "corpo del 201: nome, abilitato, ripiego B, total_s 120, 2 passi, open_ends vuoto, nessun problema (id ${f5c_id[f5c_moroso]})" \
+    test "$(v_get f5c crea-f5c_moroso '(d["name"], d["enabled"], d["fallback"], d["limits"]["total_s"], len(d["steps"]), d["open_ends"], d["problems"])')" \
+    = "('f5c_moroso', True, {'kind': 'extension', 'number': '695'}, 120, 2, [], [])"
+check "f5c_aperto (ramo else vuoto) -> 201" \
+    f5c_create f5c_aperto "$(f5c_json 'route("f5c_aperto", [crm(), when([goto("extension", "694")], [])])')"
+check "corpo del 201 di f5c_aperto: open_ends [«1.else»] (il ramo else dell if al passo 1)" \
+    test "$(v_get f5c crea-f5c_aperto 'd["open_ends"]')" = "['1.else']"
+ui_status=$(f5c_v url-rotto POST /api/v1/dynamic-routes "$f5c_admin" "$(f5c_json 'route("f5c_rotto", [crm(url="ftp://x.example/y")])')")
+check "URL rotto: 422 validation, field steps, righe con il percorso steps.… (stato $ui_status)" \
+    test "$ui_status $(v_get f5c url-rotto '(d["error"]["code"], d["error"]["field"], len(d["error"]["rows"]) >= 1, all(r["path"].startswith("steps.") and r["message"] for r in d["error"]["rows"]))')" = "422 ('validation', 'steps', True, True)"
+ui_status=$(f5c_v ripiego-assente POST /api/v1/dynamic-routes "$f5c_admin" "$(f5c_json 'route("f5c_rotto", [goto("extension", "694")], fallback=dest("ivr", "f5c_nessuno"))')")
+check "ripiego inesistente: 422 con field fallback (stato $ui_status)" \
+    test "$ui_status $(v_get f5c ripiego-assente '(d["error"]["code"], d["error"]["field"])')" = "422 ('validation', 'fallback')"
+ui_status=$(f5c_v nome-doppio POST /api/v1/dynamic-routes "$f5c_admin" "$(f5c_json 'route("f5c_moroso", [goto("extension", "694")])')")
+check "stesso nome: 409 conflict (stato $ui_status)" test "$ui_status $(v_get f5c nome-doppio 'd["error"]["code"]')" = "409 conflict"
+ui_status=$(f5c_v senza-vault POST /api/v1/dynamic-routes "$f5c_ck_novault" "$(f5c_json 'route("f5c_rotto", [crm()])')")
+check "DynamicRoutes: Scrittura senza Vault, con un secret_id: 403 (stato $ui_status)" test "$ui_status" = "403"
+ui_status=$(f5c_v velenco POST /api/v1/dynamic-routes "$f5c_ck_velenco" "$(f5c_json 'route("f5c_rotto", [crm()])')")
+check "DynamicRoutes: Scrittura e Vault: Elenco, con un secret_id: 403 (stato $ui_status)" test "$ui_status" = "403"
+ui_status=$(f5c_v velenco-senza-auth POST /api/v1/dynamic-routes "$f5c_ck_velenco" "$(f5c_json 'route("f5c_rotto", [goto("extension", "694")])')")
+check "lo stesso utente senza auth nei passi crea: 201, poi DELETE -> 204 (stato $ui_status)" \
+    test "$ui_status $(f5c_v velenco-via DELETE "/api/v1/dynamic-routes/$(v_get f5c velenco-senza-auth 'd["id"]')" "$f5c_admin")" = "201 204"
+
+echo "-- 3. rotte in entrata verso l'instradamento (v1 e scelta vera nelle opzioni del modulo del pannello)"
+ui_status=$(fn_call f5c-opzioni "$f5c_admin" "$ui_base" inbound_route_options "tenant=$tenant_slug")
+check "POST /api/inbound_route_options -> 200 con f5c_moroso e f5c_aperto fra le scelte dynamic_routes (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-f5c-opzioni.body 'sorted(o["number"] for o in (d["choices"]["dynamic_routes"] or []) if o["number"].startswith("f5c"))')" = "200 ['f5c_aperto', 'f5c_moroso']"
+f5c_t=$(date +%s)
+check "rotta in entrata $f5c_did -> dynamic_route f5c_moroso" f5c_route f5c_moroso "$f5c_did" f5c_moroso
+check "rotta in entrata $f5c_did_open -> dynamic_route f5c_aperto" f5c_route f5c_aperto "$f5c_did_open" f5c_aperto
+check "reload riuscito entro 40 s" wait_for 40 reload_ok_since "$f5c_t"
+check "il dialplan ha il context tenant-$tenant_slug-dyn_f5c_moroso con Stasis(yggdrasil-heimdall" \
+    wait_for 20 eval 'ast_cli "dialplan show tenant-$tenant_slug-dyn_f5c_moroso" | grep -q "Stasis(yggdrasil-heimdall"'
+ui_status=$(f5c_v rotta-letta GET /api/v1/inbound-routes/f5c_moroso "$f5c_admin")
+check "GET della rotta f5c_moroso: destinazione dynamic_route f5c_moroso (stato $ui_status)" \
+    test "$ui_status $(v_get f5c rotta-letta 'd["destination"]')" = "200 {'kind': 'dynamic_route', 'number': 'f5c_moroso'}"
+
+echo "-- 4. chiamata dal moroso: Bearer e numero nel percorso, A squilla, nessuna risposta al chiamante prima di quella di A (risposta pigra), registro goto e ramo then"
+check "A squilla senza rispondere (modo ring)" f5c_ph f5cpa mode ring
+check "A: contano solo le chiamate in arrivo da qui" f5c_ph f5cpa mark
+f5c_rx_mark
+f5c_before=$(f5c_nruns f5c_moroso)
+f5c_r180=$(sipp_count prov f5cpm 'SIP/2.0 180')
+f5c_ans=$(sipp_count prov f5cpm "EVENTO chiamata a $f5c_did risposta")
+check "il moroso chiama $f5c_did (comando nella coda del telefono, senza attesa dell'esito)" f5c_pv_async f5cpm call "$f5c_did" 40
+f5c_call_id=$f5c_async_id
+check "A riceve la chiamata entro 15 s" f5c_ph f5cpa incoming 15
+check "il moroso riceve un 180 in più (squillo) entro 5 s ($f5c_r180 prima)" wait_for 5 f5c_count_above prov f5cpm 'SIP/2.0 180' "$f5c_r180"
+sleep 2
+check "mentre A squilla il moroso non ha risposta: nessun 200 all'INVITE e la sua chiamata non è finita" \
+    test "$(sipp_count prov f5cpm "EVENTO chiamata a $f5c_did risposta") $(sipp_count prov f5cpm "esito $f5c_call_id:")" = "$f5c_ans 0"
+check "A risponde" f5c_ph f5cpa answer
+check "il moroso riceve la risposta (200) entro 10 s" wait_for 10 f5c_count_above prov f5cpm "EVENTO chiamata a $f5c_did risposta" "$f5c_ans"
+check "la chiamata del moroso finisce con ok" wait_for 10 f5c_count_above prov f5cpm "esito $f5c_call_id: ok" 0
+check "il moroso riceve l'audio di A (almeno 20 pacchetti RTP in 3 s)" f5c_pv f5cpm rtpin 3 20
+check "il moroso chiude" f5c_pv f5cpm bye
+check "il CRM ha ricevuto una sola richiesta: GET /f5c/crm/$f5c_bad con Authorization: Bearer <marcatore>" \
+    wait_for 10 f5c_rx_is 'len(r) == 1 and r[0]["method"] == "GET" and r[0]["path"] == "/f5c/crm/" + "'"$f5c_bad"'" and r[0]["headers"].get("authorization") == "Bearer " + os.environ["F5C_MARKER"]'
+check "registro: goto verso l'interno A, ramo then, fallback false, stato HTTP 200" \
+    wait_for 20 f5c_new_run_is f5c_moroso "$f5c_before" 'd["outcome"] == "goto" and d["fallback"] is False and d["destination"] == {"kind": "extension", "number": "694"} and d["steps"][1]["branch"] == "then" and d["steps"][0]["http"]["status"] == 200 and d["error"] is None'
+check "A risponde da solo da qui in poi" f5c_ph f5cpa mode answer
+
+echo "-- 5. chiamata dal buono: coda f5c-coda, B squilla, la chiamata è fra quelle attive"
+f5c_rx_mark
+f5c_before=$(f5c_nruns f5c_moroso)
+f5c_inv=$(f5c_b_invites)
+check "il buono chiama $f5c_did e riceve risposta" f5c_pv f5cpg call "$f5c_did" 20
+check "B riceve un INVITE in più entro 10 s ($f5c_inv prima)" wait_for 10 f5c_count_above tel f5cpb 'INVITE sip:' "$f5c_inv"
+check "la chiamata compare fra le chiamate attive della v1 (almeno 2 canali)" wait_for 10 f5c_calls_at_least 2
+check "il buono chiude" f5c_pv f5cpg bye
+check "il CRM ha ricevuto GET /f5c/crm/$f5c_good" wait_for 10 f5c_rx_is 'len(r) == 1 and r[0]["path"] == "/f5c/crm/" + "'"$f5c_good"'"'
+check "registro: goto verso la coda $f5c_queue, ramo else, fallback false" \
+    wait_for 20 f5c_new_run_is f5c_moroso "$f5c_before" 'd["outcome"] == "goto" and d["fallback"] is False and d["destination"] == {"kind": "queue", "number": "696"} and d["steps"][1]["branch"] == "else"'
+
+echo "-- 6. CRM lento (/f5c/slow, timeout_s 2): B squilla entro 4 s, failed timeout, fallback true, passo fra 2 e 3 s"
+check "PATCH di f5c_moroso: URL /f5c/slow/{{caller.number}} -> 200, rigenerato" \
+    f5c_patch f5c_moroso "$(f5c_json '{"steps": [crm("/f5c/slow/"), when([goto("extension", "694")], [goto("queue", "696")])]}')"
+f5c_before=$(f5c_nruns f5c_moroso)
+f5c_inv=$(f5c_b_invites)
+check "il moroso chiama $f5c_did: risponde B (ripiego)" f5c_timed_call f5cpm "$f5c_did" 20
+check "B ha ricevuto un INVITE in più" f5c_count_above tel f5cpb 'INVITE sip:' "$f5c_inv"
+check "risposta di B entro 5 s dalla chiamata ($f5c_elapsed s; 4 s più 1 di granularità del canale SIPp)" test "$f5c_elapsed" -le 5
+check "il moroso chiude" f5c_pv f5cpm bye
+f5c_show_last f5c_moroso
+check "registro: failed con codice timeout, fallback true verso B, passo http fra 2 e 3 s" \
+    wait_for 20 f5c_new_run_is f5c_moroso "$f5c_before" 'd["outcome"] == "failed" and d["error"]["code"] == "timeout" and d["fallback"] is True and d["destination"] == {"kind": "extension", "number": "695"} and 2000 <= d["steps"][0]["duration_ms"] < 3000'
+
+echo "-- 7. CRM giù (ricevitore fermo): B squilla entro 2 s, failed network, fallback true"
+check "PATCH di f5c_moroso: di nuovo /f5c/crm/{{caller.number}}" \
+    f5c_patch f5c_moroso "$(f5c_json '{"steps": [crm(), when([goto("extension", "694")], [goto("queue", "696")])]}')"
+sipp_relay alt stop f5c-rx >/dev/null || true
+check "il CRM non risponde più" not f5c_rx_up
+f5c_before=$(f5c_nruns f5c_moroso)
+f5c_inv=$(f5c_b_invites)
+check "il moroso chiama $f5c_did: risponde B (ripiego)" f5c_timed_call f5cpm "$f5c_did" 20
+check "B ha ricevuto un INVITE in più" f5c_count_above tel f5cpb 'INVITE sip:' "$f5c_inv"
+check "risposta di B entro 3 s dalla chiamata ($f5c_elapsed s; 2 s più 1 di granularità)" test "$f5c_elapsed" -le 3
+check "il moroso chiude" f5c_pv f5cpm bye
+f5c_show_last f5c_moroso
+check "registro: failed con codice network, fallback true verso B" \
+    wait_for 20 f5c_new_run_is f5c_moroso "$f5c_before" 'd["outcome"] == "failed" and d["error"]["code"] == "network" and d["fallback"] is True and d["destination"]["number"] == "695"'
+check "CRM di prova riavviato" f5c_rx_start
+check "il CRM risponde di nuovo entro 20 s" wait_for 20 f5c_rx_up
+f5c_mark=0
+
+echo "-- 8. limite complessivo: wait 30 con total_s 10, B squilla entro 11 s, timed_out"
+check "PATCH di f5c_moroso: wait 30, total_s 10" \
+    f5c_patch f5c_moroso "$(f5c_json '{"steps": [{"type": "wait", "seconds": 30}], "limits": {"total_s": 10}}')"
+check "PATCH: open_ends [«»] (la lista principale finisce senza goto)" test "$(v_get f5c patch-f5c_moroso 'd["open_ends"]')" = "['']"
+f5c_before=$(f5c_nruns f5c_moroso)
+f5c_inv=$(f5c_b_invites)
+check "il buono chiama $f5c_did: dopo il tempo complessivo risponde B" f5c_timed_call f5cpg "$f5c_did" 30
+check "B ha ricevuto un INVITE in più" f5c_count_above tel f5cpb 'INVITE sip:' "$f5c_inv"
+check "risposta di B fra 9 e 12 s dalla chiamata ($f5c_elapsed s)" test "$f5c_elapsed" -ge 9 -a "$f5c_elapsed" -le 12
+check "il buono chiude" f5c_pv f5cpg bye
+check "registro: timed_out, fallback true verso B, durata da 9,5 a 11 s" \
+    wait_for 20 f5c_new_run_is f5c_moroso "$f5c_before" 'd["outcome"] == "timed_out" and d["fallback"] is True and d["destination"]["number"] == "695" and 9500 <= d["duration_ms"] <= 11000'
+check "PATCH di f5c_moroso: i passi del CRM e total_s 120 tornano" \
+    f5c_patch f5c_moroso "$(f5c_json '{"steps": [crm(), when([goto("extension", "694")], [goto("queue", "696")])], "limits": {"total_s": 120}}')"
+
+echo "-- 9. ramo aperto: f5c_aperto dal buono finisce senza goto e va al ripiego (completed, fallback true)"
+f5c_rx_mark
+f5c_before=$(f5c_nruns f5c_aperto)
+f5c_inv=$(f5c_b_invites)
+check "il buono chiama $f5c_did_open: risponde B (ripiego)" f5c_pv f5cpg call "$f5c_did_open" 20
+check "B ha ricevuto un INVITE in più" f5c_count_above tel f5cpb 'INVITE sip:' "$f5c_inv"
+check "il buono chiude" f5c_pv f5cpg bye
+check "il CRM ha ricevuto GET /f5c/crm/$f5c_good" wait_for 10 f5c_rx_is 'len(r) == 1 and r[0]["path"] == "/f5c/crm/" + "'"$f5c_good"'"'
+check "registro di f5c_aperto: completed, ramo else, fallback true verso B" \
+    wait_for 20 f5c_new_run_is f5c_aperto "$f5c_before" 'd["outcome"] == "completed" and d["fallback"] is True and d["destination"]["number"] == "695" and d["steps"][1]["branch"] == "else"'
+
+echo "-- 10. spento: B squilla subito, nessuna richiesta al CRM, nessun documento nel registro"
+check "PATCH di f5c_moroso: enabled false" f5c_patch f5c_moroso '{"enabled":false}'
+f5c_rx_mark
+f5c_before=$(f5c_nruns f5c_moroso)
+f5c_inv=$(f5c_b_invites)
+check "il moroso chiama $f5c_did: risponde B" f5c_timed_call f5cpm "$f5c_did" 20
+check "B ha ricevuto un INVITE in più" f5c_count_above tel f5cpb 'INVITE sip:' "$f5c_inv"
+check "risposta di B entro 3 s dalla chiamata ($f5c_elapsed s)" test "$f5c_elapsed" -le 3
+check "il moroso chiude" f5c_pv f5cpm bye
+sleep 3
+check "nessuna richiesta al CRM" f5c_rx_is 'len(r) == 0'
+check "nessuna nuova voce nel registro ($f5c_before -> $(f5c_nruns f5c_moroso))" test "$(f5c_nruns f5c_moroso)" = "$f5c_before"
+check "PATCH di f5c_moroso: enabled true" f5c_patch f5c_moroso '{"enabled":true}'
+
+echo "-- 11. server fermo (SIGSTOP, Asterisk vivo, Ruling P8): T dopo 3 s porta a B; ripresa e chiamata riuscita"
+f5c_pid=$(svc_pid)
+check "PID del servizio ($f5c_pid)" test -n "$f5c_pid"
+f5c_inv=$(f5c_b_invites)
+# Canale di log verboso, solo per questo caso: il passaggio da T.
+f5c_alog=/var/log/yggdrasil/asterisk-f5c.log
+ast_cli "logger add channel $f5c_alog notice,warning,error,verbose(3)" >/dev/null || true
+wait_for 5 test -f "$f5c_alog" || true
+f5c_alog_start=$(($(wc -l <"$f5c_alog" 2>/dev/null || echo 0) + 1))
+kill -STOP "$f5c_pid"
+f5c_rc=0
+f5c_timed_call f5cpm "$f5c_did" 20 || f5c_rc=$?
+kill -CONT "$f5c_pid"
+echo "   | log Asterisk dalla chiamata (ultime 30 righe):"
+tail -n "+$f5c_alog_start" "$f5c_alog" 2>/dev/null | tail -n 30 | cut -c1-220 | sed 's/^/   |   /' || true
+check "il giornale di Asterisk mostra l'exten T del context di f5c_moroso" \
+    grep -qF "Executing [T@tenant-$tenant_slug-dyn_f5c_moroso:1]" "$f5c_alog"
+ast_cli "logger remove channel $f5c_alog" >/dev/null || true
+check "il moroso chiama col server fermo: dopo 3 s l'exten T porta la chiamata a err, cioè a B" test "$f5c_rc" = 0
+# Col server fermo scadono due reti di sicurezza in fila: T dell'instradamento
+# (3 s) e, sulla via di B, quella di sys_dial (Stasis yggdrasil-calls, altri
+# 3 s). Il passaggio da T lo prova il giornale qui sopra.
+check "risposta di B fra 6 e 8 s ($f5c_elapsed s; T a 3 s più i 3 s di sys_dial, più 1 di granularità del canale SIPp e 1 di relay)" test "$f5c_elapsed" -ge 6 -a "$f5c_elapsed" -le 8
+check "B ha ricevuto un INVITE in più" f5c_count_above tel f5cpb 'INVITE sip:' "$f5c_inv"
+check "il moroso chiude" f5c_pv f5cpm bye
+check "il servizio riprende: sano entro 30 s" wait_for 30 health_is_200
+check "nessuna esecuzione resta running entro 40 s dalla ripresa" wait_for 40 eval '[ "$(f5c_nruns f5c_moroso running)" = 0 ]'
+f5c_rx_mark
+f5c_before=$(f5c_nruns f5c_moroso)
+check "il moroso chiama di nuovo: risponde A" f5c_pv f5cpm call "$f5c_did" 20
+check "il moroso chiude" f5c_pv f5cpm bye
+check "registro: goto verso A con il ramo then" \
+    wait_for 20 f5c_new_run_is f5c_moroso "$f5c_before" 'd["outcome"] == "goto" and d["fallback"] is False and d["destination"]["number"] == "694"'
+
+echo "-- 12. cancellazioni rifiutate: instradamento usato dalla rotta, segreto, interno A"
+ui_status=$(f5c_v instradamento-in-uso DELETE "/api/v1/dynamic-routes/${f5c_id[f5c_moroso]}" "$f5c_admin")
+check "DELETE di f5c_moroso: 409 in_use con users fra cui «inbound_route f5c_moroso» (stato $ui_status)" \
+    test "$ui_status $(v_get f5c instradamento-in-uso '(d["error"]["code"], "inbound_route f5c_moroso" in d["error"]["users"])')" = "409 ('in_use', True)"
+ui_status=$(f5c_v segreto-in-uso DELETE "/api/v1/vault/secrets/$F5C_SECRET" "$f5c_admin")
+check "DELETE del segreto f5c-crm: 409 in_use con users fra cui «dynamic_route f5c_moroso» (stato $ui_status)" \
+    test "$ui_status $(v_get f5c segreto-in-uso '(d["error"]["code"], "dynamic_route f5c_moroso" in d["error"]["users"])')" = "409 ('in_use', True)"
+ui_status=$(f5c_v interno-in-uso DELETE "/api/v1/extensions/$f5c_ext_a" "$f5c_admin")
+check "DELETE dell'interno A ($f5c_ext_a), destinazione di un goto: 409 (stato $ui_status)" test "$ui_status" = "409"
+
+echo "-- 13. giri e catene: f5c_b -> f5c_moroso e ripiego di f5c_moroso verso f5c_b -> 409 cycle; catena di 3 ammessa, la quarta -> 409 chain_too_long"
+check "f5c_b: play f5c_attesa, goto dynamic_route f5c_moroso -> 201" \
+    f5c_create f5c_b "$(f5c_json 'route("f5c_b", [{"type": "play", "sound": "f5c_attesa"}, goto("dynamic_route", "f5c_moroso")])')"
+ui_status=$(f5c_v giro PATCH "/api/v1/dynamic-routes/${f5c_id[f5c_moroso]}" "$f5c_admin" "$(f5c_json '{"fallback": dest("dynamic_route", "f5c_b")}')")
+check "PATCH del ripiego di f5c_moroso verso f5c_b: 409 cycle (stato $ui_status)" \
+    test "$ui_status $(v_get f5c giro 'd["error"]["code"]')" = "409 cycle"
+ui_status=$(f5c_v audio-in-uso DELETE /api/v1/sounds/f5c_attesa "$f5c_admin")
+check "DELETE dell'audio f5c_attesa, usato da f5c_b: 409 in_use (stato $ui_status)" \
+    test "$ui_status $(v_get f5c audio-in-uso 'd["error"]["code"]')" = "409 in_use"
+check "f5c_c3 (goto interno B) -> 201" f5c_create f5c_c3 "$(f5c_json 'route("f5c_c3", [goto("extension", "695")])')"
+check "f5c_c2 (goto f5c_c3) -> 201" f5c_create f5c_c2 "$(f5c_json 'route("f5c_c2", [goto("dynamic_route", "f5c_c3")])')"
+check "f5c_c1 (goto f5c_c2): catena di 3 ammessa -> 201" f5c_create f5c_c1 "$(f5c_json 'route("f5c_c1", [goto("dynamic_route", "f5c_c2")])')"
+ui_status=$(f5c_v catena POST /api/v1/dynamic-routes "$f5c_admin" "$(f5c_json 'route("f5c_c4", [goto("dynamic_route", "f5c_c1")])')")
+check "f5c_c4 (goto f5c_c1): 409 chain_too_long con il percorso f5c_c4, f5c_c1, f5c_c2, f5c_c3 in users (stato $ui_status)" \
+    test "$ui_status $(v_get f5c catena '(d["error"]["code"], d["error"]["users"][:4] == ["dynamic_route f5c_c4", "dynamic_route f5c_c1", "dynamic_route f5c_c2", "dynamic_route f5c_c3"])')" = "409 ('chain_too_long', True)"
+
+echo "-- 14. permessi: senza modulo 403 ovunque e voce di menu assente; Lettura senza PersonalData con numeri mascherati e URL, corpi e valori null; applicazione con Elenco"
+v1 f5c-runs-admin GET "/api/v1/dynamic-routes/${f5c_id[f5c_moroso]}/runs?limit=200" "$f5c_admin" >/dev/null
+f5c_run_id=$(json_get /root/ui-f5c-runs-admin.body '[i["id"] for i in d["items"] if i["outcome"] == "goto" and i["fallback"] is False][0]')
+check "un'esecuzione goto di f5c_moroso da leggere ($f5c_run_id)" test -n "$f5c_run_id"
+f5c_forbidden=""
+for f5c_req in "GET /api/v1/dynamic-routes" "POST /api/v1/dynamic-routes" "GET /api/v1/dynamic-routes/${f5c_id[f5c_moroso]}" \
+    "PATCH /api/v1/dynamic-routes/${f5c_id[f5c_moroso]}" "DELETE /api/v1/dynamic-routes/${f5c_id[f5c_moroso]}" \
+    "GET /api/v1/dynamic-routes/${f5c_id[f5c_moroso]}/runs" "GET /api/v1/dynamic-routes/${f5c_id[f5c_moroso]}/runs/$f5c_run_id"; do
+    case "${f5c_req%% *}" in
+    POST | PATCH) ui_status=$(v1 f5c-senza-rotta "${f5c_req%% *}" "${f5c_req#* }" "$f5c_ck_senza" '{"description":"x"}') ;;
+    *) ui_status=$(v1 f5c-senza-rotta "${f5c_req%% *}" "${f5c_req#* }" "$f5c_ck_senza") ;;
+    esac
+    f5c_forbidden="$f5c_forbidden $ui_status"
+done
+check "utente senza DynamicRoutes: 403 sulle 7 rotte della v1 ($f5c_forbidden)" test "$f5c_forbidden" = " 403 403 403 403 403 403 403"
+f5c_page() {
+    ui_request "$1" -H "Cookie: $2" -H 'Accept: text/html,application/xhtml+xml' "$ui_base/$tenant_slug/admin/extensions"
+}
+ui_status=$(f5c_page f5c-pagina-admin "$f5c_admin")
+check "pagina degli interni di mrossi: 200 con la voce «Instradamenti dinamici» (stato $ui_status)" \
+    test "$ui_status $(body_has f5c-pagina-admin "href=\"/$tenant_slug/admin/dynamic-routes\"" "Instradamenti dinamici" && echo trovata)" = "200 trovata"
+ui_status=$(f5c_page f5c-pagina-senza "$f5c_ck_senza")
+check "pagina degli interni di f5c-senza -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "la pagina di f5c-senza non ha la voce «Instradamenti dinamici» nel menu" \
+    not body_has f5c-pagina-senza "href=\"/$tenant_slug/admin/dynamic-routes\""
+f5c_ck=$f5c_ck_lettore
+check "lettore: GET del registro di f5c_moroso -> 200" f5c_runs f5c_moroso
+check "lettore: numeri esterni mascherati (nessun $f5c_bad, $f5c_good né $f5c_did in chiaro; qualche «•»)" \
+    test "$(json_get /root/ui-f5c-runs-f5c_moroso.body '(not any(i["caller_number"] in ("'"$f5c_bad"'", "'"$f5c_good"'") or i["dialed"] == "'"$f5c_did"'" for i in d["items"])) and any("•" in (i["caller_number"] or "") for i in d["items"])')" = "True"
+ui_status=$(v1 f5c-run-lettore GET "/api/v1/dynamic-routes/${f5c_id[f5c_moroso]}/runs/$f5c_run_id" "$f5c_ck_lettore")
+check "lettore: dettaglio senza URL, corpi né valori delle variabili (null) (stato $ui_status)" \
+    test "$ui_status $(v_get f5c run-lettore '(d["steps"][0]["http"]["url"], d["steps"][0]["http"]["response_body"], d["steps"][0]["http"]["request_body"], [v["value"] for s in d["steps"] for v in s["vars"] if v["value"] is not None])')" = "200 (None, None, None, [])"
+f5c_ck=
+ui_status=$(f5c_v app POST /api/v1/applications "$f5c_admin" '{"name":"f5c-app","description":"Prova f5c","grants":[{"module":"DynamicRoutes","level":"Elenco"}]}')
+f5c_app_id=$(v_get f5c app 'd["id"]')
+check "applicazione f5c-app con DynamicRoutes: Elenco -> 201 (stato $ui_status)" test "$ui_status" = "201" -a -n "$f5c_app_id"
+ui_status=$(v1 f5c-app-token POST "/api/v1/applications/$f5c_app_id/tokens" "$f5c_admin" '{"label":"f5c"}')
+(umask 077 && json_get /root/ui-f5c-app-token.body '"Authorization: Bearer " + d["value"]' >"$f5c_tmp/token")
+rm -f /root/ui-f5c-app-token.body
+check "token dell'applicazione -> 201 (stato $ui_status)" test "$ui_status" = "201" -a -s "$f5c_tmp/token"
+ui_status=$(v_call f5c "@$f5c_tmp/token" app-elenco GET "/api/v1/dynamic-routes?limit=200")
+check "col token: elenco -> 200 con f5c_moroso, senza passi (stato $ui_status)" \
+    test "$ui_status $(v_get f5c app-elenco '[("steps" in i, i["name"]) for i in d["items"] if i["name"] == "f5c_moroso"]')" = "200 [(False, 'f5c_moroso')]"
+ui_status=$(v_call f5c "@$f5c_tmp/token" app-dettaglio GET "/api/v1/dynamic-routes/${f5c_id[f5c_moroso]}")
+check "col token: dettaglio -> 403 (stato $ui_status)" test "$ui_status" = "403"
+
+echo "-- 15. il marcatore del segreto non compare: risposte v1, giornale del servizio, audit, dynamic_routes e flow_runs"
+check "marcatore assente da risposte, giornale, audit, dynamic_routes e flow_runs" test "$(f5c_leaks)" = "0"
+check "MongoDB: instradamenti ed esecuzioni presenti, audit dynamic_route.* (la prova non è vuota)" \
+    grep -qE '^instradamenti=[1-9][0-9]* esecuzioni=[1-9][0-9]* audit=[0-9]+ audit-instradamenti=[1-9][0-9]*' /root/f5c-dump.txt
+# f5c_audit <espressione Python>: valutata su a, le coppie (azione, soggetto)
+# delle voci dynamic_route.* del dump.
+f5c_audit() {
+    python3 -c '
+import json, sys
+a = []
+for line in open(sys.argv[1], encoding="utf-8"):
+    if line.startswith("voce "):
+        try:
+            e = json.loads(line[5:])
+        except ValueError:
+            continue
+        if str(e.get("action", "")).startswith("dynamic_route."):
+            a.append((e["action"], e.get("subject")))
+print(eval(sys.argv[2]))' /root/f5c-dump.txt "$1"
+}
+echo "   | audit dynamic_route.*: $(f5c_audit 'a' | cut -c1-1500)"
+check "l'audit ha dynamic_route.create con soggetto f5c_moroso e dynamic_route.update con soggetto «f5c_moroso: <campi>» (passi)" \
+    test "$(f5c_audit '(a.count(("dynamic_route.create", "f5c_moroso")), any(x == "dynamic_route.update" and y.startswith("f5c_moroso: ") for x, y in a), any(x == "dynamic_route.update" and "passi" in y for x, y in a))')" = "(1, True, True)"
+check "l'audit non scrive i passi: nessun «/f5c/crm» in una voce dynamic_route.*" \
+    not grep -qE '^voce .*"action":"dynamic_route\.[a-z]+".*f5c/crm' /root/f5c-dump.txt
+check "flow_runs: nessun valore Bearer" not grep -qE '^esecuzione .*Bearer' /root/f5c-dump.txt
+
+echo "-- 16. backup: dynamic_routes presente; ripristino a freddo e nuova chiamata dal moroso verso A"
+f5c_status=$(f5c_v backup POST /api/v1/platform/backup/run "$platform_cookie")
+check "POST /api/v1/platform/backup/run -> 202 (stato $f5c_status)" test "$f5c_status" = "202"
+f5c_backup=$(v_get f5c backup 'd["name"]')
+check "il backup $f5c_backup finisce entro 90 s ed è leggibile" \
+    wait_for 90 bk_state_is "[(f['readable']) for f in d['files'] if f['name'] == '$f5c_backup'] + [(d['last_run'] or {}).get('succeeded')]" "[True, True]"
+f5c_age=$(bk_age_dir || true)
+grep '^AGE-SECRET-KEY-PQ-1' "$bk_keys" | head -n 1 >"$f5c_tmp/identita.txt"
+chmod 0600 "$f5c_tmp/identita.txt"
+check "decifratura del backup con l'identità della macchina" \
+    "$f5c_age/age" -d -i "$f5c_tmp/identita.txt" -o "$f5c_tmp/backup.tar.gz" "$bk_dir/$f5c_backup"
+rm -f "$f5c_tmp/identita.txt"
+tar -tzf "$f5c_tmp/backup.tar.gz" >"$f5c_tmp/backup.list" 2>/dev/null || true
+check "il backup contiene mongo/tenant_$tenant_slug/dynamic_routes.bson" \
+    test "$(grep -cxF "mongo/tenant_$tenant_slug/dynamic_routes.bson" "$f5c_tmp/backup.list")" = "1"
+check "il backup non contiene flow_runs (dati di esercizio)" test "$(grep -c 'flow_runs' "$f5c_tmp/backup.list" || true)" = "0"
+check "il marcatore del segreto non è in chiaro nel backup" \
+    test "$(tar -xzOf "$f5c_tmp/backup.tar.gz" | grep -acF -- "$f5c_marker" || true)" = "0"
+rm -f "$f5c_tmp/backup.tar.gz"
+check "il servizio ($init_system) si ferma" svc_stop
+check "servizio e Asterisk fermi entro 60 s" wait_for 60 bk_stopped
+f5c_status=$(bk_cli f5c-ripristino "$tui_bin" restore "$bk_dir/$f5c_backup" --si --config "$config_file")
+bk_show f5c-ripristino
+check "yggdrasil restore --si: codice 0 (codice $f5c_status)" test "$f5c_status" = "0"
+check "il servizio ($init_system) riparte: sano, con Asterisk e ARI" bk_up
+check "yggdrasil-heimdall connessa ad ARI" f5c_asterisk_up
+check "sessioni di nuovo valide (mrossi, piattaforma, lettore)" f5c_relogin 2
+check "i telefoni A e B si registrano di nuovo" f5c_rereg
+check "il dialplan ha di nuovo il context di f5c_moroso" \
+    wait_for 40 eval 'ast_cli "dialplan show tenant-$tenant_slug-dyn_f5c_moroso" | grep -q "Stasis(yggdrasil-heimdall"'
+ui_status=$(f5c_v dopo-ripristino GET "/api/v1/dynamic-routes/${f5c_id[f5c_moroso]}" "$f5c_admin")
+check "f5c_moroso tornato con lo stesso id, 2 passi, nessun problema (stato $ui_status)" \
+    test "$ui_status $(v_get f5c dopo-ripristino '(d["name"], len(d["steps"]), d["problems"], d["fallback"]["number"])')" = "200 ('f5c_moroso', 2, [], '695')"
+f5c_rx_mark
+f5c_before=$(f5c_nruns f5c_moroso)
+f5c_inv=$(sipp_count tel f5cpa 'INVITE sip:')
+check "il moroso chiama $f5c_did dopo il ripristino: risponde A" f5c_pv f5cpm call "$f5c_did" 20
+check "A ha ricevuto un INVITE in più" f5c_count_above tel f5cpa 'INVITE sip:' "$f5c_inv"
+check "il moroso chiude" f5c_pv f5cpm bye
+check "una richiesta GET con Bearer al CRM (il segreto si decifra dopo il ripristino)" \
+    wait_for 10 f5c_rx_is 'len(r) == 1 and r[0]["headers"].get("authorization") == "Bearer " + os.environ["F5C_MARKER"]'
+check "registro: goto verso A, ramo then" \
+    wait_for 20 f5c_new_run_is f5c_moroso "$f5c_before" 'd["outcome"] == "goto" and d["destination"]["number"] == "694" and d["steps"][1]["branch"] == "then"'
+check "marcatore ancora assente da risposte, giornale, audit, dynamic_routes e flow_runs" test "$(f5c_leaks)" = "0"
+main_pid=$(svc_pid)
+pid_before=$(asterisk_pid)
+
+echo "-- 17. pulizia: rotte, instradamenti, coda, applicazione, utenti e ruoli, interni, audio, segreto, rete, CRM, telefoni"
+for f5c_name in f5c_moroso f5c_aperto; do
+    ui_status=$(f5c_v "pulizia-rotta-$f5c_name" DELETE "/api/v1/inbound-routes/$f5c_name" "$f5c_admin")
+    check "DELETE della rotta $f5c_name -> 204 (stato $ui_status)" test "$ui_status" = "204"
+done
+for f5c_name in f5c_b f5c_c1 f5c_c2 f5c_c3 f5c_aperto f5c_moroso; do
+    ui_status=$(f5c_v "pulizia-$f5c_name" DELETE "/api/v1/dynamic-routes/${f5c_id[$f5c_name]}" "$f5c_admin")
+    check "DELETE dell'instradamento $f5c_name -> 204 (stato $ui_status)" test "$ui_status" = "204"
+done
+ui_status=$(f5c_v pulizia-elenco GET "/api/v1/dynamic-routes?limit=200" "$f5c_admin")
+check "nessun instradamento resta (stato $ui_status)" test "$ui_status $(v_get f5c pulizia-elenco 'len(d["items"])')" = "200 0"
+ui_status=$(f5c_v pulizia-coda DELETE "/api/v1/queues/$f5c_queue" "$f5c_admin")
+check "DELETE della coda $f5c_queue -> 204 (stato $ui_status)" test "$ui_status" = "204"
+ui_status=$(f5c_v pulizia-app DELETE "/api/v1/applications/$f5c_app_id" "$f5c_admin")
+check "DELETE dell'applicazione f5c-app -> 204 (stato $ui_status)" test "$ui_status" = "204"
+ui_status=$(f5c_v pulizia-segreto DELETE "/api/v1/vault/secrets/$F5C_SECRET" "$f5c_admin")
+check "DELETE del segreto f5c-crm -> 204 (stato $ui_status)" test "$ui_status" = "204"
+ui_status=$(f5c_v pulizia-audio DELETE /api/v1/sounds/f5c_attesa "$f5c_admin")
+check "DELETE dell'audio f5c_attesa -> 204 (stato $ui_status)" test "$ui_status" = "204"
+f5c_ph f5cpa quit >/dev/null || true
+f5c_ph f5cpb quit >/dev/null || true
+f5c_pv f5cpm quit >/dev/null || true
+f5c_pv f5cpg quit >/dev/null || true
+for f5c_ext in "$f5c_ext_a" "$f5c_ext_b"; do
+    ui_status=$(f5c_v "pulizia-int-$f5c_ext" DELETE "/api/v1/extensions/$f5c_ext" "$f5c_admin")
+    check "DELETE dell'interno $f5c_ext -> 204 (stato $ui_status)" test "$ui_status" = "204"
+done
+for f5c_name in senza novault velenco lettore; do
+    f5c_uid_var="f5c_uid_$f5c_name"
+    ui_status=$(f5c_v "pulizia-utente-$f5c_name" DELETE "/api/v1/users/${!f5c_uid_var}" "$f5c_admin")
+    check "DELETE dell'utente f5c-$f5c_name -> 204 (stato $ui_status)" test "$ui_status" = "204"
+    ui_status=$(f5c_v "pulizia-ruolo-$f5c_name" DELETE "/api/v1/roles/f5c-$f5c_name" "$f5c_admin")
+    check "DELETE del ruolo f5c-$f5c_name -> 204 (stato $ui_status)" test "$ui_status" = "204"
+done
+ui_status=$(f5c_nets_put "$f5c_nets_old")
+check "PUT: le reti tornano com'erano -> 200 (stato $ui_status)" test "$ui_status" = "200"
+sipp_relay alt stop f5c-rx >/dev/null || true
+# /etc/hosts è un bind mount del container: sed -i non può rinominarlo.
+grep -v -e ' f5c-crm.test$' /etc/hosts >/root/f5c-hosts || true
+cat /root/f5c-hosts >/etc/hosts
+rm -f /root/f5c-hosts
+check "nessuna voce f5c-*.test in /etc/hosts" not grep -q 'f5c-[a-z]*.test' /etc/hosts
+rm -rf "$f5c_tmp"
+rm -f /root/ui-f5c-* /root/f5c-*
+check "nessun file f5c-* resta in /root né in /var/tmp (cookie, dump, giornale, audio, token)" \
+    test "$(find /root /var/tmp -maxdepth 1 \( -name 'f5c-*' -o -name 'ui-f5c-*' -o -name f5c \) | wc -l)" = "0"
+
+else
+    skip_section f5c
 fi
 if [ "$e2e_filtered" = 1 ]; then
     # Sezioni 16 saltate o riavvii di sezioni scelte: i PID di riferimento

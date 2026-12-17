@@ -105,6 +105,11 @@ pub(crate) fn actuator_error(error: ServiceError) -> ManageError {
             other => ManageError::at(other, INVALID_VALUE),
         },
         ServiceError::LimitReached { .. } => ManageError::general(texts::LIMIT_REACHED),
+        // Un attuatore in mezzo a una catena di instradamenti dinamici
+        // troppo lunga (pezzo 3 §11): il testo condiviso con la TUI.
+        ServiceError::ChainTooLong { .. } => {
+            ManageError::general(yggdrasil_ui::dynamic_routes::CHAIN_TOO_LONG)
+        }
         // Le righe le mostra l'editor (`update`); chi arriva qui non le
         // raccoglie e vede il messaggio generico dei passi.
         ServiceError::StepsInvalid { .. } => ManageError::at("steps", texts::INVALID_STEPS),
@@ -123,7 +128,7 @@ fn fail(error: ServiceError) -> ManageError {
 }
 
 /// Un campo del corpo non valido: 422 con il messaggio del campo.
-fn rejected(field: &str, message: &str) -> ManageError {
+pub(crate) fn rejected(field: &str, message: &str) -> ManageError {
     with_status(
         StatusCode::UNPROCESSABLE_ENTITY,
         ManageError::at(field, message),
@@ -131,7 +136,7 @@ fn rejected(field: &str, message: &str) -> ManageError {
 }
 
 /// Le righe d'errore dei passi, come le vede l'editor.
-fn rows_of(rows: Vec<yggdrasil_heimdall::error::StepIssue>) -> Vec<StepIssueRow> {
+pub(crate) fn rows_of(rows: Vec<yggdrasil_heimdall::error::StepIssue>) -> Vec<StepIssueRow> {
     rows.into_iter()
         .map(|row| StepIssueRow {
             path: row.path,
@@ -154,7 +159,7 @@ fn row_of(detail: &ActuatorDetail, last_outcome: Option<String>) -> ActuatorRow 
     }
 }
 
-fn run_row(run: FlowRunSummary) -> RunRow {
+pub(crate) fn run_row(run: FlowRunSummary) -> RunRow {
     RunRow {
         id: run.id,
         started_at: run.started_at.map_or(0, timestamp_seconds),
@@ -162,6 +167,7 @@ fn run_row(run: FlowRunSummary) -> RunRow {
         outcome: run.outcome,
         caller_number: run.caller_number,
         dialed: run.dialed,
+        fallback: run.fallback,
     }
 }
 
@@ -189,7 +195,9 @@ async fn resolve_id(guard: &TenantGuard, id_or_number: &str) -> Result<String, M
 }
 
 /// Le credenziali da scegliere in un passo `http`, solo con `Vault: Elenco`.
-async fn secret_choices(guard: &TenantGuard) -> Result<Option<Vec<SecretChoice>>, ManageError> {
+pub(crate) async fn secret_choices(
+    guard: &TenantGuard,
+) -> Result<Option<Vec<SecretChoice>>, ManageError> {
     if !guard.allowed(VAULT_ELENCO) {
         return Ok(None);
     }
@@ -427,6 +435,23 @@ mod tests {
         assert_eq!(
             actuator_error(ServiceError::Internal).message,
             SERVICE_UNAVAILABLE
+        );
+    }
+
+    #[test]
+    fn chain_too_long_shows_the_chain_text() {
+        // Salvare un attuatore in mezzo a una catena di instradamenti
+        // dinamici troppo lunga: pannello e TUI (stesso backend) vedono il
+        // testo della catena, non «servizio non disponibile».
+        let error = actuator_error(ServiceError::ChainTooLong {
+            path: vec!["dynamic_route a".to_string(), "actuator b".to_string()],
+        });
+        assert_eq!(error.message, yggdrasil_ui::dynamic_routes::CHAIN_TOO_LONG);
+        assert_eq!(error.field, None);
+        assert_eq!(error.sanitized(), error);
+        assert_eq!(
+            fail(ServiceError::ChainTooLong { path: Vec::new() }).message,
+            yggdrasil_ui::dynamic_routes::CHAIN_TOO_LONG
         );
     }
 

@@ -27,6 +27,7 @@ pub mod config_audit;
 pub mod contacts;
 pub(crate) mod contacts_common;
 pub mod cti;
+pub mod dynamic_routes;
 mod error;
 pub mod events;
 pub mod extensions;
@@ -64,12 +65,75 @@ pub mod vault;
 pub mod voicemail;
 pub mod webhooks;
 
-pub use error::{PASSWORD_UNCHANGED, ServiceError, secret_in_use_message, secret_in_use_users};
+pub use error::{
+    PASSWORD_UNCHANGED, ServiceError, chain_too_long_message, secret_in_use_message,
+    secret_in_use_users,
+};
 
 use crate::tenant::AppState;
+use futures::future::BoxFuture;
+use mongodb::Database;
 use mongodb::bson::DateTime;
 use yggdrasil_telephony::TelephonyError;
+use yggdrasil_vault::{Reference, SecretReferences, VaultError};
 use yggdrasil_wire::Timestamp;
+
+/// Chi usa un segreto fra i flussi del tenant (spec §13 del pezzo 3):
+/// attuatori (`Reference { kind: "actuator", id, name: "<numero> <nome>" }`)
+/// e instradamenti dinamici (`Reference { kind: "dynamic_route", id, name:
+/// "<nome>" }`). È il registro dei riferimenti dello stato
+/// dell'applicazione: la cancellazione di un segreto in uso è rifiutata.
+pub struct FlowSecretReferences;
+
+/// Errore di telephony come errore del portafoglio, senza perdere il tipo
+/// dell'errore del database.
+fn vault_error(error: TelephonyError) -> VaultError {
+    match error {
+        TelephonyError::Db(error) => VaultError::Db(error.into()),
+        TelephonyError::Migration(error) => VaultError::Db(error),
+        other => VaultError::Io(std::io::Error::other(other.to_string())),
+    }
+}
+
+impl SecretReferences for FlowSecretReferences {
+    fn used_by<'a>(
+        &'a self,
+        db: &'a Database,
+        secret_id: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<Reference>, VaultError>> {
+        Box::pin(async move {
+            let uses = |steps: &[yggdrasil_wire::flow::Step]| {
+                actuators::secret_uses(steps)
+                    .iter()
+                    .any(|(_, auth)| auth.secret_id == secret_id)
+            };
+            let mut found: Vec<Reference> = yggdrasil_telephony::actuator::list_actuators(db)
+                .await
+                .map_err(vault_error)?
+                .into_iter()
+                .filter(|actuator| uses(&actuator.steps))
+                .map(|actuator| Reference {
+                    kind: actuators::FLOW_KIND,
+                    id: actuator.id.to_hex(),
+                    name: format!("{} {}", actuator.number, actuator.name),
+                })
+                .collect();
+            found.extend(
+                yggdrasil_telephony::dynamic_route::list_dynamic_routes(db)
+                    .await
+                    .map_err(vault_error)?
+                    .into_iter()
+                    .filter(|route| uses(&route.steps))
+                    .map(|route| Reference {
+                        kind: yggdrasil_heimdall::runs::FlowKind::DynamicRoute.as_str(),
+                        id: route.id.to_hex(),
+                        name: route.name,
+                    }),
+            );
+            Ok(found)
+        })
+    }
+}
 
 /// Data di MongoDB come [`Timestamp`] delle viste di `yggdrasil-wire`:
 /// `None` dove `try_to_rfc3339_string` non sa scriverla (fuori dagli anni

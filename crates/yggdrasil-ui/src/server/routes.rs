@@ -266,13 +266,15 @@ pub enum DestinationType {
     Conference,
     /// Attuatore (sequenza di passi), con l'elenco degli attuatori.
     Actuator,
+    /// Instradamento dinamico (sequenza di passi con ripiego), per nome.
+    DynamicRoute,
     /// Destinazione che il pannello non sa leggere: mostrata come tale, mai
     /// fra le scelte ([`DestinationType::ALL`]) né riscritta.
     Unsupported,
 }
 
 impl DestinationType {
-    pub const ALL: [DestinationType; 11] = [
+    pub const ALL: [DestinationType; 12] = [
         DestinationType::Extension,
         DestinationType::Queue,
         DestinationType::Ivr,
@@ -284,6 +286,7 @@ impl DestinationType {
         DestinationType::VoicemailMain,
         DestinationType::Conference,
         DestinationType::Actuator,
+        DestinationType::DynamicRoute,
     ];
 
     /// Valore nel modulo e nelle API REST.
@@ -300,6 +303,7 @@ impl DestinationType {
             DestinationType::VoicemailMain => "voicemail_main",
             DestinationType::Conference => "conference",
             DestinationType::Actuator => "actuator",
+            DestinationType::DynamicRoute => "dynamic_route",
             DestinationType::Unsupported => "unsupported",
         }
     }
@@ -323,6 +327,7 @@ impl DestinationType {
             DestinationType::VoicemailMain => "Accesso alla casella",
             DestinationType::Conference => "Conferenza",
             DestinationType::Actuator => "Attuatore",
+            DestinationType::DynamicRoute => "Instradamento dinamico",
             DestinationType::Unsupported => "Non gestita dal pannello",
         }
     }
@@ -338,6 +343,7 @@ impl DestinationType {
             DestinationType::Voicemail => format!("/{tenant}/admin/voicemail/{number}"),
             DestinationType::Conference => format!("/{tenant}/admin/conferences/{number}"),
             DestinationType::Actuator => format!("/{tenant}/admin/actuators/{number}"),
+            DestinationType::DynamicRoute => format!("/{tenant}/admin/dynamic-routes/{number}"),
             DestinationType::Hangup
             | DestinationType::External
             | DestinationType::VoicemailMain
@@ -395,23 +401,17 @@ impl DestinationOption {
     }
 }
 
-/// Dati per il modulo di una rotta in entrata: ogni elenco solo a chi vede
-/// il modulo relativo (`Trunks`, `Extensions`, `Queues`: `Elenco`).
+/// Dati per il modulo di una rotta in entrata e delle sue regole orarie: i
+/// trunk (`Trunks: Elenco`) e le scelte delle destinazioni dal costruttore
+/// comune degli altri moduli (Ruling 10 del pezzo 3), ogni elenco solo a chi
+/// vede il modulo relativo.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InboundFormOptions {
     pub trunks: Option<Vec<TrunkOption>>,
-    pub extensions: Option<Vec<DestinationOption>>,
-    pub queues: Option<Vec<DestinationOption>>,
-    /// IVR, ring group, audio (solo a chi vede il modulo).
+    /// Interni, code, IVR, ring group, audio, caselle, sale, attuatori,
+    /// instradamenti dinamici e classi per le uscite esterne.
     #[serde(default)]
-    pub ivrs: Option<Vec<DestinationOption>>,
-    #[serde(default)]
-    pub ring_groups: Option<Vec<DestinationOption>>,
-    #[serde(default)]
-    pub sounds: Option<Vec<DestinationOption>>,
-    /// Classi di servizio per le uscite esterne.
-    #[serde(default)]
-    pub classes: Vec<String>,
+    pub choices: super::call_apps::DestinationChoices,
 }
 
 /// Dati del modulo di una rotta in entrata: `did` è un numero oppure

@@ -83,7 +83,9 @@ async fn reconnection_emits_connected() {
         received[2].event,
         StasisEvent::Start {
             channel: "c1".to_string(),
-            args: vec!["park".to_string()]
+            args: vec!["park".to_string()],
+            context: None,
+            state: None,
         }
     );
     assert!(*attempts.lock().unwrap() >= 2);

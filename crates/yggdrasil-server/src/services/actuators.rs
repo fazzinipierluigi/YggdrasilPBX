@@ -22,8 +22,6 @@ use super::page::{Page, PageRequest, invalid_cursor, join_key, split_key};
 use super::users::{record_audit, with_admin_lock};
 use super::{ServiceError, audit, regenerate_and_reload, vault};
 use crate::tenant::{AppState, TenantContext};
-use futures::future::BoxFuture;
-use mongodb::Database;
 use mongodb::bson::oid::ObjectId;
 use mongodb::bson::{DateTime, doc};
 use yggdrasil_heimdall::error::StepIssue;
@@ -32,7 +30,7 @@ use yggdrasil_heimdall::runs::{self, FlowFilter, FlowRun, RunOutcome, StepRecord
 use yggdrasil_telephony::TelephonyError;
 use yggdrasil_telephony::actuator::{self as domain, Actuator};
 use yggdrasil_telephony::cdr::number::normalize;
-use yggdrasil_vault::{Reference, SecretDoc, SecretKind, SecretReferences, VaultError};
+use yggdrasil_vault::{SecretDoc, SecretKind};
 use yggdrasil_wire::Timestamp;
 use yggdrasil_wire::flow::{AuthMode, HttpAuth, Step, walk_steps};
 
@@ -46,54 +44,19 @@ use yggdrasil_wire::actuators::{FlowRunError, HttpRunRow, RunStepRow, VarRow};
 const MAX_PAGE: u32 = 200;
 
 /// Il tipo del registro per gli attuatori.
-const FLOW_KIND: &str = "actuator";
+pub(crate) const FLOW_KIND: &str = "actuator";
 
 const DUPLICATE_NAME: &str = "Esiste già un attuatore con questo nome.";
 const DUPLICATE_NUMBER: &str = "Il numero è già usato da un altro elemento.";
 
 // ---------------------------------------------------------------------------
-// Riferimenti ai segreti (spec §13.3)
+// Riferimenti ai segreti (spec §13.3; chi li legge è
+// [`super::FlowSecretReferences`], per attuatori e instradamenti)
 // ---------------------------------------------------------------------------
-
-/// Chi usa un segreto fra gli attuatori del tenant: `Reference { kind:
-/// "actuator", id, name: "<numero> <nome>" }`. Il pezzo 3 aggiunge gli
-/// instradamenti.
-pub struct ActuatorSecretReferences;
-
-impl SecretReferences for ActuatorSecretReferences {
-    fn used_by<'a>(
-        &'a self,
-        db: &'a Database,
-        secret_id: &'a str,
-    ) -> BoxFuture<'a, Result<Vec<Reference>, VaultError>> {
-        Box::pin(async move {
-            let actuators = domain::list_actuators(db)
-                .await
-                .map_err(|error| match error {
-                    TelephonyError::Db(error) => VaultError::Db(error.into()),
-                    TelephonyError::Migration(error) => VaultError::Db(error),
-                    other => VaultError::Io(std::io::Error::other(other.to_string())),
-                })?;
-            Ok(actuators
-                .into_iter()
-                .filter(|actuator| {
-                    secret_uses(&actuator.steps)
-                        .iter()
-                        .any(|(_, auth)| auth.secret_id == secret_id)
-                })
-                .map(|actuator| Reference {
-                    kind: FLOW_KIND,
-                    id: actuator.id.to_hex(),
-                    name: format!("{} {}", actuator.number, actuator.name),
-                })
-                .collect())
-        })
-    }
-}
 
 /// `(percorso, auth)` di ogni passo `http` con una credenziale, rami
 /// compresi. Il percorso è quello dei campi del JSON (`2.then.0`).
-fn secret_uses(steps: &[Step]) -> Vec<(String, &HttpAuth)> {
+pub(crate) fn secret_uses(steps: &[Step]) -> Vec<(String, &HttpAuth)> {
     let mut found = Vec::new();
     walk_steps(steps, &mut |path, step| {
         if let Step::Http(http) = step
@@ -109,15 +72,15 @@ fn secret_uses(steps: &[Step]) -> Vec<(String, &HttpAuth)> {
 // Aiuti
 // ---------------------------------------------------------------------------
 
-fn parse_id(id: &str) -> Result<ObjectId, ServiceError> {
+pub(crate) fn parse_id(id: &str) -> Result<ObjectId, ServiceError> {
     ObjectId::parse_str(id).map_err(|_| ServiceError::NotFound)
 }
 
-fn timestamp(date: DateTime) -> Option<Timestamp> {
+pub(crate) fn timestamp(date: DateTime) -> Option<Timestamp> {
     Some(Timestamp(date.timestamp_millis()))
 }
 
-fn non_empty(value: Option<String>) -> Option<String> {
+pub(crate) fn non_empty(value: Option<String>) -> Option<String> {
     value.filter(|text| !text.trim().is_empty())
 }
 
@@ -154,7 +117,7 @@ fn issue_row(path: impl Into<String>, message: impl Into<String>) -> StepIssue {
 }
 
 /// Le righe del 422 dei passi: `field: "steps"` e una riga per errore.
-fn steps_invalid(rows: Vec<StepIssue>) -> ServiceError {
+pub(crate) fn steps_invalid(rows: Vec<StepIssue>) -> ServiceError {
     ServiceError::StepsInvalid { rows }
 }
 
@@ -211,7 +174,10 @@ fn domain_error(error: TelephonyError) -> ServiceError {
 // ---------------------------------------------------------------------------
 
 /// Con un `auth` nel corpo serve `Vault: Scrittura` (403 senza).
-fn require_vault_write(steps: &[Step], may_use_secrets: bool) -> Result<(), ServiceError> {
+pub(crate) fn require_vault_write(
+    steps: &[Step],
+    may_use_secrets: bool,
+) -> Result<(), ServiceError> {
     if !may_use_secrets && !secret_uses(steps).is_empty() {
         return Err(ServiceError::Forbidden);
     }
@@ -222,7 +188,7 @@ fn require_vault_write(steps: &[Step], may_use_secrets: bool) -> Result<(), Serv
 /// compatibile con `mode` (`basic` solo con `basic`; gli altri solo con
 /// `token`; `database` mai). Il percorso è quello del campo
 /// (`steps.2.auth.secret_id`).
-async fn secret_issues(
+pub(crate) async fn secret_issues(
     tenant: &TenantContext,
     steps: &[Step],
 ) -> Result<Vec<StepIssue>, ServiceError> {
@@ -275,13 +241,13 @@ async fn vault_secret(
 
 /// Segnalazioni del dettaglio: segreti citati che mancano o che non si
 /// decifrano con la chiave corrente. Testo senza valori.
-async fn problems_of(
+pub(crate) async fn problems_of(
     state: &AppState,
     tenant: &TenantContext,
-    actuator: &Actuator,
+    steps: &[Step],
 ) -> Result<Vec<String>, ServiceError> {
     let mut problems = Vec::new();
-    for (path, auth) in secret_uses(&actuator.steps) {
+    for (path, auth) in secret_uses(steps) {
         match vault::decryptable(state, tenant, &auth.secret_id).await {
             Ok(true) => {}
             Ok(false) => problems.push(format!(
@@ -421,27 +387,34 @@ pub async fn list(
     let page = Page::from_overfetch(found, limit, |actuator: &Actuator| actuator.number.clone());
     let mut items = Vec::with_capacity(page.items.len());
     for actuator in &page.items {
-        let last = runs::list_runs(
-            &tenant.db,
-            FlowFilter {
-                kind: FLOW_KIND,
-                id: actuator.id,
-            },
-            None,
-            None,
-            None,
-            1,
-        )
-        .await
-        .map_err(ServiceError::internal)?
-        .first()
-        .map(|run| run.outcome);
+        let last = last_outcome(tenant, FLOW_KIND, actuator.id).await?;
         items.push(summary_of(actuator, last));
     }
     Ok(Page {
         items,
         next_after: page.next_after,
     })
+}
+
+/// L'esito dell'ultima esecuzione registrata del flusso `kind`/`id`.
+pub(crate) async fn last_outcome(
+    tenant: &TenantContext,
+    kind: &str,
+    id: ObjectId,
+) -> Result<Option<RunOutcome>, ServiceError> {
+    Ok(runs::list_runs(
+        &tenant.db,
+        FlowFilter { kind, id },
+        None,
+        None,
+        None,
+        None,
+        1,
+    )
+    .await
+    .map_err(ServiceError::internal)?
+    .first()
+    .map(|run| run.outcome))
 }
 
 /// Dettaglio, con le segnalazioni sui segreti.
@@ -451,7 +424,7 @@ pub async fn get(
     id: &str,
 ) -> Result<ActuatorDetail, ServiceError> {
     let actuator = find(tenant, &parse_id(id)?).await?;
-    let problems = problems_of(state, tenant, &actuator).await?;
+    let problems = problems_of(state, tenant, &actuator.steps).await?;
     Ok(detail_of(actuator, problems))
 }
 
@@ -534,7 +507,7 @@ pub async fn create(
         created.number
     );
     regenerate_and_reload(state).await?;
-    let problems = problems_of(state, tenant, &created).await?;
+    let problems = problems_of(state, tenant, &created.steps).await?;
     Ok(detail_of(created, problems))
 }
 
@@ -643,7 +616,7 @@ pub async fn update(
         );
         regenerate_and_reload(state).await?;
     }
-    let problems = problems_of(state, tenant, &after).await?;
+    let problems = problems_of(state, tenant, &after.steps).await?;
     Ok(detail_of(after, problems))
 }
 
@@ -688,7 +661,7 @@ pub async fn delete(
 // ---------------------------------------------------------------------------
 
 /// Paese predefinito del tenant, per normalizzare i numeri da mascherare.
-async fn settings_country(tenant: &TenantContext) -> Result<String, ServiceError> {
+pub(crate) async fn settings_country(tenant: &TenantContext) -> Result<String, ServiceError> {
     Ok(yggdrasil_telephony::settings::get_settings(&tenant.db)
         .await
         .map_err(ServiceError::internal)?
@@ -749,6 +722,7 @@ async fn run_summary(
             )
             .await?,
         ),
+        fallback: run.fallback,
     })
 }
 
@@ -795,8 +769,42 @@ pub async fn runs(
 ) -> Result<Page<FlowRunSummary>, ServiceError> {
     let oid = parse_id(id)?;
     find(tenant, &oid).await?;
-    let limit = page.limit.clamp(1, MAX_PAGE);
-    let cursor = match &page.after {
+    flow_runs(
+        tenant,
+        FlowFilter {
+            kind: FLOW_KIND,
+            id: oid,
+        },
+        RunQuery {
+            page,
+            outcome,
+            since,
+            fallback: None,
+        },
+        personal_data,
+    )
+    .await
+}
+
+/// Filtri del registro di un flusso (Ruling P7: `fallback` solo per gli
+/// instradamenti dinamici).
+pub(crate) struct RunQuery {
+    pub page: PageRequest,
+    pub outcome: Option<RunOutcome>,
+    pub since: Option<DateTime>,
+    pub fallback: Option<bool>,
+}
+
+/// Il registro di un flusso già trovato: pagina a cursore, dalla più
+/// recente, senza passi, numeri mascherati senza `personal_data`.
+pub(crate) async fn flow_runs(
+    tenant: &TenantContext,
+    flow: FlowFilter<'_>,
+    query: RunQuery,
+    personal_data: bool,
+) -> Result<Page<FlowRunSummary>, ServiceError> {
+    let limit = query.page.limit.clamp(1, MAX_PAGE);
+    let cursor = match &query.page.after {
         Some(key) => {
             let (millis, run_id) = split_key(key).ok_or_else(invalid_cursor)?;
             let millis: i64 = millis.parse().map_err(|_| invalid_cursor())?;
@@ -807,12 +815,10 @@ pub async fn runs(
     };
     let found = runs::list_runs(
         &tenant.db,
-        FlowFilter {
-            kind: FLOW_KIND,
-            id: oid,
-        },
-        outcome,
-        since,
+        flow,
+        query.outcome,
+        query.since,
+        query.fallback,
         cursor,
         i64::from(limit) + 1,
     )
@@ -848,10 +854,25 @@ pub async fn run(
     let oid = parse_id(id)?;
     let run_oid = parse_id(run_id)?;
     find(tenant, &oid).await?;
-    let flow = FlowFilter {
-        kind: FLOW_KIND,
-        id: oid,
-    };
+    flow_run(
+        tenant,
+        FlowFilter {
+            kind: FLOW_KIND,
+            id: oid,
+        },
+        run_oid,
+        personal_data,
+    )
+    .await
+}
+
+/// Un'esecuzione di un flusso già trovato, con i passi; 404 se non è sua.
+pub(crate) async fn flow_run(
+    tenant: &TenantContext,
+    flow: FlowFilter<'_>,
+    run_oid: ObjectId,
+    personal_data: bool,
+) -> Result<FlowRunDetail, ServiceError> {
     let run = runs::get_run(&tenant.db, flow, run_oid)
         .await
         .map_err(ServiceError::internal)?

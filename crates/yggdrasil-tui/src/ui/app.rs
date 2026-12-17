@@ -45,10 +45,10 @@ use crate::ui::sounds::SoundSave;
 use crate::ui::status;
 use crate::ui::trunk_pricing::PricingSave;
 use crate::ui::{
-    actuator_steps, actuators, applications, backup, classes, extensions, follow_me,
-    inbound_routes, ivrs, outbound_routes, paging, parking, password, personal_tokens, phone_keys,
-    phones, provisioning, queues, ring_groups, roles, route_rules, schedules, secretary_filter,
-    security, settings, sounds, trunk_pricing, trunks, users, vault, webhooks,
+    actuator_steps, actuators, applications, backup, classes, dynamic_routes, extensions,
+    follow_me, inbound_routes, ivrs, outbound_routes, paging, parking, password, personal_tokens,
+    phone_keys, phones, provisioning, queues, ring_groups, roles, route_rules, schedules,
+    secretary_filter, security, settings, sounds, trunk_pricing, trunks, users, vault, webhooks,
 };
 
 pub use crate::ui::poll::Poll;
@@ -183,7 +183,8 @@ pub enum Purpose {
     Firmware,
     /// Risposta della finestra dei webhook di un'applicazione.
     Webhooks(webhooks::WebhookCall),
-    /// Risposta di una finestra dell'attuatore (passi o registro).
+    /// Risposta di una finestra di un flusso (passi o registro), attuatore
+    /// o instradamento dinamico.
     Actuator(actuators::ActuatorCall),
     /// Rilettura dell'HTTP in chiaro prima di salvare il modulo aperto del
     /// provisioning: se sul server era spento si chiede la conferma.
@@ -312,8 +313,11 @@ pub enum Submit {
     Vault(vault::VaultSave),
     /// Attuatore nuovo o impostazioni di un attuatore.
     Actuator(actuators::ActuatorSave),
-    /// Modulo di un passo nella finestra dei passi: si applica alla lista
-    /// aperta e non parte come chiamata.
+    /// Instradamento dinamico nuovo o sue impostazioni.
+    DynamicRoute(dynamic_routes::RouteSave),
+    /// Modulo di un passo nella finestra dei passi (attuatore o
+    /// instradamento): si applica alla lista aperta e non parte come
+    /// chiamata.
     ActuatorStep,
     /// Cambio della propria password.
     PasswordChange,
@@ -408,6 +412,7 @@ impl Submit {
             Self::WebhookNetwork(current) => security::webhook_network_op(current, form),
             Self::Vault(save) => vault::op(save, form),
             Self::Actuator(save) => actuators::op(save, form),
+            Self::DynamicRoute(save) => dynamic_routes::op(save, form),
             Self::ActuatorStep => Err(ManageError::general(
                 yggdrasil_ui::server::SERVICE_UNAVAILABLE,
             )),
@@ -497,6 +502,7 @@ impl Submit {
             Self::WebhookNetwork(_) => security::webhook_network_done(),
             Self::Vault(save) => vault::done(save),
             Self::Actuator(save) => actuators::done(save),
+            Self::DynamicRoute(save) => dynamic_routes::done(save),
             Self::ActuatorStep => String::new(),
             Self::PasswordChange => password::done(),
             Self::PlatformUser(save) => users::platform_done(save),
@@ -645,10 +651,11 @@ pub enum Overlay {
     /// Webhook di un'applicazione: elenco, schermata del webhook e
     /// consegne. Non porta mai un segreto.
     Webhooks(Box<webhooks::WebhooksScreen>),
-    /// Editor dei passi di un attuatore: la lista in lavorazione, le
+    /// Editor dei passi di un attuatore o di un instradamento dinamico
+    /// (la modalità sta nella finestra): la lista in lavorazione, le
     /// finestre dei suoi moduli. Non porta mai un segreto.
     ActuatorSteps(Box<actuator_steps::StepsScreen>),
-    /// Registro delle esecuzioni di un attuatore.
+    /// Registro delle esecuzioni di un attuatore o di un instradamento.
     ActuatorRuns(Box<actuators::RunsScreen>),
 }
 

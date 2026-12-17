@@ -27,6 +27,9 @@ pub struct DestinationChoices {
     /// Attuatori, con `Actuators: Elenco`.
     #[serde(default)]
     pub actuators: Option<Vec<DestinationOption>>,
+    /// Instradamenti dinamici (il nome), con `DynamicRoutes: Elenco`.
+    #[serde(default)]
+    pub dynamic_routes: Option<Vec<DestinationOption>>,
     /// Classi di servizio per le uscite esterne.
     pub classes: Vec<String>,
 }

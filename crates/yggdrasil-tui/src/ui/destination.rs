@@ -82,6 +82,8 @@ fn options_of(choices: &DestinationChoices, kind: DestinationType) -> Option<&[D
         DestinationType::Voicemail => choices.voicemail.as_deref(),
         DestinationType::Conference => choices.conferences.as_deref(),
         DestinationType::Actuator => choices.actuators.as_deref(),
+        // Il nome, con `DynamicRoutes: Elenco`; senza, si scrive.
+        DestinationType::DynamicRoute => choices.dynamic_routes.as_deref(),
         DestinationType::Hangup
         | DestinationType::External
         | DestinationType::VoicemailMain

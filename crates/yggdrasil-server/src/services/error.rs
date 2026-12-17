@@ -31,6 +31,14 @@ pub fn secret_in_use_users(references: &[Reference]) -> Vec<String> {
         .collect()
 }
 
+/// Messaggio di [`ServiceError::ChainTooLong`]: il percorso della catena.
+pub fn chain_too_long_message(path: &[String]) -> String {
+    format!(
+        "Catena di instradamenti dinamici troppo lunga: {}.",
+        path.join(" → ")
+    )
+}
+
 /// Errore di un'operazione dello strato di servizio.
 ///
 /// `field` è il nome del campo del modulo (lo stesso del form REST) a cui
@@ -160,6 +168,10 @@ pub enum ServiceError {
     /// `validation` su `steps` con `rows` nella v1): heimdall, telephony e
     /// il servizio (segreti) sommano le loro righe (Ruling P3 e P11).
     StepsInvalid { rows: Vec<StepIssue> },
+    /// Il salvataggio allungherebbe oltre il massimo una catena di
+    /// instradamenti dinamici collegati da passi automatici (spec del pezzo 3
+    /// §11): 409, `chain_too_long` nella v1 con il percorso in `users`.
+    ChainTooLong { path: Vec<String> },
     /// Errore interno, dettagli solo nel log (500).
     Internal,
 }
@@ -190,6 +202,7 @@ impl ServiceError {
             | ServiceError::UnsupportedAuthSource
             | ServiceError::LimitReached { .. }
             | ServiceError::SecretInUse { .. }
+            | ServiceError::ChainTooLong { .. }
             | ServiceError::TokenLimit { .. } => StatusCode::CONFLICT,
             ServiceError::Forbidden | ServiceError::PasswordChangeRequired => StatusCode::FORBIDDEN,
             ServiceError::Unavailable { .. }
@@ -222,7 +235,8 @@ impl ServiceError {
     /// diventa `malformed` (400 per le entità di Fase 0, 422 per le rotte),
     /// `InvalidValue` e `Cycle` sempre `Invalid` (422),
     /// `ExternalClassRequired` la sua variante (422), `InUse` resta `InUse`
-    /// (409); il resto è interno.
+    /// (409), `ChainTooLong` la sua variante (409), `InvalidFallback`
+    /// `Invalid` su `fallback` (422); il resto è interno.
     pub(crate) fn from_validation(
         error: TelephonyError,
         field: &'static str,
@@ -241,6 +255,11 @@ impl ServiceError {
                 message: error.to_string(),
             },
             TelephonyError::InUse(by) => ServiceError::InUse { by },
+            TelephonyError::ChainTooLong(path) => ServiceError::ChainTooLong { path },
+            error @ TelephonyError::InvalidFallback(_) => ServiceError::Invalid {
+                field: "fallback",
+                message: error.to_string(),
+            },
             error => ServiceError::internal(error),
         }
     }
@@ -296,6 +315,9 @@ impl IntoResponse for ServiceError {
                 .into_response(),
             ServiceError::SecretInUse { references } => {
                 (status, secret_in_use_message(&references)).into_response()
+            }
+            ServiceError::ChainTooLong { path } => {
+                (status, chain_too_long_message(&path)).into_response()
             }
             ServiceError::InUse { by } => {
                 tracing::info!("cancellazione rifiutata: in uso da {}", by.join(", "));

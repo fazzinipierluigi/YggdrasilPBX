@@ -10,7 +10,7 @@
 //! su `number` viene da [`crate::TELEPHONY_MIGRATIONS`] (versione 7).
 
 use crate::error::TelephonyError;
-use crate::references::{CallStep, Ref, StepKind, ensure_number_free, reject_cycle};
+use crate::references::{CallStep, Ref, StepKind, check_call_graph, ensure_number_free};
 use crate::route::{Destination, check_destinations, validate_destination};
 use crate::validation::{validate_identifier, validate_name};
 use mongodb::Database;
@@ -189,7 +189,7 @@ async fn check_ivr(db: &Database, ivr: &Ivr) -> Result<(), TelephonyError> {
     // Il giro prima dell'esistenza: un IVR nuovo che torna su sé stesso è
     // un giro, non una destinazione mancante.
     let steps: Vec<CallStep<'_>> = ivr.steps().collect();
-    reject_cycle(db, own.clone(), &steps).await?;
+    check_call_graph(db, own.clone(), &steps).await?;
     // Un'opzione che torna sullo stesso IVR («ripeti il menu») esiste già
     // anche quando l'IVR è nuovo.
     let destinations: Vec<&Destination> = ivr

@@ -14,7 +14,7 @@ use yggdrasil_acl::{Level, Module};
 use yggdrasil_heimdall::runs::{FlowRef, FlowRun, RunOutcome, start_run};
 use yggdrasil_server::AppState;
 use yggdrasil_server::api_v1::openapi;
-use yggdrasil_server::services::actuators::ActuatorSecretReferences;
+use yggdrasil_server::services::FlowSecretReferences;
 use yggdrasil_telephony::actuator::{ACTUATORS_COLLECTION, Actuator, ActuatorLimits};
 use yggdrasil_vault::Vault;
 
@@ -37,7 +37,7 @@ async fn env() -> Env {
         vault: Vault::load(data.path()).unwrap(),
         ..cfx.state().clone()
     }
-    .with_secret_references(std::sync::Arc::new(ActuatorSecretReferences));
+    .with_secret_references(std::sync::Arc::new(FlowSecretReferences));
     let router = yggdrasil_server::api_v1::router(state);
     let (_, admin) = cfx.admin().await;
     Env {
@@ -465,6 +465,7 @@ fn run_doc(actuator: &Value, started: i64, outcome: RunOutcome) -> FlowRun {
         destination: None,
         error: None,
         steps: Vec::new(),
+        fallback: false,
     }
 }
 

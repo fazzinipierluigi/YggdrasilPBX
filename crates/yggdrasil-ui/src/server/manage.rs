@@ -88,6 +88,9 @@ pub struct Permissions {
     /// Attuatori (Fase 5, pezzo 2).
     #[serde(default)]
     pub actuators: AccessLevel,
+    /// Instradamenti dinamici (Fase 5, pezzo 3).
+    #[serde(default)]
+    pub dynamic_routes: AccessLevel,
 }
 
 impl Permissions {
@@ -118,6 +121,7 @@ impl Permissions {
             web_cti: level,
             vault: level,
             actuators: level,
+            dynamic_routes: level,
         }
     }
 }
@@ -148,7 +152,8 @@ pub struct ManageError {
     pub field: Option<String>,
     pub message: String,
     /// Chi blocca l'operazione, uno per voce («Attuatore 600 Cancello»):
-    /// solo con [`crate::vault::IN_USE`], mostrato come elenco dall'avviso
+    /// solo con [`crate::vault::IN_USE`] o [`crate::dynamic_routes::IN_USE`],
+    /// mostrato come elenco dall'avviso
     /// ([`ManageError::sanitized`] lo toglie da ogni altro messaggio).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub users: Vec<String>,
@@ -208,7 +213,9 @@ impl ManageError {
         }
         // L'elenco di chi blocca viaggia solo con il suo messaggio, in poche
         // voci di testo corto senza caratteri di controllo.
-        let users = if self.message == crate::vault::IN_USE {
+        let users = if self.message == crate::vault::IN_USE
+            || self.message == crate::dynamic_routes::IN_USE
+        {
             self.users
                 .iter()
                 .filter(|user| {
@@ -841,6 +848,15 @@ pub const MANAGE_MESSAGES: &[&str] = &[
     crate::actuators::INVALID_STEPS,
     crate::actuators::INVALID_PAYLOAD,
     crate::actuators::VAULT_WRITE_REQUIRED,
+    // Instradamenti dinamici (Fase 5, pezzo 3): testi condivisi con la TUI.
+    crate::dynamic_routes::NOT_FOUND,
+    crate::dynamic_routes::INVALID_NAME,
+    crate::dynamic_routes::CLASS_REQUIRED,
+    crate::dynamic_routes::INVALID_FALLBACK,
+    crate::dynamic_routes::DUPLICATE_NAME,
+    crate::dynamic_routes::LIMIT_REACHED,
+    crate::dynamic_routes::CHAIN_TOO_LONG,
+    crate::dynamic_routes::IN_USE,
     INVALID_RECORDING_RETENTION,
     INVALID_RECORD_MODE,
     MISSING_ANNOUNCE_SOUND,
@@ -1209,6 +1225,9 @@ mod backend {
         pub vault: crate::server::vault::VaultBackend,
         /// Attuatori e registro delle esecuzioni (Fase 5, pezzo 2).
         pub actuators: crate::server::actuators::ActuatorsBackend,
+        /// Instradamenti dinamici e registro delle esecuzioni (Fase 5,
+        /// pezzo 3).
+        pub dynamic_routes: crate::server::dynamic_routes::DynamicRoutesBackend,
         /// Contatti personali dell'utente (Fase 3, pezzo 7).
         pub personal: crate::server::personal_contacts::PersonalContactsBackend,
         /// Non disturbare e stato manuale (Fase 4, pezzo 6).

@@ -4,7 +4,8 @@
 //! con il solo riaggancio, modifica delle impostazioni, eliminazione con
 //! conferma e due finestre: l'editor dei passi (tasto `s`, vedi
 //! [`crate::ui::actuator_steps`]) e il registro delle esecuzioni (tasto
-//! `r`) con il dettaglio di ognuna.
+//! `r`) con il dettaglio di ognuna. Il registro serve anche gli
+//! instradamenti dinamici (pezzo 3, spec §18), con la colonna «Ripiego».
 //!
 //! Le regole (§8-§13) le applica il servizio. Nessuna operazione esegue un
 //! passo (Ruling 27 della spec) e il valore di un segreto non c'è mai: un
@@ -19,8 +20,10 @@ use ratatui::text::Line;
 use serde_json::Value;
 
 use yggdrasil_ui::actuators as texts;
+use yggdrasil_ui::dynamic_routes as route_texts;
 use yggdrasil_ui::pages::dashboard::format_restart;
 use yggdrasil_ui::pages::manage::matches_search;
+use yggdrasil_ui::routing::destination_text;
 use yggdrasil_ui::server::{
     AccessLevel, ActuatorEditorView, ActuatorLimits, ActuatorRow, ActuatorsPage, ManageError,
     Permissions, RunDetailView, RunRow, RunsPage,
@@ -32,6 +35,7 @@ use crate::ui::actuator_steps::{StepsScreen, tree_lines};
 use crate::ui::app::{Action, Ctx, Effects, FormOverlay, Notice, Overlay, Purpose, Submit, decode};
 use crate::ui::confirm::{Confirm, Then};
 use crate::ui::destination::{sound_field, toggle_field};
+use crate::ui::flow_steps::FlowMode;
 use crate::ui::form::{Field, Form};
 use crate::ui::layout::{KeyHint, error_style, hint_spans, muted_style, popup, wrapped};
 use crate::ui::manage::{DetailKey, Kind, Opened, clip, fit, form_overlay, heading, item};
@@ -47,8 +51,8 @@ const MAX_NUMBER_CHARS: usize = 32;
 const RUNS_TITLE: &str = "Esecuzioni";
 const STEPS_LABEL: &str = "Passi";
 
-/// Risposta attesa dalle finestre dell'attuatore (con
-/// [`Purpose::Actuator`]). Il numero lega la risposta alla finestra che l'ha
+/// Risposta attesa dalle finestre di un flusso, attuatore o instradamento
+/// dinamico (con [`Purpose::Actuator`]). Il numero lega la risposta alla finestra che l'ha
 /// chiesta: una risposta per una finestra già chiusa si scarta.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActuatorCall {
@@ -517,10 +521,12 @@ struct RunOpen {
     scroll: u16,
 }
 
-/// Il registro delle esecuzioni di un attuatore.
+/// Il registro delle esecuzioni di un attuatore o di un instradamento.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunsScreen {
-    actuator_id: String,
+    mode: FlowMode,
+    /// Identificatore dell'attuatore o dell'instradamento.
+    flow_id: String,
     title: String,
     nr: u32,
     rows: Vec<RunRow>,
@@ -538,10 +544,21 @@ pub struct RunsScreen {
 const RUN_PAGE: u16 = 8;
 
 impl RunsScreen {
-    /// La finestra del registro, con la prima pagina da leggere.
+    /// La finestra del registro di un attuatore, con la prima pagina da
+    /// leggere.
     pub fn open(actuator_id: &str, title: &str) -> Effects {
+        Self::open_for(FlowMode::Actuator, actuator_id, title)
+    }
+
+    /// La finestra del registro di un instradamento dinamico.
+    pub fn open_route(route_id: &str, title: &str) -> Effects {
+        Self::open_for(FlowMode::DynamicRoute, route_id, title)
+    }
+
+    fn open_for(mode: FlowMode, flow_id: &str, title: &str) -> Effects {
         let screen = Self {
-            actuator_id: actuator_id.to_string(),
+            mode,
+            flow_id: flow_id.to_string(),
             title: title.to_string(),
             nr: 0,
             rows: Vec::new(),
@@ -572,13 +589,15 @@ impl RunsScreen {
         } else {
             String::new()
         };
+        let id = self.flow_id.clone();
+        let outcome = self.filter_code().to_string();
+        let op = match self.mode {
+            FlowMode::Actuator => Op::ActuatorRunsList { id, after, outcome },
+            FlowMode::DynamicRoute => Op::DynamicRouteRunsList { id, after, outcome },
+        };
         Action::Call {
             purpose: Purpose::Actuator(ActuatorCall::Runs(self.nr, append)),
-            op: Op::ActuatorRunsList {
-                id: self.actuator_id.clone(),
-                after,
-                outcome: self.filter_code().to_string(),
-            },
+            op,
         }
     }
 
@@ -607,9 +626,11 @@ impl RunsScreen {
                 let Some(row) = self.rows.get(self.selected) else {
                     return Some(Effects::default());
                 };
-                let op = Op::ActuatorRunGet {
-                    id: self.actuator_id.clone(),
-                    run_id: row.id.clone(),
+                let id = self.flow_id.clone();
+                let run_id = row.id.clone();
+                let op = match self.mode {
+                    FlowMode::Actuator => Op::ActuatorRunGet { id, run_id },
+                    FlowMode::DynamicRoute => Op::DynamicRouteRunGet { id, run_id },
                 };
                 self.nr = self.nr.wrapping_add(1);
                 self.run = Some(RunOpen {
@@ -712,7 +733,7 @@ impl RunsScreen {
         let [body, keys] =
             Layout::vertical([Constraint::Fill(1), Constraint::Length(2)]).areas(inner);
         let (lines, scroll) = match &self.run {
-            Some(run) => (run_lines(run), run.scroll),
+            Some(run) => (run_lines(run, self.mode), run.scroll),
             None => (self.list_lines(usize::from(body.height)), 0),
         };
         let max = u16::try_from(lines.len().saturating_sub(1)).unwrap_or(u16::MAX);
@@ -743,8 +764,14 @@ impl RunsScreen {
             }
             return lines;
         }
+        let routes = self.mode == FlowMode::DynamicRoute;
+        let fallback_head = if routes {
+            format!(" {}", fit(route_texts::COL_FALLBACK, 7))
+        } else {
+            String::new()
+        };
         lines.push(heading(&format!(
-            "  {} {} {} {} {}",
+            "  {} {} {}{fallback_head} {} {}",
             fit(texts::COL_STARTED, 22),
             fit(texts::COL_DURATION, 7),
             fit(texts::COL_OUTCOME, 20),
@@ -754,8 +781,13 @@ impl RunsScreen {
         let top = lines.len();
         for (index, row) in self.rows.iter().enumerate() {
             let selected = index == self.selected;
+            let fallback = match (routes, row.fallback) {
+                (false, _) => String::new(),
+                (true, true) => format!(" {}", fit(route_texts::FALLBACK_YES, 7)),
+                (true, false) => format!(" {}", fit(texts::NONE, 7)),
+            };
             let text = format!(
-                "{}{} {} {} {} {}",
+                "{}{} {} {}{fallback} {} {}",
                 if selected { "› " } else { "  " },
                 fit(&short_time(row.started_at), 22),
                 fit(&duration_label(row.duration_ms), 7),
@@ -784,7 +816,7 @@ impl RunsScreen {
 }
 
 /// Dati generali e passi eseguiti di un'esecuzione.
-fn run_lines(open: &RunOpen) -> Vec<Line<'static>> {
+fn run_lines(open: &RunOpen, mode: FlowMode) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
     if let Some(error) = &open.error {
         lines.push(Line::styled(error.clone(), error_style()));
@@ -829,14 +861,20 @@ fn run_lines(open: &RunOpen) -> Vec<Line<'static>> {
             .unwrap_or_else(|| texts::NONE.to_string()),
     ));
     lines.push(item(texts::RUN_CALL_ID, run.call_id.clone()));
+    if mode == FlowMode::DynamicRoute {
+        lines.push(item(
+            route_texts::COL_FALLBACK,
+            if summary.fallback {
+                route_texts::FALLBACK_YES
+            } else {
+                texts::NONE
+            },
+        ));
+    }
     if let Some(destination) = &run.destination {
         lines.push(item(
             texts::RUN_DESTINATION,
-            format!(
-                "{} {}",
-                destination.kind.as_storage_str(),
-                destination.number
-            ),
+            destination_text(destination.kind.as_storage_str(), &destination.number),
         ));
     }
     if let Some(error) = &run.error {

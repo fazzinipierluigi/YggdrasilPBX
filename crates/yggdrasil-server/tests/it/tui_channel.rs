@@ -8786,7 +8786,7 @@ async fn seeded_with_actuators() -> (common::TestMongo, Service) {
     let (mut state, control) = state_with(ctx, config_dir);
     state.vault = yggdrasil_vault::Vault::load(&dir.path().join("vault-data")).unwrap();
     let state = state.with_secret_references(std::sync::Arc::new(
-        yggdrasil_server::services::actuators::ActuatorSecretReferences,
+        yggdrasil_server::services::FlowSecretReferences,
     ));
     let service = start_with_state(dir, state, control, ServiceMode::Normal).await;
     let state = &service.state;
@@ -9173,6 +9173,7 @@ async fn tui_actuator_runs_masking() {
                 value: CALLER.to_string(),
             }],
         }],
+        fallback: false,
     };
     let db = service
         .state
@@ -9232,5 +9233,474 @@ async fn tui_actuator_runs_masking() {
         "{detail}"
     );
     assert_eq!(step["vars"][0]["value"], CALLER, "{detail}");
+    service.shutdown().await;
+}
+
+/// Servizio con gli instradamenti dinamici e il portafoglio: tenant `acme`
+/// con le migrazioni del portafoglio, i riferimenti ai segreti dei flussi e
+/// gli utenti `nobody` (solo `Vault: Elenco`), `lister` (`DynamicRoutes:
+/// Elenco`), `reader` (`DynamicRoutes: Lettura`), `writer` (`DynamicRoutes`
+/// e `Vault: Scrittura`), `vlister` (`DynamicRoutes: Scrittura`, `Vault:
+/// Elenco`) e `auditor` (`DynamicRoutes: Lettura`, `PersonalData:
+/// Lettura`).
+async fn seeded_with_dynamic_routes() -> (common::TestMongo, Service) {
+    let mongo = common::start().await;
+    let ctx = yggdrasil_db::MongoContext::connect(&mongo.uri)
+        .await
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let config_dir = dir.path().join("asterisk-etc");
+    std::fs::create_dir_all(&config_dir).unwrap();
+    let (mut state, control) = state_with(ctx, config_dir);
+    state.vault = yggdrasil_vault::Vault::load(&dir.path().join("vault-data")).unwrap();
+    let state = state.with_secret_references(std::sync::Arc::new(
+        yggdrasil_server::services::FlowSecretReferences,
+    ));
+    let service = start_with_state(dir, state, control, ServiceMode::Normal).await;
+    let state = &service.state;
+    add_tenant(state, "acme", TenantStatus::Active).await;
+    yggdrasil_db::apply_pending(
+        &state.mongo.tenant(&TenantSlug::parse("acme").unwrap()),
+        &yggdrasil_vault::VAULT_MIGRATIONS,
+    )
+    .await
+    .unwrap();
+    for (name, grants) in [
+        ("nobody", vec![(Module::Vault, Level::Elenco)]),
+        ("lister", vec![(Module::DynamicRoutes, Level::Elenco)]),
+        ("reader", vec![(Module::DynamicRoutes, Level::Lettura)]),
+        (
+            "writer",
+            vec![
+                (Module::DynamicRoutes, Level::Scrittura),
+                (Module::Vault, Level::Scrittura),
+            ],
+        ),
+        (
+            "vlister",
+            vec![
+                (Module::DynamicRoutes, Level::Scrittura),
+                (Module::Vault, Level::Elenco),
+            ],
+        ),
+        (
+            "auditor",
+            vec![
+                (Module::DynamicRoutes, Level::Lettura),
+                (Module::PersonalData, Level::Lettura),
+            ],
+        ),
+    ] {
+        add_user(state, "acme", name, grants).await;
+    }
+    (mongo, service)
+}
+
+/// Creazione di un instradamento col ripiego `fallback` e i passi `steps`.
+fn route_input(
+    name: &str,
+    fallback: yggdrasil_wire::destination::Destination,
+    steps: Vec<yggdrasil_wire::flow::Step>,
+) -> yggdrasil_wire::dynamic_routes::DynamicRouteInput {
+    yggdrasil_wire::dynamic_routes::DynamicRouteInput {
+        name: name.to_string(),
+        description: String::new(),
+        enabled: true,
+        fallback,
+        external_class: None,
+        limits: None,
+        steps,
+    }
+}
+
+fn hangup_destination() -> yggdrasil_wire::destination::Destination {
+    yggdrasil_wire::destination::Destination::new(
+        yggdrasil_wire::destination::DestinationKind::Hangup,
+        "",
+    )
+}
+
+fn dynamic_route_ops() -> Vec<Op> {
+    vec![
+        Op::DynamicRoutesList {
+            after: String::new(),
+        },
+        Op::DynamicRouteGet {
+            id: "moroso".into(),
+        },
+        Op::DynamicRouteCreate {
+            input: route_input(
+                "moroso",
+                hangup_destination(),
+                vec![yggdrasil_wire::flow::Step::Hangup],
+            ),
+        },
+        Op::DynamicRouteUpdate {
+            id: "moroso".into(),
+            patch: Default::default(),
+        },
+        Op::DynamicRouteDelete {
+            id: "moroso".into(),
+        },
+        Op::DynamicRouteRunsList {
+            id: "moroso".into(),
+            after: String::new(),
+            outcome: String::new(),
+        },
+        Op::DynamicRouteRunGet {
+            id: "moroso".into(),
+            run_id: "0".into(),
+        },
+    ]
+}
+
+/// Ogni operazione degli instradamenti chiede il suo livello di
+/// `DynamicRoutes`: chi non ha il modulo non fa nulla, `Elenco` legge solo
+/// l'elenco, `Lettura` non scrive.
+#[tokio::test]
+async fn tui_dynamic_routes_requires_module() {
+    let (_mongo, service) = seeded_with_dynamic_routes().await;
+    let mut nobody = login_as(&service, "acme", "nobody").await;
+    for op in dynamic_route_ops() {
+        assert_eq!(nobody.call(op.clone()).await, denied(), "{op:?}");
+    }
+    let mut lister = login_as(&service, "acme", "lister").await;
+    let list = lister
+        .call(Op::DynamicRoutesList {
+            after: String::new(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(list["items"], serde_json::json!([]), "{list}");
+    assert_eq!(list["can_write"], false, "{list}");
+    for op in dynamic_route_ops().into_iter().skip(1) {
+        assert_eq!(lister.call(op.clone()).await, denied(), "{op:?}");
+    }
+    let mut reader = login_as(&service, "acme", "reader").await;
+    for op in dynamic_route_ops().into_iter().skip(2).take(3) {
+        assert_eq!(reader.call(op.clone()).await, denied(), "{op:?}");
+    }
+    assert_ne!(
+        reader
+            .call(Op::DynamicRouteGet {
+                id: "moroso".into()
+            })
+            .await,
+        denied()
+    );
+    service.shutdown().await;
+}
+
+/// Creazione, scheda (anche dal nome, con `open_ends`), passi con una
+/// credenziale solo con `Vault: Scrittura`, la credenziale usata che dice
+/// da chi, un instradamento citato che non si cancella, registro con URL
+/// nascosto senza `PersonalData`, cancellazione.
+#[tokio::test]
+async fn tui_dynamic_routes_rows() {
+    use mongodb::bson::DateTime;
+    use mongodb::bson::oid::ObjectId;
+    use yggdrasil_heimdall::runs::{
+        FlowRef, FlowRun, HttpRecord, RunOutcome, StepRecord, StepResult, start_run,
+    };
+    use yggdrasil_wire::destination::{Destination, DestinationKind};
+    use yggdrasil_wire::dynamic_routes::DynamicRoutePatchInput;
+    use yggdrasil_wire::flow::{
+        AuthMode, CondOp, Condition, HttpAuth, HttpMethod, HttpStep, IfStep, Match, SetStep, Step,
+        WaitStep,
+    };
+    const CALLER: &str = "+393331234567";
+    let (_mongo, service) = seeded_with_dynamic_routes().await;
+    let mut writer = login_as(&service, "acme", "writer").await;
+
+    let created = writer
+        .call(Op::DynamicRouteCreate {
+            input: route_input("moroso", hangup_destination(), vec![Step::Hangup]),
+        })
+        .await
+        .unwrap();
+    assert_eq!(created["name"], "moroso", "{created}");
+    assert_eq!(created["enabled"], true, "{created}");
+    let id = created["id"].as_str().unwrap().to_string();
+    // Nome non valido: il testo del pannello.
+    let error = writer
+        .call(Op::DynamicRouteCreate {
+            input: route_input("new", hangup_destination(), vec![Step::Hangup]),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.message,
+        yggdrasil_ui::dynamic_routes::INVALID_NAME,
+        "{error:?}"
+    );
+
+    let list = writer
+        .call(Op::DynamicRoutesList {
+            after: String::new(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(list["items"][0]["name"], "moroso", "{list}");
+    assert_eq!(list["items"][0]["steps_count"], 1, "{list}");
+    assert_eq!(list["can_write"], true, "{list}");
+    // Dal nome come dall'id.
+    let view = writer
+        .call(Op::DynamicRouteGet {
+            id: "moroso".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(view["detail"]["id"], id, "{view}");
+    assert_eq!(
+        view["detail"]["fallback"],
+        serde_json::json!({"kind": "hangup", "number": ""})
+    );
+    assert_eq!(view["detail"]["open_ends"], serde_json::json!([]), "{view}");
+
+    // Un ramo aperto si salva e torna in `open_ends`.
+    let branch = Step::If(IfStep {
+        match_: Match::All,
+        conditions: vec![Condition {
+            var: "stato".to_string(),
+            op: CondOp::Eq,
+            value: Some("open".to_string()),
+        }],
+        then: vec![Step::Hangup],
+        else_: vec![Step::Wait(WaitStep { seconds: 1 })],
+    });
+    let rows = writer
+        .call(Op::DynamicRouteUpdate {
+            id: id.clone(),
+            patch: DynamicRoutePatchInput {
+                steps: Some(vec![
+                    Step::Set(SetStep {
+                        var: "stato".to_string(),
+                        value: "open".to_string(),
+                    }),
+                    branch,
+                ]),
+                ..DynamicRoutePatchInput::default()
+            },
+        })
+        .await
+        .unwrap();
+    assert_eq!(rows, serde_json::json!([]), "{rows}");
+    let view = writer
+        .call(Op::DynamicRouteGet { id: id.clone() })
+        .await
+        .unwrap();
+    assert_eq!(
+        view["detail"]["open_ends"],
+        serde_json::json!(["1.else"]),
+        "{view}"
+    );
+    // Un passo non valido: righe col percorso.
+    let rows = writer
+        .call(Op::DynamicRouteUpdate {
+            id: id.clone(),
+            patch: DynamicRoutePatchInput {
+                steps: Some(vec![Step::Wait(WaitStep { seconds: 0 })]),
+                ..DynamicRoutePatchInput::default()
+            },
+        })
+        .await
+        .unwrap();
+    assert!(
+        rows[0]["path"].as_str().unwrap().starts_with("steps.0"),
+        "{rows}"
+    );
+
+    // Un passo con una credenziale: solo con `Vault: Scrittura`.
+    let secret = writer
+        .call(Op::VaultSecretCreate {
+            input: secret_input("crm", "marcatore-instradamenti-ABCDEF123456"),
+        })
+        .await
+        .unwrap();
+    let secret_id = secret["id"].as_str().unwrap().to_string();
+    let http = Step::Http(HttpStep {
+        method: HttpMethod::Get,
+        url: "https://crm.example/moroso".to_string(),
+        headers: Vec::new(),
+        auth: Some(HttpAuth {
+            secret_id: secret_id.clone(),
+            mode: AuthMode::Bearer,
+            header_name: None,
+            param: None,
+        }),
+        body: None,
+        timeout_s: None,
+        any_status: false,
+        status_var: None,
+        extract: Vec::new(),
+        on_error: Vec::new(),
+    });
+    let mut vlister = login_as(&service, "acme", "vlister").await;
+    let error = vlister
+        .call(Op::DynamicRouteUpdate {
+            id: id.clone(),
+            patch: DynamicRoutePatchInput {
+                steps: Some(vec![http.clone(), Step::Hangup]),
+                ..DynamicRoutePatchInput::default()
+            },
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.message,
+        yggdrasil_ui::actuators::VAULT_WRITE_REQUIRED,
+        "{error:?}"
+    );
+    let saved = writer
+        .call(Op::DynamicRouteUpdate {
+            id: id.clone(),
+            patch: DynamicRoutePatchInput {
+                steps: Some(vec![http, Step::Hangup]),
+                ..DynamicRoutePatchInput::default()
+            },
+        })
+        .await
+        .unwrap();
+    assert_eq!(saved, serde_json::json!([]), "{saved}");
+    let view = writer
+        .call(Op::DynamicRouteGet { id: id.clone() })
+        .await
+        .unwrap();
+    assert!(
+        !view.to_string().contains("marcatore-instradamenti"),
+        "il valore non esce: {view}"
+    );
+    let error = writer
+        .call(Op::VaultSecretDelete {
+            id: secret_id.clone(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.users,
+        vec!["Instradamento dinamico moroso".to_string()],
+        "{error:?}"
+    );
+
+    // Un secondo instradamento che ripiega sul primo: il primo non si
+    // cancella e la risposta dice chi lo usa.
+    writer
+        .call(Op::DynamicRouteCreate {
+            input: route_input(
+                "capo",
+                Destination::new(DestinationKind::DynamicRoute, "moroso"),
+                vec![Step::Hangup],
+            ),
+        })
+        .await
+        .unwrap();
+    let error = writer
+        .call(Op::DynamicRouteDelete { id: id.clone() })
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.message,
+        yggdrasil_ui::dynamic_routes::IN_USE,
+        "{error:?}"
+    );
+    assert_eq!(
+        error.users,
+        vec!["Instradamento dinamico capo".to_string()],
+        "{error:?}"
+    );
+
+    // Registro: un'esecuzione finita al ripiego.
+    let run = FlowRun {
+        id: ObjectId::new(),
+        flow: FlowRef {
+            kind: "dynamic_route".to_string(),
+            id: ObjectId::parse_str(&id).unwrap(),
+            number: String::new(),
+            name: "moroso".to_string(),
+        },
+        call_id: "1700000000.1".to_string(),
+        caller_number: CALLER.to_string(),
+        dialed: "0612000700".to_string(),
+        started_at: DateTime::from_millis(1_700_000_000_000),
+        ended_at: Some(DateTime::from_millis(1_700_000_000_500)),
+        duration_ms: Some(500),
+        outcome: RunOutcome::Completed,
+        destination: None,
+        error: None,
+        steps: vec![StepRecord {
+            path: "0".to_string(),
+            kind: "http".to_string(),
+            started_ms: 0,
+            duration_ms: 100,
+            result: StepResult::Ok,
+            error: None,
+            http: Some(HttpRecord {
+                method: "GET".to_string(),
+                url: format!("https://crm.example/moroso/{CALLER}"),
+                status: Some(200),
+                bytes: Some(12),
+                request_body: None,
+                response_body: Some("{\"moroso\": false}".to_string()),
+            }),
+            branch: None,
+            condition_results: Vec::new(),
+            vars: Vec::new(),
+        }],
+        fallback: true,
+    };
+    let db = service
+        .state
+        .mongo
+        .tenant(&TenantSlug::parse("acme").unwrap());
+    start_run(&db, &run).await.unwrap();
+    let runs = writer
+        .call(Op::DynamicRouteRunsList {
+            id: id.clone(),
+            after: String::new(),
+            outcome: String::new(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(runs["items"][0]["fallback"], true, "{runs}");
+    assert_eq!(runs["personal_data"], false, "{runs}");
+    assert!(!runs.to_string().contains("1234567"), "{runs}");
+    let detail = writer
+        .call(Op::DynamicRouteRunGet {
+            id: id.clone(),
+            run_id: run.id.to_hex(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        detail["run"]["steps"][0]["http"]["url"],
+        Value::Null,
+        "{detail}"
+    );
+    let mut auditor = login_as(&service, "acme", "auditor").await;
+    let detail = auditor
+        .call(Op::DynamicRouteRunGet {
+            id: id.clone(),
+            run_id: run.id.to_hex(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        detail["run"]["steps"][0]["http"]["url"],
+        format!("https://crm.example/moroso/{CALLER}"),
+        "{detail}"
+    );
+
+    // Via il secondo, poi il primo.
+    assert_eq!(
+        writer
+            .call(Op::DynamicRouteDelete { id: "capo".into() })
+            .await,
+        Ok(Value::Null)
+    );
+    assert_eq!(
+        writer.call(Op::DynamicRouteDelete { id: id.clone() }).await,
+        Ok(Value::Null)
+    );
+    assert!(writer.call(Op::DynamicRouteGet { id }).await.is_err());
     service.shutdown().await;
 }

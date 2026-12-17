@@ -604,6 +604,8 @@ impl Harness {
             StasisEvent::Start {
                 channel: channel.to_string(),
                 args: args.split(',').map(str::to_string).collect(),
+                context: None,
+                state: None,
             },
         );
     }

@@ -80,6 +80,10 @@ pub struct RunRow {
     /// Mascherato, o `None`, senza `PersonalData: Lettura`.
     pub caller_number: Option<String>,
     pub dialed: Option<String>,
+    /// La chiamata è uscita verso il ripiego di un instradamento dinamico
+    /// (Fase 5, pezzo 3); sempre falso per gli attuatori.
+    #[serde(default)]
+    pub fallback: bool,
 }
 
 /// Pagina del registro.
