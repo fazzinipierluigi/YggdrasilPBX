@@ -27,6 +27,7 @@ pub mod config_audit;
 pub mod contacts;
 pub(crate) mod contacts_common;
 pub mod cti;
+pub mod dynamic_routes;
 mod error;
 pub mod events;
 pub mod extensions;

@@ -2071,7 +2071,8 @@ impl InboundTargets<'_> {
             | DestinationKind::External
             | DestinationKind::Voicemail
             | DestinationKind::VoicemailMain
-            | DestinationKind::Actuator => self
+            | DestinationKind::Actuator
+            | DestinationKind::DynamicRoute => self
                 .apps
                 .exists(destination)
                 .then(|| self.apps.steps(owner, destination, class)),

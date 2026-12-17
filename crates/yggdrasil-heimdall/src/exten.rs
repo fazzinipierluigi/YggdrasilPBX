@@ -50,6 +50,15 @@ mod tests {
         assert_eq!(goto_exten(&busy), "gc538c854dec6");
     }
 
+    /// Valore calcolato a mano con `sha256sum` sul JSON scritto qui: il
+    /// nome di un instradamento entra nel `number` come gli altri tipi.
+    #[test]
+    fn goto_exten_of_dynamic_route_is_stable() {
+        // {"kind":"dynamic_route","number":"cattivi_pagatori"}
+        let route = Destination::new(DestinationKind::DynamicRoute, "cattivi_pagatori");
+        assert_eq!(goto_exten(&route), "ga4314c7df45a");
+    }
+
     #[test]
     fn exten_names_have_the_expected_shape() {
         let name = goto_exten(&Destination::new(DestinationKind::Hangup, ""));

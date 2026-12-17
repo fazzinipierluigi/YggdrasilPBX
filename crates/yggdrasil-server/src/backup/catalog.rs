@@ -86,6 +86,9 @@ pub const TENANT_INCLUDED: &[&str] = &[
     // Attuatori (passi e impostazioni): configurazione, non dati di
     // esercizio.
     yggdrasil_telephony::actuator::ACTUATORS_COLLECTION,
+    // Instradamenti dinamici (passi, ripiego e impostazioni): configurazione;
+    // il ripristino rigenera il dialplan.
+    yggdrasil_telephony::dynamic_route::DYNAMIC_ROUTES_COLLECTION,
     "_schema_migrations",
 ];
 

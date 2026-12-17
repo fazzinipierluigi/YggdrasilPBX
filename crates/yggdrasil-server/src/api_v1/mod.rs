@@ -56,6 +56,7 @@ pub mod conferences;
 pub mod contacts;
 pub mod credential;
 pub mod docs;
+pub mod dynamic_routes;
 mod error;
 pub mod events;
 pub mod extensions;
@@ -979,6 +980,7 @@ pub fn all_routes() -> impl Iterator<Item = &'static V1Route> {
         .chain(personal_tokens::ROUTES)
         .chain(vault::ROUTES)
         .chain(actuators::ROUTES)
+        .chain(dynamic_routes::ROUTES)
         .chain(docs::ROUTES)
 }
 
@@ -1023,6 +1025,7 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
     document.merge(personal_tokens::Doc::openapi());
     document.merge(vault::Doc::openapi());
     document.merge(actuators::Doc::openapi());
+    document.merge(dynamic_routes::Doc::openapi());
     document.info.version = env!("CARGO_PKG_VERSION").to_string();
     if let Some(components) = document.components.as_mut() {
         components.add_security_scheme(

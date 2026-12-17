@@ -282,6 +282,10 @@ pub(super) fn destination_goto(slug: &str, destination: &Destination) -> String 
             "Goto({},s,1)",
             crate::config_gen_actuators::actuator_context(slug, number)
         ),
+        DestinationKind::DynamicRoute => format!(
+            "Goto({},s,1)",
+            crate::config_gen_dynamic_routes::dynamic_route_context(slug, number)
+        ),
     }
 }
 
@@ -497,6 +501,9 @@ impl<'a> AppTargets<'a> {
             DestinationKind::VoicemailMain => true,
             DestinationKind::Conference => self.rooms.contains_key(number),
             DestinationKind::Actuator => self.actuators.contains_key(number),
+            // Gli instradamenti non sono ancora caricati qui (Task 3 del
+            // piano): la destinazione riaggancia con un `warn`.
+            DestinationKind::DynamicRoute => false,
         }
     }
 

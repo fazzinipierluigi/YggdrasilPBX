@@ -168,7 +168,7 @@ mod tests {
     }
 
     /// Un token personale non riceve i tre moduli di identità: falso
-    /// esattamente per quelli, vero per gli altri ventitré.
+    /// esattamente per quelli, vero per gli altri ventiquattro.
     #[test]
     fn grantable_to_personal_tokens_excludes_identity_modules() {
         let denied = [Module::Users, Module::Applications, Module::PersonalTokens];
@@ -184,7 +184,7 @@ mod tests {
                 .iter()
                 .filter(|module| grantable_to_personal_tokens(**module))
                 .count(),
-            23
+            24
         );
     }
 
@@ -212,12 +212,23 @@ mod tests {
         assert!(Module::ALL.contains(&Module::Actuators));
         assert!(grantable_to_applications(Module::Actuators));
         assert!(grantable_to_personal_tokens(Module::Actuators));
+    }
+
+    /// `DynamicRoutes`: concedibile sia alle applicazioni sia ai token
+    /// personali, come `Actuators` (spec dell'instradamento dinamico, §14):
+    /// 27 moduli, 23 concedibili alle applicazioni.
+    #[test]
+    fn dynamic_routes_module_listed_and_grantable() {
+        assert_eq!(Module::ALL.len(), 27);
+        assert!(Module::ALL.contains(&Module::DynamicRoutes));
+        assert!(grantable_to_applications(Module::DynamicRoutes));
+        assert!(grantable_to_personal_tokens(Module::DynamicRoutes));
         assert_eq!(
             Module::ALL
                 .iter()
                 .filter(|module| grantable_to_applications(**module))
                 .count(),
-            22
+            23
         );
     }
 

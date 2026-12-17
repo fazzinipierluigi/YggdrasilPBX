@@ -133,6 +133,7 @@ fn kind_value(kind: DestinationKind) -> &'static str {
         DestinationKind::VoicemailMain => "voicemail_main",
         DestinationKind::Conference => "conference",
         DestinationKind::Actuator => "actuator",
+        DestinationKind::DynamicRoute => "dynamic_route",
     }
 }
 
@@ -169,6 +170,7 @@ pub(crate) fn from_form(form: &RuleDestination, field: &str) -> Result<Destinati
         "voicemail_main" => DestinationKind::VoicemailMain,
         "conference" => DestinationKind::Conference,
         "actuator" => DestinationKind::Actuator,
+        "dynamic_route" => DestinationKind::DynamicRoute,
         _ => return Err(rejected_field(field, ui::INVALID_CALL_APP)),
     };
     let greeting = if kind == DestinationKind::Voicemail {

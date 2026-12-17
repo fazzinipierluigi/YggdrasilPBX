@@ -89,7 +89,9 @@ fn can_open(permissions: &Permissions, kind: DestinationType) -> bool {
         DestinationType::Voicemail => permissions.voicemail,
         DestinationType::Conference => permissions.conferences,
         DestinationType::Actuator => permissions.actuators,
-        DestinationType::Hangup
+        // Il permesso del pannello arriva col Task 6 del piano.
+        DestinationType::DynamicRoute
+        | DestinationType::Hangup
         | DestinationType::External
         | DestinationType::VoicemailMain
         | DestinationType::Unsupported => {

@@ -749,6 +749,7 @@ async fn run_summary(
             )
             .await?,
         ),
+        fallback: run.fallback,
     })
 }
 

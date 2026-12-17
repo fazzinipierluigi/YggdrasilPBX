@@ -44,6 +44,8 @@ pub enum Ref {
     Voicemail(String),
     /// Attuatore, per numero.
     Actuator(String),
+    /// Instradamento dinamico, per nome.
+    DynamicRoute(String),
     /// Sala di conferenza, per numero.
     Conference(String),
     Class(String),
@@ -69,6 +71,7 @@ impl fmt::Display for Ref {
             Ref::Voicemail(name) => ("voicemail", name),
             Ref::Conference(name) => ("conference", name),
             Ref::Actuator(number) => ("actuator", number),
+            Ref::DynamicRoute(name) => ("dynamic_route", name),
             Ref::Class(name) => ("class", name),
             Ref::Schedule(name) => ("schedule", name),
             Ref::InboundRoute(name) => ("inbound_route", name),
@@ -84,7 +87,12 @@ impl Ref {
     fn is_call_step(&self) -> bool {
         matches!(
             self,
-            Ref::Ivr(_) | Ref::RingGroup(_) | Ref::Queue(_) | Ref::Extension(_) | Ref::Actuator(_)
+            Ref::Ivr(_)
+                | Ref::RingGroup(_)
+                | Ref::Queue(_)
+                | Ref::Extension(_)
+                | Ref::Actuator(_)
+                | Ref::DynamicRoute(_)
         )
     }
 }
@@ -102,6 +110,7 @@ pub fn target_of(destination: &Destination) -> Option<Ref> {
         DestinationKind::Voicemail => Some(Ref::Voicemail(name)),
         DestinationKind::Conference => Some(Ref::Conference(name)),
         DestinationKind::Actuator => Some(Ref::Actuator(name)),
+        DestinationKind::DynamicRoute => Some(Ref::DynamicRoute(name)),
         DestinationKind::Hangup | DestinationKind::External | DestinationKind::VoicemailMain => {
             None
         }

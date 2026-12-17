@@ -193,6 +193,7 @@ async fn session(
         destination: None,
         error: None,
         steps: Vec::new(),
+        fallback: false,
     };
     if let Err(error) = start_run(&db, &document).await {
         tracing::warn!(
@@ -310,6 +311,7 @@ async fn reject(
         destination: None,
         error: None,
         steps: Vec::new(),
+        fallback: false,
     };
     to_err(ari, channel, err_context).await;
     if let Err(error) = start_run(db, &document).await {

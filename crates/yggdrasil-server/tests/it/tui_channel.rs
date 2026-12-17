@@ -9173,6 +9173,7 @@ async fn tui_actuator_runs_masking() {
                 value: CALLER.to_string(),
             }],
         }],
+        fallback: false,
     };
     let db = service
         .state

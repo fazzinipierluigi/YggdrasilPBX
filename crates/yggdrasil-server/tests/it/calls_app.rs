@@ -462,6 +462,8 @@ impl Harness {
             StasisEvent::Start {
                 channel: channel.to_string(),
                 args: args.split(',').map(str::to_string).collect(),
+                context: None,
+                state: None,
             },
         );
     }
@@ -979,6 +981,8 @@ async fn missing_channel_name_falls_back() {
         StasisEvent::Start {
             channel: U.to_string(),
             args: vec!["dial".to_string(), "acme".to_string()],
+            context: None,
+            state: None,
         },
     );
     h.wait_for(&continued(U)).await;

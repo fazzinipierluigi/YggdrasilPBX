@@ -606,6 +606,7 @@ fn run_doc(id: &str, started: i64) -> FlowRun {
                 value: CALLER.to_string(),
             }],
         }],
+        fallback: false,
     }
 }
 

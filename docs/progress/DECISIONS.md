@@ -474,3 +474,28 @@
   - `continue` diretto verso il context della destinazione calcolato dal server: duplica nel
     server la logica di `AppTargets::steps` (classi, priorità, esistenza);
   - AGI/FastAGI: un secondo protocollo da esporre, senza gli eventi di ARI.
+- **Pezzo 3 — instradamento dinamico** (2026-12-17, Fase 5, pezzo 3; spec
+  `docs/superpowers/specs/2026-12-17-phase5-dynamic-routes-design.md`, §7). Non cambia nessuna
+  decisione del pezzo 2: la applica a un secondo tipo di flusso.
+  - **Argomenti**: `Stasis(yggdrasil-heimdall,route,{slug},{id})`, con `id` l'`ObjectId`
+    dell'instradamento (come scritto nell'ADR). Il registro usa `flow.kind = "dynamic_route"`
+    **[scelta nostra]** (Ruling 1): l'argomento corto resta quello dell'ADR, il tipo del registro
+    quello delle collezioni e della v1.
+  - **Context** `tenant-{slug}-dyn_{nome}` (`context_name` se lungo), con gli stessi exten del
+    pezzo 2: `s` (`hop_guard`, azzera `YGG_FLOW_HANDLED`, `TIMEOUT(absolute)=3`, `Stasis()`, i due
+    `GotoIf` verso `err`), un `g…` per destinazione distinta dei `goto` (stesso
+    `heimdall::exten::goto_exten`), `T` e `i` verso `err`.
+  - **`err` è il ripiego** **[scelta nostra]** (Ruling 2): azzera `TIMEOUT(absolute)` e contiene i
+    passi di `AppTargets::steps` verso la destinazione di ripiego (classe esterna compresa), invece
+    dell'audio d'errore dell'attuatore. Così ogni uscita anomala già prevista da ADR-0007 (server
+    non connesso, server fermo 3 s, canale lasciato senza `continue`, rete di sicurezza scaduta,
+    `continue` verso un exten sparito, riconciliazione dei canali orfani) porta al ripiego senza una
+    riga di codice in più nel server.
+  - **Fine della sequenza senza `goto`** (`Mode::DynamicRoute`): il server fa `continue` verso
+    `err`, cioè il ripiego. Errore senza `on_error`, `timed_out`, `rejected`: `err`. Passo
+    `hangup`: il server chiude il canale (come l'attuatore).
+  - **Spento**: `s` contiene solo `Goto(err,1)`: la chiamata va al ripiego senza entrare in Stasis.
+  - **Ingresso**: ogni destinazione `dynamic_route` fa `Goto(tenant-{slug}-dyn_{nome},s,1)`.
+    Nessun numero interno: l'instradamento dinamico è una destinazione, non un interno.
+  - **Ammissione**: il context del canale viene dallo `StasisStart` (spec §10.1) e deve essere
+    quello dell'instradamento degli argomenti; altrimenti `leave_in_place` come oggi.

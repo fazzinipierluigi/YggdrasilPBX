@@ -82,6 +82,9 @@ fn options_of(choices: &DestinationChoices, kind: DestinationType) -> Option<&[D
         DestinationType::Voicemail => choices.voicemail.as_deref(),
         DestinationType::Conference => choices.conferences.as_deref(),
         DestinationType::Actuator => choices.actuators.as_deref(),
+        // L'elenco arriva col Task 7 del piano: fino ad allora il nome si
+        // scrive.
+        DestinationType::DynamicRoute => None,
         DestinationType::Hangup
         | DestinationType::External
         | DestinationType::VoicemailMain

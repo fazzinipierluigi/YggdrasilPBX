@@ -429,6 +429,7 @@ fn run_doc(actuator: &actuators::ActuatorDetail, started: i64, outcome: RunOutco
                 value: "+393331234567".to_string(),
             }],
         }],
+        fallback: false,
     }
 }
 

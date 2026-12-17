@@ -518,6 +518,25 @@ fn revoke_actuators_from_all_roles(db: &Database) -> BoxFuture<'_, Result<(), Db
     Box::pin(revoke_modules(db, &ACTUATORS_MODULES))
 }
 
+/// Grant del modulo DynamicRoutes, aggiunta dalla versione 17 del seed: solo
+/// `tenant-admin` (spec dell'instradamento dinamico, §14).
+const DYNAMIC_ROUTES_GRANTS: [(&str, Module, Level); 1] =
+    [("tenant-admin", Module::DynamicRoutes, Level::Scrittura)];
+
+/// Moduli introdotti dalla versione 17.
+const DYNAMIC_ROUTES_MODULES: [Module; 1] = [Module::DynamicRoutes];
+
+/// Aggiunge la grant di DynamicRoutes a `tenant-admin`, se non ne ha già
+/// una (idempotente).
+fn grant_dynamic_routes_to_builtin_roles(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(grant_modules(db, &DYNAMIC_ROUTES_GRANTS))
+}
+
+/// Toglie la grant di DynamicRoutes da TUTTI i ruoli del tenant.
+fn revoke_dynamic_routes_from_all_roles(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(revoke_modules(db, &DYNAMIC_ROUTES_MODULES))
+}
+
 pub const SEED_MIGRATIONS: MigrationSet = MigrationSet {
     owner: "yggdrasil-acl",
     steps: &[
@@ -616,6 +635,12 @@ pub const SEED_MIGRATIONS: MigrationSet = MigrationSet {
             description: "modulo Actuators: Scrittura a tenant-admin",
             up: grant_actuators_to_builtin_roles,
             down: revoke_actuators_from_all_roles,
+        },
+        MigrationStep {
+            version: 17,
+            description: "modulo DynamicRoutes: Scrittura a tenant-admin",
+            up: grant_dynamic_routes_to_builtin_roles,
+            down: revoke_dynamic_routes_from_all_roles,
         },
     ],
 };

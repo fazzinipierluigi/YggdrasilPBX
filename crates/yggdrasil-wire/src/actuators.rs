@@ -16,6 +16,10 @@ pub struct ActuatorLimits {
     pub total_s: u32,
 }
 
+/// Limiti di un flusso, attuatore o instradamento dinamico: la stessa forma
+/// (spec dell'instradamento dinamico, §6).
+pub type FlowLimits = ActuatorLimits;
+
 /// Una riga dell'elenco degli attuatori: senza passi né segnalazioni.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActuatorSummary {
@@ -102,7 +106,7 @@ pub struct ActuatorPatchInput {
 }
 
 /// Distingue un campo assente (`None`) da uno `null` (`Some(None)`).
-fn double_option<'de, D, T>(d: D) -> Result<Option<Option<T>>, D::Error>
+pub(crate) fn double_option<'de, D, T>(d: D) -> Result<Option<Option<T>>, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: Deserialize<'de>,
@@ -122,6 +126,11 @@ pub struct FlowRunSummary {
     pub outcome: String,
     pub caller_number: Option<String>,
     pub dialed: Option<String>,
+    /// Vero quando la chiamata è uscita verso il ripiego di un
+    /// instradamento dinamico; sempre falso per gli attuatori. Assente nei
+    /// documenti del pezzo 2.
+    #[serde(default)]
+    pub fallback: bool,
 }
 
 /// Errore che ha chiuso un'esecuzione.
@@ -181,7 +190,9 @@ pub struct FlowRunDetail {
     pub summary: FlowRunSummary,
     pub call_id: String,
     pub ended_at: Option<Timestamp>,
-    /// Solo per l'esito `goto`.
+    /// La destinazione dell'esito `goto` o, con `fallback`, il ripiego
+    /// letto all'ammissione.
+    #[serde(default)]
     pub destination: Option<Destination>,
     /// Solo per l'esito `failed`.
     pub error: Option<FlowRunError>,
@@ -211,6 +222,28 @@ mod tests {
             serde_json::from_value(json!({"error_sound": "ko"})).unwrap();
         assert_eq!(patch.error_sound, Some(Some("ko".into())));
         assert!(serde_json::from_value::<ActuatorPatchInput>(json!({"number": "1"})).is_err());
+    }
+
+    /// I documenti del registro scritti prima del pezzo 3 non hanno
+    /// `fallback` né, fuori dall'esito `goto`, `destination`.
+    #[test]
+    fn flow_run_fallback_defaults_false() {
+        let summary: FlowRunSummary = serde_json::from_value(json!({
+            "id": "a", "started_at": null, "duration_ms": 12, "outcome": "completed",
+            "caller_number": null, "dialed": null
+        }))
+        .unwrap();
+        assert!(!summary.fallback);
+        let detail: FlowRunDetail = serde_json::from_value(json!({
+            "id": "a", "started_at": null, "duration_ms": 12, "outcome": "completed",
+            "caller_number": null, "dialed": null, "call_id": "1.1", "ended_at": null,
+            "error": null, "steps": []
+        }))
+        .unwrap();
+        assert!(!detail.summary.fallback);
+        assert_eq!(detail.destination, None);
+        let back = serde_json::to_value(&detail).unwrap();
+        assert_eq!(back["fallback"], json!(false));
     }
 
     #[test]

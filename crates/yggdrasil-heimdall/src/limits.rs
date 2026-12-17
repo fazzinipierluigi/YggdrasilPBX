@@ -29,12 +29,21 @@ pub const DEFAULT_TOTAL_S: u32 = 120;
 /// Secondi che la rete di sicurezza del canale (`TIMEOUT(absolute)`) aggiunge
 /// a `limits.total_s`.
 pub const SAFETY_MARGIN_S: u32 = 15;
-/// Esecuzioni insieme per tenant.
+/// Esecuzioni insieme di attuatori per tenant.
 pub const MAX_RUNS_PER_TENANT: usize = 20;
 /// Esecuzioni insieme sulla piattaforma.
 pub const MAX_RUNS_PLATFORM: usize = 200;
 /// Attuatori per tenant.
 pub const MAX_ACTUATORS_PER_TENANT: usize = 200;
+/// Instradamenti dinamici per tenant (spec del pezzo 3, §12).
+pub const MAX_DYNAMIC_ROUTES_PER_TENANT: usize = 200;
+/// Instradamenti dinamici al più su un percorso di passi automatici (spec
+/// del pezzo 3, §11).
+pub const MAX_DYNAMIC_CHAIN: usize = 3;
+/// Esecuzioni insieme di instradamenti dinamici per tenant; quelle degli
+/// attuatori restano [`MAX_RUNS_PER_TENANT`], la piattaforma
+/// [`MAX_RUNS_PLATFORM`] in comune (spec del pezzo 3, §12).
+pub const MAX_ROUTE_RUNS_PER_TENANT: usize = 50;
 /// Variabili di un'esecuzione.
 pub const MAX_VARS: usize = 64;
 /// Valore di una variabile, in byte.
@@ -59,6 +68,16 @@ pub const READ_DIGITS_TIMEOUT_S: RangeInclusive<u8> = 1..=60;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Limiti dell'instradamento dinamico (spec del pezzo 3, §12).
+    #[test]
+    fn dynamic_route_limits_are_the_documented_ones() {
+        assert_eq!(MAX_DYNAMIC_ROUTES_PER_TENANT, 200);
+        assert_eq!(MAX_DYNAMIC_CHAIN, 3);
+        assert_eq!(MAX_ROUTE_RUNS_PER_TENANT, 50);
+        assert_eq!(MAX_RUNS_PER_TENANT, 20);
+        assert_eq!(MAX_RUNS_PLATFORM, 200);
+    }
 
     #[test]
     fn limits_are_the_documented_ones() {

@@ -99,7 +99,7 @@ async fn migration_21_up_creates_unique_indexes_and_down_drops_them() {
 
     assert_eq!(
         apply_pending(&db, &TELEPHONY_MIGRATIONS).await.unwrap(),
-        vec![21]
+        vec![21, 22]
     );
     assert_eq!(indexes(&db).await.len(), 3);
 }

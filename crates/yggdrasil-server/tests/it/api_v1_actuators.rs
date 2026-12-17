@@ -465,6 +465,7 @@ fn run_doc(actuator: &Value, started: i64, outcome: RunOutcome) -> FlowRun {
         destination: None,
         error: None,
         steps: Vec::new(),
+        fallback: false,
     }
 }
 

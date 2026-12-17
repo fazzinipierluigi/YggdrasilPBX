@@ -52,10 +52,46 @@ pub enum StepResult {
     Cancelled,
 }
 
+/// Tipo di flusso (Ruling P1 del piano del pezzo 3): un solo posto per i
+/// due nomi, quello del registro, delle collezioni e della v1
+/// ([`FlowKind::as_str`]) e quello corto, primo argomento di `Stasis()`
+/// ([`FlowKind::stasis_arg`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FlowKind {
+    Actuator,
+    DynamicRoute,
+}
+
+impl FlowKind {
+    /// `flow.kind` del registro: `actuator`, `dynamic_route`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            FlowKind::Actuator => "actuator",
+            FlowKind::DynamicRoute => "dynamic_route",
+        }
+    }
+
+    /// Primo argomento di `Stasis()`: `actuator`, `route`.
+    pub fn stasis_arg(self) -> &'static str {
+        match self {
+            FlowKind::Actuator => "actuator",
+            FlowKind::DynamicRoute => "route",
+        }
+    }
+
+    /// Il tipo dal primo argomento di `Stasis()`; `None` per ogni altro
+    /// valore.
+    pub fn from_stasis_arg(arg: &str) -> Option<FlowKind> {
+        [FlowKind::Actuator, FlowKind::DynamicRoute]
+            .into_iter()
+            .find(|kind| kind.stasis_arg() == arg)
+    }
+}
+
 /// Il flusso eseguito.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FlowRef {
-    /// `actuator` (dal pezzo 3 anche `route`).
+    /// [`FlowKind::as_str`]: `actuator` o `dynamic_route`.
     pub kind: String,
     pub id: ObjectId,
     pub number: String,
@@ -132,7 +168,8 @@ pub struct FlowRun {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<i64>,
     pub outcome: RunOutcome,
-    /// Solo per l'esito `goto`.
+    /// La destinazione dell'esito `goto` o, con [`FlowRun::fallback`], il
+    /// ripiego letto all'ammissione.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub destination: Option<Destination>,
     /// Solo per l'esito `failed`.
@@ -140,6 +177,10 @@ pub struct FlowRun {
     pub error: Option<RunError>,
     #[serde(default)]
     pub steps: Vec<StepRecord>,
+    /// Vero quando la chiamata è uscita da `err` di un instradamento
+    /// dinamico, cioè verso il ripiego; assente nei documenti del pezzo 2.
+    #[serde(default)]
+    pub fallback: bool,
 }
 
 /// Al più `max` byte di `text`, su un confine di carattere.
@@ -455,6 +496,7 @@ mod tests {
             outcome: RunOutcome::Running,
             destination: None,
             error: None,
+            fallback: false,
             steps: vec![StepRecord {
                 path: "0".into(),
                 kind: "http".into(),
@@ -488,6 +530,56 @@ mod tests {
         assert_eq!(first.get_str("type").unwrap(), "http");
         let back: FlowRun = bson::from_document(document).unwrap();
         assert_eq!(back, run);
+    }
+
+    /// I due nomi di un tipo di flusso (Ruling 1 della spec del pezzo 3, P1
+    /// del piano): quello del registro e quello corto di `Stasis()`.
+    #[test]
+    fn flow_kind_names() {
+        assert_eq!(FlowKind::Actuator.as_str(), "actuator");
+        assert_eq!(FlowKind::DynamicRoute.as_str(), "dynamic_route");
+        assert_eq!(FlowKind::Actuator.stasis_arg(), "actuator");
+        assert_eq!(FlowKind::DynamicRoute.stasis_arg(), "route");
+        assert_eq!(
+            FlowKind::from_stasis_arg("route"),
+            Some(FlowKind::DynamicRoute)
+        );
+        assert_eq!(
+            FlowKind::from_stasis_arg("actuator"),
+            Some(FlowKind::Actuator)
+        );
+        assert_eq!(FlowKind::from_stasis_arg("dynamic_route"), None);
+        assert_eq!(FlowKind::from_stasis_arg(""), None);
+    }
+
+    /// Un documento del pezzo 2, senza `fallback`, si legge con `false`.
+    #[test]
+    fn flow_run_fallback_defaults_false() {
+        let mut document = bson::to_document(&FlowRun {
+            id: ObjectId::new(),
+            flow: FlowRef {
+                kind: FlowKind::Actuator.as_str().into(),
+                id: ObjectId::new(),
+                number: "600".into(),
+                name: "Cancello".into(),
+            },
+            call_id: "1.1".into(),
+            caller_number: "201".into(),
+            dialed: "600".into(),
+            started_at: DateTime::from_millis(1_700_000_000_000),
+            ended_at: None,
+            duration_ms: None,
+            outcome: RunOutcome::Completed,
+            destination: None,
+            error: None,
+            steps: vec![],
+            fallback: true,
+        })
+        .unwrap();
+        assert_eq!(document.get_bool("fallback"), Ok(true));
+        document.remove("fallback");
+        let back: FlowRun = bson::from_document(document).unwrap();
+        assert!(!back.fallback);
     }
 
     #[test]

@@ -141,6 +141,8 @@ impl Harness {
             StasisEvent::Start {
                 channel: channel.to_string(),
                 args: ["conf", "acme", "900"].map(str::to_string).to_vec(),
+                context: None,
+                state: None,
             },
         );
     }
@@ -908,6 +910,8 @@ async fn recorded_room_starts_with_first_member() {
         StasisEvent::Start {
             channel: "c3".to_string(),
             args: ["conf", "acme", "901"].map(str::to_string).to_vec(),
+            context: None,
+            state: None,
         },
     );
     h.wait_action("add ygg-conf-acme-901 c3").await;

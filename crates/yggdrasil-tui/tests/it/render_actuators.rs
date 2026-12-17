@@ -880,6 +880,7 @@ fn run_detail(personal_data: bool) -> FlowRunDetail {
             outcome: "failed".to_string(),
             caller_number: Some("3•••".to_string()),
             dialed: Some("600".to_string()),
+            fallback: false,
         },
         call_id: "call-1".to_string(),
         ended_at: None,

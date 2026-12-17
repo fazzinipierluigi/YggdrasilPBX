@@ -266,13 +266,15 @@ pub enum DestinationType {
     Conference,
     /// Attuatore (sequenza di passi), con l'elenco degli attuatori.
     Actuator,
+    /// Instradamento dinamico (sequenza di passi con ripiego), per nome.
+    DynamicRoute,
     /// Destinazione che il pannello non sa leggere: mostrata come tale, mai
     /// fra le scelte ([`DestinationType::ALL`]) né riscritta.
     Unsupported,
 }
 
 impl DestinationType {
-    pub const ALL: [DestinationType; 11] = [
+    pub const ALL: [DestinationType; 12] = [
         DestinationType::Extension,
         DestinationType::Queue,
         DestinationType::Ivr,
@@ -284,6 +286,7 @@ impl DestinationType {
         DestinationType::VoicemailMain,
         DestinationType::Conference,
         DestinationType::Actuator,
+        DestinationType::DynamicRoute,
     ];
 
     /// Valore nel modulo e nelle API REST.
@@ -300,6 +303,7 @@ impl DestinationType {
             DestinationType::VoicemailMain => "voicemail_main",
             DestinationType::Conference => "conference",
             DestinationType::Actuator => "actuator",
+            DestinationType::DynamicRoute => "dynamic_route",
             DestinationType::Unsupported => "unsupported",
         }
     }
@@ -323,6 +327,7 @@ impl DestinationType {
             DestinationType::VoicemailMain => "Accesso alla casella",
             DestinationType::Conference => "Conferenza",
             DestinationType::Actuator => "Attuatore",
+            DestinationType::DynamicRoute => "Instradamento dinamico",
             DestinationType::Unsupported => "Non gestita dal pannello",
         }
     }
@@ -338,6 +343,7 @@ impl DestinationType {
             DestinationType::Voicemail => format!("/{tenant}/admin/voicemail/{number}"),
             DestinationType::Conference => format!("/{tenant}/admin/conferences/{number}"),
             DestinationType::Actuator => format!("/{tenant}/admin/actuators/{number}"),
+            DestinationType::DynamicRoute => format!("/{tenant}/admin/dynamic-routes/{number}"),
             DestinationType::Hangup
             | DestinationType::External
             | DestinationType::VoicemailMain

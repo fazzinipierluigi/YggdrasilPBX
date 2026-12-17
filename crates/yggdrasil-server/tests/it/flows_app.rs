@@ -138,6 +138,8 @@ impl Harness {
                 event: StasisEvent::Start {
                     channel: channel.to_string(),
                     args: args.iter().map(|a| (*a).to_string()).collect(),
+                    context: None,
+                    state: None,
                 },
             })
             .unwrap();

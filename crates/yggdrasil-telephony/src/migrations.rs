@@ -10,6 +10,7 @@ use crate::contacts::{
     CONTACTS_COLLECTION, CONTACTS_SETTINGS_ID, PERSONAL_CONTACTS_COLLECTION,
     PERSONAL_SETTINGS_COLLECTION,
 };
+use crate::dynamic_route::DYNAMIC_ROUTES_COLLECTION;
 use crate::extension::EXTENSIONS_COLLECTION;
 use crate::ivr::IVRS_COLLECTION;
 use crate::page_group::PAGE_GROUPS_COLLECTION;
@@ -868,6 +869,31 @@ fn actuators_down(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
     })
 }
 
+/// Indice unico del nome degli instradamenti dinamici (nome predefinito di
+/// MongoDB).
+const DYNAMIC_ROUTE_NAME_INDEX: &str = "name_1";
+
+fn dynamic_routes_up(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async move {
+        db.collection::<Document>(DYNAMIC_ROUTES_COLLECTION)
+            .create_index(
+                IndexModel::builder()
+                    .keys(doc! { "name": 1 })
+                    .options(IndexOptions::builder().unique(true).build())
+                    .build(),
+            )
+            .await?;
+        Ok(())
+    })
+}
+
+/// Toglie l'indice; i documenti restano.
+fn dynamic_routes_down(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async move {
+        drop_index_if_present(db, DYNAMIC_ROUTES_COLLECTION, DYNAMIC_ROUTE_NAME_INDEX).await
+    })
+}
+
 pub const TELEPHONY_MIGRATIONS: MigrationSet = MigrationSet {
     owner: "yggdrasil-telephony",
     steps: &[
@@ -998,6 +1024,12 @@ pub const TELEPHONY_MIGRATIONS: MigrationSet = MigrationSet {
             description: "attuatori: indici unici di actuators (number, name_lower) (down: toglie gli indici)",
             up: actuators_up,
             down: actuators_down,
+        },
+        MigrationStep {
+            version: 22,
+            description: "instradamenti dinamici: indice unico di dynamic_routes",
+            up: dynamic_routes_up,
+            down: dynamic_routes_down,
         },
     ],
 };

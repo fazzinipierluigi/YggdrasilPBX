@@ -120,6 +120,7 @@ fn run_doc(flow: ObjectId, at_ms: i64, outcome: RunOutcome) -> FlowRun {
         destination: None,
         error: None,
         steps: vec![],
+        fallback: false,
     }
 }
 
