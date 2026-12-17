@@ -25055,7 +25055,11 @@ check "GET /$tenant_slug/admin/me/phone (f4n-mario) -> 200 (stato $ui_status)" t
 # Il titolo da solo non basta: lo ha anche la barra del telefono, sempre nel markup.
 check "la pagina ha la Card «Telefono nel browser» (data-name=\"WebPhoneCard\")" grep -qF 'data-name="WebPhoneCard"' /root/ui-f4n-wp-pagina.body
 check "la pagina ha «Attiva il telefono nel browser»" grep -qF 'Attiva il telefono nel browser' /root/ui-f4n-wp-pagina.body
-check "la pagina ha la barra del telefono (data-name=\"PhoneBar\")" grep -qF 'data-name="PhoneBar"' /root/ui-f4n-wp-pagina.body
+# «Il mio telefono» non ha il guscio con la barra del telefono (e7e5d68): la
+# barra si cerca su un'altra pagina personale.
+ui_status=$(ui_request f4n-wp-rubrica -X GET -H "Cookie: $(cat /root/f4n-cookie-mario)" "$ui_base/$tenant_slug/admin/me/contacts")
+check "un'altra pagina (/me/contacts, stato $ui_status) ha la barra del telefono (data-name=\"PhoneBar\")" \
+    grep -qF 'data-name="PhoneBar"' /root/ui-f4n-wp-rubrica.body
 check "nessun <audio nel markup" test "$(grep -c '<audio' /root/ui-f4n-wp-pagina.body || true)" = "0"
 check "nessun /webphone/ nel markup (gli script si caricano solo dal client, all'accensione)" test "$(grep -c '/webphone/' /root/ui-f4n-wp-pagina.body || true)" = "0"
 
