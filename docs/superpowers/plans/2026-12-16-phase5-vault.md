@@ -209,8 +209,8 @@
 
 ### Task 8: Suite completa, documenti, merge (da solo, ultimo)
 
-- [ ] **Step 1:** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh --all` in primo piano. Atteso: tutto verde.
-- [ ] **Step 2:** tarball ricostruito (`packaging/ui/build-site.sh`, poi `packaging/build-release.sh`), giri completi di `packaging/install-test.sh` su debian-12 e poi alpine-3.22 (con la 16s se il kernel lo permette, vedi Prove end-to-end). Atteso: 0 FALLITO.
-- [ ] **Step 3:** revisione finale del branch e ondata di correzioni.
-- [ ] **Step 4:** documenti: `docs/progress/STATE.md`, `docs/progress/JOURNAL.md` (voce «Fase 5, pezzo 1» con prove, backlog e minori rimandati), `docs/roadmap.md` (Fase 5 «In corso», pezzo 1 chiuso), README del packaging se non già fatto.
+- [x] **Step 1:** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh --all` in primo piano. Atteso: tutto verde.
+- [x] **Step 2:** tarball ricostruito (`packaging/ui/build-site.sh`, poi `packaging/build-release.sh`), giri completi di `packaging/install-test.sh` su debian-12 e poi alpine-3.22 (con la 16s se il kernel lo permette, vedi Prove end-to-end). Atteso: 0 FALLITO.
+- [x] **Step 3:** revisione finale del branch e ondata di correzioni.
+- [x] **Step 4:** documenti: `docs/progress/STATE.md`, `docs/progress/JOURNAL.md` (voce «Fase 5, pezzo 1» con prove, backlog e minori rimandati), `docs/roadmap.md` (Fase 5 «In corso», pezzo 1 chiuso), README del packaging se non già fatto.
 - [ ] **Step 5:** merge locale in `develop`, rimozione dei worktree e del branch.
