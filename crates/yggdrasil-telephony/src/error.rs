@@ -73,6 +73,11 @@ pub enum TelephonyError {
     #[error("passi non validi: {} errori", .0.len())]
     InvalidSteps(Vec<yggdrasil_heimdall::error::StepIssue>),
 
+    /// Il tenant ha già il massimo di elementi di questo tipo (porta il
+    /// massimo): 409 `limit_reached` per chi la mappa.
+    #[error("limite di {0} elementi raggiunto")]
+    LimitReached(u32),
+
     /// L'entità è cambiata (o è sparita) fra la lettura e la scrittura:
     /// la modifica non è stata applicata, va riletta.
     #[error("modificato nel frattempo da un'altra operazione")]

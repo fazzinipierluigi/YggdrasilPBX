@@ -333,6 +333,29 @@ async fn invalid_steps_rows() {
     );
     assert!(rows.iter().any(|row| row.0 == "steps.1.sound"), "{rows:?}");
 
+    // Audio con un nome non valido, anche dentro un ramo: una riga ciascuno.
+    let hostile = actuator(
+        "600",
+        "Ostile",
+        vec![
+            play("../../etc/x"),
+            branch(
+                vec![Step::ReadDigits(yggdrasil_wire::flow::ReadDigitsStep {
+                    var: "pin".to_string(),
+                    prompt: Some("a,b".to_string()),
+                    max_digits: 4,
+                    timeout_s: 5,
+                    terminator: None,
+                })],
+                vec![],
+            ),
+        ],
+    );
+    let rows = issues_of(create_actuator(&db, &hostile).await.unwrap_err());
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert_eq!(rows[0].0, "steps.0.sound");
+    assert_eq!(rows[1].0, "steps.1.then.0.prompt");
+
     // L'audio d'errore deve esistere.
     let mut sound = gate("600");
     sound.error_sound = Some("sparito".to_string());
@@ -377,6 +400,12 @@ async fn allowed_extensions_must_exist() {
     create_actuator(&db, &gated).await.unwrap();
     // Un interno ammesso non blocca la cancellazione (non è un riferimento).
     assert!(delete_extension(&db, "202").await.unwrap());
+    // Sparisce anche dall'elenco: un nuovo 202 non eredita l'accesso.
+    let stored = find_actuator_by_number(&db, "600").await.unwrap().unwrap();
+    assert!(stored.allowed_extensions.is_empty(), "{stored:?}");
+    create_extension(&db, "202", "Nuovo", "acme").await.unwrap();
+    let stored = find_actuator_by_number(&db, "600").await.unwrap().unwrap();
+    assert!(stored.allowed_extensions.is_empty());
 }
 
 #[tokio::test]
@@ -399,7 +428,7 @@ async fn limit_200() {
     assert_eq!(count_actuators(&db).await.unwrap(), 200);
     assert!(matches!(
         create_actuator(&db, &gate("600")).await,
-        Err(TelephonyError::InvalidValue(_))
+        Err(TelephonyError::LimitReached(200))
     ));
     // Una modifica non cambia il conteggio e resta ammessa.
     let mut first = many[0].clone();

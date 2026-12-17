@@ -178,9 +178,8 @@ async fn step_issues(db: &Database, actuator: &Actuator) -> Result<Vec<StepIssue
         _ => {}
     });
     for (path, name) in sounds {
-        if validate_identifier(name).is_err() {
-            // La riga di formato c'è già (heimdall); qui non c'è nulla da
-            // cercare.
+        if let Err(error) = validate_identifier(name) {
+            issues.push(issue(path, text_of(error)?));
             continue;
         }
         if crate::sound::find_sound(db, name).await?.is_none() {
@@ -196,9 +195,10 @@ async fn step_issues(db: &Database, actuator: &Actuator) -> Result<Vec<StepIssue
             issues.push(issue(path, text_of(error)?));
         }
     }
-    // Un percorso ripetuto (heimdall e telephony dicono la stessa cosa) non
-    // si duplica.
-    issues.dedup_by(|a, b| a.path == b.path && a.message == b.message);
+    // Una riga ripetuta (heimdall e telephony dicono la stessa cosa) resta
+    // una sola, nell'ordine di arrivo.
+    let mut seen = std::collections::HashSet::new();
+    issues.retain(|row| seen.insert((row.path.clone(), row.message.clone())));
     Ok(issues)
 }
 
@@ -280,9 +280,9 @@ async fn check_actuator(
     }
     ensure_number_free(db, &actuator.number, &own).await?;
     if create && count_actuators(db).await? >= MAX_ACTUATORS_PER_TENANT as u64 {
-        return Err(TelephonyError::InvalidValue(format!(
-            "al massimo {MAX_ACTUATORS_PER_TENANT} attuatori per tenant"
-        )));
+        return Err(TelephonyError::LimitReached(
+            MAX_ACTUATORS_PER_TENANT as u32,
+        ));
     }
     let steps: Vec<CallStep<'_>> = actuator.steps().collect();
     reject_cycle(db, own.clone(), &steps).await?;
