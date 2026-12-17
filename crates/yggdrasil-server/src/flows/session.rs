@@ -35,7 +35,7 @@ use yggdrasil_heimdall::engine::{RunEnd, RunInput, run};
 use yggdrasil_heimdall::error::StepErrorCode;
 use yggdrasil_heimdall::exten::goto_exten;
 use yggdrasil_heimdall::limits::SAFETY_MARGIN_S;
-use yggdrasil_heimdall::runs::{FlowRef, FlowRun, RunOutcome, finish_run, start_run};
+use yggdrasil_heimdall::runs::{FlowKind, FlowRef, FlowRun, RunOutcome, finish_run, start_run};
 use yggdrasil_heimdall::vars::Predefined;
 use yggdrasil_telephony::actuator::{Actuator, find_actuator};
 use yggdrasil_telephony::config_gen_actuators::{
@@ -136,7 +136,10 @@ async fn session(
         return;
     }
     // Il permesso resta fino all'uscita da questa funzione (anche su panic).
-    let Some(_permit) = context.limiter.try_acquire(slug.as_str()) else {
+    let Some(_permit) = context
+        .limiter
+        .try_acquire(slug.as_str(), FlowKind::Actuator)
+    else {
         reject(
             ari.as_ref(),
             &db,

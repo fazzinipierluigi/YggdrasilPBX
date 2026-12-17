@@ -39,7 +39,9 @@ use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use yggdrasil_ari::{AriClient, StasisEvent, StasisMessage};
 use yggdrasil_db::MongoContext;
 use yggdrasil_heimdall::concurrency::ConcurrencyLimiter;
-use yggdrasil_heimdall::limits::{MAX_RUNS_PER_TENANT, MAX_RUNS_PLATFORM};
+use yggdrasil_heimdall::limits::{
+    MAX_ROUTE_RUNS_PER_TENANT, MAX_RUNS_PER_TENANT, MAX_RUNS_PLATFORM,
+};
 use yggdrasil_telephony::config_gen_actuators::FLOWS_APP;
 use yggdrasil_vault::Vault;
 
@@ -99,7 +101,11 @@ impl FlowsContext {
             mongo,
             webhooks,
             vault,
-            limiter: ConcurrencyLimiter::new(MAX_RUNS_PER_TENANT, MAX_RUNS_PLATFORM),
+            limiter: ConcurrencyLimiter::new(
+                MAX_RUNS_PER_TENANT,
+                MAX_ROUTE_RUNS_PER_TENANT,
+                MAX_RUNS_PLATFORM,
+            ),
             data_dir: None,
             live: LiveRuns::default(),
         }
