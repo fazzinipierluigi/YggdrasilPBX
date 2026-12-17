@@ -9012,8 +9012,25 @@ async fn tui_actuators_rows() {
         extract: Vec::new(),
         on_error: Vec::new(),
     });
-    // Senza `Vault: Elenco` i passi con una credenziale non si salvano:
-    // `writer` ha `Vault: Scrittura`, che include l'elenco.
+    // Con `Vault: Elenco` ma senza `Vault: Scrittura` i passi con una
+    // credenziale non si salvano (Ruling P6): 403 col testo del pannello.
+    let mut vlister = login_as(&service, "acme", "vlister").await;
+    let error = vlister
+        .call(Op::ActuatorUpdate {
+            id: id.clone(),
+            patch: ActuatorPatchInput {
+                steps: Some(vec![http.clone(), Step::Hangup]),
+                ..ActuatorPatchInput::default()
+            },
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.message,
+        yggdrasil_ui::actuators::VAULT_WRITE_REQUIRED,
+        "{error:?}"
+    );
+    // `writer` ha `Vault: Scrittura`: salva.
     let saved = writer
         .call(Op::ActuatorUpdate {
             id: id.clone(),

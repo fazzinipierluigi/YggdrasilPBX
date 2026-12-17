@@ -4,7 +4,7 @@
 //! `declare!`) e il suo `#[utoipa::path]` in [`Doc`], unito da
 //! [`super::openapi`]. Gli handler sono sottili sopra
 //! [`crate::services::actuators`], che non controlla il modulo `Actuators`:
-//! lo fanno le guardie di rotta. `Vault: Elenco` (per i passi con una
+//! lo fanno le guardie di rotta. `Vault: Scrittura` (per i passi con una
 //! credenziale) e `PersonalData: Lettura` (per numeri, corpi e valori del
 //! registro) li legge l'handler dai permessi del chiamante.
 //!
@@ -479,7 +479,7 @@ pub async fn create(
     session: V1Tenant,
     V1Json(body): V1Json<NewActuatorBody>,
 ) -> Result<Response, ApiError> {
-    let may_use_secrets = session.caller.permits(Module::Vault, Level::Elenco);
+    let may_use_secrets = session.caller.permits(Module::Vault, Level::Scrittura);
     let detail = service::create(
         &state,
         &session.ctx,
@@ -559,7 +559,7 @@ pub async fn update(
             "Indica almeno un campo da cambiare.",
         ));
     }
-    let may_use_secrets = session.caller.permits(Module::Vault, Level::Elenco);
+    let may_use_secrets = session.caller.permits(Module::Vault, Level::Scrittura);
     let detail = service::update(
         &state,
         &session.ctx,

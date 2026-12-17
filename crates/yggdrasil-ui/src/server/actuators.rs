@@ -59,7 +59,7 @@ pub struct ActuatorEditorView {
     pub detail: ActuatorDetail,
     /// Chi guarda ha `Actuators: Scrittura`.
     pub can_write: bool,
-    /// Chi guarda ha `Vault: Elenco`: solo così può salvare passi con una
+    /// Chi guarda ha `Vault: Scrittura`: solo così può salvare passi con una
     /// credenziale (Ruling P6).
     pub can_use_secrets: bool,
     /// Credenziali del portafoglio (`None` senza `Vault: Elenco`).
@@ -171,7 +171,7 @@ pub async fn ui_actuator_create(
 /// Modifica parziale (JSON di `ActuatorPatchInput` in `payload`: la lista
 /// dei passi intera, se cambia). Con passi non validi risponde le righe
 /// (percorso e messaggio) e non salva. `Actuators: Scrittura`; con un
-/// `auth` nei passi anche `Vault: Elenco`.
+/// `auth` nei passi anche `Vault: Scrittura`.
 #[server(prefix = "/api", endpoint = "ui_actuator_update")]
 pub async fn ui_actuator_update(
     tenant: String,

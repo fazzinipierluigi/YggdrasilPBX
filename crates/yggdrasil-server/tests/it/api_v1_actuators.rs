@@ -1,5 +1,5 @@
 //! Rotte v1 degli attuatori (Fase 5, pezzo 2, Task 7; spec §17): i codici di
-//! ogni rotta, le righe del 422, `Vault: Elenco`, il 409 `in_use` della
+//! ogni rotta, le righe del 422, `Vault: Scrittura`, il 409 `in_use` della
 //! credenziale con `users`, il registro con filtri e cursore e la
 //! maschera dei numeri senza `PersonalData: Lettura`. Con MongoDB: sotto
 //! `flock`.
@@ -271,7 +271,7 @@ async fn permissions_and_vault_list() {
         let reply = env.call_as(&nobody, method, uri, Some(json!({}))).await;
         assert_eq!(reply.status, StatusCode::FORBIDDEN, "{method} {uri}");
     }
-    // Una applicazione con `Actuators: Scrittura` ma senza `Vault: Elenco`
+    // Una applicazione con `Actuators: Scrittura` ma senza `Vault`
     // scrive passi senza credenziali, non con un `secret_id`.
     let secret = env.secret("tk").await;
     let app = env
@@ -300,9 +300,66 @@ async fn permissions_and_vault_list() {
         )
         .await;
     assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
-    // L'amministratore (con `Vault: Elenco`) crea quello con la credenziale.
+    let simple = format!("/api/v1/actuators/{}", reply.body["id"].as_str().unwrap());
+    // `Vault: Elenco` non basta (Ruling P6): chi punta una credenziale verso
+    // un host suo la legge, quindi serve `Vault: Scrittura`. Né creazione
+    // né `PATCH` con i passi.
+    let lister = env
+        .cfx
+        .app(
+            "vault-elenco",
+            &[
+                (Module::Actuators, Level::Scrittura),
+                (Module::Vault, Level::Elenco),
+            ],
+        )
+        .await;
     let reply = env
-        .call("POST", "/api/v1/actuators", Some(with_secret))
+        .call_as(
+            &lister.auth,
+            "POST",
+            "/api/v1/actuators",
+            Some(with_secret.clone()),
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::FORBIDDEN, "{}", reply.body);
+    let reply = env
+        .call_as(
+            &lister.auth,
+            "PATCH",
+            &simple,
+            Some(json!({"steps": with_secret["steps"]})),
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::FORBIDDEN, "{}", reply.body);
+    // Un `PATCH` senza passi resta libero.
+    let reply = env
+        .call_as(
+            &lister.auth,
+            "PATCH",
+            &simple,
+            Some(json!({"description": "senza passi"})),
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    // Con `Vault: Scrittura` si crea.
+    let manager = env
+        .cfx
+        .app(
+            "vault-scrittura",
+            &[
+                (Module::Actuators, Level::Scrittura),
+                (Module::Vault, Level::Scrittura),
+            ],
+        )
+        .await;
+    let reply = env
+        .call_as(
+            &manager.auth,
+            "POST",
+            "/api/v1/actuators",
+            Some(with_secret),
+        )
         .await;
     assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
 }

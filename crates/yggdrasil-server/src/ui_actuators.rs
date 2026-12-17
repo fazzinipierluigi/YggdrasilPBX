@@ -5,8 +5,9 @@
 //! Le regole (spec §8-§14) stanno solo in `services::actuators`: qui la
 //! guardia di rotta (`Actuators` del tenant: il servizio non controlla il
 //! modulo), chi agisce (`Actor::tenant` dai ruoli assegnati, mai il
-//! breakglass), `Vault: Elenco` per i passi con una credenziale (Ruling
-//! P6), `PersonalData: Lettura` per i numeri e i corpi del registro, la
+//! breakglass), `Vault: Elenco` per l'elenco delle credenziali da scegliere e
+//! `Vault: Scrittura` per salvare passi che ne usano una (Ruling P6),
+//! `PersonalData: Lettura` per numeri, URL e corpi del registro, la
 //! conversione dei campi e le viste.
 //!
 //! Nessuna server function esegue un passo (Ruling 27 della spec) né legge il
@@ -24,7 +25,7 @@ use crate::ui_call_apps::choices;
 use crate::ui_manage::{
     TenantGuard, fail_as, non_empty, tenant_guard, timestamp_seconds, with_status,
 };
-use crate::ui_vault::VAULT_ELENCO;
+use crate::ui_vault::{VAULT_ELENCO, VAULT_SCRITTURA};
 use axum::http::StatusCode;
 use yggdrasil_acl::{Level, Module, RequiredPermission};
 use yggdrasil_ui::actuators as texts;
@@ -262,7 +263,7 @@ fn ui_actuator_get(tenant: String, id: String) -> ManageFuture<ActuatorEditorVie
     Box::pin(async move {
         let guard = tenant_guard(&tenant, Some(ACTUATORS_LETTURA)).await?;
         let can_write = guard.allowed(ACTUATORS_SCRITTURA);
-        let can_use_secrets = guard.allowed(VAULT_ELENCO);
+        let can_use_secrets = guard.allowed(VAULT_SCRITTURA);
         let id = resolve_id(&guard, &id).await?;
         let detail = service::get(&guard.state, &guard.ctx, &id)
             .await
@@ -288,7 +289,7 @@ fn ui_actuator_create(
     Box::pin(async move {
         let guard = tenant_guard(&tenant, Some(ACTUATORS_SCRITTURA)).await?;
         let actor = guard.actor();
-        let may_use_secrets = guard.allowed(VAULT_ELENCO);
+        let may_use_secrets = guard.allowed(VAULT_SCRITTURA);
         let input = ActuatorInput {
             number: number.trim().to_string(),
             name: name.trim().to_string(),
@@ -316,7 +317,7 @@ fn ui_actuator_update(
     Box::pin(async move {
         let guard = tenant_guard(&tenant, Some(ACTUATORS_SCRITTURA)).await?;
         let actor = guard.actor();
-        let may_use_secrets = guard.allowed(VAULT_ELENCO);
+        let may_use_secrets = guard.allowed(VAULT_SCRITTURA);
         // `deny_unknown_fields` ovunque: un campo o un tipo di passo
         // sconosciuto non si legge.
         let patch: ActuatorPatchInput = serde_json::from_str(&payload)
@@ -334,10 +335,10 @@ fn ui_actuator_update(
         {
             Ok(_) => Ok(Vec::new()),
             Err(ServiceError::StepsInvalid { rows }) => Ok(rows_of(rows)),
-            // Passi con una credenziale senza `Vault: Elenco` (Ruling P6).
+            // Passi con una credenziale senza `Vault: Scrittura` (Ruling P6).
             Err(ServiceError::Forbidden) => Err(with_status(
                 StatusCode::FORBIDDEN,
-                ManageError::at("steps", texts::VAULT_LIST_REQUIRED),
+                ManageError::at("steps", texts::VAULT_WRITE_REQUIRED),
             )),
             Err(error) => Err(fail(error)),
         }

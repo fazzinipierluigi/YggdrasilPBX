@@ -1,8 +1,10 @@
 //! Servizio degli attuatori (Fase 5, pezzo 2, spec §13-§15): elenco,
 //! dettaglio, creazione, modifica, cancellazione e registro delle
 //! esecuzioni. Lo usano v1, pannello e TUI; i permessi (`Actuators`, e
-//! `Vault: Elenco` per i passi con una credenziale) li controlla chi
-//! chiama: il secondo arriva come `may_use_secrets` (Ruling P6).
+//! `Vault: Scrittura` per i passi con una credenziale) li controlla chi
+//! chiama: il secondo arriva come `may_use_secrets` (Ruling P6). Scrivere un
+//! `auth` vuol dire poter mandare il valore a un host scelto da chi scrive,
+//! quindi serve chi gestisce già i valori del portafoglio.
 //!
 //! I tipi sono quelli di `yggdrasil_wire::actuators` (Ruling P10), gli
 //! stessi di pannello e TUI. La validazione è in tre strati che si sommano
@@ -208,8 +210,8 @@ fn domain_error(error: TelephonyError) -> ServiceError {
 // Segreti (Ruling P3 e P6)
 // ---------------------------------------------------------------------------
 
-/// Con un `auth` nel corpo serve `Vault: Elenco` (403 senza).
-fn require_vault_list(steps: &[Step], may_use_secrets: bool) -> Result<(), ServiceError> {
+/// Con un `auth` nel corpo serve `Vault: Scrittura` (403 senza).
+fn require_vault_write(steps: &[Step], may_use_secrets: bool) -> Result<(), ServiceError> {
     if !may_use_secrets && !secret_uses(steps).is_empty() {
         return Err(ServiceError::Forbidden);
     }
@@ -472,7 +474,7 @@ async fn merged_issues(
     }
 }
 
-/// Crea un attuatore. `may_use_secrets`: l'attore ha `Vault: Elenco`
+/// Crea un attuatore. `may_use_secrets`: l'attore ha `Vault: Scrittura`
 /// (403 se il corpo ha un `auth` e non l'ha). Rigenera il dialplan.
 pub async fn create(
     state: &AppState,
@@ -481,7 +483,7 @@ pub async fn create(
     input: ActuatorInput,
     may_use_secrets: bool,
 ) -> Result<ActuatorDetail, ServiceError> {
-    require_vault_list(&input.steps, may_use_secrets)?;
+    require_vault_write(&input.steps, may_use_secrets)?;
     let now = DateTime::now();
     let candidate = Actuator {
         id: ObjectId::new(),
@@ -578,7 +580,7 @@ pub async fn update(
 ) -> Result<ActuatorDetail, ServiceError> {
     let oid = parse_id(id)?;
     if let Some(steps) = &patch.steps {
-        require_vault_list(steps, may_use_secrets)?;
+        require_vault_write(steps, may_use_secrets)?;
     }
     let (before, after) = with_admin_lock(&tenant.db, async {
         let before = find(tenant, &oid).await?;

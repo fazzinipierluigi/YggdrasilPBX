@@ -5,7 +5,8 @@
 //! - creazione, elenco, dettaglio, modifica dei passi (con un errore: le
 //!   righe coi percorsi), impostazioni e cancellazione;
 //! - registro con numeri e corpi mascherati senza `PersonalData: Lettura`;
-//! - le credenziali da scegliere solo con `Vault: Elenco`, mai il valore.
+//! - le credenziali da scegliere solo con `Vault: Elenco`, mai il valore;
+//!   salvare passi che ne usano una solo con `Vault: Scrittura`.
 
 use crate::common;
 use crate::common::ui::signed_cookie;
@@ -745,7 +746,8 @@ async fn ui_credentials_select_needs_vault_list() {
     let secret_id = created.json()["id"].as_str().unwrap().to_string();
     let id = create(&fx, &writer, "600", "Cancello").await;
 
-    // Con `Vault: Elenco`: nome e tipo delle credenziali, mai il valore.
+    // Con `Vault: Scrittura` (l'amministratore): nome e tipo delle
+    // credenziali, mai il valore, e i passi con una credenziale si salvano.
     let got = call(&fx, "ui_actuator_get", &form(&[("id", &id)]), &admin).await;
     assert_eq!(got.status, StatusCode::OK, "{}", got.body);
     assert_eq!(got.json()["can_use_secrets"], json!(true));
@@ -765,7 +767,7 @@ async fn ui_credentials_select_needs_vault_list() {
         "auth": {"secret_id": secret_id, "mode": "bearer"}}]});
     let reply = call(&fx, "ui_actuator_update", &update(&id, &with_auth), &writer).await;
     assert_eq!(reply.status, StatusCode::FORBIDDEN, "{}", reply.body);
-    assert_eq!(reply.message(), texts::VAULT_LIST_REQUIRED);
+    assert_eq!(reply.message(), texts::VAULT_WRITE_REQUIRED);
     assert!(is_manage_message(&reply.message()));
     // Un passo senza credenziale lo salva comunque.
     let reply = call(
@@ -777,13 +779,42 @@ async fn ui_credentials_select_needs_vault_list() {
     .await;
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
 
-    // Con `Vault: Elenco` salva, e la pagina non porta il valore.
+    // Con `Vault: Elenco` ma senza `Vault: Scrittura`: le credenziali si
+    // vedono nel selettore, ma i passi che ne usano una non si salvano
+    // (Ruling P6: chi punta una credenziale verso un host suo la legge).
+    role(
+        &fx.state,
+        "elenco-credenziali",
+        &[
+            (Module::Actuators, Level::Scrittura),
+            (Module::Vault, Level::Elenco),
+        ],
+    )
+    .await;
+    let lister = person(&fx.state, "elencatore", &["elenco-credenziali"]).await;
+    let got = call(&fx, "ui_actuator_get", &form(&[("id", &id)]), &lister).await;
+    assert_eq!(got.status, StatusCode::OK, "{}", got.body);
+    assert_eq!(got.json()["can_use_secrets"], json!(false));
+    assert_eq!(
+        got.json()["secrets"],
+        json!([{"id": secret_id, "name": "crm", "kind": "token"}])
+    );
+    let reply = call(&fx, "ui_actuator_update", &update(&id, &with_auth), &lister).await;
+    assert_eq!(reply.status, StatusCode::FORBIDDEN, "{}", reply.body);
+    assert_eq!(reply.message(), texts::VAULT_WRITE_REQUIRED);
+    // La pagina lo dice prima del salvataggio.
+    let html = page(&fx, &format!("/acme/admin/actuators/{id}"), &lister).await;
+    assert_eq!(html.status, StatusCode::OK, "{}", html.body);
+    assert!(html.body.contains("NoSecretsList"), "{}", html.body);
+
+    // Con `Vault: Scrittura` salva, e la pagina non porta il valore.
     let reply = call(&fx, "ui_actuator_update", &update(&id, &with_auth), &admin).await;
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
     assert_eq!(reply.json(), json!([]));
     let html = page(&fx, &format!("/acme/admin/actuators/{id}"), &admin).await;
     assert_eq!(html.status, StatusCode::OK, "{}", html.body);
     assert!(!html.body.contains(MARKER), "{}", html.body);
+    assert!(!html.body.contains("NoSecretsList"), "{}", html.body);
 
     // Il segreto in uso non si cancella: l'elenco strutturato di chi lo usa,
     // anche con uno spazio nel nome («600 Cancello»).
@@ -845,7 +876,7 @@ async fn ui_edit_without_vault_list_keeps_the_secret() {
     assert_eq!(detail["steps"][0]["auth"], steps[0]["auth"]);
     assert_eq!(got.json()["secrets"], Value::Null);
 
-    // Rimandare i passi con la credenziale di prima senza `Vault: Elenco` è
+    // Rimandare i passi con la credenziale di prima senza `Vault: Scrittura` è
     // un 403 (Ruling P6) col messaggio chiaro; nulla cambia.
     let reply = call(
         &fx,
@@ -855,7 +886,7 @@ async fn ui_edit_without_vault_list_keeps_the_secret() {
     )
     .await;
     assert_eq!(reply.status, StatusCode::FORBIDDEN, "{}", reply.body);
-    assert_eq!(reply.message(), texts::VAULT_LIST_REQUIRED);
+    assert_eq!(reply.message(), texts::VAULT_WRITE_REQUIRED);
     let got = call(&fx, "ui_actuator_get", &form(&[("id", &id)]), &admin).await;
     assert_eq!(got.json()["detail"]["steps"][0]["auth"], steps[0]["auth"]);
 }

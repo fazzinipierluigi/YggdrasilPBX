@@ -840,7 +840,7 @@ pub const MANAGE_MESSAGES: &[&str] = &[
     crate::actuators::LIMIT_REACHED,
     crate::actuators::INVALID_STEPS,
     crate::actuators::INVALID_PAYLOAD,
-    crate::actuators::VAULT_LIST_REQUIRED,
+    crate::actuators::VAULT_WRITE_REQUIRED,
     INVALID_RECORDING_RETENTION,
     INVALID_RECORD_MODE,
     MISSING_ANNOUNCE_SOUND,

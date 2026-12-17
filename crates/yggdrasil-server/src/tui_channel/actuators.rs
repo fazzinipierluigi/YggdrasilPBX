@@ -2,8 +2,9 @@
 //!
 //! Le stesse funzioni del pannello (`ActuatorsBackend` nel
 //! `MANAGE_BACKEND`), quindi la stessa guardia (`Actuators: Elenco`,
-//! `Lettura`, `Scrittura`, e `Vault: Elenco` per i passi con una
-//! credenziale), lo stesso servizio e gli stessi testi d'errore. Nessuna
+//! `Lettura`, `Scrittura`, `Vault: Elenco` per l'elenco delle credenziali e
+//! `Vault: Scrittura` per salvare passi con una credenziale), lo stesso
+//! servizio e gli stessi testi d'errore. Nessuna
 //! operazione esegue un passo (Ruling 27 della spec) e nessuna porta il
 //! valore di un segreto: i passi citano solo l'identificatore. Nel log solo
 //! il nome dell'operazione.

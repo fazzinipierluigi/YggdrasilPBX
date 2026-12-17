@@ -502,7 +502,7 @@ fn save_shows_a_service_error() {
     app.on_reply(
         Purpose::Actuator(*call),
         Err(ClientError::Manage(ManageError::general(
-            texts::VAULT_LIST_REQUIRED,
+            texts::VAULT_WRITE_REQUIRED,
         ))),
     );
     let out = screen(&app);
@@ -510,7 +510,7 @@ fn save_shows_a_service_error() {
     assert!(
         app.notice
             .as_ref()
-            .is_some_and(|n| n.error && n.text == texts::VAULT_LIST_REQUIRED)
+            .is_some_and(|n| n.error && n.text == texts::VAULT_WRITE_REQUIRED)
     );
 }
 

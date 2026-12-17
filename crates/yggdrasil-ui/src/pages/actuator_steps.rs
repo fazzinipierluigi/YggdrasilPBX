@@ -371,7 +371,9 @@ pub fn StepsEditor(tenant: String, view: ActuatorEditorView, done_href: String) 
         }
         view! { {render_list(&snapshot, "", ctx)} {add_control(ctx, String::new())} }.into_any()
     };
-    let secrets_note = (can_write && view.secrets.is_none()).then(|| {
+    // Senza `Vault: Scrittura` i passi con una credenziale non si salvano
+    // (Ruling P6): la nota lo dice anche a chi vede l'elenco.
+    let secrets_note = (can_write && !view.can_use_secrets).then(|| {
         view! {
             <p class="text-xs text-muted-foreground" data-name="NoSecretsList">
                 {texts::NO_SECRETS_LIST}

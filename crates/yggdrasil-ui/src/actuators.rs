@@ -118,7 +118,7 @@ pub const PROBLEMS_TITLE: &str = "Credenziali da sistemare";
 pub const ROWS_TITLE: &str = "I passi non sono validi";
 pub const ROWS_DESCRIPTION: &str = "Correggi le righe seguenti e salva di nuovo.";
 pub const STEP_FORM_ERROR_TITLE: &str = "Il passo non è completo";
-pub const NO_SECRETS_LIST: &str = "Per scegliere una credenziale serve il permesso «Credenziali: Elenco». La credenziale già impostata resta com'è.";
+pub const NO_SECRETS_LIST: &str = "Per usare una credenziale servono i permessi «Credenziali: Elenco» (per sceglierla) e «Credenziali: Scrittura» (per salvare). La credenziale già impostata resta com'è.";
 pub const NO_SECRETS: &str = "Nessuna credenziale nel portafoglio.";
 pub const SECRET_MISSING_MARK: &str = "(non esiste)";
 
@@ -821,9 +821,9 @@ pub const LIMIT_REACHED: &str = "Al massimo 200 attuatori per tenant.";
 pub const INVALID_STEPS: &str = "I passi non sono validi: correggili e riprova";
 /// Corpo della richiesta di salvataggio non leggibile.
 pub const INVALID_PAYLOAD: &str = "I dati inviati non sono leggibili: ricarica la pagina e riprova";
-/// Un passo usa una credenziale e chi salva non ha `Vault: Elenco`.
-pub const VAULT_LIST_REQUIRED: &str =
-    "Per salvare passi con una credenziale serve il permesso «Credenziali: Elenco».";
+/// Un passo usa una credenziale e chi salva non ha `Vault: Scrittura`.
+pub const VAULT_WRITE_REQUIRED: &str =
+    "Per salvare passi con una credenziale serve il permesso «Credenziali: Scrittura».";
 /// Giro chiuso fra le destinazioni (409 `cycle`).
 pub const CYCLE: &str = crate::server::DESTINATION_CYCLE;
 
@@ -843,7 +843,7 @@ pub const MESSAGES: &[&str] = &[
     LIMIT_REACHED,
     INVALID_STEPS,
     INVALID_PAYLOAD,
-    VAULT_LIST_REQUIRED,
+    VAULT_WRITE_REQUIRED,
 ];
 
 #[cfg(test)]

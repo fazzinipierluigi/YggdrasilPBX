@@ -8,7 +8,8 @@
 //! destinazione): il server lo risolve nell'identificatore.
 //!
 //! Le scritture richiedono `Actuators: Scrittura`; i passi con una
-//! credenziale anche `Vault: Elenco`. Nessuna pagina esegue un passo.
+//! credenziale anche `Vault: Scrittura` (sceglierla dall'elenco vuole
+//! `Vault: Elenco`). Nessuna pagina esegue un passo.
 
 use crate::actuators as texts;
 use crate::components::ui::alert_dialog::AlertDialogTrigger;
