@@ -8769,3 +8769,315 @@ async fn tui_vault_never_returns_value() {
     assert!(writer.call(Op::VaultSecretGet { id }).await.is_err());
     service.shutdown().await;
 }
+
+/// Servizio con gli attuatori e il portafoglio: tenant `acme` con le
+/// migrazioni del portafoglio, i riferimenti ai segreti degli attuatori e
+/// quattro utenti: `nobody` (solo `Vault: Elenco`), `lister`
+/// (`Actuators: Elenco`), `reader` (`Actuators: Lettura`) e `writer`
+/// (`Actuators` e `Vault: Scrittura`).
+async fn seeded_with_actuators() -> (common::TestMongo, Service) {
+    let mongo = common::start().await;
+    let ctx = yggdrasil_db::MongoContext::connect(&mongo.uri)
+        .await
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let config_dir = dir.path().join("asterisk-etc");
+    std::fs::create_dir_all(&config_dir).unwrap();
+    let (mut state, control) = state_with(ctx, config_dir);
+    state.vault = yggdrasil_vault::Vault::load(&dir.path().join("vault-data")).unwrap();
+    let state = state.with_secret_references(std::sync::Arc::new(
+        yggdrasil_server::services::actuators::ActuatorSecretReferences,
+    ));
+    let service = start_with_state(dir, state, control, ServiceMode::Normal).await;
+    let state = &service.state;
+    add_tenant(state, "acme", TenantStatus::Active).await;
+    yggdrasil_db::apply_pending(
+        &state.mongo.tenant(&TenantSlug::parse("acme").unwrap()),
+        &yggdrasil_vault::VAULT_MIGRATIONS,
+    )
+    .await
+    .unwrap();
+    for (name, grants) in [
+        ("nobody", vec![(Module::Vault, Level::Elenco)]),
+        ("lister", vec![(Module::Actuators, Level::Elenco)]),
+        ("reader", vec![(Module::Actuators, Level::Lettura)]),
+        (
+            "writer",
+            vec![
+                (Module::Actuators, Level::Scrittura),
+                (Module::Vault, Level::Scrittura),
+            ],
+        ),
+    ] {
+        add_user(state, "acme", name, grants).await;
+    }
+    (mongo, service)
+}
+
+fn actuator_ops() -> Vec<Op> {
+    vec![
+        Op::ActuatorsList {
+            after: String::new(),
+        },
+        Op::ActuatorGet { id: "600".into() },
+        Op::ActuatorCreate {
+            number: "600".into(),
+            name: "Cancello".into(),
+            description: String::new(),
+        },
+        Op::ActuatorUpdate {
+            id: "600".into(),
+            patch: Default::default(),
+        },
+        Op::ActuatorDelete { id: "600".into() },
+        Op::ActuatorRunsList {
+            id: "600".into(),
+            after: String::new(),
+            outcome: String::new(),
+        },
+        Op::ActuatorRunGet {
+            id: "600".into(),
+            run_id: "0".into(),
+        },
+    ]
+}
+
+/// Ogni operazione degli attuatori chiede il suo livello di `Actuators`: chi
+/// non ha il modulo non fa nulla, `Elenco` legge solo l'elenco.
+#[tokio::test]
+async fn tui_actuators_requires_module() {
+    let (_mongo, service) = seeded_with_actuators().await;
+    let mut nobody = login_as(&service, "acme", "nobody").await;
+    for op in actuator_ops() {
+        assert_eq!(nobody.call(op.clone()).await, denied(), "{op:?}");
+    }
+    let mut lister = login_as(&service, "acme", "lister").await;
+    let list = lister
+        .call(Op::ActuatorsList {
+            after: String::new(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(list["items"], serde_json::json!([]), "{list}");
+    assert_eq!(list["can_write"], false, "{list}");
+    for op in actuator_ops().into_iter().skip(1) {
+        assert_eq!(lister.call(op.clone()).await, denied(), "{op:?}");
+    }
+    // Con `Lettura` le letture partono (l'attuatore non c'è), le scritture no.
+    let mut reader = login_as(&service, "acme", "reader").await;
+    for op in [
+        Op::ActuatorCreate {
+            number: "600".into(),
+            name: "Cancello".into(),
+            description: String::new(),
+        },
+        Op::ActuatorUpdate {
+            id: "600".into(),
+            patch: Default::default(),
+        },
+        Op::ActuatorDelete { id: "600".into() },
+    ] {
+        assert_eq!(reader.call(op.clone()).await, denied(), "{op:?}");
+    }
+    assert_ne!(
+        reader.call(Op::ActuatorGet { id: "600".into() }).await,
+        denied()
+    );
+    service.shutdown().await;
+}
+
+/// Creazione, scheda, modifica dei passi (con le righe del 422 per
+/// percorso), registro e cancellazione; una credenziale usata da un
+/// attuatore non si cancella e la risposta elenca chi la usa.
+#[tokio::test]
+async fn tui_actuators_rows() {
+    use yggdrasil_wire::actuators::ActuatorPatchInput;
+    use yggdrasil_wire::flow::{AuthMode, HttpAuth, HttpMethod, HttpStep, Step, WaitStep};
+    let (_mongo, service) = seeded_with_actuators().await;
+    let mut writer = login_as(&service, "acme", "writer").await;
+
+    let created = writer
+        .call(Op::ActuatorCreate {
+            number: "600".into(),
+            name: "Cancello".into(),
+            description: "Apre il cancello".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(created["number"], "600", "{created}");
+    assert_eq!(created["enabled"], true, "{created}");
+    let id = created["id"].as_str().unwrap().to_string();
+    // Numero doppio.
+    assert!(
+        writer
+            .call(Op::ActuatorCreate {
+                number: "600".into(),
+                name: "Altro".into(),
+                description: String::new(),
+            })
+            .await
+            .is_err()
+    );
+
+    let list = writer
+        .call(Op::ActuatorsList {
+            after: String::new(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(list["items"][0]["name"], "Cancello", "{list}");
+    assert_eq!(list["items"][0]["steps_count"], 1, "{list}");
+    assert_eq!(list["can_write"], true, "{list}");
+    let view = writer
+        .call(Op::ActuatorGet { id: id.clone() })
+        .await
+        .unwrap();
+    assert_eq!(
+        view["detail"]["steps"],
+        serde_json::json!([{"type": "hangup"}]),
+        "{view}"
+    );
+    assert_eq!(view["can_write"], true, "{view}");
+    // Anche con il numero al posto dell'id.
+    assert_eq!(
+        writer
+            .call(Op::ActuatorGet { id: "600".into() })
+            .await
+            .unwrap()["detail"]["id"],
+        id
+    );
+
+    // Un passo non valido: righe col percorso, nulla cambia.
+    let rows = writer
+        .call(Op::ActuatorUpdate {
+            id: id.clone(),
+            patch: ActuatorPatchInput {
+                steps: Some(vec![Step::Wait(WaitStep { seconds: 0 })]),
+                ..ActuatorPatchInput::default()
+            },
+        })
+        .await
+        .unwrap();
+    let rows = rows.as_array().unwrap();
+    assert!(!rows.is_empty());
+    assert!(
+        rows[0]["path"].as_str().unwrap().starts_with("steps.0"),
+        "{rows:?}"
+    );
+    let view = writer
+        .call(Op::ActuatorGet { id: id.clone() })
+        .await
+        .unwrap();
+    assert_eq!(
+        view["detail"]["steps"],
+        serde_json::json!([{"type": "hangup"}])
+    );
+
+    // Una credenziale nel portafoglio e un passo che la usa.
+    let secret = writer
+        .call(Op::VaultSecretCreate {
+            input: secret_input("crm", "marcatore-attuatori-ABCDEF123456"),
+        })
+        .await
+        .unwrap();
+    let secret_id = secret["id"].as_str().unwrap().to_string();
+    let http = Step::Http(HttpStep {
+        method: HttpMethod::Get,
+        url: "https://cancello.example/apri".to_string(),
+        headers: Vec::new(),
+        auth: Some(HttpAuth {
+            secret_id: secret_id.clone(),
+            mode: AuthMode::Bearer,
+            header_name: None,
+            param: None,
+        }),
+        body: None,
+        timeout_s: None,
+        any_status: false,
+        status_var: None,
+        extract: Vec::new(),
+        on_error: Vec::new(),
+    });
+    // Senza `Vault: Elenco` i passi con una credenziale non si salvano:
+    // `writer` ha `Vault: Scrittura`, che include l'elenco.
+    let saved = writer
+        .call(Op::ActuatorUpdate {
+            id: id.clone(),
+            patch: ActuatorPatchInput {
+                steps: Some(vec![http, Step::Hangup]),
+                ..ActuatorPatchInput::default()
+            },
+        })
+        .await
+        .unwrap();
+    assert_eq!(saved, serde_json::json!([]), "{saved}");
+    let view = writer
+        .call(Op::ActuatorGet { id: id.clone() })
+        .await
+        .unwrap();
+    assert_eq!(view["detail"]["steps"][0]["auth"]["secret_id"], secret_id);
+    assert!(
+        !view.to_string().contains("marcatore-attuatori"),
+        "il valore non esce: {view}"
+    );
+
+    // La credenziale è usata: la cancellazione dice da chi.
+    let error = writer
+        .call(Op::VaultSecretDelete {
+            id: secret_id.clone(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.users,
+        vec!["Attuatore 600 Cancello".to_string()],
+        "{error:?}"
+    );
+
+    // Registro vuoto, esecuzione sconosciuta.
+    let runs = writer
+        .call(Op::ActuatorRunsList {
+            id: id.clone(),
+            after: String::new(),
+            outcome: String::new(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(runs["items"], serde_json::json!([]), "{runs}");
+    assert_eq!(runs["personal_data"], false, "{runs}");
+    assert!(
+        writer
+            .call(Op::ActuatorRunGet {
+                id: id.clone(),
+                run_id: "6760a1b2c3d4e5f607182930".into(),
+            })
+            .await
+            .is_err()
+    );
+
+    // Impostazioni: spento, solo il campo dato cambia e i passi restano.
+    let rows = writer
+        .call(Op::ActuatorUpdate {
+            id: id.clone(),
+            patch: ActuatorPatchInput {
+                enabled: Some(false),
+                ..ActuatorPatchInput::default()
+            },
+        })
+        .await
+        .unwrap();
+    assert_eq!(rows, serde_json::json!([]));
+    let view = writer
+        .call(Op::ActuatorGet { id: id.clone() })
+        .await
+        .unwrap();
+    assert_eq!(view["detail"]["enabled"], false, "{view}");
+    assert_eq!(view["detail"]["steps"].as_array().unwrap().len(), 2);
+
+    assert_eq!(
+        writer.call(Op::ActuatorDelete { id: id.clone() }).await,
+        Ok(Value::Null)
+    );
+    assert!(writer.call(Op::ActuatorGet { id }).await.is_err());
+    service.shutdown().await;
+}

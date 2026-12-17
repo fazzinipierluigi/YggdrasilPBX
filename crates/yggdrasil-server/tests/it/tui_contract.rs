@@ -20,6 +20,7 @@ use yggdrasil_server::services::astdb::{
     AstDb, AstDbFuture, DndOp, DndReply, HotDesk, QueueMemberState, QueueOp, QueueState,
 };
 use yggdrasil_server::webhooks::net::DestinationPolicy;
+use yggdrasil_tui::ui::actuators::Actuators;
 use yggdrasil_tui::ui::applications::Applications;
 use yggdrasil_tui::ui::classes::Classes;
 use yggdrasil_tui::ui::conferences::Conferences;
@@ -371,6 +372,17 @@ fn tui_reply(op: &Op) -> Reply {
         | Op::VaultSecretUpdate { .. }
         | Op::VaultSecretSetValue { .. } => Decode(decodes::<yggdrasil_ui::server::SecretRow>),
         Op::VaultSecretDelete { .. } => NoPayload,
+        // Attuatori: la scheda dell'editor porta anche gli elenchi delle
+        // scelte; la modifica risponde con le righe del 422 dei passi.
+        Op::ActuatorsList { .. } => Decode(decodes::<List<Actuators>>),
+        Op::ActuatorGet { .. } => Decode(decodes::<Detail<Actuators>>),
+        Op::ActuatorCreate { .. } => Decode(decodes::<yggdrasil_ui::server::ActuatorRow>),
+        Op::ActuatorUpdate { .. } => {
+            Decode(decodes::<Vec<yggdrasil_wire::actuators::StepIssueRow>>)
+        }
+        Op::ActuatorDelete { .. } => NoPayload,
+        Op::ActuatorRunsList { .. } => Decode(decodes::<yggdrasil_ui::server::RunsPage>),
+        Op::ActuatorRunGet { .. } => Decode(decodes::<yggdrasil_ui::server::RunDetailView>),
         Op::MyTokensList { .. } => Decode(decodes::<List<MyTokens>>),
         Op::MyTokenGet { .. } => Decode(decodes::<Detail<MyTokens>>),
         Op::MyTokenCreate { .. } => Decode(decodes::<CreatedPersonalTokenView>),
@@ -2596,6 +2608,93 @@ async fn tenant_people(c: &mut Contract, admin: &mut Client, root: &mut Client, 
     )
     .await;
     c.run(admin, Op::VaultSecretDelete { id: secret_id }).await;
+
+    // Attuatori: un attuatore con un passo, il suo registro, poi via.
+    let actuator = c
+        .run(
+            admin,
+            Op::ActuatorCreate {
+                number: "690".to_string(),
+                name: "Cancello".to_string(),
+                description: String::new(),
+            },
+        )
+        .await;
+    let actuator_id = text(&actuator, "/id");
+    c.run(
+        admin,
+        Op::ActuatorsList {
+            after: String::new(),
+        },
+    )
+    .await;
+    c.run(
+        admin,
+        Op::ActuatorGet {
+            id: actuator_id.clone(),
+        },
+    )
+    .await;
+    c.run(
+        admin,
+        Op::ActuatorUpdate {
+            id: actuator_id.clone(),
+            patch: yggdrasil_wire::actuators::ActuatorPatchInput {
+                steps: Some(vec![
+                    yggdrasil_wire::flow::Step::Wait(yggdrasil_wire::flow::WaitStep { seconds: 1 }),
+                    yggdrasil_wire::flow::Step::Hangup,
+                ]),
+                ..Default::default()
+            },
+        },
+    )
+    .await;
+    let run = yggdrasil_heimdall::runs::FlowRun {
+        id: mongodb::bson::oid::ObjectId::new(),
+        flow: yggdrasil_heimdall::runs::FlowRef {
+            kind: "actuator".to_string(),
+            id: mongodb::bson::oid::ObjectId::parse_str(&actuator_id).unwrap(),
+            number: "690".to_string(),
+            name: "Cancello".to_string(),
+        },
+        call_id: "1700000000.1".to_string(),
+        caller_number: "+393331234567".to_string(),
+        dialed: "690".to_string(),
+        started_at: mongodb::bson::DateTime::from_millis(1_700_000_000_000),
+        ended_at: Some(mongodb::bson::DateTime::from_millis(1_700_000_000_500)),
+        duration_ms: Some(500),
+        outcome: yggdrasil_heimdall::runs::RunOutcome::Completed,
+        destination: None,
+        error: None,
+        steps: Vec::new(),
+    };
+    yggdrasil_heimdall::runs::start_run(
+        &f.service
+            .state
+            .mongo
+            .tenant(&yggdrasil_db::TenantSlug::parse("acme").unwrap()),
+        &run,
+    )
+    .await
+    .unwrap();
+    c.run(
+        admin,
+        Op::ActuatorRunsList {
+            id: actuator_id.clone(),
+            after: String::new(),
+            outcome: String::new(),
+        },
+    )
+    .await;
+    c.run(
+        admin,
+        Op::ActuatorRunGet {
+            id: actuator_id.clone(),
+            run_id: run.id.to_hex(),
+        },
+    )
+    .await;
+    c.run(admin, Op::ActuatorDelete { id: actuator_id }).await;
 }
 
 /// Le eliminazioni del tenant, dopo le letture che vogliono i dati.

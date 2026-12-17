@@ -45,10 +45,10 @@ use crate::ui::sounds::SoundSave;
 use crate::ui::status;
 use crate::ui::trunk_pricing::PricingSave;
 use crate::ui::{
-    applications, backup, classes, extensions, follow_me, inbound_routes, ivrs, outbound_routes,
-    paging, parking, password, personal_tokens, phone_keys, phones, provisioning, queues,
-    ring_groups, roles, route_rules, schedules, secretary_filter, security, settings, sounds,
-    trunk_pricing, trunks, users, vault, webhooks,
+    actuator_steps, actuators, applications, backup, classes, extensions, follow_me,
+    inbound_routes, ivrs, outbound_routes, paging, parking, password, personal_tokens, phone_keys,
+    phones, provisioning, queues, ring_groups, roles, route_rules, schedules, secretary_filter,
+    security, settings, sounds, trunk_pricing, trunks, users, vault, webhooks,
 };
 
 pub use crate::ui::poll::Poll;
@@ -183,6 +183,8 @@ pub enum Purpose {
     Firmware,
     /// Risposta della finestra dei webhook di un'applicazione.
     Webhooks(webhooks::WebhookCall),
+    /// Risposta di una finestra dell'attuatore (passi o registro).
+    Actuator(actuators::ActuatorCall),
     /// Rilettura dell'HTTP in chiaro prima di salvare il modulo aperto del
     /// provisioning: se sul server era spento si chiede la conferma.
     PlainHttpCheck,
@@ -198,6 +200,28 @@ pub enum ConnectOutcome {
     ServiceDown,
     PermissionDenied,
     Incompatible(String),
+}
+
+/// L'effetto di un errore del servizio: un avviso; con l'elenco strutturato
+/// di chi blocca l'operazione (`ManageError::users`, «in uso») una finestra
+/// con il messaggio e una riga per voce.
+pub fn failure(error: ManageError) -> Effects {
+    if error.users.is_empty() {
+        return Effects::notice(Notice::error(error.message));
+    }
+    let lines = error
+        .users
+        .iter()
+        .map(|user| format!("  • {user}"))
+        .collect();
+    Effects {
+        overlay: Some(Overlay::Confirm(Confirm::notice(
+            error.message.clone(),
+            lines,
+        ))),
+        notice: Some(Notice::error(error.message)),
+        ..Effects::default()
+    }
 }
 
 /// Legge la risposta come `T`.
@@ -286,6 +310,11 @@ pub enum Submit {
     WebhookNetwork(Vec<yggdrasil_ui::server::WebhookNetworkRow>),
     /// Credenziale nuova, modificata o con il valore sostituito.
     Vault(vault::VaultSave),
+    /// Attuatore nuovo o impostazioni di un attuatore.
+    Actuator(actuators::ActuatorSave),
+    /// Modulo di un passo nella finestra dei passi: si applica alla lista
+    /// aperta e non parte come chiamata.
+    ActuatorStep,
     /// Cambio della propria password.
     PasswordChange,
     /// Utenti di un tenant dalla piattaforma.
@@ -378,6 +407,10 @@ impl Submit {
             Self::Webhook(save) => save.op(form),
             Self::WebhookNetwork(current) => security::webhook_network_op(current, form),
             Self::Vault(save) => vault::op(save, form),
+            Self::Actuator(save) => actuators::op(save, form),
+            Self::ActuatorStep => Err(ManageError::general(
+                yggdrasil_ui::server::SERVICE_UNAVAILABLE,
+            )),
             Self::PasswordChange => password::op(form),
             Self::PlatformUser(save) => users::platform_op(save, form),
             Self::Pin(number) => Ok(extensions::pin_op(number, form)),
@@ -463,6 +496,8 @@ impl Submit {
             Self::Webhook(save) => save.done(),
             Self::WebhookNetwork(_) => security::webhook_network_done(),
             Self::Vault(save) => vault::done(save),
+            Self::Actuator(save) => actuators::done(save),
+            Self::ActuatorStep => String::new(),
             Self::PasswordChange => password::done(),
             Self::PlatformUser(save) => users::platform_done(save),
             Self::Pin(_) => "PIN impostato".to_string(),
@@ -610,6 +645,11 @@ pub enum Overlay {
     /// Webhook di un'applicazione: elenco, schermata del webhook e
     /// consegne. Non porta mai un segreto.
     Webhooks(Box<webhooks::WebhooksScreen>),
+    /// Editor dei passi di un attuatore: la lista in lavorazione, le
+    /// finestre dei suoi moduli. Non porta mai un segreto.
+    ActuatorSteps(Box<actuator_steps::StepsScreen>),
+    /// Registro delle esecuzioni di un attuatore.
+    ActuatorRuns(Box<actuators::RunsScreen>),
 }
 
 /// Effetti di un tasto o di una risposta in una sezione.
@@ -975,6 +1015,32 @@ impl App {
                     None => Effects::default(),
                 }
             }
+            Purpose::Actuator(call) => match call {
+                actuators::ActuatorCall::StepsSaved(nr) => {
+                    let screen = self.overlays.iter_mut().find_map(|overlay| match overlay {
+                        Overlay::ActuatorSteps(screen) => Some(screen),
+                        _ => None,
+                    });
+                    match screen {
+                        Some(screen) => {
+                            // L'elenco e la scheda dietro si rileggono.
+                            main.refresh();
+                            screen.on_saved(nr, result)
+                        }
+                        None => Effects::default(),
+                    }
+                }
+                actuators::ActuatorCall::Runs(..) | actuators::ActuatorCall::Run(_) => {
+                    let screen = self.overlays.iter_mut().find_map(|overlay| match overlay {
+                        Overlay::ActuatorRuns(screen) => Some(screen),
+                        _ => None,
+                    });
+                    match screen {
+                        Some(screen) => screen.on_reply(call, result),
+                        None => Effects::default(),
+                    }
+                }
+            },
             Purpose::Credentials => match result.and_then(decode::<SipCredentials>) {
                 Ok(credentials) => {
                     main.refresh();
@@ -1000,7 +1066,7 @@ impl App {
                         main.refresh();
                         Effects::notice(Notice::ok(done.unwrap_or_default()))
                     }
-                    Err(error) => Effects::notice(Notice::error(error.message)),
+                    Err(error) => failure(error),
                 }
             }
             Purpose::PlainHttpCheck => {
@@ -1373,6 +1439,24 @@ impl App {
                 }
                 Vec::new()
             }
+            Overlay::ActuatorSteps(screen) => match screen.handle_key(key) {
+                Some(effects) => self.apply(effects),
+                None => {
+                    self.overlays.pop();
+                    // La scheda dell'attuatore si rilegge: i passi sono cambiati.
+                    if let Screen::Main(main) = &mut self.screen {
+                        main.refresh();
+                    }
+                    Vec::new()
+                }
+            },
+            Overlay::ActuatorRuns(screen) => match screen.handle_key(key) {
+                Some(effects) => self.apply(effects),
+                None => {
+                    self.overlays.pop();
+                    Vec::new()
+                }
+            },
             Overlay::Webhooks(screen) => match screen.handle_key(key) {
                 Some(effects) => self.apply(effects),
                 None => {
@@ -1484,6 +1568,8 @@ impl App {
                 Overlay::PersonalToken(created) => personal_tokens::render_token(frame, created),
                 Overlay::Secret(created) => webhooks::render_secret(frame, created),
                 Overlay::Webhooks(screen) => screen.render(frame),
+                Overlay::ActuatorSteps(screen) => screen.render(frame),
+                Overlay::ActuatorRuns(screen) => screen.render(frame),
             }
         }
     }

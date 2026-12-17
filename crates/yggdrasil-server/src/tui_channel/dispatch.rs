@@ -388,6 +388,13 @@ pub(super) async fn run(op: Op, t: String) -> Result<Value, ManageError> {
         | Op::VaultSecretUpdate { .. }
         | Op::VaultSecretSetValue { .. }
         | Op::VaultSecretDelete { .. }) => super::vault::run(op, t).await,
+        op @ (Op::ActuatorsList { .. }
+        | Op::ActuatorGet { .. }
+        | Op::ActuatorCreate { .. }
+        | Op::ActuatorUpdate { .. }
+        | Op::ActuatorDelete { .. }
+        | Op::ActuatorRunsList { .. }
+        | Op::ActuatorRunGet { .. }) => super::actuators::run(op, t).await,
         op @ (Op::RecordingsList
         | Op::RecordingGet { .. }
         | Op::RecordingDelete { .. }

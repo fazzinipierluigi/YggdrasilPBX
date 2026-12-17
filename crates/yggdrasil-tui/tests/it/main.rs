@@ -9,6 +9,7 @@ mod common;
 mod logtail;
 mod offline;
 mod render;
+mod render_actuators;
 mod render_backup;
 mod render_call_apps;
 mod render_contacts;

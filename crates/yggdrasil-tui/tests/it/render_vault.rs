@@ -346,3 +346,25 @@ fn vault_delete_asks_confirmation() {
         "{actions:?}"
     );
 }
+
+/// L'eliminazione rifiutata con `in_use` mostra chi usa la credenziale, una
+/// riga per voce (`ManageError::users`), non il solo messaggio.
+#[test]
+fn vault_in_use_error_lists_its_users() {
+    let mut app = opened(AccessLevel::Scrittura, true);
+    press(&mut app, KeyCode::Char('d'));
+    let actions = press(&mut app, KeyCode::Enter);
+    let [Action::Call { purpose, .. }] = actions.as_slice() else {
+        panic!("{actions:?}");
+    };
+    let error =
+        yggdrasil_ui::server::ManageError::general("La credenziale è in uso").with_users(vec![
+            "Attuatore 600 Cancello".to_string(),
+            "Webhook crm".to_string(),
+        ]);
+    app.on_reply(*purpose, Err(yggdrasil_tui::ClientError::Manage(error)));
+    let out = screen(&app);
+    assert!(out.contains("La credenziale è in uso"), "{out}");
+    assert!(out.contains("• Attuatore 600 Cancello"), "{out}");
+    assert!(out.contains("• Webhook crm"), "{out}");
+}

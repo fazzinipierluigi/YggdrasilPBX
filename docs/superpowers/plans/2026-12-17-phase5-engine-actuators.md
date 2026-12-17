@@ -274,11 +274,11 @@ Scelte che la spec lascia aperte, nel formato della spec (§24). Numerate `P` pe
 - Consumes: Task 8 (`ActuatorsBackend`, traduzione dei percorsi).
 - Produces: operazioni `ActuatorsList`, `ActuatorGet`, `ActuatorCreate`, `ActuatorUpdate`, `ActuatorDelete`, `ActuatorRunsList`, `ActuatorRunGet` coi tag dei Valori; schermata «Attuatori» accanto a «Credenziali» con elenco, dettaglio, impostazioni, editor ad albero del §19 (frecce, `Invio`, `a`, `A`, `e`, `d`, `K`/`J`), salvataggio con le righe del 422, registro e dettaglio; «attuatore» nei selettori di destinazione; elenco strutturato di `in_use` nella schermata «Credenziali».
 
-- [ ] **Step 1: Test.** `op_name_is_the_wire_tag_for_every_variant` col conteggio aggiornato (+7); `tui_actuators_requires_module` e `tui_actuators_rows` nel canale; schermata: `steps_tree_navigation` (apertura e chiusura dei rami, `a` dopo, `A` dentro un ramo, `K`/`J` nella stessa lista), `save_shows_rows_by_path`, `destination_picker_offers_actuator`.
-- [ ] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-tui actuator protocol` e `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server tui_channel tui_contract`. Atteso: FAIL.
-- [ ] **Step 3: Implementare.**
-- [ ] **Step 4: Eseguire e vedere passare.** Gli stessi comandi. Atteso: PASS.
-- [ ] **Step 5: fmt e clippy puliti**
+- [x] **Step 1: Test.** `op_name_is_the_wire_tag_for_every_variant` col conteggio aggiornato (+7); `tui_actuators_requires_module` e `tui_actuators_rows` nel canale; schermata: `steps_tree_navigation` (apertura e chiusura dei rami, `a` dopo, `A` dentro un ramo, `K`/`J` nella stessa lista), `save_shows_rows_by_path`, `destination_picker_offers_actuator`.
+- [x] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-tui actuator protocol` e `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server tui_channel tui_contract`. Atteso: FAIL.
+- [x] **Step 3: Implementare.**
+- [x] **Step 4: Eseguire e vedere passare.** Gli stessi comandi. Atteso: PASS.
+- [x] **Step 5: fmt e clippy puliti**
 - [ ] **Step 6: Commit.** `feat(tui): schermata Attuatori con editor dei passi`
 
 ### Task 10: Prova end-to-end f5b (dopo il Task 9)
