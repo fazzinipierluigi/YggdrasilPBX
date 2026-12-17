@@ -606,6 +606,13 @@ pub const UI_PAGES: &[UiPage] = &[
         access: UiAccess::Tenant(crate::ui_applications::APPLICATIONS_LETTURA),
         operation: "ui.application_webhook",
     },
+    // Portafoglio credenziali (Fase 5, pezzo 1): elenco con `Vault: Elenco`;
+    // le scritture le controllano le server function.
+    UiPage {
+        path: "/{tenant}/admin/vault",
+        access: UiAccess::Tenant(crate::ui_vault::VAULT_ELENCO),
+        operation: "ui.vault",
+    },
     UiPage {
         path: "/{tenant}/password",
         access: UiAccess::TenantSelf,
@@ -2407,6 +2414,43 @@ ui_server_fns! {
             op: "ui.platform.security_webhook_networks_set",
             probe: "networks=",
         },
+        // Portafoglio credenziali (Fase 5, pezzo 1): `Vault` del tenant.
+        {
+            path: "/api/ui_vault_list",
+            access: Tenant(crate::ui_vault::VAULT_ELENCO),
+            op: "ui.manage.vault_list",
+            probe: "tenant=acme&after=",
+        },
+        {
+            path: "/api/ui_vault_get",
+            access: Tenant(crate::ui_vault::VAULT_LETTURA),
+            op: "ui.manage.vault_get",
+            probe: "tenant=acme&id=0123456789abcdef01234567",
+        },
+        {
+            path: "/api/ui_vault_create",
+            access: Tenant(crate::ui_vault::VAULT_SCRITTURA),
+            op: "ui.manage.vault_create",
+            probe: "tenant=acme&name=sonda&description=&kind=token&username=&value=sonda",
+        },
+        {
+            path: "/api/ui_vault_update",
+            access: Tenant(crate::ui_vault::VAULT_SCRITTURA),
+            op: "ui.manage.vault_update",
+            probe: "tenant=acme&id=0123456789abcdef01234567&name=sonda&description=&username=",
+        },
+        {
+            path: "/api/ui_vault_set_value",
+            access: Tenant(crate::ui_vault::VAULT_SCRITTURA),
+            op: "ui.manage.vault_set_value",
+            probe: "tenant=acme&id=0123456789abcdef01234567&value=sonda",
+        },
+        {
+            path: "/api/ui_vault_delete",
+            access: Tenant(crate::ui_vault::VAULT_SCRITTURA),
+            op: "ui.manage.vault_delete",
+            probe: "tenant=acme&id=0123456789abcdef01234567",
+        },
         {
             path: "/api/ui_change_password",
             access: TenantSelf,
@@ -2814,6 +2858,7 @@ pub fn ui_permissions(roles: &[Role], elevated: bool) -> yggdrasil_ui::server::P
         personal_tokens: level(Module::PersonalTokens),
         presence: level(Module::Presence),
         web_cti: level(Module::WebCti),
+        vault: level(Module::Vault),
     }
 }
 
@@ -3683,6 +3728,7 @@ mod tests {
                 personal_tokens: AccessLevel::Nessuno,
                 presence: AccessLevel::Nessuno,
                 web_cti: AccessLevel::Nessuno,
+                vault: AccessLevel::Nessuno,
             }
         );
         assert_eq!(

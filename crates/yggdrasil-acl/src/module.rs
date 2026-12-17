@@ -46,13 +46,16 @@ pub enum Module {
     PersonalTokens,
     /// Pagina dell'utente per il proprio interno (Web CTI).
     WebCti,
+    /// Portafoglio credenziali del tenant: segreti usati da attuatori,
+    /// instradamenti dinamici e script (il valore non si rilegge mai).
+    Vault,
 }
 
 impl Module {
     /// Tutti i moduli, nell'ordine delle varianti: il catalogo dei moduli
     /// (API e interfacce dei ruoli) si genera da qui, così un modulo nuovo
     /// compare da solo.
-    pub const ALL: [Module; 24] = [
+    pub const ALL: [Module; 25] = [
         Module::Extensions,
         Module::Trunks,
         Module::Queues,
@@ -77,6 +80,7 @@ impl Module {
         Module::Presence,
         Module::PersonalTokens,
         Module::WebCti,
+        Module::Vault,
     ];
 
     /// Nome italiano del modulo, per le interfacce dei ruoli.
@@ -106,6 +110,7 @@ impl Module {
             Module::Presence => "Presenza",
             Module::PersonalTokens => "Token personali",
             Module::WebCti => "Web CTI",
+            Module::Vault => "Credenziali",
         }
     }
 
@@ -142,6 +147,7 @@ impl Module {
             Module::WebCti => {
                 "Pagina dell'utente per il proprio interno: presenza, chiamate, storico e segreteria."
             }
+            Module::Vault => "Segreti usati da attuatori, instradamenti dinamici e script.",
         }
     }
 }
@@ -247,7 +253,7 @@ mod tests {
     #[test]
     fn all_lists_every_module_once_in_order() {
         assert!(Module::ALL.windows(2).all(|pair| pair[0] < pair[1]));
-        assert_eq!(Module::ALL.last(), Some(&Module::WebCti));
+        assert_eq!(Module::ALL.last(), Some(&Module::Vault));
         assert_eq!(Module::Users.label_it(), "Utenti e ruoli");
         assert_eq!(Module::Applications.label_it(), "Applicazioni");
         for module in Module::ALL {
@@ -289,16 +295,28 @@ mod tests {
         );
     }
 
-    /// `WebCti`: ultimo in `ALL` (24 moduli), con etichetta e descrizione dei
-    /// Valori.
+    /// `WebCti`: penultimo in `ALL` (dopo di lui solo `Vault`), con
+    /// etichetta e descrizione dei Valori.
     #[test]
-    fn module_all_has_24_and_web_cti_last() {
-        assert_eq!(Module::ALL.len(), 24);
-        assert_eq!(Module::ALL.last(), Some(&Module::WebCti));
+    fn web_cti_module() {
+        assert_eq!(Module::ALL[23], Module::WebCti);
         assert_eq!(Module::WebCti.label_it(), "Web CTI");
         assert_eq!(
             Module::WebCti.description_it(),
             "Pagina dell'utente per il proprio interno: presenza, chiamate, storico e segreteria."
+        );
+    }
+
+    /// `Vault`: ultimo in `ALL` (25 moduli), con etichetta e descrizione dei
+    /// Valori.
+    #[test]
+    fn vault_module_is_last_of_25() {
+        assert_eq!(Module::ALL.len(), 25);
+        assert_eq!(Module::ALL.last(), Some(&Module::Vault));
+        assert_eq!(Module::Vault.label_it(), "Credenziali");
+        assert_eq!(
+            Module::Vault.description_it(),
+            "Segreti usati da attuatori, instradamenti dinamici e script."
         );
     }
 

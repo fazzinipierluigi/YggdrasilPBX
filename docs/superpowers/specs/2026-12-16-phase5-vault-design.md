@@ -218,7 +218,7 @@ chiave giusta. Il calcolo di `decryptable` decifra e scarta subito il valore.
 | 5 | PUT | `/api/v1/vault/secrets/{id}/value` | Vault: Scrittura | `vault.secret.value` |
 | 6 | DELETE | `/api/v1/vault/secrets/{id}` | Vault: Scrittura | `vault.secret.delete` |
 
-- Elenco a cursore come gli altri (`limit`, `cursor`), filtri `kind` e `q` (nome, contiene).
+- Elenco a cursore come gli altri (`limit`, `cursor`), filtri `kind` e `q` (contiene, maiuscole ignorate, cerca in nome e descrizione).
   Elenco senza `decryptable` e `used_by` (costosi); dettaglio con entrambi.
 - Risposte: 200, 201 (creazione, con `Location`), 204 (cancellazione), 400, 401, 403, 404, 409
   (`conflict` per nome duplicato, `in_use`, `limit_reached`), 413, 422, 429, 503
@@ -270,6 +270,9 @@ chiave giusta. Il calcolo di `decryptable` decifra e scarta subito il valore.
   `Textarea` per le chiavi su più righe, con il testo «Il valore non si potrà più rileggere»).
   Dialogo «Sostituisci valore» con lo stesso campo. Dialogo «Modifica» senza valore.
 - Il valore non torna mai indietro: dopo il salvataggio i campi si svuotano.
+- Deviazioni dell'implementazione: le azioni di riga sono icone e non un menu ⋮, perché
+  `ListGrid` non ammette menu; con `in_use` il messaggio del server resta nel dialogo di
+  conferma (non in un toast); il suggerimento per il valore segue il tipo scelto.
 - Testi in `yggdrasil-ui/src/vault.rs`; server function in `ui_vault.rs`, dichiarate come le
   altre (`ui_routes_declared`).
 
@@ -279,8 +282,9 @@ Schermata «Credenziali» nel gruppo «Automazioni» di `tenant_nav`: elenco, de
 `decryptable` e `used_by`), nuova credenziale (valore con input mascherato), modifica,
 sostituzione del valore, cancellazione con conferma. Operazioni nuove in `protocol.rs`:
 `VaultSecretsList`, `VaultSecretGet`, `VaultSecretCreate`, `VaultSecretUpdate`,
-`VaultSecretSetValue`, `VaultSecretDelete` (aggiornare il conteggio di
-`op_name_is_the_wire_tag_for_every_variant`).
+`VaultSecretSetValue`, `VaultSecretDelete`. Deviazione: la schermata non ha un gruppo
+«Automazioni» nella TUI (voce semplice del menu del tenant). Aggiornare il conteggio di
+`op_name_is_the_wire_tag_for_every_variant`.
 
 ## 16. Prove
 
@@ -311,10 +315,10 @@ In `packaging/test/in-container-test.sh`, prerequisito `f4a` (utenti e sessione)
    (`journalctl`/log del server), nell'audit, in un `mongoexport` di `vault_secrets`.
 3. File `master.key`: 0600, utente del servizio, cartella 0700.
 4. `PATCH`, `PUT …/value`, `DELETE`; nome duplicato 409; senza permesso 403.
-5. `check-security`: controllo 18 `ok`.
+5. `check-security`: controllo 18 `ok` o `avviso` (chiave più recente dell'ultimo backup).
 6. Backup, cancellazione del file della chiave e del segreto, controllo 18 in errore con il
    segreto ricreato da Mongo senza chiave (503 alla sostituzione), ripristino, controllo 18
-   `ok` e dettaglio `decryptable: true`.
+   `ok` o `avviso` (chiave più recente dell'ultimo backup) e dettaglio `decryptable: true`.
 7. Pulizia.
 
 ## 17. Ruling

@@ -164,6 +164,13 @@ notify = { version = "9.0.0", default-features = false }
 # `cargo info age@0.13.0`. Senza le feature predefinite: `legacy` serve solo ai
 # tipi X25519 classici, deprecati dalla 0.13 e non usati.
 age = { version = "0.13.0", default-features = false }
+# Portafoglio credenziali (Fase 5, pezzo 1): AEAD XChaCha20-Poly1305
+# (`cargo info chacha20poly1305@0.10.1`), derivazione HKDF-SHA256 della chiave del
+# tenant (`cargo info hkdf@0.12.4`, stesso `digest` di `sha2` 0.10) e azzeramento
+# dei segreti in memoria (`cargo info zeroize`, già nel Cargo.lock).
+chacha20poly1305 = "0.10.1"
+hkdf = "0.12.4"
+zeroize = "1.9.0"
 
 # Build di sviluppo e test: solo le tabelle delle righe (backtrace con file e
 # riga) per i crate del workspace, nessun debuginfo per le dipendenze. Con il

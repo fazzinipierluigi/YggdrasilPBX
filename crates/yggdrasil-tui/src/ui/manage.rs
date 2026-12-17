@@ -48,6 +48,7 @@ use crate::ui::shell::Section;
 use crate::ui::sounds::Sounds;
 use crate::ui::trunks::Trunks;
 use crate::ui::users::Users;
+use crate::ui::vault::Vault;
 use crate::ui::voicemail::Voicemail;
 
 /// Cadenza degli elenchi e dei dettagli che si aggiornano da soli (come le
@@ -1496,6 +1497,7 @@ pub enum ManageView {
     Users(Manage<Users>),
     Roles(Manage<Roles>),
     Applications(Manage<Applications>),
+    Vault(Manage<Vault>),
     MyTokens(Manage<MyTokens>),
     PersonalTokens(Manage<PersonalTokens>),
 }
@@ -1522,6 +1524,7 @@ macro_rules! each {
             ManageView::Users($inner) => $body,
             ManageView::Roles($inner) => $body,
             ManageView::Applications($inner) => $body,
+            ManageView::Vault($inner) => $body,
             ManageView::MyTokens($inner) => $body,
             ManageView::PersonalTokens($inner) => $body,
         }
@@ -1550,6 +1553,7 @@ impl ManageView {
             Section::Users => Self::Users(Manage::new()),
             Section::Roles => Self::Roles(Manage::new()),
             Section::Applications => Self::Applications(Manage::new()),
+            Section::Vault => Self::Vault(Manage::new()),
             Section::MyTokens => Self::MyTokens(Manage::new()),
             Section::PersonalTokens => Self::PersonalTokens(Manage::new()),
             _ => return None,
@@ -1576,6 +1580,7 @@ impl ManageView {
             Self::Users(_) => Users::SECTION,
             Self::Roles(_) => Roles::SECTION,
             Self::Applications(_) => Applications::SECTION,
+            Self::Vault(_) => Vault::SECTION,
             Self::MyTokens(_) => MyTokens::SECTION,
             Self::PersonalTokens(_) => PersonalTokens::SECTION,
         }

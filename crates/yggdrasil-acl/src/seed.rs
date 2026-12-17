@@ -480,6 +480,25 @@ fn revoke_web_cti_from_all_roles(db: &Database) -> BoxFuture<'_, Result<(), DbEr
     Box::pin(revoke_modules(db, &WEB_CTI_MODULES))
 }
 
+/// Grant del modulo Vault, aggiunta dalla versione 15 del seed: solo
+/// `tenant-admin` (nessun altro ruolo di sistema, spec del portafoglio §6).
+const VAULT_GRANTS: [(&str, Module, Level); 1] =
+    [("tenant-admin", Module::Vault, Level::Scrittura)];
+
+/// Moduli introdotti dalla versione 15.
+const VAULT_MODULES: [Module; 1] = [Module::Vault];
+
+/// Aggiunge la grant di Vault a `tenant-admin`, se non ne ha già una
+/// (idempotente).
+fn grant_vault_to_builtin_roles(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(grant_modules(db, &VAULT_GRANTS))
+}
+
+/// Toglie la grant di Vault da TUTTI i ruoli del tenant.
+fn revoke_vault_from_all_roles(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(revoke_modules(db, &VAULT_MODULES))
+}
+
 pub const SEED_MIGRATIONS: MigrationSet = MigrationSet {
     owner: "yggdrasil-acl",
     steps: &[
@@ -566,6 +585,12 @@ pub const SEED_MIGRATIONS: MigrationSet = MigrationSet {
             description: "modulo WebCti: Scrittura a tenant-admin, Nessuno a privacy-admin",
             up: grant_web_cti_to_builtin_roles,
             down: revoke_web_cti_from_all_roles,
+        },
+        MigrationStep {
+            version: 15,
+            description: "modulo Vault: Scrittura a tenant-admin",
+            up: grant_vault_to_builtin_roles,
+            down: revoke_vault_from_all_roles,
         },
     ],
 };

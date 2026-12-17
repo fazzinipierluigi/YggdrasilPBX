@@ -29,6 +29,7 @@ mod security;
 mod session;
 mod sip_tls;
 mod users;
+mod vault;
 mod voice;
 mod webhooks;
 

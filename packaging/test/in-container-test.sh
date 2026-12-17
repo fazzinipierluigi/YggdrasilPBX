@@ -16,7 +16,7 @@
 #   in-container-test.sh               esegue il test
 #   in-container-test.sh --diagnostica stampa i log, segreti oscurati
 # E2E_SECTIONS (facoltativa): elenco di id di sezione separati da virgola
-# (16c..16v, f4a, f4b, f4c, f4d, f4e, f4f, f4g, f4h, f4i, f4j, f4k, f4l, f4m, f4n, 17, 18, 19, 19b, 20, 21; "post" = 17,18,19,19b,20,21). Assente o
+# (16c..16v, f4a, f4b, f4c, f4d, f4e, f4f, f4g, f4h, f4i, f4j, f4k, f4l, f4m, f4n, f5a, 17, 18, 19, 19b, 20, 21; "post" = 17,18,19,19b,20,21). Assente o
 # "all": gira tutto, come sempre. Con un elenco girano sempre le sezioni 1-16b
 # (installazione, controlli di base, UI) e solo le sezioni scelte, più quelle
 # da cui dipendono; le altre stampano «SALTATA <id> (E2E_SECTIONS)». Una
@@ -114,6 +114,12 @@
 #        usa gli aiuti delle 16b, 16c, 16e e 16m (v1, ui_request, sipp_relay,
 #        mongo_rec, ari_curl…) e il client WebSocket della f4c (preso dal testo
 #        di questo script); non riavvia il servizio
+#   f5a: f4a (login con mrossi, aiuti v_*) e quindi 16c; gira dopo la f4n con
+#        login propri (utente e ruolo f5a-lettore), usa gli aiuti delle 16b,
+#        16c, 16e, 16m e 16n (bk_cli, bk_up, bk_check_security, mongo_rec…),
+#        che skip_section lascia definiti; ferma e riavvia il servizio due
+#        volte (chiave cancellata, ripristino completo a freddo) e rimette a
+#        posto i PID di riferimento
 #   19b: 17 (sums_before)
 # Stato che una sezione saltata lascerebbe e che altre danno per scontato:
 # skip_prepare (oggi: la 16m toglie il trunk "reg" della 16c, che la 16r
@@ -521,9 +527,9 @@ e2e_filtered=0
 e2e_select() {
     local list="${E2E_SECTIONS:-all}" id dep
     local -a todo more
-    local -A deps=([16p]=16o [16q]=16p [16r]=16o [16s]=16o [16t]=16c [16u]=16c [16v]=16c [f4a]=16c [f4b]=16c [f4c]=16c [f4d]=16c [f4e]=16c [f4f]=16c [f4g]=16c [f4h]=16c [f4i]=16c [f4j]=16c [f4k]=16c [f4l]=16c [f4m]=16c [f4n]=16c [19b]=17
+    local -A deps=([16p]=16o [16q]=16p [16r]=16o [16s]=16o [16t]=16c [16u]=16c [16v]=16c [f4a]=16c [f4b]=16c [f4c]=16c [f4d]=16c [f4e]=16c [f4f]=16c [f4g]=16c [f4h]=16c [f4i]=16c [f4j]=16c [f4k]=16c [f4l]=16c [f4m]=16c [f4n]=16c [f5a]=f4a [19b]=17
         [16f]=16d [16g]=16f [16k]="16i 16j" [16l]="16i 16j 16f" [16n]=16k)
-    local known=" 16c 16d 16e 16f 16g 16h 16i 16j 16k 16l 16m 16n 16o 16p 16q 16r 16s 16t 16u 16v f4a f4b f4c f4d f4e f4f f4g f4h f4i f4j f4k f4l f4m f4n 17 18 19 19b 20 21 "
+    local known=" 16c 16d 16e 16f 16g 16h 16i 16j 16k 16l 16m 16n 16o 16p 16q 16r 16s 16t 16u 16v f4a f4b f4c f4d f4e f4f f4g f4h f4i f4j f4k f4l f4m f4n f5a 17 18 19 19b 20 21 "
     list="${list// /}"
     case "$list" in "" | all) return 0 ;; esac
     e2e_filtered=1
@@ -7141,16 +7147,16 @@ check_status=0
 "$tui_bin" check-security --config "$config_file" >/root/check-security.out 2>&1 || check_status=$?
 sed 's/^/   | /' /root/check-security.out
 check "yggdrasil check-security --config $config_file: codice 0 (codice $check_status)" test "$check_status" -eq 0
-check "check-security: 17 controlli (il 16 «SIP cifrato» del pezzo 4 e il 17 «TFTP» del pezzo 5 della Fase 3), nessun errore" \
-    test "$(grep -cE '^\[(ok|avviso|errore)\] [0-9]+\. ' /root/check-security.out) $(grep -c '^\[errore\]' /root/check-security.out || true)" = "17 0"
+check "check-security: 18 controlli (il 18 «Portafoglio credenziali» della Fase 5), nessun errore" \
+    test "$(grep -cE '^\[(ok|avviso|errore)\] [0-9]+\. ' /root/check-security.out) $(grep -c '^\[errore\]' /root/check-security.out || true)" = "18 0"
 sec_unexpected=$(sed -n 's/^\[avviso\] \([0-9]*\)\..*/\1/p' /root/check-security.out | while read -r id; do
     case " $sec_expected_warnings " in *" $id "*) ;; *) echo "$id" ;; esac
 done | tr '\n' ' ')
 check "check-security: solo gli avvisi attesi (${sec_expected_warnings:-nessuno}; inattesi: ${sec_unexpected:-nessuno})" \
     test -z "$sec_unexpected"
 ui_status=$(v1d sec-controllo GET /api/v1/platform/security/check "$platform_cookie")
-check "GET /api/v1/platform/security/check: 17 esiti, nessun errore (stato $ui_status)" \
-    test "$ui_status $(json_get /root/ui-sec-controllo.body '(len(d["checks"]), len([c for c in d["checks"] if c["level"] == "errore"]))')" = "200 (17, 0)"
+check "GET /api/v1/platform/security/check: 18 esiti, nessun errore (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-sec-controllo.body '(len(d["checks"]), len([c for c in d["checks"] if c["level"] == "errore"]))')" = "200 (18, 0)"
 
 echo "-- privacy: nessun AccountID di prova e nessuna password nel log del servizio, in security_bans e in platform_audit"
 check "security_bans e platform_audit letti da MongoDB" mongo_rec sicurezza
@@ -11504,7 +11510,7 @@ check "grant, versioni di migrazione e indici letti da MongoDB" mongo_rec rubric
 sed 's/^/   | /' "$rec_relay_file"
 check "tenant-admin ha Contacts: Scrittura" grep -qx 'grant tenant-admin Contacts:Scrittura' "$rec_relay_file"
 check "privacy-admin ha Contacts: Nessuno" grep -qx 'grant privacy-admin Contacts:Nessuno' "$rec_relay_file"
-check "seed ACL con la versione 8 (poi la 9, la 10, la 11, la 12, la 13 e la 14, moduli Users, Applications, CallControl, Presence, PersonalTokens e WebCti della Fase 4)" grep -qE '^migrazioni yggdrasil-acl (.*,)?8,9,10,11,12,13,14$' "$rec_relay_file"
+check "seed ACL con la versione 8 (poi la 9, la 10, la 11, la 12, la 13 e la 14, moduli Users, Applications, CallControl, Presence, PersonalTokens e WebCti della Fase 4)" grep -qE '^migrazioni yggdrasil-acl (.*,)?8,9,10,11,12,13,14,15$' "$rec_relay_file"
 check "migrazioni della telefonia fino alla 18" grep -qE '^migrazioni yggdrasil-telephony (.*,)?18(,.*)?$' "$rec_relay_file"
 check "indici di contacts: numbers.key e sort_key" \
     test "$(grep -c '^indici-contacts .*numbers\.key.*sort_key' "$rec_relay_file")" = "1"
@@ -12407,7 +12413,7 @@ echo "-- 1. migrazione 19: indici di personal_contacts ed extensions, seed delle
 check "versioni di migrazione e indici letti da MongoDB" mongo_rec personali-seed
 sed 's/^/   | /' "$rec_relay_file"
 check "migrazioni della telefonia fino alla 19" grep -qE '^migrazioni yggdrasil-telephony (.*,)?19(,.*)?$' "$rec_relay_file"
-check "seed ACL ancora alla versione 8 più la 9, la 10, la 11, la 12, la 13 e la 14 (moduli Users, Applications, CallControl, Presence, PersonalTokens e WebCti della Fase 4)" grep -qE '^migrazioni yggdrasil-acl (.*,)?8,9,10,11,12,13,14$' "$rec_relay_file"
+check "seed ACL ancora alla versione 8 più la 9, la 10, la 11, la 12, la 13, la 14 e la 15 (moduli della Fase 4 e Vault della Fase 5)" grep -qE '^migrazioni yggdrasil-acl (.*,)?8,9,10,11,12,13,14,15$' "$rec_relay_file"
 check "indice di personal_contacts { owner, numbers.key }" \
     grep -qF 'indice personal_contacts {"owner":1,"numbers.key":1} ' "$rec_relay_file"
 check "indice di personal_contacts { owner, sort_key, _id }" \
@@ -13289,7 +13295,7 @@ check "il file Yealink non ha righe remote_phonebook (directory spenta)" \
 echo "-- 1. migrazione 20 e predefiniti: seed ACL ancora 8 (più la 9, la 10, la 11, la 12 e la 13 della Fase 4); GET /api/v1/provisioning/directory spenta con i valori di §10.1; URL d'esempio con il token solo per Scrittura; valori fuori dai limiti -> 422"
 check "versioni di migrazione lette da MongoDB" mongo_rec personali-seed
 check "migrazioni della telefonia fino alla 20" grep -qE '^migrazioni yggdrasil-telephony (.*,)?20(,.*)?$' "$rec_relay_file"
-check "seed ACL ancora alla versione 8 più la 9, la 10, la 11, la 12, la 13 e la 14 (moduli Users, Applications, CallControl, Presence, PersonalTokens e WebCti della Fase 4)" grep -qE '^migrazioni yggdrasil-acl (.*,)?8,9,10,11,12,13,14$' "$rec_relay_file"
+check "seed ACL ancora alla versione 8 più la 9, la 10, la 11, la 12, la 13, la 14 e la 15 (moduli della Fase 4 e Vault della Fase 5)" grep -qE '^migrazioni yggdrasil-acl (.*,)?8,9,10,11,12,13,14,15$' "$rec_relay_file"
 ui_status=$(v1d dv-predefiniti GET "/api/v1/provisioning/directory" "$acme_cookie")
 check "GET /api/v1/provisioning/directory -> 200: spenta, tre elenchi, 1000 voci, 60 minuti, nessun prefisso, mai salvata (stato $ui_status)" \
     test "$ui_status $(json_get /root/ui-dv-predefiniti.body '(d["enabled"], d["extensions"], d["shared"], d["personal"], d["max_entries"], d["refresh_min"], d["outside_prefix"], d["updated_at"], d["url_masked"], d["plain_http"])')" \
@@ -14130,7 +14136,7 @@ check "OpenAPI 3.1 con la versione del pacchetto ($YGGDRASIL_VERSION)" \
 # platform/firmware) le sezioni 16o-16s e 16v e quelle del pezzo 8b (sicurezza,
 # backup, SIP TLS: /api/v1/platform/security, platform/backup,
 # platform/sip-tls): qui restano fuori dal confronto.
-f4a_routes=$(v_get f4a openapi '"|".join(sorted(m.upper() + " " + p for p, ops in d["paths"].items() for m in ops if m in ("get", "post", "put", "patch", "delete") and not p.startswith(("/api/v1/applications", "/api/v1/credential", "/api/v1/contacts", "/api/v1/me/contacts", "/api/v1/me/settings", "/api/v1/cdr", "/api/v1/calls", "/api/v1/platform/calls", "/api/v1/presence", "/api/v1/extensions", "/api/v1/hot-desks", "/api/v1/trunks", "/api/v1/outbound-routes", "/api/v1/inbound-routes", "/api/v1/classes-of-service", "/api/v1/schedules", "/api/v1/settings", "/api/v1/sounds", "/api/v1/ivrs", "/api/v1/ring-groups", "/api/v1/page-groups", "/api/v1/parking-lots", "/api/v1/conference-rooms", "/api/v1/voicemail-boxes", "/api/v1/recordings", "/api/v1/queues", "/api/v1/phones", "/api/v1/phone-models", "/api/v1/phone-templates", "/api/v1/phone-files", "/api/v1/provisioning", "/api/v1/firmware", "/api/v1/platform/provisioning", "/api/v1/platform/tftp", "/api/v1/platform/firmware", "/api/v1/platform/security", "/api/v1/platform/backup", "/api/v1/platform/sip-tls", "/api/v1/platform/webhook-networks", "/api/v1/me/tokens", "/api/v1/personal-tokens")) and p not in ("/api/v1/events", "/api/v1/events/types")))')
+f4a_routes=$(v_get f4a openapi '"|".join(sorted(m.upper() + " " + p for p, ops in d["paths"].items() for m in ops if m in ("get", "post", "put", "patch", "delete") and not p.startswith(("/api/v1/applications", "/api/v1/credential", "/api/v1/contacts", "/api/v1/me/contacts", "/api/v1/me/settings", "/api/v1/cdr", "/api/v1/calls", "/api/v1/platform/calls", "/api/v1/presence", "/api/v1/extensions", "/api/v1/hot-desks", "/api/v1/trunks", "/api/v1/outbound-routes", "/api/v1/inbound-routes", "/api/v1/classes-of-service", "/api/v1/schedules", "/api/v1/settings", "/api/v1/sounds", "/api/v1/ivrs", "/api/v1/ring-groups", "/api/v1/page-groups", "/api/v1/parking-lots", "/api/v1/conference-rooms", "/api/v1/voicemail-boxes", "/api/v1/recordings", "/api/v1/queues", "/api/v1/phones", "/api/v1/phone-models", "/api/v1/phone-templates", "/api/v1/phone-files", "/api/v1/provisioning", "/api/v1/firmware", "/api/v1/platform/provisioning", "/api/v1/platform/tftp", "/api/v1/platform/firmware", "/api/v1/platform/security", "/api/v1/platform/backup", "/api/v1/platform/sip-tls", "/api/v1/platform/webhook-networks", "/api/v1/me/tokens", "/api/v1/personal-tokens", "/api/v1/vault")) and p not in ("/api/v1/events", "/api/v1/events/types")))')
 echo "   | rotte: $f4a_routes"
 check "le rotte dell'OpenAPI, tolte quelle dei pezzi 2, 7a, 7b, 8a e 8b (telefoni, provisioning, firmware, TFTP, sicurezza, backup, SIP TLS) e le due degli eventi, sono esattamente le 20 di §10.2 e §10.3" test "$f4a_routes" = "$f4a_routes_expected"
 
@@ -14182,9 +14188,9 @@ f4a_show sistema "$ui_status"
 check "PATCH del ruolo di sistema tenant-admin -> 403 forbidden (stato $ui_status)" test "$ui_status $(f4a_code sistema)" = "403 forbidden"
 ui_status=$(v_v1 f4a moduli GET /api/v1/permissions/modules "$f4a_admin")
 f4a_show moduli "$ui_status"
-check "GET /api/v1/permissions/modules -> 200, 24 moduli (con Applications del pezzo 2, CallControl del pezzo 5, Presence del pezzo 6, PersonalTokens del pezzo 10 e WebCti del pezzo 11), Users «Utenti e ruoli» con i quattro livelli (stato $ui_status)" \
+check "GET /api/v1/permissions/modules -> 200, 25 moduli (con Applications del pezzo 2, CallControl del pezzo 5, Presence del pezzo 6, PersonalTokens del pezzo 10 WebCti del pezzo 11 e Vault della Fase 5), Users «Utenti e ruoli» con i quattro livelli (stato $ui_status)" \
     test "$ui_status $(v_get f4a moduli '(len(d["items"]), [(m["label"], m["levels"]) for m in d["items"] if m["module"] == "Users"])')" \
-    = "200 (24, [('Utenti e ruoli', ['Nessuno', 'Elenco', 'Lettura', 'Scrittura'])])"
+    = "200 (25, [('Utenti e ruoli', ['Nessuno', 'Elenco', 'Lettura', 'Scrittura'])])"
 
 echo "-- 4. operatore: password generata e ruolo centralinista; sessione limitata (403 password_change_required altrove, anche nella REST e nella TUI); cambio; poi legge gli interni e non li scrive"
 ui_status=$(v_v1 f4a operatore POST /api/v1/users "$f4a_admin" \
@@ -14729,8 +14735,8 @@ f4b_app_id=$(v_get f4b app 'd["id"]')
 check "POST /api/v1/applications f4b-gestionale -> 201, attiva, tre voci, nessun token (stato $ui_status)" \
     test "$ui_status $(v_get f4b app '(d["active"], sorted((g["module"], g["level"]) for g in d["grants"] if g["level"] != "Nessuno"), d["active_tokens"])')" \
     = "201 (True, [('ActiveCalls', 'Elenco'), ('Cdr', 'Lettura'), ('Contacts', 'Scrittura')], 0)"
-check "i grants escono per tutti i moduli concedibili (20 dal pezzo 6, con Presence), senza Users né Applications" \
-    test "$(v_get f4b app '(len(d["grants"]), {"Users", "Applications"} & {g["module"] for g in d["grants"]})')" = "(20, set())"
+check "i grants escono per tutti i moduli concedibili (21: 20 dal pezzo 6 con Presence, più Vault della Fase 5), senza Users né Applications" \
+    test "$(v_get f4b app '(len(d["grants"]), {"Users", "Applications"} & {g["module"] for g in d["grants"]})')" = "(21, set())"
 ui_status=$(v_v1 f4b app-modifica PATCH "/api/v1/applications/$f4b_app_id" "$f4b_admin" '{"description":"Gestionale di prova (f4b)"}')
 f4b_show app-modifica "$ui_status"
 check "PATCH della descrizione -> 200 (stato $ui_status)" \
@@ -17191,8 +17197,8 @@ echo "-- 2. permessi e contratto: CallControl fra i moduli, nove rotte nell'Open
 ui_status=$(v_v1 f4e moduli GET /api/v1/permissions/modules "$f4e_admin")
 f4e_out=$(v_get f4e moduli '([(m["module"], m["label"]) for m in d["items"] if m["module"] == "CallControl"], len(d["items"]))')
 echo "   | f4e-moduli: $ui_status $f4e_out"
-check "GET /api/v1/permissions/modules -> 200 con CallControl «Controllo delle chiamate», 24 moduli (stato $ui_status)" \
-    test "$ui_status $f4e_out" = "200 ([('CallControl', 'Controllo delle chiamate')], 24)"
+check "GET /api/v1/permissions/modules -> 200 con CallControl «Controllo delle chiamate», 25 moduli (stato $ui_status)" \
+    test "$ui_status $f4e_out" = "200 ([('CallControl', 'Controllo delle chiamate')], 25)"
 ui_status=$(v_v1 f4e openapi GET /api/v1/openapi.json -)
 f4e_out=$(v_get f4e openapi '" ".join(sorted(m.upper() + ":" + p for p, ops in d["paths"].items() for m in ops if m in ("get", "post", "put", "patch", "delete") and (p == "/api/v1/calls" or p.startswith("/api/v1/calls/{id}"))))')
 echo "   | f4e-openapi: $ui_status $f4e_out"
@@ -18068,8 +18074,8 @@ echo "-- 2. permessi e contratto: Presence fra i moduli, tre rotte nell'OpenAPI,
 ui_status=$(v_v1 f4f moduli GET /api/v1/permissions/modules "$f4f_admin")
 f4f_out=$(v_get f4f moduli '([(m["module"], m["label"]) for m in d["items"] if m["module"] == "Presence"], len(d["items"]))')
 echo "   | f4f-moduli: $ui_status $f4f_out"
-check "GET /api/v1/permissions/modules -> 200 con Presence «Presenza», 24 moduli (stato $ui_status)" \
-    test "$ui_status $f4f_out" = "200 ([('Presence', 'Presenza')], 24)"
+check "GET /api/v1/permissions/modules -> 200 con Presence «Presenza», 25 moduli (stato $ui_status)" \
+    test "$ui_status $f4f_out" = "200 ([('Presence', 'Presenza')], 25)"
 ui_status=$(v_v1 f4f openapi GET /api/v1/openapi.json -)
 f4f_out=$(v_get f4f openapi '" ".join(sorted(m.upper() + ":" + p for p, ops in d["paths"].items() for m in ops if m in ("get", "post", "put", "patch", "delete") and p.startswith("/api/v1/presence")))')
 echo "   | f4f-openapi: $ui_status $f4f_out"
@@ -25049,7 +25055,11 @@ check "GET /$tenant_slug/admin/me/phone (f4n-mario) -> 200 (stato $ui_status)" t
 # Il titolo da solo non basta: lo ha anche la barra del telefono, sempre nel markup.
 check "la pagina ha la Card «Telefono nel browser» (data-name=\"WebPhoneCard\")" grep -qF 'data-name="WebPhoneCard"' /root/ui-f4n-wp-pagina.body
 check "la pagina ha «Attiva il telefono nel browser»" grep -qF 'Attiva il telefono nel browser' /root/ui-f4n-wp-pagina.body
-check "la pagina ha la barra del telefono (data-name=\"PhoneBar\")" grep -qF 'data-name="PhoneBar"' /root/ui-f4n-wp-pagina.body
+# «Il mio telefono» non ha il guscio con la barra del telefono (e7e5d68): la
+# barra si cerca su un'altra pagina personale.
+ui_status=$(ui_request f4n-wp-rubrica -X GET -H "Cookie: $(cat /root/f4n-cookie-mario)" "$ui_base/$tenant_slug/admin/me/contacts")
+check "un'altra pagina (/me/contacts, stato $ui_status) ha la barra del telefono (data-name=\"PhoneBar\")" \
+    grep -qF 'data-name="PhoneBar"' /root/ui-f4n-wp-rubrica.body
 check "nessun <audio nel markup" test "$(grep -c '<audio' /root/ui-f4n-wp-pagina.body || true)" = "0"
 check "nessun /webphone/ nel markup (gli script si caricano solo dal client, all'accensione)" test "$(grep -c '/webphone/' /root/ui-f4n-wp-pagina.body || true)" = "0"
 
@@ -25098,6 +25108,278 @@ check "nessun file f4n-* resta in /root (cookie, password, client, file della se
 
 else
     skip_section f4n
+fi
+if want f5a; then
+echo "== f5a. portafoglio credenziali: creazione senza valore in chiaro, marcatore assente da risposte, log, audit e MongoDB, file della chiave, modifica, sostituzione, cancellazione, 409 e 403, controllo 18, backup, chiave perduta (503 e controllo 18 in errore), ripristino"
+# Prefisso f5a: utente f5a-lettore (ruolo f5a-lettore, Vault: Lettura), segreti
+# f5a-crm e f5a-temp, file /root/f5a-* e /var/tmp/f5a. Usa mrossi (tenant-admin)
+# con la sua password di acme, gli aiuti v_*, bk_* (backup e ripristino da
+# riga di comando) e mongo_rec; ferma e riavvia il servizio due volte (chiave
+# cancellata, ripristino completo a freddo). Il marcatore è un valore casuale:
+# non deve comparire in nessuna risposta, nel giornale del servizio, nelle
+# uscite dei comandi, nell'audit né nei documenti di vault_secrets.
+f5a_admin_password=password123
+f5a_reader_password1=
+f5a_reader_password2=Lettore-f5a-2
+f5a_key=/var/lib/yggdrasil/vault/master.key
+f5a_tmp=/var/tmp/f5a
+f5a_code() {
+    v_get f5a "$1" 'd["error"]["code"]'
+}
+f5a_show() {
+    printf '   | f5a-%s: %s ' "$1" "$2"
+    python3 -c '
+import json, sys
+try:
+    d = json.load(open(sys.argv[1]))
+    e = d.get("error") if isinstance(d, dict) else None
+    print("errore=" + str(e["code"]) + " campo=" + str(e.get("field"))) if e else print("ok")
+except Exception:
+    print("(corpo non JSON)")
+' "/root/ui-f5a-$1.body" 2>/dev/null || echo
+}
+# f5a_leaks <marcatore…>: quante volte i marcatori compaiono nelle risposte
+# della sezione, nelle uscite dei comandi, nel giornale del servizio e in
+# vault_secrets e nell'audit di acme (il totale su stdout).
+f5a_leaks() {
+    local total=0 n m
+    local -a files=()
+    mongo_rec f5a-dump >/dev/null || { echo "dump di MongoDB non riuscito" >&2; return 1; }
+    cp "$rec_relay_file" /root/f5a-dump.txt
+    svc_logs >/root/f5a-giornale.txt 2>&1 || true
+    shopt -s nullglob
+    files=(/root/ui-f5a-* /root/bk-f5a-* /root/f5a-dump.txt /root/f5a-giornale.txt)
+    shopt -u nullglob
+    for m in "$@"; do
+        n=$( (cat "${files[@]}" 2>/dev/null || true) | grep -cF -- "$m" || true)
+        total=$((total + n))
+    done
+    echo "   | f5a-fughe: $total (risposte, uscite, giornale, MongoDB)" >&2
+    echo "$total"
+}
+# f5a_c18 <file>: livello del controllo 18 nell'uscita di check-security.
+f5a_c18() {
+    sed -n 's/^\[\(ok\|avviso\|errore\)\] 18\. .*/\1/p' "$1" | head -n 1
+}
+f5a_login_admin() {
+    f5a_admin=$(v_login f5a "login-admin-$1" "$tenant_slug" mrossi "$f5a_admin_password")
+    [ -n "$f5a_admin" ]
+}
+f5a_login_reader() {
+    f5a_reader=$(v_login f5a "login-lettore-$1" "$tenant_slug" f5a-lettore "$f5a_reader_password2")
+    [ -n "$f5a_reader" ]
+}
+f5a_marker1=f5a-$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')-A1b2C3
+f5a_marker2=f5a-$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')-Z9y8X7
+f5a_marker3=f5a-$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')-Q5w4E3
+rm -rf "$f5a_tmp"
+mkdir -p "$f5a_tmp"
+chmod 0755 "$f5a_tmp"
+chown yggdrasil:yggdrasil "$f5a_tmp"
+
+echo "-- 0. preparazione: login di mrossi, ruolo e utente di sola lettura del portafoglio"
+check "login di mrossi in $tenant_slug" f5a_login_admin 1
+ui_status=$(v_v1 f5a ruolo POST /api/v1/roles "$f5a_admin" \
+    '{"slug":"f5a-lettore","name":"Lettore portafoglio f5a","grants":[{"module":"Vault","level":"Lettura"}]}')
+f5a_show ruolo "$ui_status"
+check "POST /api/v1/roles f5a-lettore (Vault: Lettura) -> 201 (stato $ui_status)" test "$ui_status" = "201"
+ui_status=$(v_v1 f5a utente POST /api/v1/users "$f5a_admin" \
+    '{"username":"f5a-lettore","display_name":"Lettore f5a","roles":["f5a-lettore"]}')
+f5a_show utente "$ui_status"
+f5a_reader_password1=$(v_get f5a utente 'd["generated_password"]')
+check "POST /api/v1/users f5a-lettore -> 201 con password generata (stato $ui_status)" \
+    test "$ui_status" = "201" -a -n "$f5a_reader_password1"
+f5a_reader=$(v_login f5a login-lettore-0 "$tenant_slug" f5a-lettore "$f5a_reader_password1")
+check "login di f5a-lettore con la password generata" test -n "$f5a_reader"
+ui_status=$(v_v1 f5a lettore-cambio POST /api/v1/me/password "$f5a_reader" \
+    "$(python3 -c 'import json, sys; print(json.dumps({"current_password": sys.argv[1], "new_password": sys.argv[2]}))' "$f5a_reader_password1" "$f5a_reader_password2")")
+check "f5a-lettore cambia la password -> 204 (stato $ui_status)" test "$ui_status" = "204"
+
+echo "-- 1. creazione: 201 senza valore, con gli ultimi 4 caratteri; corpi sbagliati che contengono il valore"
+ui_status=$(v_v1 f5a crea POST /api/v1/vault/secrets "$f5a_admin" \
+    "{\"name\":\"f5a-crm\",\"description\":\"Chiave del CRM di prova\",\"kind\":\"token\",\"value\":\"$f5a_marker1\"}")
+f5a_show crea "$ui_status"
+f5a_id=$(v_get f5a crea 'd["id"]')
+check "POST /api/v1/vault/secrets (token) -> 201, value_set, nessun campo value (stato $ui_status)" \
+    test "$ui_status $(v_get f5a crea '(d["name"], d["kind"], d["value_set"], "value" in d)')" = "201 ('f5a-crm', 'token', True, False)"
+check "value_hint: gli ultimi 4 caratteri del valore ($(v_get f5a crea 'd["value_hint"]'))" \
+    test "$(v_get f5a crea 'd["value_hint"]')" = "${f5a_marker1: -4}"
+ui_status=$(v_v1 f5a corpo-rotto POST /api/v1/vault/secrets "$f5a_admin" \
+    "{\"name\":\"f5a-rotto\",\"kind\":\"token\",\"value\":\"$f5a_marker3")
+f5a_show corpo-rotto "$ui_status"
+check "corpo JSON troncato con il valore dentro -> 4xx (stato $ui_status)" \
+    test "$ui_status" -ge 400 -a "$ui_status" -lt 500
+ui_status=$(v_v1 f5a valore-controllo POST /api/v1/vault/secrets "$f5a_admin" \
+    "{\"name\":\"f5a-controllo\",\"kind\":\"token\",\"value\":\"${f5a_marker3}\\u0001\"}")
+f5a_show valore-controllo "$ui_status"
+check "valore con un carattere di controllo -> 422 validation (stato $ui_status)" \
+    test "$ui_status $(f5a_code valore-controllo)" = "422 validation"
+ui_status=$(v_v1 f5a valore-lungo POST /api/v1/vault/secrets "$f5a_admin" \
+    "{\"name\":\"f5a-lungo\",\"kind\":\"token\",\"value\":\"$f5a_marker3$(head -c 9000 /dev/zero | tr '\0' 'x')\"}")
+f5a_show valore-lungo "$ui_status"
+check "valore di oltre 8192 byte -> 4xx (stato $ui_status)" \
+    test "$ui_status" -ge 400 -a "$ui_status" -lt 500
+
+echo "-- 2. il marcatore non esce: né risposte, né giornale del servizio, né audit, né vault_secrets"
+ui_status=$(v_v1 f5a elenco GET "/api/v1/vault/secrets?limit=200" "$f5a_admin")
+f5a_show elenco "$ui_status"
+check "GET /api/v1/vault/secrets -> 200 con il solo f5a-crm (stato $ui_status)" \
+    test "$ui_status $(v_get f5a elenco '[s["name"] for s in d["items"] if s["name"].startswith("f5a-")]')" = "200 ['f5a-crm']"
+ui_status=$(v_v1 f5a dettaglio GET "/api/v1/vault/secrets/$f5a_id" "$f5a_admin")
+f5a_show dettaglio "$ui_status"
+check "GET /api/v1/vault/secrets/{id} -> 200, decryptable true, nessun valore (stato $ui_status)" \
+    test "$ui_status $(v_get f5a dettaglio '(d["decryptable"], "value" in d, d["used_by"])')" = "200 (True, False, [])"
+check "marcatori 1 e 3 in nessuna risposta, uscita, giornale, audit o documento di vault_secrets" \
+    test "$(f5a_leaks "$f5a_marker1" "$f5a_marker3")" = "0"
+check "MongoDB: un solo segreto in vault_secrets e la voce di audit vault.secret.create" \
+    grep -qE '^segreti=1 audit=[0-9]+ audit-vault=[1-9]' /root/f5a-dump.txt
+check "il campo value del documento di vault_secrets è un oggetto cifrato, non una stringa in chiaro" \
+    test "$(grep -c '^segreto .*"value":{' /root/f5a-dump.txt || true) $(grep -c '^segreto .*"value":"' /root/f5a-dump.txt || true)" = "1 0"
+
+echo "-- 3. file della chiave: 0600, utente del servizio; cartella 0700"
+check "$f5a_key yggdrasil:yggdrasil 600" owner_mode_is "$f5a_key" "yggdrasil:yggdrasil 600"
+check "$(dirname "$f5a_key") yggdrasil:yggdrasil 700" owner_mode_is "$(dirname "$f5a_key")" "yggdrasil:yggdrasil 700"
+check "la chiave non contiene il marcatore" not grep -qaF -- "$f5a_marker1" "$f5a_key"
+
+echo "-- 4. PATCH, PUT del valore, DELETE, 409, 403, 401"
+ui_status=$(v_v1 f5a modifica PATCH "/api/v1/vault/secrets/$f5a_id" "$f5a_admin" '{"description":"Chiave del CRM, modificata"}')
+f5a_show modifica "$ui_status"
+check "PATCH della descrizione -> 200, il valore resta impostato (stato $ui_status)" \
+    test "$ui_status $(v_get f5a modifica '(d["description"], d["value_set"])')" = "200 ('Chiave del CRM, modificata', True)"
+ui_status=$(v_v1 f5a sostituisci PUT "/api/v1/vault/secrets/$f5a_id/value" "$f5a_admin" "{\"value\":\"$f5a_marker2\"}")
+f5a_show sostituisci "$ui_status"
+check "PUT .../value -> 200, hint dei nuovi ultimi 4 caratteri, nessun valore (stato $ui_status)" \
+    test "$ui_status $(v_get f5a sostituisci '(d["value_hint"], "value" in d)')" = "200 ('${f5a_marker2: -4}', False)"
+ui_status=$(v_v1 f5a doppio POST /api/v1/vault/secrets "$f5a_admin" '{"name":" F5A-CRM ","kind":"token","value":"altro-valore-di-prova-1"}')
+f5a_show doppio "$ui_status"
+check "stesso nome con maiuscole e spazi -> 409 conflict (stato $ui_status)" test "$ui_status $(f5a_code doppio)" = "409 conflict"
+ui_status=$(v_v1 f5a temp POST /api/v1/vault/secrets "$f5a_admin" '{"name":"f5a-temp","kind":"basic","username":"utente-f5a","value":"password-di-prova-f5a"}')
+f5a_show temp "$ui_status"
+f5a_temp_id=$(v_get f5a temp 'd["id"]')
+check "POST di un segreto basic f5a-temp con utente -> 201 (stato $ui_status)" \
+    test "$ui_status $(v_get f5a temp '(d["kind"], d["username"])')" = "201 ('basic', 'utente-f5a')"
+ui_status=$(v_v1 f5a temp-del DELETE "/api/v1/vault/secrets/$f5a_temp_id" "$f5a_admin")
+check "DELETE di f5a-temp -> 204 (stato $ui_status)" test "$ui_status" = "204"
+ui_status=$(v_v1 f5a temp-assente GET "/api/v1/vault/secrets/$f5a_temp_id" "$f5a_admin")
+f5a_show temp-assente "$ui_status"
+check "f5a-temp non c'è più: GET -> 404 not_found (stato $ui_status)" test "$ui_status $(f5a_code temp-assente)" = "404 not_found"
+check "login di f5a-lettore" f5a_login_reader 1
+ui_status=$(v_v1 f5a lettore-legge GET "/api/v1/vault/secrets/$f5a_id" "$f5a_reader")
+check "f5a-lettore (Vault: Lettura) legge il dettaglio -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(v_v1 f5a lettore-scrive POST /api/v1/vault/secrets "$f5a_reader" '{"name":"f5a-intruso","kind":"token","value":"valore-intruso-di-prova"}')
+f5a_show lettore-scrive "$ui_status"
+check "f5a-lettore non crea: POST -> 403 forbidden (stato $ui_status)" test "$ui_status $(f5a_code lettore-scrive)" = "403 forbidden"
+ui_status=$(v_v1 f5a lettore-sostituisce PUT "/api/v1/vault/secrets/$f5a_id/value" "$f5a_reader" '{"value":"valore-intruso-di-prova"}')
+check "f5a-lettore non sostituisce: PUT -> 403 (stato $ui_status)" test "$ui_status" = "403"
+ui_status=$(v_v1 f5a lettore-cancella DELETE "/api/v1/vault/secrets/$f5a_id" "$f5a_reader")
+check "f5a-lettore non cancella: DELETE -> 403 (stato $ui_status)" test "$ui_status" = "403"
+ui_status=$(v_v1 f5a anonimo GET /api/v1/vault/secrets -)
+check "senza sessione: GET /api/v1/vault/secrets -> 401 (stato $ui_status)" test "$ui_status" = "401"
+check "dopo le modifiche i marcatori 1, 2 e 3 non sono comparsi da nessuna parte" \
+    test "$(f5a_leaks "$f5a_marker1" "$f5a_marker2" "$f5a_marker3")" = "0"
+check "MongoDB: audit di creazione, aggiornamento, sostituzione del valore e cancellazione" \
+    test "$(for a in create update value delete; do grep -c "^voce .*\"action\":\"vault.secret.$a\"" /root/f5a-dump.txt || true; done | grep -c '^0$' || true)" = "0"
+
+echo "-- 5. check-security: nessun errore (la chiave non è ancora in un backup: avviso); poi il backup"
+f5a_status=$(bk_check_security f5a-controllo-iniziale)
+sed 's/^/   | /' /root/bk-f5a-controllo-iniziale.out
+check "check-security: codice 0, controllo 18 senza errori, stato $(f5a_c18 /root/bk-f5a-controllo-iniziale.out) (codice $f5a_status)" \
+    test "$f5a_status" = "0" -a "$(f5a_c18 /root/bk-f5a-controllo-iniziale.out)" != "errore" -a -n "$(f5a_c18 /root/bk-f5a-controllo-iniziale.out)"
+bk_status=$(bk_cli f5a-backup "$tui_bin" backup --config "$config_file" --uscita "$f5a_tmp")
+bk_show f5a-backup
+check "yggdrasil backup --uscita (come yggdrasil): codice 0 (codice $bk_status)" test "$bk_status" = "0"
+f5a_backup=$(find "$f5a_tmp" -name 'yggdrasil-*-manuale.yggbak' | head -n 1)
+check "file di backup nella cartella di uscita: ${f5a_backup:-nessuno}" test -n "$f5a_backup"
+check "il backup non contiene il marcatore" not grep -qaF -- "$f5a_marker2" "$f5a_backup"
+f5a_status=$(bk_check_security f5a-controllo-backup)
+sed 's/^/   | /' /root/bk-f5a-controllo-backup.out
+check "dopo il backup il controllo 18 è ok (stato $(f5a_c18 /root/bk-f5a-controllo-backup.out), codice $f5a_status)" \
+    test "$f5a_status $(f5a_c18 /root/bk-f5a-controllo-backup.out)" = "0 ok"
+
+echo "-- 6. chiave cancellata e servizio riavviato: segreto in MongoDB senza chiave"
+check "il servizio ($init_system) si ferma" svc_stop
+check "servizio e Asterisk fermi entro 60 s" wait_for 60 bk_stopped
+rm -f "$f5a_key"
+check "il file della chiave è stato cancellato" test ! -e "$f5a_key"
+check "il servizio ($init_system) riparte (senza chiave, con un segreto in MongoDB)" bk_up
+check "il servizio non ha rigenerato la chiave" test ! -e "$f5a_key"
+check "login di mrossi dopo il riavvio" f5a_login_admin 2
+f5a_status=$(bk_check_security f5a-controllo-senza-chiave)
+sed 's/^/   | /' /root/bk-f5a-controllo-senza-chiave.out
+check "check-security: il controllo 18 è in errore e dice che la chiave manca (codice $f5a_status)" \
+    test "$(f5a_c18 /root/bk-f5a-controllo-senza-chiave.out) $(grep -c 'Chiave del portafoglio mancante' /root/bk-f5a-controllo-senza-chiave.out || true)" = "errore 1"
+ui_status=$(v_v1 f5a senza-chiave-sostituisci PUT "/api/v1/vault/secrets/$f5a_id/value" "$f5a_admin" "{\"value\":\"$f5a_marker3\"}")
+f5a_show senza-chiave-sostituisci "$ui_status"
+check "PUT .../value senza chiave -> 503 vault_unavailable (stato $ui_status)" \
+    test "$ui_status $(f5a_code senza-chiave-sostituisci)" = "503 vault_unavailable"
+ui_status=$(v_v1 f5a senza-chiave-crea POST /api/v1/vault/secrets "$f5a_admin" "{\"name\":\"f5a-senza-chiave\",\"kind\":\"token\",\"value\":\"$f5a_marker3\"}")
+check "POST senza chiave -> 503 vault_unavailable (stato $ui_status)" \
+    test "$ui_status $(f5a_code senza-chiave-crea)" = "503 vault_unavailable"
+ui_status=$(v_v1 f5a senza-chiave-elenco GET "/api/v1/vault/secrets?limit=200" "$f5a_admin")
+check "l'elenco resta leggibile -> 200 con f5a-crm (stato $ui_status)" \
+    test "$ui_status $(v_get f5a senza-chiave-elenco '[s["name"] for s in d["items"] if s["name"].startswith("f5a-")]')" = "200 ['f5a-crm']"
+ui_status=$(v_v1 f5a senza-chiave-dettaglio GET "/api/v1/vault/secrets/$f5a_id" "$f5a_admin")
+check "il dettaglio dice decryptable false (stato $ui_status)" \
+    test "$ui_status $(v_get f5a senza-chiave-dettaglio 'd["decryptable"]')" = "200 False"
+check "il file della chiave non è stato creato dalle richieste" test ! -e "$f5a_key"
+
+echo "-- 7. ripristino completo a freddo dal backup: la chiave torna, il segreto si decifra, controllo 18 ok"
+check "il servizio ($init_system) si ferma" svc_stop
+check "servizio e Asterisk fermi entro 60 s" wait_for 60 bk_stopped
+bk_status=$(bk_cli f5a-ripristino "$tui_bin" restore "$f5a_backup" --si --config "$config_file")
+bk_show f5a-ripristino
+check "yggdrasil restore --si (come yggdrasil): codice 0 (codice $bk_status)" test "$bk_status" = "0"
+check "l'uscita dice «Ripristino completo riuscito.» e non parla di credenziali non decifrabili" \
+    test "$(grep -c 'Ripristino completo riuscito' /root/bk-f5a-ripristino.out || true) $(grep -ci 'non decifrabil' /root/bk-f5a-ripristino.out || true)" = "1 0"
+check "la chiave è tornata: $f5a_key yggdrasil:yggdrasil 600" owner_mode_is "$f5a_key" "yggdrasil:yggdrasil 600"
+check "cartella della chiave yggdrasil:yggdrasil 700" owner_mode_is "$(dirname "$f5a_key")" "yggdrasil:yggdrasil 700"
+check "il servizio ($init_system) riparte: sano, con Asterisk e ARI" bk_up
+check "login di mrossi dopo il ripristino" f5a_login_admin 3
+ui_status=$(v_v1 f5a ripristinato GET "/api/v1/vault/secrets/$f5a_id" "$f5a_admin")
+f5a_show ripristinato "$ui_status"
+check "il segreto è tornato com'era al backup: decryptable true, hint ${f5a_marker2: -4} (stato $ui_status)" \
+    test "$ui_status $(v_get f5a ripristinato '(d["decryptable"], d["value_hint"], d["name"])')" = "200 (True, '${f5a_marker2: -4}', 'f5a-crm')"
+f5a_status=$(bk_check_security f5a-controllo-ripristino)
+sed 's/^/   | /' /root/bk-f5a-controllo-ripristino.out
+# Il file della chiave ripristinata è più recente dell'ultimo backup riuscito:
+# il controllo 18 dà l'avviso «non ancora in nessun backup» (§13), mai l'errore.
+check "dopo il ripristino il controllo 18 non è in errore: chiave valida, segreti decifrabili (stato $(f5a_c18 /root/bk-f5a-controllo-ripristino.out), codice $f5a_status)" \
+    test "$f5a_status" = "0" -a "$(f5a_c18 /root/bk-f5a-controllo-ripristino.out)" != "errore" -a -n "$(f5a_c18 /root/bk-f5a-controllo-ripristino.out)"
+check "il controllo 18 non segnala credenziali non decifrabili né permessi sbagliati" \
+    test "$(grep -c 'Credenziali non decifrabili\|ha modo\|ha un proprietario diverso' /root/bk-f5a-controllo-ripristino.out || true)" = "0"
+bk_status=$(bk_cli f5a-backup2 "$tui_bin" backup --config "$config_file" --uscita "$f5a_tmp")
+check "nuovo backup con la chiave ripristinata: codice 0 (codice $bk_status)" test "$bk_status" = "0"
+f5a_status=$(bk_check_security f5a-controllo-ripristino2)
+check "dopo il nuovo backup il controllo 18 è ok (stato $(f5a_c18 /root/bk-f5a-controllo-ripristino2.out), codice $f5a_status)" \
+    test "$f5a_status $(f5a_c18 /root/bk-f5a-controllo-ripristino2.out)" = "0 ok"
+ui_status=$(v_v1 f5a ripristinato-sostituisci PUT "/api/v1/vault/secrets/$f5a_id/value" "$f5a_admin" "{\"value\":\"$f5a_marker3\"}")
+f5a_show ripristinato-sostituisci "$ui_status"
+check "PUT .../value dopo il ripristino -> 200 con il nuovo hint ${f5a_marker3: -4} (stato $ui_status)" \
+    test "$ui_status $(v_get f5a ripristinato-sostituisci 'd["value_hint"]')" = "200 ${f5a_marker3: -4}"
+check "in tutta la sezione nessun marcatore compare in risposte, uscite dei comandi, giornale, audit o vault_secrets" \
+    test "$(f5a_leaks "$f5a_marker1" "$f5a_marker2" "$f5a_marker3")" = "0"
+# Le sezioni successive confrontano con questi PID.
+main_pid=$(svc_pid)
+pid_before=$(asterisk_pid)
+
+echo "-- 8. pulizia"
+ui_status=$(v_v1 f5a pulizia-segreto DELETE "/api/v1/vault/secrets/$f5a_id" "$f5a_admin")
+check "DELETE di f5a-crm -> 204 (stato $ui_status)" test "$ui_status" = "204"
+f5a_reader_id=$(v_get f5a utente 'd["user"]["id"]')
+ui_status=$(v_v1 f5a pulizia-utente DELETE "/api/v1/users/$f5a_reader_id" "$f5a_admin")
+check "DELETE dell'utente f5a-lettore -> 204 (stato $ui_status)" test "$ui_status" = "204"
+ui_status=$(v_v1 f5a pulizia-ruolo DELETE /api/v1/roles/f5a-lettore "$f5a_admin")
+check "DELETE del ruolo f5a-lettore -> 204 (stato $ui_status)" test "$ui_status" = "204"
+ui_status=$(v_v1 f5a pulizia-elenco GET "/api/v1/vault/secrets?limit=200" "$f5a_admin")
+check "nessun segreto f5a-* resta (stato $ui_status)" \
+    test "$ui_status $(v_get f5a pulizia-elenco '[s["name"] for s in d["items"] if s["name"].startswith("f5a-")]')" = "200 []"
+rm -rf "$f5a_tmp"
+rm -f /root/ui-f5a-* /root/bk-f5a-* /root/f5a-*
+check "nessun file f5a-* resta in /root né in /var/tmp (cookie, password, dump, backup)" \
+    test "$(find /root /var/tmp -maxdepth 1 \( -name 'f5a-*' -o -name 'ui-f5a-*' -o -name 'bk-f5a-*' -o -name f5a \) | wc -l)" = "0"
+
+else
+    skip_section f5a
 fi
 if [ "$e2e_filtered" = 1 ]; then
     # Sezioni 16 saltate o riavvii di sezioni scelte: i PID di riferimento

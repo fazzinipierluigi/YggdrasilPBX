@@ -131,6 +131,7 @@ pub fn App() -> impl IntoView {
                 <Route path=path!("/:tenant/admin/applications") view=crate::pages::applications::ApplicationsPage ssr=SsrMode::Async />
                 <Route path=path!("/:tenant/admin/applications/:id") view=crate::pages::applications::ApplicationDetailPage ssr=SsrMode::Async />
                 <Route path=path!("/:tenant/admin/applications/:id/webhooks/:webhook_id") view=crate::pages::webhooks::WebhookDetailPage ssr=SsrMode::Async />
+                <Route path=path!("/:tenant/admin/vault") view=crate::pages::vault::VaultPage ssr=SsrMode::Async />
                 <Route path=path!("/:tenant/password") view=crate::pages::password::PasswordPage ssr=SsrMode::Async />
                 <Route path=path!("/:tenant/admin/me/contacts/new") view=PersonalContactNewPage ssr=SsrMode::Async />
                 <Route path=path!("/:tenant/admin/me/contacts/:id") view=PersonalContactDetailPage ssr=SsrMode::Async />

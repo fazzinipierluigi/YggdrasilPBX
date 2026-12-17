@@ -5563,3 +5563,43 @@ note. Prossima azione: **Fase 5, in attesa dell'utente**, e la prova visiva sopr
   del 2026-10-30: a rischio dal 2027-01-28) e dall'inserimento in blocco di `cdr_export_over_limit_422`
   (`common::drop_cdr_ttl_index`; data del 2026-06-15, già esposta). L'indice tolto non torna: i test della
   conservazione (`set_retention`, `reconcile_cdr_retention`) non devono usare questi helper.
+
+## 2026-12-17 — Fase 5, pezzo 1: portafoglio credenziali (Task 1-8)
+
+- **Cosa:** crate `yggdrasil-vault` (XChaCha20-Poly1305, chiave per tenant con HKDF-SHA256 e info
+  `yggdrasil-vault/v1/<slug>`, AAD `slug\0id\0key_version`, nonce casuale a 24 byte, `Debug` a mano
+  ovunque); chiave di macchina `/var/lib/yggdrasil/vault/master.key` (riga
+  `yggdrasil-vault-key v1 1 <base64>`, file 0600, cartella 0700, scrittura atomica), generata solo
+  alla prima scrittura e mai se esistono segreti (503 `vault_unavailable`); servizio con limite di 500
+  segreti per tenant, nome unico senza maiuscole, `in_use` 409; modulo `Vault` (seed 15, 25 moduli);
+  sei rotte v1 `/api/v1/vault/secrets…`; pannello «Automazioni → Credenziali» (`/:tenant/admin/vault`);
+  schermo TUI «Credenziali»; migrazione `VAULT_MIGRATIONS` v1; backup con la chiave e ripristino a tre
+  casi (macchina senza chiave, stessa chiave, chiave diversa: ricifratura idempotente con la chiave
+  locale, compare-and-swap sul nonce); controllo di sicurezza 18; prova end-to-end f5a.
+- **Revisione finale (opus): con correzioni, tutte fatte** (`500e36a`, `d476591`): chiave spostata
+  da `/var/lib/yggdrasil/asterisk/vault/` alla posizione della spec; ripristino a caldo con file
+  assente e chiave in memoria (si riscrive la chiave in memoria, mai quella dell'archivio; file
+  diverso dalla memoria: avviso «riavvia il servizio», nessuna ricifratura); log controllati anche
+  sulle rotte v1 con errori e corpi malformati, cattura verificata da un assert positivo; elenco del
+  pannello senza N+1 (`list_with_status`); 413 nell'OpenAPI; suggerimento del valore per tipo nella TUI.
+- **Prove:** f5a verde (616 verifiche su debian-12, 618 su alpine-3.22); giri completi con tutte le
+  sezioni, 16s compresa (kernel 7.3.8 allineato): 6914 verifiche su debian-12 e 6915 su alpine-3.22,
+  0 FALLITO. Suite della workspace: 5280 test. Correzioni di prove vecchie trovate nei giri: la f4b
+  conta 21 moduli concedibili (con `Vault`); f4n caso 17 e `ui_cti::page_renders_for_web_cti` cercano
+  la barra e la voce di menu fuori da «Il mio telefono», che dal commit e7e5d68 non ha il guscio.
+- **Instabilità:** `webrtc_proxy::violations_close_1008_with_audit` (BYE contati 30 invece di 3 nella
+  suite completa, verde da solo); install-test alpine «ring group: il PAI è il CallerID della rotta»
+  fallito una volta, verde al giro dopo. Da tenere d'occhio con 16i, 16l, f4f e tr-to185.
+- **Deviazioni dalla spec (annotate in §14 e §16.2):** azioni a icone invece del `DropdownMenu`
+  (`ListGrid` non ammette menu); `in_use` nel dialogo invece che nel toast; descrizione con `Input`;
+  nessun gruppo «Automazioni» nella TUI (menu piatto); la ricerca `q` guarda nome e descrizione; il
+  controllo 18 dopo un ripristino può dare `avviso` (chiave più recente dell'ultimo backup).
+- **Pezzo 2:** `ServiceError::SecretInUse` con i nomi strutturati invece del testo analizzato da
+  pannello e TUI.
+- **Backlog della Fase 11:** lock tenuto durante `write_key`; test 403 su id sconosciuto; `Textarea`
+  per la descrizione; valore che resta nel segnale dopo un errore; testo «Elenco parziale» scritto
+  nella TUI; PEM su più righe non inseribile dalla TUI; `Debug` derivato degli argomenti delle server
+  function con segreti (anche `ui_users`: newtype `#[serde(transparent)]` con `Debug` a mano); cartella
+  `vault/` 0700 nel controllo 18; percorso relativo della chiave in setup; chiave comparsa nel file
+  dopo l'avvio caricata solo alla prima scrittura; finestra in cui il tenant ripristinato è attivo
+  prima della ricifratura; uid separato per Asterisk (oggi legge ogni file del servizio).

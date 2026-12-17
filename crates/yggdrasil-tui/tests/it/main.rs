@@ -22,6 +22,7 @@ mod render_recordings;
 mod render_security;
 mod render_sip_tls;
 mod render_tftp;
+mod render_vault;
 mod render_voice;
 mod render_webhooks;
 mod service;

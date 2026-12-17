@@ -127,6 +127,13 @@ pub enum ServiceError {
         code: &'static str,
         message: String,
     },
+    /// Portafoglio credenziali: la chiave maestra manca (o il suo file non è
+    /// valido) e non si può cifrare né decifrare (503, `vault_unavailable`
+    /// nella v1).
+    VaultUnavailable,
+    /// Portafoglio credenziali: il segreto è usato da altre risorse; il
+    /// messaggio ne elenca i nomi (409, `in_use` nella v1).
+    SecretInUse { message: String },
     /// Errore interno, dettagli solo nel log (500).
     Internal,
 }
@@ -155,11 +162,12 @@ impl ServiceError {
             | ServiceError::LastUserManager
             | ServiceError::UnsupportedAuthSource
             | ServiceError::LimitReached { .. }
+            | ServiceError::SecretInUse { .. }
             | ServiceError::TokenLimit { .. } => StatusCode::CONFLICT,
             ServiceError::Forbidden | ServiceError::PasswordChangeRequired => StatusCode::FORBIDDEN,
-            ServiceError::Unavailable { .. } | ServiceError::RenderBusy => {
-                StatusCode::SERVICE_UNAVAILABLE
-            }
+            ServiceError::Unavailable { .. }
+            | ServiceError::VaultUnavailable
+            | ServiceError::RenderBusy => StatusCode::SERVICE_UNAVAILABLE,
             ServiceError::TooLarge { .. } => StatusCode::PAYLOAD_TOO_LARGE,
             ServiceError::NoSpace { .. } => StatusCode::INSUFFICIENT_STORAGE,
             ServiceError::Failed { .. } | ServiceError::Internal => {
@@ -231,6 +239,7 @@ impl IntoResponse for ServiceError {
             | ServiceError::Failed { message }
             | ServiceError::NoSpace { message }
             | ServiceError::LimitReached { message }
+            | ServiceError::SecretInUse { message }
             | ServiceError::TokenLimit { message, .. }
             | ServiceError::CallRefused { message, .. }
             | ServiceError::Unavailable { message } => (status, message).into_response(),
@@ -268,6 +277,7 @@ impl IntoResponse for ServiceError {
             | ServiceError::LastUserManager
             | ServiceError::PasswordChangeRequired
             | ServiceError::UnsupportedAuthSource
+            | ServiceError::VaultUnavailable
             | ServiceError::Internal => status.into_response(),
         }
     }

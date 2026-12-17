@@ -11,4 +11,5 @@ pub mod mongo;
 pub mod ops;
 pub mod schedule;
 pub mod settings;
+pub mod vault;
 pub mod view;

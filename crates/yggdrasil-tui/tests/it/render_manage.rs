@@ -288,6 +288,8 @@ fn tenant_menu_has_the_management_sections_in_web_order() {
             "Ruoli",
             // Le applicazioni con `Applications: Elenco`.
             "Applicazioni",
+            // Le credenziali con `Vault: Elenco`.
+            "Credenziali",
             // Token personali: l'elenco con `Users: Elenco`, i propri di tutti.
             "Token personali",
             "I miei token",

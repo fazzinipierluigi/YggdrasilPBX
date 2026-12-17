@@ -15,6 +15,7 @@ use age::secrecy::ExposeSecret;
 use mongodb::Database;
 use mongodb::bson::{Document, doc};
 use yggdrasil_db::{MongoContext, TenantSlug};
+use zeroize::Zeroizing;
 
 use super::archive::{ArchiveError, KeyRing, for_each_member, verify};
 use super::manifest::{BackupKind, DbEntry, Manifest, Summary};
@@ -252,6 +253,9 @@ pub struct FullRestoreReport {
     pub orphan_tenant_dbs: Vec<String>,
     /// L'identità di `--chiave` è stata aggiunta in cima al file delle chiavi.
     pub identity_added: bool,
+    /// Segreti del portafoglio che la chiave dell'archivio non decifra: sono
+    /// rimasti com'erano (spec §10).
+    pub vault_undecryptable: u64,
 }
 
 /// Errori del ripristino completo. Nessun segreto nei messaggi.
@@ -394,6 +398,12 @@ fn temp_name(entry: &DbEntry) -> String {
     format!("{}{TEMP_DB_SUFFIX}", entry.name)
 }
 
+/// Collezioni del backup (per database e collezione) e chiave del portafoglio.
+type Members = (
+    HashMap<(String, String), Vec<u8>>,
+    Option<Zeroizing<Vec<u8>>>,
+);
+
 /// Collezioni del backup in memoria (per database e collezione) e file
 /// estratti in `staging/sounds/<slug>/…` e `staging/voicemail/<slug>/…`.
 fn read_members(
@@ -401,8 +411,10 @@ fn read_members(
     keys: &KeyRing,
     manifest: &Manifest,
     staging: &Path,
-) -> Result<HashMap<(String, String), Vec<u8>>, String> {
+) -> Result<Members, String> {
     let mut collections = HashMap::new();
+    // La chiave del portafoglio dell'archivio resta in memoria (spec §10).
+    let mut vault_key: Option<Zeroizing<Vec<u8>>> = None;
     remove_dir_if_exists(staging).map_err(|e| e.to_string())?;
     std::fs::DirBuilder::new()
         .mode(0o700)
@@ -421,6 +433,12 @@ fn read_members(
             collections.insert((db.to_string(), name.to_string()), bytes);
             return Ok(());
         }
+        if member == super::vault::KEY_MEMBER {
+            let mut bytes = Vec::new();
+            reader.read_to_end(&mut bytes)?;
+            vault_key = Some(Zeroizing::new(bytes));
+            return Ok(());
+        }
         for (prefix, kind) in [
             ("files/sounds/", "sounds"),
             ("files/voicemail/", "voicemail"),
@@ -436,7 +454,7 @@ fn read_members(
         Ok(())
     })
     .map_err(|e| e.to_string())?;
-    Ok(collections)
+    Ok((collections, vault_key))
 }
 
 /// Scrive ogni database del backup nel suo database temporaneo, con gli
@@ -666,8 +684,10 @@ async fn apply(
 
     // Tutto in appoggio prima di toccare qualsiasi cosa: errori di lettura,
     // di indice o di inserimento emergono qui.
+    let mut archive_key: Option<Zeroizing<Vec<u8>>> = None;
     let staged = async {
-        let collections = blocking(|| read_members(&args.file, keys, manifest, staging))?;
+        let (collections, key) = blocking(|| read_members(&args.file, keys, manifest, staging))?;
+        archive_key = key;
         stage_databases(&client, manifest, collections).await?;
         let temp_control = client.database(&format!("{}{TEMP_DB_SUFFIX}", control.name()));
         keep_target_platform_config(&control, &temp_control).await?;
@@ -741,6 +761,24 @@ async fn apply(
     blocking(|| place_files(manifest, staging, &data_dir))
         .map_err(|e| FullRestoreError::Partial(format!("estrazione dei file: {e}")))?;
 
+    // Portafoglio credenziali (§10): la chiave dell'archivio si riconcilia con
+    // quella della macchina; il servizio è fermo, scrivere il file basta.
+    let vault_undecryptable = match archive_key {
+        Some(bytes) => {
+            let key = yggdrasil_vault::keyfile::parse_key(&bytes).map_err(|_| {
+                FullRestoreError::Partial(
+                    "portafoglio credenziali: la chiave nell'archivio non è valida".to_string(),
+                )
+            })?;
+            let slugs = tenants_of(manifest);
+            let local = yggdrasil_vault::keyfile::key_path(&ctx.vault_dir);
+            super::vault::reconcile(&ctx.mongo, &slugs, &key, &local, None, &mut Vec::new())
+                .await
+                .map_err(|e| FullRestoreError::Partial(format!("portafoglio credenziali: {e}")))?
+        }
+        None => 0,
+    };
+
     // Passo 5: l'identità usata in cima al file delle chiavi.
     let identity_added = match identity {
         Some(identity) => KeyRing::add_front(&ctx.dir, &identity).map_err(|e| {
@@ -767,6 +805,7 @@ async fn apply(
     Ok(FullRestoreReport {
         orphan_tenant_dbs,
         identity_added,
+        vault_undecryptable,
     })
 }
 
@@ -968,6 +1007,12 @@ pub async fn restore_main(args: &[String]) -> u8 {
                 eprintln!(
                     "Avviso: database di tenant non presenti nel backup, lasciati al loro posto e non più registrati: {}",
                     report.orphan_tenant_dbs.join(", ")
+                );
+            }
+            if report.vault_undecryptable > 0 {
+                eprintln!(
+                    "Avviso: {}; restano com'erano, sostituisci il loro valore.",
+                    super::vault::undecryptable_message(report.vault_undecryptable)
                 );
             }
             if report.identity_added {

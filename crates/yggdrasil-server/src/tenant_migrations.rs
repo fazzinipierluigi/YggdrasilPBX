@@ -6,13 +6,15 @@ use yggdrasil_db::{
 
 /// Migrazioni del database di ogni tenant, nell'ordine di applicazione: il
 /// seed ACL ([`yggdrasil_acl::SEED_MIGRATIONS`]), la telefonia
-/// ([`yggdrasil_telephony::TELEPHONY_MIGRATIONS`]) e gli utenti
-/// ([`yggdrasil_auth::user::USER_MIGRATIONS`]). Le usano sia il
+/// ([`yggdrasil_telephony::TELEPHONY_MIGRATIONS`]), gli utenti
+/// ([`yggdrasil_auth::user::USER_MIGRATIONS`]) e il portafoglio credenziali
+/// ([`yggdrasil_vault::VAULT_MIGRATIONS`], in coda). Le usano sia il
 /// provisioning del wizard sia [`migrate_tenants`].
-pub(crate) const TENANT_MIGRATIONS: [&MigrationSet; 3] = [
+pub(crate) const TENANT_MIGRATIONS: [&MigrationSet; 4] = [
     &yggdrasil_acl::SEED_MIGRATIONS,
     &yggdrasil_telephony::TELEPHONY_MIGRATIONS,
     &yggdrasil_auth::user::USER_MIGRATIONS,
+    &yggdrasil_vault::VAULT_MIGRATIONS,
 ];
 
 /// Applica le migrazioni dei tenant del binario ([`TENANT_MIGRATIONS`]) a
@@ -76,5 +78,25 @@ pub async fn reconcile_cdr_retention(mongo: &MongoContext) {
                 slug.as_str()
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Quattro insiemi, in questo ordine: il portafoglio è l'ultimo.
+    #[test]
+    fn tenant_migrations_has_four_sets_vault_last() {
+        let owners: Vec<&str> = TENANT_MIGRATIONS.iter().map(|set| set.owner).collect();
+        assert_eq!(
+            owners,
+            vec![
+                "yggdrasil-acl",
+                yggdrasil_telephony::TELEPHONY_MIGRATIONS.owner,
+                "yggdrasil-auth-users",
+                "yggdrasil-vault",
+            ]
+        );
     }
 }

@@ -231,6 +231,23 @@ impl ApiError {
         )
     }
 
+    /// 409 `in_use`: la risorsa è usata da altre (il pezzo 1 della Fase 5: una
+    /// credenziale usata da attuatori e instradamenti), con l'elenco nel
+    /// messaggio.
+    pub fn in_use(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::CONFLICT, "in_use", message)
+    }
+
+    /// 503 `vault_unavailable`: manca la chiave maestra del portafoglio e
+    /// ci sono segreti cifrati (spec del portafoglio §9.2).
+    pub fn vault_unavailable() -> Self {
+        Self::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "vault_unavailable",
+            "Chiave del portafoglio mancante: ripristinala dal backup.",
+        )
+    }
+
     /// 422: importazione rifiutata, con le righe sbagliate.
     pub fn import_rejected(rows: Vec<serde_json::Value>) -> Self {
         let mut error = Self::new(
@@ -449,6 +466,8 @@ impl From<ServiceError> for ApiError {
             // Asterisk non raggiungibile per AstDB: nulla è cambiato, si può
             // riprovare (spec 7a §6.4).
             ServiceError::Unavailable { message } => Self::new(status, "unavailable", message),
+            ServiceError::VaultUnavailable => Self::vault_unavailable(),
+            ServiceError::SecretInUse { message } => Self::in_use(message),
             // Lo spazio della libreria è finito: il messaggio del servizio dice
             // quanto serve e quanto resta, senza percorsi (spec 8a §19).
             ServiceError::NoSpace { message } => Self::new(status, "insufficient_storage", message),
@@ -601,6 +620,29 @@ mod tests {
         assert_eq!(error.code, "restart_required");
         assert_eq!(error.field, Some("confirm_restart"));
         assert_eq!(error.message, "Serve il riavvio.");
+    }
+
+    /// I due codici del portafoglio: stato, codice e testo dei Valori.
+    #[test]
+    fn vault_codes_map_status_and_message() {
+        let in_use = ApiError::in_use("La credenziale è usata da: CRM.");
+        assert_eq!(in_use.status, StatusCode::CONFLICT);
+        assert_eq!(in_use.code, "in_use");
+        assert_eq!(in_use.message, "La credenziale è usata da: CRM.");
+        assert_eq!(in_use.field, None);
+
+        let unavailable = ApiError::vault_unavailable();
+        assert_eq!(unavailable.status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(unavailable.code, "vault_unavailable");
+        assert_eq!(
+            unavailable.message,
+            "Chiave del portafoglio mancante: ripristinala dal backup."
+        );
+        assert_eq!(unavailable.retry_after, None);
+        assert_eq!(
+            unavailable.into_response().status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
     }
 
     #[test]

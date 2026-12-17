@@ -96,7 +96,10 @@ async fn fresh_seed_grants_stato_lettura_to_tenant_admin_only() {
     let db = mongo.ctx.tenant(&TenantSlug::parse("gamma").unwrap());
 
     let applied = apply_pending(&db, &SEED_MIGRATIONS).await.unwrap();
-    assert_eq!(applied, vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
+    assert_eq!(
+        applied,
+        vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    );
 
     let tenant_admin = role(&db, "tenant-admin").await;
     assert_eq!(stato_grants(&tenant_admin), vec![Level::Lettura]);
@@ -409,7 +412,7 @@ async fn acl_seed_includes_voicemail_and_conferences() {
     assert!(level_entries(&role(&db, "tenant-admin").await, Module::Voicemail).is_empty());
 
     let applied = apply_pending(&db, &SEED_MIGRATIONS).await.unwrap();
-    assert_eq!(applied, vec![6, 7, 8, 9, 10, 11, 12, 13, 14]);
+    assert_eq!(applied, vec![6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
     let tenant_admin = role(&db, "tenant-admin").await;
     let privacy_admin = role(&db, "privacy-admin").await;
     for module in [Module::Voicemail, Module::Conferences] {
@@ -436,7 +439,7 @@ async fn seed_v7_grants_phones_to_tenant_admin_only() {
     assert!(level_entries(&role(&db, "tenant-admin").await, Module::Phones).is_empty());
 
     let applied = apply_pending(&db, &SEED_MIGRATIONS).await.unwrap();
-    assert_eq!(applied, vec![7, 8, 9, 10, 11, 12, 13, 14]);
+    assert_eq!(applied, vec![7, 8, 9, 10, 11, 12, 13, 14, 15]);
     assert_eq!(
         level_entries(&role(&db, "tenant-admin").await, Module::Phones),
         vec![Level::Scrittura]
@@ -464,7 +467,7 @@ async fn seed_8_grants_contacts_to_builtin_roles_idempotently() {
     assert!(level_entries(&role(&db, "tenant-admin").await, Module::Contacts).is_empty());
 
     let applied = apply_pending(&db, &SEED_MIGRATIONS).await.unwrap();
-    assert_eq!(applied, vec![8, 9, 10, 11, 12, 13, 14]);
+    assert_eq!(applied, vec![8, 9, 10, 11, 12, 13, 14, 15]);
     assert_eq!(
         level_entries(&role(&db, "tenant-admin").await, Module::Contacts),
         vec![Level::Scrittura]
@@ -524,7 +527,7 @@ async fn seed_11_grants_call_control() {
     assert!(level_entries(&role(&db, "tenant-admin").await, Module::CallControl).is_empty());
 
     let applied = apply_pending(&db, &SEED_MIGRATIONS).await.unwrap();
-    assert_eq!(applied, vec![11, 12, 13, 14]);
+    assert_eq!(applied, vec![11, 12, 13, 14, 15]);
     assert_eq!(
         level_entries(&role(&db, "tenant-admin").await, Module::CallControl),
         vec![Level::Scrittura]
@@ -573,7 +576,7 @@ async fn seed_12_grants_presence() {
     assert!(level_entries(&role(&db, "tenant-admin").await, Module::Presence).is_empty());
 
     let applied = apply_pending(&db, &SEED_MIGRATIONS).await.unwrap();
-    assert_eq!(applied, vec![12, 13, 14]);
+    assert_eq!(applied, vec![12, 13, 14, 15]);
     assert_eq!(
         level_entries(&role(&db, "tenant-admin").await, Module::Presence),
         vec![Level::Scrittura]
@@ -622,7 +625,7 @@ async fn seed_13_grants_personal_tokens() {
     assert!(level_entries(&role(&db, "tenant-admin").await, Module::PersonalTokens).is_empty());
 
     let applied = apply_pending(&db, &SEED_MIGRATIONS).await.unwrap();
-    assert_eq!(applied, vec![13, 14]);
+    assert_eq!(applied, vec![13, 14, 15]);
     assert_eq!(
         level_entries(&role(&db, "tenant-admin").await, Module::PersonalTokens),
         vec![Level::Scrittura]
@@ -671,7 +674,7 @@ async fn seed_14_grants_web_cti() {
     assert!(level_entries(&role(&db, "tenant-admin").await, Module::WebCti).is_empty());
 
     let applied = apply_pending(&db, &SEED_MIGRATIONS).await.unwrap();
-    assert_eq!(applied, vec![14]);
+    assert_eq!(applied, vec![14, 15]);
     assert_eq!(
         level_entries(&role(&db, "tenant-admin").await, Module::WebCti),
         vec![Level::Scrittura]
@@ -708,6 +711,57 @@ async fn seed_14_grants_web_cti() {
     assert!(!level_entries(&role(&db, "custom").await, Module::Stato).is_empty());
 }
 
+/// Versione 15: `Vault` solo a tenant-admin (Scrittura), nessun altro ruolo
+/// di sistema; `up` idempotente e la rimozione toglie la grant da tutti i
+/// ruoli, anche dai personalizzati.
+#[tokio::test]
+async fn seed_15_grants_vault_to_tenant_admin_only() {
+    let mongo = common::start().await;
+    let db = mongo.ctx.tenant(&TenantSlug::parse("upsilon").unwrap());
+
+    apply_pending(&db, &seed_up_to(14)).await.unwrap();
+    assert!(level_entries(&role(&db, "tenant-admin").await, Module::Vault).is_empty());
+
+    let applied = apply_pending(&db, &SEED_MIGRATIONS).await.unwrap();
+    assert_eq!(applied, vec![15]);
+    assert_eq!(
+        level_entries(&role(&db, "tenant-admin").await, Module::Vault),
+        vec![Level::Scrittura]
+    );
+    assert!(level_entries(&role(&db, "privacy-admin").await, Module::Vault).is_empty());
+    assert_eq!(
+        role(&db, "privacy-admin").await.level_for(Module::Vault),
+        Level::Nessuno
+    );
+
+    // Secondo giro dopo il rollback: una sola grant per ruolo.
+    yggdrasil_db::rollback_to(&db, &SEED_MIGRATIONS, 14)
+        .await
+        .unwrap();
+    assert!(level_entries(&role(&db, "tenant-admin").await, Module::Vault).is_empty());
+    apply_pending(&db, &SEED_MIGRATIONS).await.unwrap();
+    assert_eq!(
+        level_entries(&role(&db, "tenant-admin").await, Module::Vault),
+        vec![Level::Scrittura]
+    );
+
+    // Un ruolo personalizzato con la grant la perde con il rollback.
+    db.collection::<mongodb::bson::Document>("roles")
+        .insert_one(mongodb::bson::doc! {
+            "_id": "custom", "name": "Custom", "priority": 10, "is_system": false,
+            "grants": [{ "module": "Vault", "level": "Lettura" }, { "module": "Stato", "level": "Lettura" }],
+        })
+        .await
+        .unwrap();
+    yggdrasil_db::rollback_to(&db, &SEED_MIGRATIONS, 14)
+        .await
+        .unwrap();
+    for slug in ["tenant-admin", "custom"] {
+        assert!(level_entries(&role(&db, slug).await, Module::Vault).is_empty());
+    }
+    assert!(!level_entries(&role(&db, "custom").await, Module::Stato).is_empty());
+}
+
 /// I ruoli built-in conoscono `WebCti` dopo il seed completo: tenant-admin
 /// `Scrittura`, privacy-admin `Nessuno`.
 #[tokio::test]
@@ -730,7 +784,7 @@ async fn builtin_roles_know_web_cti() {
 /// passi (T-04) non deve cambiarli, perché `_migrations` li registra.
 #[test]
 fn seed_versions_unchanged() {
-    const EXPECTED: [(u32, &str); 14] = [
+    const EXPECTED: [(u32, &str); 15] = [
         (1, "seed ruoli built-in tenant-admin e privacy-admin"),
         (
             2,
@@ -784,6 +838,7 @@ fn seed_versions_unchanged() {
             14,
             "modulo WebCti: Scrittura a tenant-admin, Nessuno a privacy-admin",
         ),
+        (15, "modulo Vault: Scrittura a tenant-admin"),
     ];
     assert_eq!(SEED_MIGRATIONS.owner, "yggdrasil-acl");
     let got: Vec<(u32, &str)> = SEED_MIGRATIONS

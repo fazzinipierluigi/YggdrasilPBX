@@ -121,6 +121,26 @@ pub struct AppState {
     /// Rigenerazioni della configurazione: ultimo esito (stato del sistema,
     /// `asterisk.last_regeneration`) e reload atteso.
     pub regeneration: std::sync::Arc<crate::services::RegenerationShared>,
+    /// Portafoglio credenziali: chiave maestra caricata (se il file c'è) e
+    /// percorso del file. Mai generata all'avvio.
+    pub vault: yggdrasil_vault::Vault,
+    /// Chi usa i segreti del portafoglio: vuoto finché attuatori e
+    /// instradamenti non lo registrano (pezzi 2-3); la cancellazione di un
+    /// segreto in uso è rifiutata.
+    pub secret_references: std::sync::Arc<dyn yggdrasil_vault::SecretReferences>,
+}
+
+impl AppState {
+    /// Lo stato con il registro dei riferimenti ai segreti `references`.
+    pub fn with_secret_references(
+        self,
+        references: std::sync::Arc<dyn yggdrasil_vault::SecretReferences>,
+    ) -> Self {
+        Self {
+            secret_references: references,
+            ..self
+        }
+    }
 }
 
 #[cfg(any(test, feature = "test-fixtures"))]
@@ -151,6 +171,11 @@ impl AppState {
             contacts_lookup: Default::default(),
             tftp: Default::default(),
             regeneration: Default::default(),
+            // Cartella propria e mai creata: nessun test condivide una chiave.
+            vault: yggdrasil_vault::Vault::without_key(
+                &std::env::temp_dir().join(format!("yggdrasil-vault-{}", uuid::Uuid::new_v4())),
+            ),
+            secret_references: std::sync::Arc::new(yggdrasil_vault::NoReferences),
         }
     }
 }

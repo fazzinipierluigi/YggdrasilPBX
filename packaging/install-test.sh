@@ -948,6 +948,16 @@ if (op === "utenti") {
         d.getCollection(n).getIndexes().map(i => n + " " + i.name + " " + EJSON.stringify(i.key) +
             " unique=" + (i.unique === true) + " ttl=" + (i.expireAfterSeconds !== undefined)).sort()
             .forEach(l => print(l)));
+} else if (op === "f5a-dump") {
+    // Portafoglio credenziali (f5a): quello che un mongoexport di
+    // vault_secrets e dell audit di acme mostrerebbe, una riga EJSON per
+    // documento (il test cerca il marcatore del valore).
+    const secrets = acme.vault_secrets.find().sort({_id: 1}).toArray();
+    const audit = acme.audit_log.find().sort({at: 1, _id: 1}).toArray();
+    print("segreti=" + secrets.length + " audit=" + audit.length +
+        " audit-vault=" + audit.filter(e => /^vault\./.test(e.action)).length);
+    secrets.forEach(e => print("segreto " + EJSON.stringify(e)));
+    audit.forEach(e => print("voce " + EJSON.stringify(e)));
 } else if (op === "elimina") {
     // Backup (16n): cancella tutte le collezioni del database <arg>, indici
     // compresi (il ruolo dell applicazione non ha dropDatabase, ma può

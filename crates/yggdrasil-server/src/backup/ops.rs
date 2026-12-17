@@ -28,6 +28,10 @@ use super::settings::{self, Outcome};
 
 /// Cartella dei backup nell'installazione (§5.1).
 pub const BACKUP_DIR: &str = "/var/lib/yggdrasil/backups";
+/// Cartella dati del portafoglio credenziali nell'installazione (spec §9.2):
+/// la chiave maestra sta in `<VAULT_DATA_DIR>/vault/master.key`, fuori dalla
+/// cartella dei dati di Asterisk.
+pub const VAULT_DATA_DIR: &str = "/var/lib/yggdrasil";
 /// File del lucchetto nella cartella dei backup.
 pub const LOCK_FILE: &str = ".lock";
 /// Spazio libero minimo quando non c'è ancora un backup: 100 MiB.
@@ -144,6 +148,8 @@ pub struct BackupCtx {
     pub dir: PathBuf,
     /// Cartella dei dati di Asterisk (`platform_config` `asterisk`).
     pub data_dir: PathBuf,
+    /// Cartella sotto cui sta `vault/master.key` ([`VAULT_DATA_DIR`]).
+    pub vault_dir: PathBuf,
     /// Cartella della configurazione di Asterisk.
     pub config_dir: PathBuf,
     pub keys: KeyRing,
@@ -185,6 +191,7 @@ impl std::fmt::Debug for BackupCtx {
         f.debug_struct("BackupCtx")
             .field("dir", &self.dir)
             .field("data_dir", &self.data_dir)
+            .field("vault_dir", &self.vault_dir)
             .field("config_dir", &self.config_dir)
             .field("keys", &self.keys)
             .finish_non_exhaustive()
@@ -228,6 +235,7 @@ impl BackupCtx {
             mongo,
             dir,
             data_dir,
+            vault_dir: PathBuf::from(VAULT_DATA_DIR),
             config_dir,
             keys,
             free_space_override: None,
@@ -249,6 +257,7 @@ impl BackupCtx {
             mongo,
             dir,
             data_dir: PathBuf::new(),
+            vault_dir: PathBuf::from(VAULT_DATA_DIR),
             config_dir: PathBuf::new(),
             keys,
             free_space_override: None,
@@ -611,6 +620,7 @@ async fn fill(
         let db = ctx.mongo.tenant(&parsed);
         databases.push(dump_one(&db, DbKind::Tenant, Some(slug.clone()), writer).await?);
     }
+    blocking(|| super::vault::add_key(writer, &ctx.vault_dir))?;
     for slug in &slugs {
         let sounds = ctx.sounds_dir(slug);
         blocking(|| add_tree(writer, &sounds, &format!("files/sounds/{slug}")))?;
@@ -896,9 +906,19 @@ pub type RegenFuture<'a> = Pin<Box<dyn Future<Output = Result<(), String>> + Sen
 /// vuoti: l'import da `voicemail.conf` non tocca le sue caselle.
 pub trait Regenerate: Send + Sync {
     fn regenerate_after_restore<'a>(&'a self, slug: &'a str) -> RegenFuture<'a>;
+
+    /// Il portafoglio del servizio in esecuzione, se c'è: il ripristino gli
+    /// consegna la chiave dell'archivio quando la macchina non ne ha una.
+    fn vault(&self) -> Option<&yggdrasil_vault::Vault> {
+        None
+    }
 }
 
 impl Regenerate for crate::tenant::AppState {
+    fn vault(&self) -> Option<&yggdrasil_vault::Vault> {
+        Some(&self.vault)
+    }
+
     fn regenerate_after_restore<'a>(&'a self, slug: &'a str) -> RegenFuture<'a> {
         Box::pin(async move {
             let parsed = TenantSlug::parse(slug).map_err(|e| e.to_string())?;
@@ -923,6 +943,9 @@ pub struct RestoreReport {
     /// Avvisi per l'amministratore: il ripristino è riuscito, ma qualcosa va
     /// sistemato (per esempio [`TLS_OFF_WARNING`]).
     pub warnings: Vec<String>,
+    /// Segreti del portafoglio che la chiave dell'archivio non decifra: sono
+    /// rimasti com'erano (spec §10).
+    pub vault_undecryptable: u64,
 }
 
 /// Avviso del ripristino di un tenant che usa il SIP cifrato su una
@@ -968,6 +991,67 @@ struct Staged {
     tenant_doc: Option<TenantDocument>,
     /// Le segreterie sono nel backup (e quindi si scambiano).
     voicemail: bool,
+    /// Contenuto di `vault/master.key` dell'archivio, solo in memoria.
+    vault_key: Option<zeroize::Zeroizing<Vec<u8>>>,
+}
+
+/// Riconcilia la chiave del portafoglio dell'archivio con quella della
+/// macchina (spec §10) dopo un ripristino riuscito. Un errore non annulla il
+/// ripristino: va negli avvisi, senza segreti.
+async fn restore_vault(
+    ctx: &BackupCtx,
+    regen: &dyn Regenerate,
+    slug: &TenantSlug,
+    archive_key: Option<zeroize::Zeroizing<Vec<u8>>>,
+    warnings: &mut Vec<String>,
+) -> u64 {
+    // La chiave dell'archivio resta in memoria: non tocca mai il disco.
+    let Some(archive_key) = archive_key else {
+        return 0;
+    };
+    let archive_key = match yggdrasil_vault::keyfile::parse_key(&archive_key) {
+        Ok(key) => key,
+        Err(_) => {
+            tracing::error!(
+                tenant = slug.as_str(),
+                "ripristino del portafoglio: chiave dell'archivio non valida"
+            );
+            warnings.push(
+                "Portafoglio credenziali non riconciliato: la chiave nell'archivio non è valida"
+                    .to_string(),
+            );
+            return 0;
+        }
+    };
+    let local = match regen.vault() {
+        Some(vault) => vault.key_path().to_path_buf(),
+        None => yggdrasil_vault::keyfile::key_path(&ctx.vault_dir),
+    };
+    let slugs = [slug.as_str().to_string()];
+    match super::vault::reconcile(
+        &ctx.mongo,
+        &slugs,
+        &archive_key,
+        &local,
+        regen.vault(),
+        warnings,
+    )
+    .await
+    {
+        Ok(0) => 0,
+        Ok(count) => {
+            warnings.push(super::vault::undecryptable_message(count));
+            count
+        }
+        Err(error) => {
+            tracing::error!(
+                tenant = slug.as_str(),
+                "ripristino del portafoglio: {error}"
+            );
+            warnings.push(format!("Portafoglio credenziali non riconciliato: {error}"));
+            0
+        }
+    }
 }
 
 /// Database temporaneo del ripristino: `tenant_<slug>__ripristino`.
@@ -1030,6 +1114,7 @@ async fn stage(
     let tenants_member = "mongo/yggdrasil_control/tenants.bson";
     let sounds_prefix = format!("files/sounds/{}/", slug.as_str());
     let voicemail_prefix = format!("files/voicemail/{}/", slug.as_str());
+    let mut vault_key: Option<zeroize::Zeroizing<Vec<u8>>> = None;
 
     let mut collections: HashMap<String, Vec<u8>> = HashMap::new();
     let mut tenants_bytes: Vec<u8> = Vec::new();
@@ -1051,6 +1136,10 @@ async fn stage(
                 }
             } else if member == tenants_member {
                 reader.read_to_end(&mut tenants_bytes)?;
+            } else if member == super::vault::KEY_MEMBER {
+                let mut bytes = Vec::new();
+                reader.read_to_end(&mut bytes)?;
+                vault_key = Some(zeroize::Zeroizing::new(bytes));
             } else if let Some(rel) = member.strip_prefix(&sounds_prefix) {
                 extract_to(&sounds, rel, reader)?;
             } else if let Some(rel) = member.strip_prefix(&voicemail_prefix)
@@ -1087,6 +1176,7 @@ async fn stage(
             .collect(),
         tenant_doc: tenant_document(&tenants_bytes, slug.as_str()),
         voicemail: manifest.segreterie,
+        vault_key,
     })
 }
 
@@ -1279,8 +1369,8 @@ async fn apply(
     slug: &TenantSlug,
     held: Option<GenerationGuard>,
     final_status: TenantStatus,
-) -> Result<(), ApplyError> {
-    let staged = match stage(ctx, path, manifest, slug).await {
+) -> Result<Option<zeroize::Zeroizing<Vec<u8>>>, ApplyError> {
+    let mut staged = match stage(ctx, path, manifest, slug).await {
         Ok(staged) => staged,
         // Con il lucchetto già preso il tenant è a metà: non è «intatto».
         Err(cause) if held.is_some() => return Err(ApplyError::Touched(cause, held)),
@@ -1298,7 +1388,8 @@ async fn apply(
     drop(generation);
     after_swap(ctx, regen, slug)
         .await
-        .map_err(|cause| ApplyError::Touched(cause, None))
+        .map_err(|cause| ApplyError::Touched(cause, None))?;
+    Ok(staged.vault_key.take())
 }
 
 /// Controlli sul manifesto prima di toccare qualsiasi cosa.
@@ -1365,11 +1456,15 @@ pub async fn restore_tenant(
 
     let result = apply(ctx, regen, &path, &manifest, &slug, None, final_status).await;
     let outcome = match result {
-        Ok(()) => {
+        Ok(archive_key) => {
             tracing::info!(tenant = slug.as_str(), file = name, "tenant ripristinato");
+            let mut warnings = restore_warnings(ctx, &slug).await;
+            let vault_undecryptable =
+                restore_vault(ctx, regen, &slug, archive_key, &mut warnings).await;
             Ok(RestoreReport {
                 safety_backup: safety,
-                warnings: restore_warnings(ctx, &slug).await,
+                warnings,
+                vault_undecryptable,
             })
         }
         Err(ApplyError::Untouched(cause)) => Err(RestoreError::Failed(cause)),
@@ -1423,6 +1518,7 @@ async fn roll_back(
         match blocking(|| verify(&path, &ctx.keys)) {
             Ok(manifest) => apply(ctx, regen, &path, &manifest, slug, held, final_status)
                 .await
+                .map(|_| ())
                 .map_err(|e| match e {
                     ApplyError::Untouched(e) | ApplyError::Touched(e, _) => e,
                 }),

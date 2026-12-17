@@ -146,8 +146,9 @@ pub fn label_of(table: &[(&str, &str)], value: &str) -> String {
 /// risolti (§10.3), i backup (§8.6 della spec del backup), il provisioning
 /// dei telefoni (§15 della spec del provisioning) e la libreria dei firmware
 /// (§16 della spec dei file personalizzati e dei firmware), il SIP cifrato
-/// (§19 della spec del SIP su TLS) e il TFTP (§17 della spec del pezzo 5).
-pub const CHECK_TEXTS: [(u8, &str, &str); 17] = [
+/// (§19 della spec del SIP su TLS) e il TFTP (§17 della spec del pezzo 5) e il portafoglio
+/// credenziali (§13 della spec della Fase 5, pezzo 1).
+pub const CHECK_TEXTS: [(u8, &str, &str); 18] = [
     (
         1,
         "Esposizione del pannello web",
@@ -232,6 +233,11 @@ pub const CHECK_TEXTS: [(u8, &str, &str); 17] = [
         17,
         "TFTP",
         "Nella scheda TFTP della pagina Provisioning della piattaforma controlla la porta: se è occupata cambiala o libera quella in uso (il servizio riprova ogni minuto). Il TFTP risponde solo alle reti fidate: aggiungi la rete dei telefoni alle reti fidate della pagina Sicurezza. I telefoni con linee cifrate (TLS o SRTP) non ricevono la configurazione via TFTP: usano l'HTTPS.",
+    ),
+    (
+        18,
+        "Portafoglio credenziali",
+        "La chiave del portafoglio sta in vault/master.key nella cartella dei dati (modo 0600, dell'utente del servizio) e fa parte dei backup: senza non si leggono né si sostituiscono i valori delle credenziali. Se manca, ripristinala dal backup con il ripristino del tenant o con yggdrasil restore; se il file ha permessi larghi, correggili con chmod 600 e chown all'utente del servizio. Le credenziali non decifrabili si riparano sostituendone il valore. Fai un backup dopo la prima credenziale: chi ha l'archivio e la chiave di recupero ha anche i segreti.",
     ),
 ];
 

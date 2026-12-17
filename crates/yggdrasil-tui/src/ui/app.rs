@@ -48,7 +48,7 @@ use crate::ui::{
     applications, backup, classes, extensions, follow_me, inbound_routes, ivrs, outbound_routes,
     paging, parking, password, personal_tokens, phone_keys, phones, provisioning, queues,
     ring_groups, roles, route_rules, schedules, secretary_filter, security, settings, sounds,
-    trunk_pricing, trunks, users, webhooks,
+    trunk_pricing, trunks, users, vault, webhooks,
 };
 
 pub use crate::ui::poll::Poll;
@@ -284,6 +284,8 @@ pub enum Submit {
     /// Reti interne dei webhook (piattaforma): l'elenco com'era, a cui si
     /// aggiunge la rete del modulo.
     WebhookNetwork(Vec<yggdrasil_ui::server::WebhookNetworkRow>),
+    /// Credenziale nuova, modificata o con il valore sostituito.
+    Vault(vault::VaultSave),
     /// Cambio della propria password.
     PasswordChange,
     /// Utenti di un tenant dalla piattaforma.
@@ -375,6 +377,7 @@ impl Submit {
             Self::PersonalToken(modules) => personal_tokens::op(modules, form),
             Self::Webhook(save) => save.op(form),
             Self::WebhookNetwork(current) => security::webhook_network_op(current, form),
+            Self::Vault(save) => vault::op(save, form),
             Self::PasswordChange => password::op(form),
             Self::PlatformUser(save) => users::platform_op(save, form),
             Self::Pin(number) => Ok(extensions::pin_op(number, form)),
@@ -459,6 +462,7 @@ impl Submit {
             Self::PersonalToken(_) => yggdrasil_ui::personal_tokens::TOKEN_SHOWN_TITLE.to_string(),
             Self::Webhook(save) => save.done(),
             Self::WebhookNetwork(_) => security::webhook_network_done(),
+            Self::Vault(save) => vault::done(save),
             Self::PasswordChange => password::done(),
             Self::PlatformUser(save) => users::platform_done(save),
             Self::Pin(_) => "PIN impostato".to_string(),

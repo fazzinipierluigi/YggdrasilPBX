@@ -986,7 +986,16 @@ Dentro il backup:
   interni, rotte, code, IVR, ring group, audio, caselle vocali con i PIN, impostazioni), con
   le definizioni degli indici;
 - gli audio caricati e, se l'impostazione «includi le segreterie» è attiva (predefinito sì),
-  i messaggi delle segreterie.
+  i messaggi delle segreterie;
+- il portafoglio credenziali: le credenziali dei tenant (cifrate) e il file della chiave
+  maestra `vault/master.key` della cartella dati (`/var/lib/yggdrasil/vault/master.key`), se
+  esiste. Al ripristino di un tenant (o completo) una macchina senza chiave prende quella del
+  backup; con la stessa chiave non cambia nulla; con una chiave diversa le credenziali
+  ripristinate si ricifrano con quella della macchina, che non cambia. Le credenziali che la
+  chiave dell'archivio non decifra restano come sono e il riepilogo del ripristino le conta.
+  **Chi ha l'archivio e la chiave di recupero del backup ha anche i segreti**: conservali
+  separati e con la stessa cura. Il controllo 18 di `yggdrasil check-security` avvisa se nessun
+  backup riuscito è più recente della chiave.
 
 Fuori dal backup:
 
