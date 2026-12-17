@@ -11518,7 +11518,7 @@ check "grant, versioni di migrazione e indici letti da MongoDB" mongo_rec rubric
 sed 's/^/   | /' "$rec_relay_file"
 check "tenant-admin ha Contacts: Scrittura" grep -qx 'grant tenant-admin Contacts:Scrittura' "$rec_relay_file"
 check "privacy-admin ha Contacts: Nessuno" grep -qx 'grant privacy-admin Contacts:Nessuno' "$rec_relay_file"
-check "seed ACL con la versione 8 (poi la 9, la 10, la 11, la 12, la 13 e la 14, moduli Users, Applications, CallControl, Presence, PersonalTokens e WebCti della Fase 4)" grep -qE '^migrazioni yggdrasil-acl (.*,)?8,9,10,11,12,13,14,15$' "$rec_relay_file"
+check "seed ACL con la versione 8 (poi la 9, la 10, la 11, la 12, la 13 e la 14, moduli Users, Applications, CallControl, Presence, PersonalTokens e WebCti della Fase 4)" grep -qE '^migrazioni yggdrasil-acl (.*,)?8,9,10,11,12,13,14,15,16$' "$rec_relay_file"
 check "migrazioni della telefonia fino alla 18" grep -qE '^migrazioni yggdrasil-telephony (.*,)?18(,.*)?$' "$rec_relay_file"
 check "indici di contacts: numbers.key e sort_key" \
     test "$(grep -c '^indici-contacts .*numbers\.key.*sort_key' "$rec_relay_file")" = "1"
@@ -12421,7 +12421,7 @@ echo "-- 1. migrazione 19: indici di personal_contacts ed extensions, seed delle
 check "versioni di migrazione e indici letti da MongoDB" mongo_rec personali-seed
 sed 's/^/   | /' "$rec_relay_file"
 check "migrazioni della telefonia fino alla 19" grep -qE '^migrazioni yggdrasil-telephony (.*,)?19(,.*)?$' "$rec_relay_file"
-check "seed ACL ancora alla versione 8 più la 9, la 10, la 11, la 12, la 13, la 14 e la 15 (moduli della Fase 4 e Vault della Fase 5)" grep -qE '^migrazioni yggdrasil-acl (.*,)?8,9,10,11,12,13,14,15$' "$rec_relay_file"
+check "seed ACL ancora alla versione 8 più la 9, la 10, la 11, la 12, la 13, la 14 e la 15 (moduli della Fase 4 e Vault della Fase 5)" grep -qE '^migrazioni yggdrasil-acl (.*,)?8,9,10,11,12,13,14,15,16$' "$rec_relay_file"
 check "indice di personal_contacts { owner, numbers.key }" \
     grep -qF 'indice personal_contacts {"owner":1,"numbers.key":1} ' "$rec_relay_file"
 check "indice di personal_contacts { owner, sort_key, _id }" \
@@ -13303,7 +13303,7 @@ check "il file Yealink non ha righe remote_phonebook (directory spenta)" \
 echo "-- 1. migrazione 20 e predefiniti: seed ACL ancora 8 (più la 9, la 10, la 11, la 12 e la 13 della Fase 4); GET /api/v1/provisioning/directory spenta con i valori di §10.1; URL d'esempio con il token solo per Scrittura; valori fuori dai limiti -> 422"
 check "versioni di migrazione lette da MongoDB" mongo_rec personali-seed
 check "migrazioni della telefonia fino alla 20" grep -qE '^migrazioni yggdrasil-telephony (.*,)?20(,.*)?$' "$rec_relay_file"
-check "seed ACL ancora alla versione 8 più la 9, la 10, la 11, la 12, la 13, la 14 e la 15 (moduli della Fase 4 e Vault della Fase 5)" grep -qE '^migrazioni yggdrasil-acl (.*,)?8,9,10,11,12,13,14,15$' "$rec_relay_file"
+check "seed ACL ancora alla versione 8 più la 9, la 10, la 11, la 12, la 13, la 14 e la 15 (moduli della Fase 4 e Vault della Fase 5)" grep -qE '^migrazioni yggdrasil-acl (.*,)?8,9,10,11,12,13,14,15,16$' "$rec_relay_file"
 ui_status=$(v1d dv-predefiniti GET "/api/v1/provisioning/directory" "$acme_cookie")
 check "GET /api/v1/provisioning/directory -> 200: spenta, tre elenchi, 1000 voci, 60 minuti, nessun prefisso, mai salvata (stato $ui_status)" \
     test "$ui_status $(json_get /root/ui-dv-predefiniti.body '(d["enabled"], d["extensions"], d["shared"], d["personal"], d["max_entries"], d["refresh_min"], d["outside_prefix"], d["updated_at"], d["url_masked"], d["plain_http"])')" \
