@@ -279,7 +279,7 @@ Scelte che la spec lascia aperte, nel formato della spec (§24). Numerate `P` pe
 - [x] **Step 3: Implementare.**
 - [x] **Step 4: Eseguire e vedere passare.** Gli stessi comandi. Atteso: PASS.
 - [x] **Step 5: fmt e clippy puliti**
-- [ ] **Step 6: Commit.** `feat(tui): schermata Attuatori con editor dei passi`
+- [x] **Step 6: Commit.** `feat(tui): schermata Attuatori con editor dei passi`
 
 ### Task 10: Prova end-to-end f5b (dopo il Task 9)
 
