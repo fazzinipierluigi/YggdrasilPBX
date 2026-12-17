@@ -226,7 +226,7 @@ deny_unknown_fields)]`; il pezzo 4 aggiunge `script`. Un campo sconosciuto o un 
 | `set` | `var`, `value` (modello) | Assegna. |
 | `wait` | `seconds` (1-60) | Attesa; il chiamante sente lo squillo se il canale non ha risposto, silenzio se ha risposto. |
 | `play` | `sound` (nome nella libreria del tenant) | Risponde se serve e riproduce fino in fondo. |
-| `read_digits` | `var`, `prompt` (audio facoltativo), `max_digits` (1-32), `timeout_s` (1-60), `terminator` (`#`, `*` o nessuno) | Risponde se serve; il prompt si interrompe alla prima cifra; si ferma a `max_digits`, al terminatore (escluso dal valore) o al tempo. Nessuna cifra: variabile vuota, non è un errore. |
+| `read_digits` | `var`, `prompt` (audio facoltativo), `max_digits` (1-32), `timeout_s` (1-60), `terminator` (`#`, `*` o nessuno) | Risponde se serve; il prompt si interrompe alla prima cifra; si ferma a `max_digits`, al terminatore (escluso dal valore) o al tempo; `timeout_s` è l'attesa **per ogni cifra**, non per l'insieme. Nessuna cifra: variabile vuota, non è un errore. |
 | `goto` | `destination` (`Destination`) | Termina: ritorno al dialplan (§7.2). |
 | `hangup` | — | Termina: riaggancio. |
 

@@ -10,7 +10,7 @@ use crate::compile::{CHttp, CIf, CReadDigits, CStep, CompiledFlow};
 use crate::condition::evaluate_all;
 use crate::error::StepErrorCode;
 use crate::http::{loggable_url, method_str, prepare};
-use crate::limits::MAX_LOGGED_BODY;
+use crate::limits::{MAX_LOGGED_BODY, MAX_RESPONSE_BYTES};
 use crate::mask::mask_secret;
 use crate::pointer::extract;
 use crate::ports::{CallError, CallPort, HttpPort, SecretPort};
@@ -62,6 +62,8 @@ struct Pending {
     path: String,
     kind: &'static str,
     started_ms: i64,
+    /// Richiesta già partita: resta nel registro anche se il passo è annullato.
+    http: Option<HttpRecord>,
 }
 
 struct Exec<'a> {
@@ -139,6 +141,7 @@ impl<'a> Exec<'a> {
             path: path.to_string(),
             kind,
             started_ms: self.now_ms(),
+            http: None,
         });
     }
 
@@ -163,7 +166,7 @@ impl<'a> Exec<'a> {
             duration_ms: now - pending.started_ms,
             result,
             error,
-            http,
+            http: http.or(pending.http),
             branch: branch.map(str::to_string),
             condition_results,
             vars,
@@ -368,13 +371,14 @@ impl<'a> Exec<'a> {
             });
         }
         self.vars.set("error.code", code.as_str());
+        let vars = vec![self.var_record("error.code")];
         self.end(
             StepResult::HandledError,
             Some(code.as_str().to_string()),
             record,
             None,
             Vec::new(),
-            Vec::new(),
+            vars,
         );
         let prefix = format!("{path}.on_error");
         self.steps(&step.on_error, &prefix, true).await
@@ -412,6 +416,9 @@ impl<'a> Exec<'a> {
             response_body: None,
         };
         let limit = Duration::from_secs(u64::from(step.timeout_s));
+        if let Some(pending) = &mut self.pending {
+            pending.http = Some(record.clone());
+        }
         let reply = match tokio::time::timeout(limit, self.http.send(request, limit)).await {
             Err(_) => return Err((StepErrorCode::Timeout, Some(record))),
             Ok(Err(code)) => return Err((code, Some(record))),
@@ -422,6 +429,10 @@ impl<'a> Exec<'a> {
             None => text.to_string(),
         };
         record.status = Some(reply.status);
+        // La porta legge al più 256 KiB (`too_large`): controllo difensivo.
+        if reply.body.len() > MAX_RESPONSE_BYTES {
+            return Err((StepErrorCode::TooLarge, Some(record)));
+        }
         record.bytes = Some(u32::try_from(reply.body.len()).unwrap_or(u32::MAX));
         let text = mask(&String::from_utf8_lossy(&reply.body));
         record.response_body = Some(truncate_bytes(&text, MAX_LOGGED_BODY).to_string());
@@ -430,7 +441,7 @@ impl<'a> Exec<'a> {
         }
         let mut assigned: Vec<&str> = Vec::new();
         if let Some(var) = &step.status_var {
-            self.vars.set(var, &reply.status.to_string());
+            self.vars.set(var, &mask(&reply.status.to_string()));
             assigned.push(var);
         }
         if !step.extract.is_empty() {
@@ -439,7 +450,8 @@ impl<'a> Exec<'a> {
             };
             for (var, pointer) in &step.extract {
                 let value = extract(&json, pointer).unwrap_or_default();
-                self.vars.set(var, &value);
+                // Il segreto riflesso dal server non entra mai nelle variabili.
+                self.vars.set(var, &mask(&value));
                 assigned.push(var);
             }
         }
@@ -447,7 +459,7 @@ impl<'a> Exec<'a> {
             .iter()
             .map(|name| VarRecord {
                 name: (*name).to_string(),
-                value: mask(self.vars.get(name)),
+                value: self.vars.get(name).to_string(),
             })
             .collect();
         Ok((record, vars))
@@ -559,6 +571,7 @@ mod tests {
     struct FakeHttp {
         script: Mutex<VecDeque<Scripted>>,
         sent: Mutex<Vec<String>>,
+        bodies: Mutex<Vec<String>>,
         cancelled: Arc<AtomicBool>,
     }
 
@@ -591,6 +604,9 @@ mod tests {
             _timeout: Duration,
         ) -> BoxFuture<'_, Result<HttpReply, StepErrorCode>> {
             self.sent.lock().unwrap().push(request.url.clone());
+            self.bodies.lock().unwrap().push(
+                String::from_utf8_lossy(request.body.as_deref().unwrap_or_default()).into_owned(),
+            );
             let next = self
                 .script
                 .lock()
@@ -746,6 +762,7 @@ mod tests {
         assert_eq!(end, RunEnd::Completed);
         assert_eq!(records[0].result, StepResult::HandledError);
         assert_eq!(records[0].error.as_deref(), Some("network"));
+        assert_eq!(var_of(&records[0], "error.code"), "network");
         assert_eq!(records[1].path, "0.on_error.0");
         assert_eq!(var_of(&records[1], "e"), "network");
         assert_eq!(records[2].path, "1");
@@ -846,10 +863,13 @@ mod tests {
             ..Default::default()
         };
         let steps = json!([
-            {"type": "http", "method": "GET", "url": "https://h.example/x", "timeout_s": 30}
+            {"type": "http", "method": "GET", "url": "https://h.example/x?k=1", "timeout_s": 30}
         ]);
         let (end, records) = go(steps, &call, &http).await;
         assert_eq!(end, RunEnd::CallerHangup);
+        let cancelled = records[0].http.as_ref().unwrap();
+        assert_eq!(cancelled.method, "GET");
+        assert_eq!(cancelled.url, "https://h.example/x");
         assert!(http.cancelled.load(Ordering::SeqCst));
         assert_eq!(records[0].result, StepResult::Cancelled);
     }
@@ -1023,6 +1043,51 @@ mod tests {
         let record = records[0].http.as_ref().unwrap();
         assert_eq!(record.request_body, None);
         assert_eq!(record.response_body.as_deref(), Some("eco *** fine"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn extracted_secret_echo_is_masked_in_vars_and_later_requests() {
+        let http = FakeHttp::with(vec![reply(200, r#"{"token":"tok-123"}"#), reply(200, "{}")]);
+        let steps = json!([
+            {"type": "http", "method": "GET", "url": "https://h.example/x",
+             "auth": {"secret_id": SECRET_ID, "mode": "bearer"},
+             "extract": [{"var": "tok", "pointer": "/token"}]},
+            {"type": "set", "var": "nota", "value": "{{tok}}"},
+            {"type": "http", "method": "POST", "url": "https://h.example/y",
+             "body": {"kind": "text", "content_type": "text/plain", "template": "t={{tok}}"}}
+        ]);
+        let (end, records) = go(steps, &FakeCall::default(), &http).await;
+        assert_eq!(end, RunEnd::Completed);
+        assert_eq!(var_of(&records[0], "tok"), "***");
+        assert_eq!(var_of(&records[1], "nota"), "***");
+        assert_eq!(http.bodies.lock().unwrap()[1], "t=***");
+        assert_eq!(
+            records[2].http.as_ref().unwrap().request_body.as_deref(),
+            Some("t=***")
+        );
+        assert!(!format!("{records:?}").contains("tok-123"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn oversized_body_is_too_large() {
+        let http = FakeHttp::with(vec![Scripted {
+            delay: Duration::ZERO,
+            result: Ok((200, vec![b'a'; crate::limits::MAX_RESPONSE_BYTES + 1])),
+        }]);
+        let (end, records) = go(
+            json!([get("https://h.example/x")]),
+            &FakeCall::default(),
+            &http,
+        )
+        .await;
+        assert!(matches!(
+            end,
+            RunEnd::Failed {
+                code: StepErrorCode::TooLarge,
+                ..
+            }
+        ));
+        assert_eq!(records[0].http.as_ref().unwrap().response_body, None);
     }
 
     #[test]

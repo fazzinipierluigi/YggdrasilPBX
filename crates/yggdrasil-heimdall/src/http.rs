@@ -11,6 +11,7 @@ use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use std::fmt;
 use yggdrasil_vault::SecretValue;
 use yggdrasil_wire::flow::{AuthMode, HttpMethod};
+use zeroize::{Zeroize, Zeroizing};
 
 const UNRESERVED: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'-')
@@ -32,6 +33,22 @@ impl PreparedRequest {
     /// `schema://host[:porta]`, senza percorso né query.
     pub fn origin(&self) -> &str {
         origin_of(&self.url)
+    }
+}
+
+/// Intestazioni, URL e corpo possono portare il valore del segreto: alla
+/// caduta si azzerano. La porta (Task 6) deve consumare la richiesta per
+/// riferimento o con `mem::take` dei campi, e lasciarla cadere appena
+/// spedita, senza copiarne i valori in log o strutture di lunga vita.
+impl Drop for PreparedRequest {
+    fn drop(&mut self) {
+        self.url.zeroize();
+        for (_, value) in &mut self.headers {
+            value.zeroize();
+        }
+        if let Some(body) = &mut self.body {
+            body.zeroize();
+        }
     }
 }
 
@@ -139,11 +156,15 @@ pub fn prepare(
     if let (Some(auth), Some(secret)) = (&step.auth, secret) {
         let value: &str = &secret.value;
         match auth.mode {
-            AuthMode::Bearer => headers.push(("Authorization".into(), format!("Bearer {value}"))),
+            AuthMode::Bearer => {
+                let line = Zeroizing::new(format!("Bearer {value}"));
+                headers.push(("Authorization".into(), line.to_string()));
+            }
             AuthMode::Basic => {
                 let user = secret.username.as_deref().unwrap_or("");
-                let token = STANDARD.encode(format!("{user}:{value}"));
-                headers.push(("Authorization".into(), format!("Basic {token}")));
+                let token = Zeroizing::new(STANDARD.encode(format!("{user}:{value}")));
+                let line = Zeroizing::new(format!("Basic {}", token.as_str()));
+                headers.push(("Authorization".into(), line.to_string()));
             }
             AuthMode::Header => {
                 if let Some(name) = &auth.header_name {
