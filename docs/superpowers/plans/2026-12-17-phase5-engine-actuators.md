@@ -293,8 +293,8 @@ Scelte che la spec lascia aperte, nel formato della spec (§24). Numerate `P` pe
 
 ### Task 11: Suite completa, documenti, merge (da solo, ultimo)
 
-- [ ] **Step 1:** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh --all` in primo piano. Atteso: tutto verde.
-- [ ] **Step 2:** tarball ricostruito (`packaging/ui/build-site.sh`, poi `packaging/build-release.sh`), giri completi di `packaging/install-test.sh` su debian-12 e poi alpine-3.22 (con la 16s se il kernel lo permette, vedi Prove end-to-end). Atteso: 0 FALLITO.
-- [ ] **Step 3:** revisione finale del branch e ondata di correzioni.
-- [ ] **Step 4:** documenti: `docs/progress/STATE.md`, `docs/progress/JOURNAL.md` (voce «Fase 5, pezzo 2» con prove, ripieghi del Task 1, backlog: esecuzione di prova senza chiamata, Ruling 27), `docs/roadmap.md` (pezzo 2 chiuso), `docs/mongodb.md` (`actuators`, `flow_runs`), README del packaging (limite del caso `;2` se il Task 1 lo ha dichiarato).
-- [ ] **Step 5:** merge locale in `develop`, rimozione dei worktree e del branch.
+- [x] **Step 1:** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh --all` in primo piano. Atteso: tutto verde.
+- [x] **Step 2:** tarball ricostruito (`packaging/ui/build-site.sh`, poi `packaging/build-release.sh`), giri completi di `packaging/install-test.sh` su debian-12 e poi alpine-3.22 (con la 16s se il kernel lo permette, vedi Prove end-to-end). Atteso: 0 FALLITO.
+- [x] **Step 3:** revisione finale del branch e ondata di correzioni.
+- [x] **Step 4:** documenti: `docs/progress/STATE.md`, `docs/progress/JOURNAL.md` (voce «Fase 5, pezzo 2» con prove, ripieghi del Task 1, backlog: esecuzione di prova senza chiamata, Ruling 27), `docs/roadmap.md` (pezzo 2 chiuso), `docs/mongodb.md` (`actuators`, `flow_runs`), README del packaging (limite del caso `;2` se il Task 1 lo ha dichiarato).
+- [x] **Step 5:** merge locale in `develop`, rimozione dei worktree e del branch.
