@@ -233,7 +233,7 @@ Scelte che la spec lascia aperte, nel formato della spec (§22). Numerate `P`.
 - [x] **Step 3: Implementare.**
 - [x] **Step 4: Eseguire e vedere passare.** Gli stessi comandi, più `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-tui actuator`. Atteso: PASS.
 - [x] **Step 5: fmt e clippy puliti**
-- [ ] **Step 6: Commit.** `feat(tui): schermata Instradamenti dinamici e scelte delle rotte in entrata`
+- [x] **Step 6: Commit.** `feat(tui): schermata Instradamenti dinamici e scelte delle rotte in entrata`
 
 ### Task 8: Prova end-to-end f5c (dopo il Task 7)
 
