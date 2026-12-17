@@ -105,6 +105,11 @@ pub(crate) fn actuator_error(error: ServiceError) -> ManageError {
             other => ManageError::at(other, INVALID_VALUE),
         },
         ServiceError::LimitReached { .. } => ManageError::general(texts::LIMIT_REACHED),
+        // Un attuatore in mezzo a una catena di instradamenti dinamici
+        // troppo lunga (pezzo 3 §11): il testo condiviso con la TUI.
+        ServiceError::ChainTooLong { .. } => {
+            ManageError::general(yggdrasil_ui::dynamic_routes::CHAIN_TOO_LONG)
+        }
         // Le righe le mostra l'editor (`update`); chi arriva qui non le
         // raccoglie e vede il messaggio generico dei passi.
         ServiceError::StepsInvalid { .. } => ManageError::at("steps", texts::INVALID_STEPS),
@@ -430,6 +435,23 @@ mod tests {
         assert_eq!(
             actuator_error(ServiceError::Internal).message,
             SERVICE_UNAVAILABLE
+        );
+    }
+
+    #[test]
+    fn chain_too_long_shows_the_chain_text() {
+        // Salvare un attuatore in mezzo a una catena di instradamenti
+        // dinamici troppo lunga: pannello e TUI (stesso backend) vedono il
+        // testo della catena, non «servizio non disponibile».
+        let error = actuator_error(ServiceError::ChainTooLong {
+            path: vec!["dynamic_route a".to_string(), "actuator b".to_string()],
+        });
+        assert_eq!(error.message, yggdrasil_ui::dynamic_routes::CHAIN_TOO_LONG);
+        assert_eq!(error.field, None);
+        assert_eq!(error.sanitized(), error);
+        assert_eq!(
+            fail(ServiceError::ChainTooLong { path: Vec::new() }).message,
+            yggdrasil_ui::dynamic_routes::CHAIN_TOO_LONG
         );
     }
 
