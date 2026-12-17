@@ -725,8 +725,7 @@ pub fn step_path_label(path: &str) -> String {
 pub const RUN_TITLE: &str = "Esecuzione";
 pub const RUN_STEPS_TITLE: &str = "Passi eseguiti";
 pub const RUN_NO_STEPS: &str = "Nessun passo eseguito.";
-pub const RUN_PERSONAL_NOTE: &str =
-    "Numeri, corpi e valori delle variabili sono nascosti a chi non ha «Dati personali: Lettura».";
+pub const RUN_PERSONAL_NOTE: &str = "Numeri, URL, corpi e valori delle variabili sono nascosti a chi non ha «Dati personali: Lettura».";
 pub const RUN_CALL_ID: &str = "Chiamata";
 pub const RUN_ENDED: &str = "Fine";
 pub const RUN_DESTINATION: &str = "Destinazione";
@@ -737,6 +736,8 @@ pub const RUN_COL_RESULT: &str = "Risultato";
 pub const RUN_COL_DURATION: &str = "Durata";
 pub const RUN_COL_DETAIL: &str = "Dettaglio";
 pub const RUN_REQUEST: &str = "Richiesta";
+/// Al posto dell'URL di un passo senza `PersonalData: Lettura`.
+pub const RUN_URL_HIDDEN: &str = "(URL nascosto)";
 pub const RUN_RESPONSE: &str = "Risposta";
 pub const RUN_VARS: &str = "Variabili";
 pub const RUN_BRANCH: &str = "Ramo";

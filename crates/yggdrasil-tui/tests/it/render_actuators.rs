@@ -797,7 +797,82 @@ fn runs_screen_lists_and_opens_a_run() {
         panic!("{actions:?}");
     };
     assert_eq!((id.as_str(), run_id.as_str()), ("a1", "r1"));
-    let run = FlowRunDetail {
+    let run = run_detail(false);
+    app.on_reply(
+        Purpose::Actuator(*call),
+        Ok(to_json(&RunDetailView {
+            run,
+            personal_data: false,
+        })),
+    );
+    let out = draw(&app, 100, 50);
+    assert!(out.contains("Passo 2 → Allora → passo 1"), "{out}");
+    assert!(out.contains("→ 500"), "{out}");
+    assert!(out.contains("stato = Nascosto"), "{out}");
+    assert!(!out.contains("CORPO-RISERVATO"), "{out}");
+    // Senza `PersonalData` il server non manda l'URL: la riga lo dice.
+    assert!(out.contains("GET (URL nascosto) → 500"), "{out}");
+    assert!(!out.contains("cancello.example"), "{out}");
+    press(&mut app, KeyCode::Esc);
+    assert!(screen(&app).contains("Fallita"));
+    press(&mut app, KeyCode::Esc);
+    assert!(app.overlays.is_empty());
+}
+
+/// Con `PersonalData: Lettura` la scheda mostra URL, corpo e valori.
+#[test]
+fn run_detail_with_personal_data_shows_url_and_bodies() {
+    let mut app = detail_open(AccessLevel::Lettura, sample_steps());
+    let actions = press(&mut app, KeyCode::Char('r'));
+    let [
+        Action::Call {
+            purpose: Purpose::Actuator(call),
+            ..
+        },
+    ] = actions.as_slice()
+    else {
+        panic!("{actions:?}");
+    };
+    app.on_reply(
+        Purpose::Actuator(*call),
+        Ok(to_json(&RunsPage {
+            items: vec![run_row("r1", "failed")],
+            next_after: None,
+            personal_data: true,
+        })),
+    );
+    let actions = press(&mut app, KeyCode::Enter);
+    let [
+        Action::Call {
+            purpose: Purpose::Actuator(call),
+            ..
+        },
+    ] = actions.as_slice()
+    else {
+        panic!("{actions:?}");
+    };
+    app.on_reply(
+        Purpose::Actuator(*call),
+        Ok(to_json(&RunDetailView {
+            run: run_detail(true),
+            personal_data: true,
+        })),
+    );
+    let out = draw(&app, 100, 50);
+    assert!(
+        out.contains("GET https://cancello.example/apri → 500"),
+        "{out}"
+    );
+    assert!(out.contains("CORPO-RISERVATO"), "{out}");
+    assert!(out.contains("stato = chiuso"), "{out}");
+    assert!(!out.contains("(URL nascosto)"), "{out}");
+}
+
+/// Un'esecuzione fallita sul passo `1.then.0`, come la manda il server:
+/// URL, corpo e valori solo con `personal_data`.
+fn run_detail(personal_data: bool) -> FlowRunDetail {
+    let shown = |value: &str| personal_data.then(|| value.to_string());
+    FlowRunDetail {
         summary: FlowRunSummary {
             id: "r1".to_string(),
             started_at: Some(Timestamp(1_800_000_000_000)),
@@ -822,34 +897,18 @@ fn runs_screen_lists_and_opens_a_run() {
             error: Some("status".to_string()),
             http: Some(yggdrasil_wire::actuators::HttpRunRow {
                 method: "GET".to_string(),
-                url: "https://cancello.example/apri".to_string(),
+                url: shown("https://cancello.example/apri"),
                 status: Some(500),
                 bytes: Some(0),
                 request_body: None,
-                response_body: Some("CORPO-RISERVATO".to_string()),
+                response_body: shown("CORPO-RISERVATO"),
             }),
             branch: None,
             condition_results: Vec::new(),
             vars: vec![yggdrasil_wire::actuators::VarRow {
                 name: "stato".to_string(),
-                value: None,
+                value: shown("chiuso"),
             }],
         }],
-    };
-    app.on_reply(
-        Purpose::Actuator(*call),
-        Ok(to_json(&RunDetailView {
-            run,
-            personal_data: false,
-        })),
-    );
-    let out = draw(&app, 100, 50);
-    assert!(out.contains("Passo 2 → Allora → passo 1"), "{out}");
-    assert!(out.contains("→ 500"), "{out}");
-    assert!(out.contains("stato = Nascosto"), "{out}");
-    assert!(!out.contains("CORPO-RISERVATO"), "{out}");
-    press(&mut app, KeyCode::Esc);
-    assert!(screen(&app).contains("Fallita"));
-    press(&mut app, KeyCode::Esc);
-    assert!(app.overlays.is_empty());
+    }
 }

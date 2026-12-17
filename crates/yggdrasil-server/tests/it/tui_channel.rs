@@ -8808,6 +8808,20 @@ async fn seeded_with_actuators() -> (common::TestMongo, Service) {
                 (Module::Vault, Level::Scrittura),
             ],
         ),
+        (
+            "vlister",
+            vec![
+                (Module::Actuators, Level::Scrittura),
+                (Module::Vault, Level::Elenco),
+            ],
+        ),
+        (
+            "auditor",
+            vec![
+                (Module::Actuators, Level::Lettura),
+                (Module::PersonalData, Level::Lettura),
+            ],
+        ),
     ] {
         add_user(state, "acme", name, grants).await;
     }
@@ -9079,5 +9093,127 @@ async fn tui_actuators_rows() {
         Ok(Value::Null)
     );
     assert!(writer.call(Op::ActuatorGet { id }).await.is_err());
+    service.shutdown().await;
+}
+
+/// Il registro dal canale locale: senza `PersonalData: Lettura` numeri
+/// mascherati e URL, corpi e valori `null`; con, tutto.
+#[tokio::test]
+async fn tui_actuator_runs_masking() {
+    use mongodb::bson::DateTime;
+    use mongodb::bson::oid::ObjectId;
+    use yggdrasil_heimdall::runs::{
+        FlowRef, FlowRun, HttpRecord, RunOutcome, StepRecord, StepResult, VarRecord, start_run,
+    };
+    const CALLER: &str = "+393331234567";
+    let (_mongo, service) = seeded_with_actuators().await;
+    let mut writer = login_as(&service, "acme", "writer").await;
+    let created = writer
+        .call(Op::ActuatorCreate {
+            number: "600".into(),
+            name: "Cancello".into(),
+            description: String::new(),
+        })
+        .await
+        .unwrap();
+    let id = created["id"].as_str().unwrap().to_string();
+    let run = FlowRun {
+        id: ObjectId::new(),
+        flow: FlowRef {
+            kind: "actuator".to_string(),
+            id: ObjectId::parse_str(&id).unwrap(),
+            number: "600".to_string(),
+            name: "Cancello".to_string(),
+        },
+        call_id: "1700000000.1".to_string(),
+        caller_number: CALLER.to_string(),
+        dialed: "600".to_string(),
+        started_at: DateTime::from_millis(1_700_000_000_000),
+        ended_at: Some(DateTime::from_millis(1_700_000_000_500)),
+        duration_ms: Some(500),
+        outcome: RunOutcome::Completed,
+        destination: None,
+        error: None,
+        steps: vec![StepRecord {
+            path: "0".to_string(),
+            kind: "http".to_string(),
+            started_ms: 0,
+            duration_ms: 100,
+            result: StepResult::Ok,
+            error: None,
+            http: Some(HttpRecord {
+                method: "POST".to_string(),
+                url: format!("https://example.com/verifica/{CALLER}"),
+                status: Some(200),
+                bytes: Some(12),
+                request_body: Some("corpo-della-richiesta".to_string()),
+                response_body: Some("corpo-della-risposta".to_string()),
+            }),
+            branch: None,
+            condition_results: Vec::new(),
+            vars: vec![VarRecord {
+                name: "caller.number".to_string(),
+                value: CALLER.to_string(),
+            }],
+        }],
+    };
+    let db = service
+        .state
+        .mongo
+        .tenant(&TenantSlug::parse("acme").unwrap());
+    start_run(&db, &run).await.unwrap();
+    let run_id = run.id.to_hex();
+
+    // `writer` non ha `PersonalData`.
+    let list = writer
+        .call(Op::ActuatorRunsList {
+            id: id.clone(),
+            after: String::new(),
+            outcome: String::new(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(list["personal_data"], false, "{list}");
+    assert!(!list.to_string().contains("1234567"), "{list}");
+    let detail = writer
+        .call(Op::ActuatorRunGet {
+            id: id.clone(),
+            run_id: run_id.clone(),
+        })
+        .await
+        .unwrap();
+    let text = detail.to_string();
+    for hidden in ["1234567", "corpo-della-richiesta", "corpo-della-risposta"] {
+        assert!(!text.contains(hidden), "{hidden}: {text}");
+    }
+    let step = &detail["run"]["steps"][0];
+    assert_eq!(step["http"]["url"], Value::Null, "{detail}");
+    assert_eq!(step["http"]["request_body"], Value::Null, "{detail}");
+    assert_eq!(step["http"]["response_body"], Value::Null, "{detail}");
+    assert_eq!(step["http"]["status"], 200, "{detail}");
+    assert_eq!(step["vars"][0]["value"], Value::Null, "{detail}");
+
+    // `auditor` ha `PersonalData: Lettura`.
+    let mut auditor = login_as(&service, "acme", "auditor").await;
+    let detail = auditor
+        .call(Op::ActuatorRunGet {
+            id: id.clone(),
+            run_id,
+        })
+        .await
+        .unwrap();
+    assert_eq!(detail["personal_data"], true, "{detail}");
+    assert_eq!(detail["run"]["caller_number"], CALLER, "{detail}");
+    let step = &detail["run"]["steps"][0];
+    assert_eq!(
+        step["http"]["url"],
+        format!("https://example.com/verifica/{CALLER}"),
+        "{detail}"
+    );
+    assert_eq!(
+        step["http"]["request_body"], "corpo-della-richiesta",
+        "{detail}"
+    );
+    assert_eq!(step["vars"][0]["value"], CALLER, "{detail}");
     service.shutdown().await;
 }

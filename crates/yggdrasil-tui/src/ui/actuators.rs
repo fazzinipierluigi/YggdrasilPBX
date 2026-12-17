@@ -907,7 +907,8 @@ fn run_lines(open: &RunOpen) -> Vec<Line<'static>> {
                 .map_or_else(String::new, |bytes| format!(", {bytes} byte"));
             lines.push(Line::raw(format!(
                 "      {} {}{status}{bytes}",
-                http.method, http.url
+                http.method,
+                http.url.as_deref().unwrap_or(texts::RUN_URL_HIDDEN)
             )));
             if view.personal_data {
                 for (title, body) in [

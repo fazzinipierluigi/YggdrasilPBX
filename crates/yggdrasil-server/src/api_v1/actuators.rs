@@ -146,16 +146,18 @@ indirizzi vietati; i reindirizzamenti non si seguono.\n\n\
 **Segreti**: un passo `http` può citare una credenziale del portafoglio con `auth` (`secret_id` e \
 `mode`: `bearer`, `basic`, `header`, `query`). `basic` vuole una credenziale `basic`, gli altri \
 modi una `token`; `database` mai. Il valore non entra in nessuna variabile né risposta. Scrivere \
-un `auth` richiede anche `Vault: Elenco` (403 senza). Una credenziale in uso non si cancella \
+un `auth` richiede anche `Vault: Scrittura` (403 senza): chi lo scrive può mandare il valore a un \
+host scelto da lui. Una credenziale in uso non si cancella \
 (409 `in_use` sulla credenziale).\n\n\
 **Errori dei passi**: 422 `validation` con `field: \"steps\"` e `rows` (`path`, `message`) per \
 ogni errore trovato. Un giro fra destinazioni è 409 `cycle`; l'elemento citato da altri 409 \
 `in_use`.\n\n\
 **Registro**: ogni esecuzione è un documento con esito (`running`, `completed`, `hangup`, `goto`, \
 `caller_hangup`, `failed`, `timed_out`, `rejected`, `interrupted`), passi, richieste e variabili, \
-conservato 7 giorni. Numeri, corpi e valori delle variabili sono completi solo con `PersonalData: \
-Lettura`: senza, i numeri sono mascherati e corpi e valori sono `null`. Se il passo usa una \
-credenziale il corpo della richiesta non si registra.";
+conservato 7 giorni. Numeri, URL dei passi `http`, corpi e valori delle variabili sono completi \
+solo con `PersonalData: Lettura`: senza, i numeri sono mascherati e URL, corpi e valori sono \
+`null`. L'URL registrato non ha mai query né frammento. Se il passo usa una credenziale il corpo \
+della richiesta non si registra.";
 
 /// Documento OpenAPI del modulo.
 #[derive(OpenApi)]

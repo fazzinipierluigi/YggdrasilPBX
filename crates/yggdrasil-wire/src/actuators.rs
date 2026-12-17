@@ -146,7 +146,9 @@ pub struct VarRow {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct HttpRunRow {
     pub method: String,
-    pub url: String,
+    /// Origine e percorso, senza query né frammento; `null` senza
+    /// `PersonalData: Lettura` (il percorso può portare valori di variabili).
+    pub url: Option<String>,
     pub status: Option<u16>,
     pub bytes: Option<u64>,
     pub request_body: Option<String>,

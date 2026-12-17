@@ -1,9 +1,11 @@
 //! La sessione di un attuatore (spec §7.2, §11, §14, Ruling P4, P7, P8):
 //!
-//! 1. argomenti `actuator,{slug},{id}`, tenant attivo, attuatore esistente;
-//!    altrimenti `err` (senza context noto: il `continue` alla priorità
-//!    successiva di `Stasis()`, che con `YGG_FLOW_HANDLED` vuoto va a
-//!    `err`);
+//! 1. `CONTEXT` del canale (via ARI), poi argomenti `actuator,{slug},{id}`,
+//!    tenant attivo, attuatore esistente e canale nel context di quel suo
+//!    attuatore; altrimenti `err` (senza context noto: il `continue` alla
+//!    priorità successiva di `Stasis()`, che con `YGG_FLOW_HANDLED` vuoto va
+//!    a `err`). Se il canale è già caduto durante queste letture, la
+//!    sessione esce senza toccarlo;
 //! 2. attuatore spento: `err`, nessun documento;
 //! 3. permesso di concorrenza, tenuto fino alla fine della sessione;
 //!    altrimenti documento `rejected` ed `err`;
@@ -89,6 +91,14 @@ async fn session(
             elapsed_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
             "attuatori: lettura lenta di tenant e attuatore, vicina alla scadenza di {ENTRY_TIMEOUT_S} s del dialplan"
         );
+    }
+    // Il chiamante è già andato via (per esempio `T` è scattato dopo una
+    // lettura lenta): il canale non è più in Stasis. Niente rete di
+    // sicurezza, niente `continue`, niente riaggancio (taglierebbe l'audio
+    // d'errore del dialplan) e nessun documento.
+    if inbox.is_hung_up() {
+        tracing::info!("attuatori: canale chiuso durante l'ammissione; nessuna esecuzione");
+        return;
     }
     let Some((slug, db, actuator)) = admitted else {
         tracing::warn!("attuatori: argomenti non validi o attuatore inesistente; ramo d'errore");
@@ -442,14 +452,15 @@ async fn hangup(ari: &dyn ServicesAri, channel: &str) {
 
 /// Rimette il canale dove l'esecuzione dice (§7.2). Un `goto` la cui
 /// destinazione manca nel dialplan, o il cui `continue` Asterisk rifiuta,
-/// finisce a `err` ed è registrato come `failed` con codice `call`.
+/// finisce a `err` ed è registrato come `failed` con codice `call` sul
+/// percorso del passo `goto`.
 async fn leave(ari: &dyn ServicesAri, channel: &str, err_context: &str, end: RunEnd) -> RunEnd {
     match end {
         RunEnd::Completed | RunEnd::Hangup | RunEnd::CallerHangup => {
             hangup(ari, channel).await;
             end
         }
-        RunEnd::Goto(destination) => {
+        RunEnd::Goto { destination, path } => {
             let exten = goto_exten(&destination);
             let probe = format!("DIALPLAN_EXISTS({err_context},{exten},1)");
             if read_var(ari, channel, &probe).await == "1" {
@@ -464,7 +475,7 @@ async fn leave(ari: &dyn ServicesAri, channel: &str, err_context: &str, end: Run
                     .continue_in_dialplan(channel, err_context, &exten, 1)
                     .await
                 {
-                    Ok(()) => return RunEnd::Goto(destination),
+                    Ok(()) => return RunEnd::Goto { destination, path },
                     Err(error) => tracing::warn!(
                         "attuatori: destinazione {exten} non raggiunta ({}); ramo d'errore",
                         error.without_url()
@@ -478,7 +489,7 @@ async fn leave(ari: &dyn ServicesAri, channel: &str, err_context: &str, end: Run
             to_err(ari, channel, err_context).await;
             RunEnd::Failed {
                 code: StepErrorCode::Call,
-                path: String::new(),
+                path,
             }
         }
         RunEnd::Failed { .. } | RunEnd::TimedOut => {
@@ -492,7 +503,7 @@ fn outcome_name(end: &RunEnd) -> &'static str {
     match end {
         RunEnd::Completed => "completed",
         RunEnd::Hangup => "hangup",
-        RunEnd::Goto(_) => "goto",
+        RunEnd::Goto { .. } => "goto",
         RunEnd::CallerHangup => "caller_hangup",
         RunEnd::Failed { .. } => "failed",
         RunEnd::TimedOut => "timed_out",

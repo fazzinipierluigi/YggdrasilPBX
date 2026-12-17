@@ -212,7 +212,7 @@ pub async fn finish_run(
     let (outcome, destination, error) = match end {
         RunEnd::Completed => (RunOutcome::Completed, None, None),
         RunEnd::Hangup => (RunOutcome::Hangup, None, None),
-        RunEnd::Goto(destination) => (RunOutcome::Goto, Some(destination), None),
+        RunEnd::Goto { destination, .. } => (RunOutcome::Goto, Some(destination), None),
         RunEnd::CallerHangup => (RunOutcome::CallerHangup, None, None),
         RunEnd::TimedOut => (RunOutcome::TimedOut, None, None),
         RunEnd::Failed { code, path } => (
@@ -320,14 +320,14 @@ pub async fn list_runs(
     Ok(cursor.try_collect().await?)
 }
 
-/// Una esecuzione di un flusso, con i passi.
+/// Una esecuzione di un flusso (tipo e id, come [`list_runs`]), con i passi.
 pub async fn get_run(
     db: &Database,
-    flow_id: ObjectId,
+    flow: FlowFilter<'_>,
     run_id: ObjectId,
 ) -> Result<Option<FlowRun>, DbError> {
     Ok(runs(db)
-        .find_one(doc! { "_id": run_id, "flow.id": flow_id })
+        .find_one(doc! { "_id": run_id, "flow.kind": flow.kind, "flow.id": flow.id })
         .await?)
 }
 

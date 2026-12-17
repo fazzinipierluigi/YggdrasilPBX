@@ -416,7 +416,7 @@ fn run_doc(actuator: &actuators::ActuatorDetail, started: i64, outcome: RunOutco
             error: None,
             http: Some(HttpRecord {
                 method: "POST".to_string(),
-                url: "https://example.com/x".to_string(),
+                url: "https://example.com/verifica/+393331234567".to_string(),
                 status: Some(200),
                 bytes: Some(12),
                 request_body: Some("corpo-della-richiesta".to_string()),
@@ -472,6 +472,10 @@ async fn runs_masked_without_personal_data() {
     let http = step.http.as_ref().unwrap();
     assert_eq!(http.request_body, None);
     assert_eq!(http.response_body, None);
+    // Il percorso dell'URL può portare valori di variabili (numero, PIN,
+    // token): come i corpi, solo con `PersonalData`.
+    assert_eq!(http.url, None);
+    assert_eq!(http.method, "POST");
     assert_eq!(http.status, Some(200));
     assert_eq!(step.vars[0].value, None);
     assert_ne!(
@@ -485,6 +489,10 @@ async fn runs_masked_without_personal_data() {
     assert_eq!(full.summary.caller_number.as_deref(), Some("+393331234567"));
     let http = full.steps[0].http.as_ref().unwrap();
     assert_eq!(http.request_body.as_deref(), Some("corpo-della-richiesta"));
+    assert_eq!(
+        http.url.as_deref(),
+        Some("https://example.com/verifica/+393331234567")
+    );
     assert_eq!(
         full.steps[0].vars[0].value.as_deref(),
         Some("+393331234567")
@@ -501,6 +509,39 @@ async fn runs_masked_without_personal_data() {
         .await
         .unwrap();
     assert_eq!(listed.items[0].last_outcome.as_deref(), Some("completed"));
+}
+
+/// Un attuatore cancellato: il suo registro non si legge più, né l'elenco
+/// né la singola esecuzione (404, come `runs`).
+#[tokio::test]
+async fn run_of_deleted_actuator_is_not_found() {
+    let ax = afx().await;
+    let actuator = ax
+        .create("600", "Cancello", json!([{"type": "hangup"}]), true)
+        .await
+        .unwrap();
+    let run = run_doc(&actuator, 1_700_000_000_000, RunOutcome::Completed);
+    start_run(&ax.tenant().db, &run).await.unwrap();
+    actuators::delete(&ax.state, ax.tenant(), &ax.admin, &actuator.id)
+        .await
+        .unwrap();
+    assert!(matches!(
+        actuators::run(&ax.state, ax.tenant(), &actuator.id, &run.id.to_hex(), true).await,
+        Err(ServiceError::NotFound)
+    ));
+    assert!(matches!(
+        actuators::runs(
+            &ax.state,
+            ax.tenant(),
+            &actuator.id,
+            page(),
+            None,
+            None,
+            true
+        )
+        .await,
+        Err(ServiceError::NotFound)
+    ));
 }
 
 #[tokio::test]

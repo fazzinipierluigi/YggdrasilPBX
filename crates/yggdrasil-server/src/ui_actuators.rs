@@ -47,7 +47,7 @@ const fn permission(level: Level) -> RequiredPermission {
 pub const ACTUATORS_ELENCO: RequiredPermission = permission(Level::Elenco);
 pub const ACTUATORS_LETTURA: RequiredPermission = permission(Level::Lettura);
 pub const ACTUATORS_SCRITTURA: RequiredPermission = permission(Level::Scrittura);
-/// Numeri, corpi e valori delle variabili del registro (spec §14).
+/// Numeri, URL, corpi e valori delle variabili del registro (spec §14).
 pub const PERSONAL_DATA_LETTURA: RequiredPermission = RequiredPermission {
     module: Module::PersonalData,
     level: Level::Lettura,

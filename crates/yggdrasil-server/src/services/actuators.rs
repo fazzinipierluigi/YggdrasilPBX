@@ -760,7 +760,7 @@ fn step_row(step: &StepRecord, personal_data: bool) -> RunStepRow {
         error: step.error.clone(),
         http: step.http.as_ref().map(|http| HttpRunRow {
             method: http.method.clone(),
-            url: http.url.clone(),
+            url: personal_data.then(|| http.url.clone()),
             status: http.status,
             bytes: http.bytes.map(u64::from),
             request_body: http.request_body.clone().filter(|_| personal_data),
@@ -833,8 +833,9 @@ pub async fn runs(
     })
 }
 
-/// Un'esecuzione con i passi. Corpi e valori delle variabili solo con
-/// `personal_data`, altrimenti `null`.
+/// Un'esecuzione con i passi. URL, corpi e valori delle variabili solo con
+/// `personal_data`, altrimenti `null`. Come [`runs`], 404 se l'attuatore
+/// non c'è più.
 pub async fn run(
     _state: &AppState,
     tenant: &TenantContext,
@@ -844,7 +845,12 @@ pub async fn run(
 ) -> Result<FlowRunDetail, ServiceError> {
     let oid = parse_id(id)?;
     let run_oid = parse_id(run_id)?;
-    let run = runs::get_run(&tenant.db, oid, run_oid)
+    find(tenant, &oid).await?;
+    let flow = FlowFilter {
+        kind: FLOW_KIND,
+        id: oid,
+    };
+    let run = runs::get_run(&tenant.db, flow, run_oid)
         .await
         .map_err(ServiceError::internal)?
         .ok_or(ServiceError::NotFound)?;

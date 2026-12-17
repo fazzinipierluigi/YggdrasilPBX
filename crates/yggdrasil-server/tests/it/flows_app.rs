@@ -384,6 +384,37 @@ async fn failed_goto_continue_goes_to_err() {
         h.count("failed").await == 2
     })
     .await;
+    // Il registro dice quale passo: il `goto` (indice 1), codice `call`.
+    for run in h.runs(doc! { "outcome": "failed" }).await {
+        let error = run.get_document("error").unwrap();
+        assert_eq!(error.get_str("code").unwrap(), "call");
+        assert_eq!(error.get_str("step").unwrap(), "1");
+    }
+}
+
+/// Il chiamante riaggancia mentre il server legge tenant e attuatore (per
+/// esempio `T` scattato dopo un MongoDB lento): la sessione esce senza
+/// toccare il canale (niente rete di sicurezza, niente `continue`, niente
+/// riaggancio) e senza documento.
+#[tokio::test]
+async fn hung_up_during_admission_leaves_channel_alone() {
+    let h = harness().await;
+    let id = h.actuator("600", true, goto_201()).await;
+    *h.ari.get_variable_delay.lock().unwrap() = Duration::from_millis(300);
+    h.call("c1", &id);
+    h.end("c1");
+    // Un'altra chiamata dopo: quando ha finito, c1 ha avuto tutto il tempo.
+    *h.ari.get_variable_delay.lock().unwrap() = Duration::ZERO;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    h.ari.set_var(
+        "c2",
+        &format!("DIALPLAN_EXISTS({CONTEXT_600},{G_201},1)"),
+        "1",
+    );
+    h.call("c2", &id);
+    until("c2 al goto", || async { h.count("goto").await == 1 }).await;
+    assert_eq!(h.actions_of("c1"), Vec::<String>::new());
+    assert_eq!(h.runs(doc! { "call_id": "c1" }).await.len(), 0);
 }
 
 #[tokio::test]

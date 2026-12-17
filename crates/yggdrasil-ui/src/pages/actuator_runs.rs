@@ -3,7 +3,7 @@
 //!
 //! L'elenco (dalla più recente, per sette giorni) si filtra per esito; una
 //! riga apre l'esecuzione sopra l'elenco (`?scheda=esecuzioni&esecuzione=…`)
-//! con i passi eseguiti. Numeri, corpi e valori delle variabili ci sono solo
+//! con i passi eseguiti. Numeri, URL, corpi e valori delle variabili ci sono solo
 //! con `PersonalData: Lettura`: senza, il server li maschera o li toglie e
 //! la pagina lo dice.
 
@@ -389,7 +389,7 @@ fn step_row(step: &RunStepRow, personal_data: bool) -> AnyView {
             .bytes
             .map_or_else(String::new, |bytes| format!(", {bytes} byte"));
         detail.push(
-            view! { <p class="font-mono text-xs">{format!("{} {}{status}{bytes}", http.method, http.url)}</p> }
+            view! { <p class="font-mono text-xs">{format!("{} {}{status}{bytes}", http.method, http.url.as_deref().unwrap_or(texts::RUN_URL_HIDDEN))}</p> }
                 .into_any(),
         );
         if personal_data {

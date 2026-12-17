@@ -37,6 +37,8 @@ pub struct FakeAri {
     pub add_delay: Mutex<Duration>,
     /// Ritardo di ogni `set_variable`.
     pub set_variable_delay: Mutex<Duration>,
+    /// Ritardo di ogni `get_variable`.
+    pub get_variable_delay: Mutex<Duration>,
     /// Ritardo di ogni `GET /bridges`.
     pub bridges_delay: Mutex<Duration>,
     /// Richieste di originate, in ordine; il canale creato è il
@@ -301,7 +303,13 @@ impl ServicesAri for FakeAri {
             .unwrap()
             .get(&(channel.to_string(), name.to_string()))
             .cloned();
-        Box::pin(async move { Ok(value) })
+        let delay = *self.get_variable_delay.lock().unwrap();
+        Box::pin(async move {
+            if !delay.is_zero() {
+                tokio::time::sleep(delay).await;
+            }
+            Ok(value)
+        })
     }
 
     fn set_variable<'a>(

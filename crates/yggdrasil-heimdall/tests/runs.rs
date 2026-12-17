@@ -10,7 +10,7 @@ use mongodb::bson::{DateTime, Document, doc};
 use serde_json::json;
 use std::collections::HashSet;
 use std::time::Duration;
-use yggdrasil_db::{MongoContext, TenantSlug, apply_pending};
+use yggdrasil_db::{MongoContext, TenantSlug, apply_pending, rollback_to};
 use yggdrasil_heimdall::HEIMDALL_MIGRATIONS;
 use yggdrasil_heimdall::compile::{Mode, compile};
 use yggdrasil_heimdall::engine::{RunEnd, RunInput, run};
@@ -98,6 +98,14 @@ fn flow_ref(id: ObjectId) -> FlowRef {
     }
 }
 
+/// Il filtro di un attuatore.
+fn actuator(id: ObjectId) -> FlowFilter<'static> {
+    FlowFilter {
+        kind: "actuator",
+        id,
+    }
+}
+
 fn run_doc(flow: ObjectId, at_ms: i64, outcome: RunOutcome) -> FlowRun {
     FlowRun {
         id: ObjectId::new(),
@@ -158,7 +166,10 @@ async fn logged_run(fx: &Fixture, body: String, with_body: bool) -> FlowRun {
     )
     .await
     .unwrap();
-    get_run(&fx.db, doc.flow.id, id).await.unwrap().unwrap()
+    get_run(&fx.db, actuator(doc.flow.id), id)
+        .await
+        .unwrap()
+        .unwrap()
 }
 
 #[tokio::test]
@@ -220,7 +231,7 @@ async fn truncations() {
     )
     .await
     .unwrap();
-    let stored = get_run(&fx.db, flow, id).await.unwrap().unwrap();
+    let stored = get_run(&fx.db, actuator(flow), id).await.unwrap().unwrap();
     assert_eq!(stored.steps.len(), 200);
     let http = stored.steps[0].http.as_ref().unwrap();
     assert_eq!(http.request_body.as_ref().unwrap().len(), 4096);
@@ -247,7 +258,13 @@ async fn interrupt_running_keeps_live() {
     );
     let outcome = |id| {
         let db = fx.db.clone();
-        async move { get_run(&db, flow, id).await.unwrap().unwrap().outcome }
+        async move {
+            get_run(&db, actuator(flow), id)
+                .await
+                .unwrap()
+                .unwrap()
+                .outcome
+        }
     };
     assert_eq!(outcome(live.id).await, RunOutcome::Running);
     assert_eq!(outcome(dead.id).await, RunOutcome::Interrupted);
@@ -274,7 +291,13 @@ async fn interrupt_running_spares_runs_after_cutoff() {
     );
     let outcome = |id| {
         let db = fx.db.clone();
-        async move { get_run(&db, flow, id).await.unwrap().unwrap().outcome }
+        async move {
+            get_run(&db, actuator(flow), id)
+                .await
+                .unwrap()
+                .unwrap()
+                .outcome
+        }
     };
     assert_eq!(outcome(old.id).await, RunOutcome::Interrupted);
     assert_eq!(outcome(fresh.id).await, RunOutcome::Running);
@@ -336,8 +359,76 @@ async fn list_and_get_by_flow() {
         page2.iter().map(|r| r.id).collect::<Vec<_>>(),
         [ids[2], ids[1]]
     );
-    assert!(get_run(&fx.db, a, ids[0]).await.unwrap().is_some());
-    assert!(get_run(&fx.db, b, ids[0]).await.unwrap().is_none());
+    assert!(
+        get_run(&fx.db, actuator(a), ids[0])
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        get_run(&fx.db, actuator(b), ids[0])
+            .await
+            .unwrap()
+            .is_none()
+    );
+    // Stesso id di flusso ma altro tipo (le rotte dinamiche del pezzo 3
+    // condividono `flow_runs`): non si legge.
+    let route = FlowFilter {
+        kind: "route",
+        id: a,
+    };
+    assert!(get_run(&fx.db, route, ids[0]).await.unwrap().is_none());
+}
+
+/// Versione 1: `down` toglie i due indici e i documenti restano; di nuovo
+/// su li rimette.
+#[tokio::test]
+async fn migration_down_drops_indexes() {
+    let fx = fixture().await;
+    apply_pending(&fx.db, &HEIMDALL_MIGRATIONS).await.unwrap();
+    start_run(
+        &fx.db,
+        &run_doc(ObjectId::new(), 1000, RunOutcome::Completed),
+    )
+    .await
+    .unwrap();
+    let names = || async {
+        let indexes: Vec<mongodb::IndexModel> = fx
+            .db
+            .collection::<Document>(FLOW_RUNS_COLLECTION)
+            .list_indexes()
+            .await
+            .unwrap()
+            .try_collect()
+            .await
+            .unwrap();
+        let mut names: Vec<String> = indexes
+            .into_iter()
+            .filter_map(|index| index.options.and_then(|options| options.name))
+            .collect();
+        names.sort();
+        names
+    };
+    let up = vec![
+        "_id_".to_string(),
+        "flow.kind_1_flow.id_1_started_at_-1__id_-1".to_string(),
+        "started_at_1".to_string(),
+    ];
+    assert_eq!(names().await, up);
+
+    rollback_to(&fx.db, &HEIMDALL_MIGRATIONS, 0).await.unwrap();
+    assert_eq!(names().await, vec!["_id_".to_string()]);
+    assert_eq!(
+        fx.db
+            .collection::<Document>(FLOW_RUNS_COLLECTION)
+            .count_documents(doc! {})
+            .await
+            .unwrap(),
+        1
+    );
+
+    apply_pending(&fx.db, &HEIMDALL_MIGRATIONS).await.unwrap();
+    assert_eq!(names().await, up);
 }
 
 #[tokio::test]

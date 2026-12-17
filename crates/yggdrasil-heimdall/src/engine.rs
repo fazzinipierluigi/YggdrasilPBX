@@ -42,8 +42,13 @@ pub enum RunEnd {
     Completed,
     /// Passo `hangup`.
     Hangup,
-    /// Passo `goto`: il server torna al dialplan.
-    Goto(Destination),
+    /// Passo `goto`: il server torna al dialplan. `path` è il percorso del
+    /// passo (`2.then.0`): se la destinazione non si raggiunge, il registro
+    /// dice `failed/call` su quel passo.
+    Goto {
+        destination: Destination,
+        path: String,
+    },
     CallerHangup,
     Failed {
         code: StepErrorCode,
@@ -248,7 +253,10 @@ impl<'a> Exec<'a> {
             CStep::Goto(destination) => {
                 self.begin(path, "goto");
                 self.end_simple(StepResult::Ok, None);
-                Flow::Stop(RunEnd::Goto(destination.clone()))
+                Flow::Stop(RunEnd::Goto {
+                    destination: destination.clone(),
+                    path: path.to_string(),
+                })
             }
             CStep::Hangup => {
                 self.begin(path, "hangup");
@@ -746,7 +754,10 @@ mod tests {
             &FakeHttp::default(),
         )
         .await;
-        assert!(matches!(end, RunEnd::Goto(d) if d.number == "201"));
+        assert!(
+            matches!(&end, RunEnd::Goto { destination, path } if destination.number == "201" && path == "0"),
+            "{end:?}"
+        );
         assert_eq!(records.len(), 1);
     }
 
