@@ -112,11 +112,11 @@ Scelte che la spec lascia aperte, nel formato della spec (§24). Numerate `P` pe
 **Interfaces:**
 - Produces: il verdetto (REALIZZABILE / CON AVVERTENZA / NON REALIZZABILE + ripiego) per ognuna delle 5 voci del §7.4; i Task 4 e 6 lo leggono prima di scrivere dialplan e sessione.
 
-- [ ] **Step 1: Preparare l'ambiente** come la prova di `docs/progress/tasks/2026-11-24-prova-ari-servizi.md` (container Debian 12, Asterisk 22.11 del tarball, `http.conf`, `ari.conf`, `pjsip.conf`, telefoni SIPp 100/200, un trunk SIPp) con un'applicazione `spike` scritta con `curl` e `websocat` o un piccolo script python; niente codice del prodotto.
-- [ ] **Step 2: Provare le voci 1-5 del §7.4**: (1) `TIMEOUT(absolute)` riscritto via ARI in Stasis e `T` eseguito allo scadere; (2) `POST /channels/{id}/ring` su canale non risposto (telefono e 180 sul trunk); (3) `continue` verso un exten che fa `Gosub(sys_dial…)` e ingresso in un'altra applicazione Stasis; (4) `ChannelDtmfReceived` durante una riproduzione e durante l'attesa; (5) canale `;2` di una consultazione in Stasis (audio e riaggancio al trasferito).
-- [ ] **Step 3: Resoconto** in `docs/progress/tasks/2026-12-17-prova-ari-attuatori.md`: tabella delle voci con verdetto, comandi, estratti dei log, ripiego adottato dove serve (quelli del §7.4), vincoli per i Task 4 e 6.
-- [ ] **Step 4: ADR-0007** in `docs/progress/DECISIONS.md`: §7.1-§7.6 della spec, stato «DECISA (2026-12-17, Fase 5, pezzo 2)», con l'esito della prova al posto del §7.4.
-- [ ] **Step 5: Commit.** `docs: prova ARI degli attuatori e ADR-0007`
+- [x] **Step 1: Preparare l'ambiente** come la prova di `docs/progress/tasks/2026-11-24-prova-ari-servizi.md` (container Debian 12, Asterisk 22.11 del tarball, `http.conf`, `ari.conf`, `pjsip.conf`, telefoni SIPp 100/200, un trunk SIPp) con un'applicazione `spike` scritta con `curl` e `websocat` o un piccolo script python; niente codice del prodotto.
+- [x] **Step 2: Provare le voci 1-5 del §7.4**: (1) `TIMEOUT(absolute)` riscritto via ARI in Stasis e `T` eseguito allo scadere; (2) `POST /channels/{id}/ring` su canale non risposto (telefono e 180 sul trunk); (3) `continue` verso un exten che fa `Gosub(sys_dial…)` e ingresso in un'altra applicazione Stasis; (4) `ChannelDtmfReceived` durante una riproduzione e durante l'attesa; (5) canale `;2` di una consultazione in Stasis (audio e riaggancio al trasferito).
+- [x] **Step 3: Resoconto** in `docs/progress/tasks/2026-12-17-prova-ari-attuatori.md`: tabella delle voci con verdetto, comandi, estratti dei log, ripiego adottato dove serve (quelli del §7.4), vincoli per i Task 4 e 6.
+- [x] **Step 4: ADR-0007** in `docs/progress/DECISIONS.md`: §7.1-§7.6 della spec, stato «DECISA (2026-12-17, Fase 5, pezzo 2)», con l'esito della prova al posto del §7.4.
+- [x] **Step 5: Commit.** `docs: prova ARI degli attuatori e ADR-0007`
 
 ### Task 2: Contratti, spostamento di `Destination`, migrazioni e modulo (da solo, dopo il Task 1)
 
