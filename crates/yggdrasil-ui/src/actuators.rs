@@ -480,6 +480,16 @@ fn line_error(line: usize, what: &str) -> String {
     format!("Riga {line}: {what}")
 }
 
+/// Righe non vuote con il loro numero (da 1), senza toccare la fine della
+/// riga: i valori conservano gli spazi (si tolgono solo quelli iniziali, che
+/// appartengono al nome).
+fn raw_lines_of(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    text.lines()
+        .enumerate()
+        .map(|(index, line)| (index + 1, line.trim_start()))
+        .filter(|(_, line)| !line.trim().is_empty())
+}
+
 /// Righe non vuote di un testo, con il loro numero (da 1).
 fn lines_of(text: &str) -> impl Iterator<Item = (usize, &str)> {
     text.lines()
@@ -490,14 +500,15 @@ fn lines_of(text: &str) -> impl Iterator<Item = (usize, &str)> {
 
 /// «Nome: valore» → intestazioni.
 pub fn parse_headers(text: &str) -> Result<Vec<HeaderTemplate>, String> {
-    lines_of(text)
+    raw_lines_of(text)
         .map(|(line, entry)| {
             let (name, value) = entry
                 .split_once(':')
                 .ok_or_else(|| line_error(line, "scrivi «Nome: valore»"))?;
             Ok(HeaderTemplate {
                 name: name.trim().to_string(),
-                value: value.trim().to_string(),
+                // Lo spazio dopo i due punti è il separatore.
+                value: value.strip_prefix(' ').unwrap_or(value).to_string(),
             })
         })
         .collect()
@@ -513,17 +524,26 @@ pub fn format_headers(headers: &[HeaderTemplate]) -> String {
 
 /// «nome=valore» → coppie di un corpo `form`.
 pub fn parse_fields(text: &str) -> Result<Vec<FormField>, String> {
-    lines_of(text)
+    raw_lines_of(text)
         .map(|(line, entry)| {
             let (name, value) = entry
                 .split_once('=')
                 .ok_or_else(|| line_error(line, "scrivi «nome=valore»"))?;
             Ok(FormField {
                 name: name.trim().to_string(),
-                value: value.trim().to_string(),
+                value: value.to_string(),
             })
         })
         .collect()
+}
+
+/// Il primo nome di campo con un «=» dentro: una riga «nome=valore» non lo
+/// sa scrivere (si legge al primo «=»), quindi l'editor non lo salva.
+pub fn form_name_with_equals(fields: &[FormField]) -> Option<String> {
+    fields
+        .iter()
+        .find(|field| field.name.contains('='))
+        .map(|field| field.name.clone())
 }
 
 pub fn format_fields(fields: &[FormField]) -> String {
@@ -559,9 +579,9 @@ pub fn format_extracts(extracts: &[Extract]) -> String {
 
 /// «variabile operatore valore» → condizioni; `exists` non ha valore.
 pub fn parse_conditions(text: &str) -> Result<Vec<Condition>, String> {
-    lines_of(text)
+    raw_lines_of(text)
         .map(|(line, entry)| {
-            let mut words = entry.splitn(3, char::is_whitespace);
+            let mut words = entry.splitn(3, ' ');
             let var = words.next().unwrap_or_default();
             let op = words
                 .next()
@@ -572,10 +592,7 @@ pub fn parse_conditions(text: &str) -> Result<Vec<Condition>, String> {
                     "operatore sconosciuto (eq, ne, contains, gt, ge, lt, le, exists, regex)",
                 )
             })?;
-            let value = words
-                .next()
-                .map(str::trim)
-                .filter(|value| !value.is_empty());
+            let value = words.next().filter(|value| !value.is_empty());
             Ok(Condition {
                 var: var.to_string(),
                 op,
@@ -933,6 +950,42 @@ mod tests {
         let extracts = parse_extracts("stato = /status").unwrap();
         assert_eq!(extracts[0].pointer, "/status");
         assert_eq!(format_extracts(&extracts), "stato = /status");
+    }
+
+    #[test]
+    fn values_keep_their_spaces_and_only_names_are_trimmed() {
+        let headers = parse_headers("  X-A :  due spazi  \nX-B:senza").unwrap();
+        assert_eq!(headers[0].name, "X-A");
+        // Un solo spazio dopo i due punti è il separatore che scrive
+        // `format_headers`; il resto del valore resta com'è.
+        assert_eq!(headers[0].value, " due spazi  ");
+        assert_eq!(headers[1].value, "senza");
+        assert_eq!(parse_headers(&format_headers(&headers)).unwrap(), headers);
+        let fields = parse_fields(" a = x \nb=  ").unwrap();
+        assert_eq!(fields[0].name, "a");
+        assert_eq!(fields[0].value, " x ");
+        assert_eq!(fields[1].value, "  ");
+        assert_eq!(parse_fields(&format_fields(&fields)).unwrap(), fields);
+        let conditions = parse_conditions("stato eq  due  \nx contains a ").unwrap();
+        assert_eq!(conditions[0].value.as_deref(), Some(" due  "));
+        assert_eq!(conditions[1].value.as_deref(), Some("a "));
+        assert_eq!(
+            parse_conditions(&format_conditions(&conditions)).unwrap(),
+            conditions
+        );
+    }
+
+    #[test]
+    fn field_names_with_an_equals_sign_cannot_be_written_as_lines() {
+        let field = |name: &str| FormField {
+            name: name.to_string(),
+            value: "1".to_string(),
+        };
+        assert_eq!(
+            form_name_with_equals(&[field("ok"), field("a=b")]).as_deref(),
+            Some("a=b")
+        );
+        assert_eq!(form_name_with_equals(&[field("ok")]), None);
     }
 
     #[test]

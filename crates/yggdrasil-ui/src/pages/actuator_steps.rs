@@ -230,8 +230,13 @@ pub fn SwitchRow(
 ) -> impl IntoView {
     view! {
         <Field class="gap-1.5">
-            <span class="flex items-center gap-3" on:click=move |_| value.update(|on| *on = !*on)>
-                <Switch id=id.clone() checked=value.get_untracked() aria_label=label />
+            <span class="flex items-center gap-3">
+                // Il gestore sta solo attorno all'interruttore: il clic
+                // sull'etichetta arriva qui una volta sola, come clic
+                // sintetico del pulsante, e non anche dall'etichetta.
+                <span data-name="SwitchToggle" on:click=move |_| value.update(|on| *on = !*on)>
+                    <Switch id=id.clone() checked=value.get_untracked() aria_label=label />
+                </span>
                 <FieldLabel html_for=id>{label}</FieldLabel>
             </span>
             <FieldDescription class="text-xs">{description}</FieldDescription>
@@ -774,6 +779,10 @@ fn http_form(id: &str, step: HttpStep, data: StoredValue<EditorData>) -> (AnyVie
             .and_then(|auth| auth.param.clone())
             .unwrap_or_default(),
     );
+    let equals_in_name = match &step.body {
+        Some(HttpBody::Form { fields }) => texts::form_name_with_equals(fields),
+        _ => None,
+    };
     let (body_kind, body_text, content_type) = match &step.body {
         None => (String::new(), String::new(), "text/plain".to_string()),
         Some(HttpBody::Json { template }) => (
@@ -1008,9 +1017,16 @@ fn http_form(id: &str, step: HttpStep, data: StoredValue<EditorData>) -> (AnyVie
                 content_type: content_type.get_untracked().trim().to_string(),
                 template: text,
             }),
-            "form" => Some(HttpBody::Form {
-                fields: parse_fields(&text)?,
-            }),
+            "form" => {
+                if let Some(name) = &equals_in_name {
+                    return Err(format!(
+                        "Il campo «{name}» ha un «=» nel nome: in questa pagina non si può scrivere, toglilo dal corpo o usa l'API"
+                    ));
+                }
+                Some(HttpBody::Form {
+                    fields: parse_fields(&text)?,
+                })
+            }
             _ => None,
         };
         Ok(Step::Http(HttpStep {
@@ -1260,4 +1276,31 @@ fn goto_form(
         Ok(Step::Goto(yggdrasil_wire::flow::GotoStep { destination }))
     });
     (form, build)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Il gestore del clic sta solo attorno all'interruttore: l'etichetta
+    /// (che clicca il pulsante da sola) non deve essere dentro, o il valore
+    /// si invertirebbe due volte. Un test nel DOM non è possibile qui: si
+    /// controlla la struttura resa.
+    #[test]
+    fn switch_toggle_handler_does_not_wrap_the_label() {
+        let html = crate::render_ssr(|| {
+            let value = RwSignal::new(false);
+            view! { <SwitchRow id="s" label="Etichetta" description="d" value=value /> }.to_html()
+        });
+        let toggle = html
+            .find("data-name=\"SwitchToggle\"")
+            .unwrap_or_else(|| panic!("nessun SwitchToggle: {html}"));
+        let button_end = html
+            .find("</button></span>")
+            .unwrap_or_else(|| panic!("il gestore non chiude subito dopo il pulsante: {html}"));
+        let label = html
+            .find("<label")
+            .unwrap_or_else(|| panic!("nessuna etichetta: {html}"));
+        assert!(toggle < button_end && button_end < label, "{html}");
+    }
 }

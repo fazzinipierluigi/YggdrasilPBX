@@ -791,3 +791,71 @@ async fn ui_credentials_select_needs_vault_list() {
     assert_eq!(reply.status, StatusCode::CONFLICT, "{}", reply.body);
     assert_eq!(reply.json()["users"], json!(["Attuatore 600 Cancello"]));
 }
+
+#[tokio::test]
+async fn ui_edit_without_vault_list_keeps_the_secret() {
+    let fx = fixture().await;
+    let admin = person(&fx.state, "admin", &["tenant-admin"]).await;
+    role(
+        &fx.state,
+        "senza-credenziali",
+        &[(Module::Actuators, Level::Scrittura)],
+    )
+    .await;
+    let writer = person(&fx.state, "scrittore", &["senza-credenziali"]).await;
+    let created = call(
+        &fx,
+        "ui_vault_create",
+        &form(&[
+            ("name", "crm"),
+            ("description", ""),
+            ("kind", "token"),
+            ("username", ""),
+            ("value", MARKER),
+        ]),
+        &admin,
+    )
+    .await;
+    let secret_id = created.json()["id"].as_str().unwrap().to_string();
+    let id = create(&fx, &admin, "600", "Cancello").await;
+    let steps = json!([{"type": "http", "method": "GET", "url": "https://example.com/x",
+        "auth": {"secret_id": secret_id, "mode": "bearer"}}]);
+    let reply = call(
+        &fx,
+        "ui_actuator_update",
+        &update(&id, &json!({ "steps": steps })),
+        &admin,
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+
+    // Impostazioni (senza `steps` nel corpo): salvate, la credenziale resta.
+    let reply = call(
+        &fx,
+        "ui_actuator_update",
+        &update(&id, &json!({"name": "Cancello nord", "enabled": false})),
+        &writer,
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let got = call(&fx, "ui_actuator_get", &form(&[("id", &id)]), &writer).await;
+    assert_eq!(got.status, StatusCode::OK, "{}", got.body);
+    let detail = &got.json()["detail"];
+    assert_eq!(detail["name"], json!("Cancello nord"));
+    assert_eq!(detail["steps"][0]["auth"], steps[0]["auth"]);
+    assert_eq!(got.json()["secrets"], Value::Null);
+
+    // Rimandare i passi con la credenziale di prima senza `Vault: Elenco` è
+    // un 403 (Ruling P6) col messaggio chiaro; nulla cambia.
+    let reply = call(
+        &fx,
+        "ui_actuator_update",
+        &update(&id, &json!({ "steps": steps })),
+        &writer,
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::FORBIDDEN, "{}", reply.body);
+    assert_eq!(reply.message(), texts::VAULT_LIST_REQUIRED);
+    let got = call(&fx, "ui_actuator_get", &form(&[("id", &id)]), &admin).await;
+    assert_eq!(got.json()["detail"]["steps"][0]["auth"], steps[0]["auth"]);
+}
