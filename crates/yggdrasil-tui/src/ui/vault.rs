@@ -267,11 +267,12 @@ fn detail_lines(detail: &SecretDetailView) -> Vec<Line<'static>> {
     if detail.used_by.is_empty() {
         lines.push(Line::styled(format!("  {USED_BY_NONE}"), muted_style()));
     }
+    // «Attuatore 600 Cancello», «Instradamento dinamico moroso»: le
+    // etichette del pannello.
     for usage in &detail.used_by {
         lines.push(Line::raw(format!(
-            "  {} {}",
-            fit(&usage.kind, 14),
-            usage.name
+            "  {}",
+            texts::usage_label(&usage.kind, &usage.name)
         )));
     }
     lines

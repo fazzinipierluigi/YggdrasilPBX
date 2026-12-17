@@ -395,6 +395,13 @@ pub(super) async fn run(op: Op, t: String) -> Result<Value, ManageError> {
         | Op::ActuatorDelete { .. }
         | Op::ActuatorRunsList { .. }
         | Op::ActuatorRunGet { .. }) => super::actuators::run(op, t).await,
+        op @ (Op::DynamicRoutesList { .. }
+        | Op::DynamicRouteGet { .. }
+        | Op::DynamicRouteCreate { .. }
+        | Op::DynamicRouteUpdate { .. }
+        | Op::DynamicRouteDelete { .. }
+        | Op::DynamicRouteRunsList { .. }
+        | Op::DynamicRouteRunGet { .. }) => super::dynamic_routes::run(op, t).await,
         op @ (Op::RecordingsList
         | Op::RecordingGet { .. }
         | Op::RecordingDelete { .. }

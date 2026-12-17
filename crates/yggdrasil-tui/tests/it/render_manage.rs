@@ -292,6 +292,9 @@ fn tenant_menu_has_the_management_sections_in_web_order() {
             "Credenziali",
             // Gli attuatori con `Actuators: Elenco`, dopo le credenziali.
             "Attuatori",
+            // Gli instradamenti dinamici con `DynamicRoutes: Elenco`, dopo
+            // gli attuatori.
+            "Instradamenti",
             // Token personali: l'elenco con `Users: Elenco`, i propri di tutti.
             "Token personali",
             "I miei token",

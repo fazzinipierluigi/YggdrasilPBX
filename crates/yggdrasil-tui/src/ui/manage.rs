@@ -31,6 +31,7 @@ use crate::ui::applications::Applications;
 use crate::ui::classes::Classes;
 use crate::ui::conferences::Conferences;
 use crate::ui::confirm::{Confirm, Then};
+use crate::ui::dynamic_routes::DynamicRoutes;
 use crate::ui::extensions::Extensions;
 use crate::ui::form::{Form, wrapped_rows};
 use crate::ui::inbound_routes::InboundRoutes;
@@ -1500,6 +1501,9 @@ pub enum ManageView {
     Applications(Manage<Applications>),
     Vault(Manage<Vault>),
     Actuators(Manage<Actuators>),
+    /// In una scatola: l'elenco porta le scelte del ripiego, più grandi
+    /// delle altre sezioni.
+    DynamicRoutes(Box<Manage<DynamicRoutes>>),
     MyTokens(Manage<MyTokens>),
     PersonalTokens(Manage<PersonalTokens>),
 }
@@ -1528,6 +1532,7 @@ macro_rules! each {
             ManageView::Applications($inner) => $body,
             ManageView::Vault($inner) => $body,
             ManageView::Actuators($inner) => $body,
+            ManageView::DynamicRoutes($inner) => $body,
             ManageView::MyTokens($inner) => $body,
             ManageView::PersonalTokens($inner) => $body,
         }
@@ -1558,6 +1563,7 @@ impl ManageView {
             Section::Applications => Self::Applications(Manage::new()),
             Section::Vault => Self::Vault(Manage::new()),
             Section::Actuators => Self::Actuators(Manage::new()),
+            Section::DynamicRoutes => Self::DynamicRoutes(Box::default()),
             Section::MyTokens => Self::MyTokens(Manage::new()),
             Section::PersonalTokens => Self::PersonalTokens(Manage::new()),
             _ => return None,
@@ -1586,6 +1592,7 @@ impl ManageView {
             Self::Applications(_) => Applications::SECTION,
             Self::Vault(_) => Vault::SECTION,
             Self::Actuators(_) => Actuators::SECTION,
+            Self::DynamicRoutes(_) => DynamicRoutes::SECTION,
             Self::MyTokens(_) => MyTokens::SECTION,
             Self::PersonalTokens(_) => PersonalTokens::SECTION,
         }

@@ -13,6 +13,7 @@ mod render_actuators;
 mod render_backup;
 mod render_call_apps;
 mod render_contacts;
+mod render_dynamic_routes;
 mod render_manage;
 mod render_personal_tokens;
 mod render_phone_files;

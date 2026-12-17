@@ -21,6 +21,7 @@ mod applications;
 mod backup;
 mod contacts;
 mod dispatch;
+mod dynamic_routes;
 mod link;
 mod listener;
 mod personal_tokens;

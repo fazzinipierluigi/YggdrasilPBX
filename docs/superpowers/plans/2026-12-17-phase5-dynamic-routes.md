@@ -228,11 +228,11 @@ Scelte che la spec lascia aperte, nel formato della spec (§22). Numerate `P`.
 - Consumes: Task 6 (`DynamicRoutesBackend`, `InboundFormOptions.choices`, traduzione dei percorsi), Task 4 (registro con `fallback`).
 - Produces: operazioni `DynamicRoutesList`, `DynamicRouteGet`, `DynamicRouteCreate`, `DynamicRouteUpdate`, `DynamicRouteDelete`, `DynamicRouteRunsList`, `DynamicRouteRunGet` coi tag dei Valori; `ui/flow_steps.rs` con l'albero estratto da `actuator_steps.rs` e la modalità (riquadro dell'avviso in cima, rami aperti con `!` e una riga in fondo, metodo non di lettura segnato); schermata «Instradamenti dinamici» accanto ad «Attuatori» (elenco, dettaglio con ripiego, `problems`, `open_ends`, impostazioni col selettore condiviso per il ripiego, cancellazione con `in_use`, registro con «ripiego»); rotte in entrata e regole orarie con `InboundFormOptions.choices`; «instradamento dinamico» nel selettore e nell'elenco «usato da» del portafoglio.
 
-- [ ] **Step 1: Test.** `op_name_is_the_wire_tag_for_every_variant` (+7); gemello del test che filtra i nomi `actuator*` (`protocol.rs` ~3137) per `dynamic_route*`; `tui_dynamic_routes_requires_module` e `tui_dynamic_routes_rows` nel canale; schermata: `route_editor_shows_notice_and_open_ends`, `destination_picker_offers_dynamic_route`, `inbound_route_uses_shared_choices`; i test di `actuator_steps` restano verdi.
-- [ ] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-tui dynamic_route protocol inbound` e `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server tui_channel tui_contract`. Atteso: FAIL.
-- [ ] **Step 3: Implementare.**
-- [ ] **Step 4: Eseguire e vedere passare.** Gli stessi comandi, più `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-tui actuator`. Atteso: PASS.
-- [ ] **Step 5: fmt e clippy puliti**
+- [x] **Step 1: Test.** `op_name_is_the_wire_tag_for_every_variant` (+7); gemello del test che filtra i nomi `actuator*` (`protocol.rs` ~3137) per `dynamic_route*`; `tui_dynamic_routes_requires_module` e `tui_dynamic_routes_rows` nel canale; schermata: `route_editor_shows_notice_and_open_ends`, `destination_picker_offers_dynamic_route`, `inbound_route_uses_shared_choices`; i test di `actuator_steps` restano verdi.
+- [x] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-tui dynamic_route protocol inbound` e `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server tui_channel tui_contract`. Atteso: FAIL.
+- [x] **Step 3: Implementare.**
+- [x] **Step 4: Eseguire e vedere passare.** Gli stessi comandi, più `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-tui actuator`. Atteso: PASS.
+- [x] **Step 5: fmt e clippy puliti**
 - [ ] **Step 6: Commit.** `feat(tui): schermata Instradamenti dinamici e scelte delle rotte in entrata`
 
 ### Task 8: Prova end-to-end f5c (dopo il Task 7)

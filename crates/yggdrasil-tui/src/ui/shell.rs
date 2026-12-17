@@ -76,6 +76,9 @@ pub enum Section {
     Vault,
     /// Attuatori del tenant: sequenze di passi su un numero.
     Actuators,
+    /// Instradamenti dinamici del tenant: destinazioni che decidono dove va
+    /// la chiamata con una sequenza di passi.
+    DynamicRoutes,
     /// Token personali del tenant (amministratore).
     PersonalTokens,
     /// I propri token personali.
@@ -122,6 +125,8 @@ impl Section {
             Self::Applications => yggdrasil_ui::applications::TITLE,
             Self::Vault => yggdrasil_ui::vault::TITLE,
             Self::Actuators => yggdrasil_ui::actuators::TITLE,
+            // Il menu è stretto: il titolo intero sopra il contenuto.
+            Self::DynamicRoutes => "Instradamenti",
             Self::PersonalTokens => yggdrasil_ui::personal_tokens::PAGE_TITLE_ADMIN,
             Self::MyTokens => yggdrasil_ui::personal_tokens::PAGE_TITLE_MINE,
             Self::Password => yggdrasil_ui::users::PASSWORD_TITLE,
@@ -136,6 +141,7 @@ impl Section {
         match self {
             Self::OutboundRoutes => "Rotte in uscita",
             Self::InboundRoutes => "Rotte in entrata",
+            Self::DynamicRoutes => yggdrasil_ui::dynamic_routes::TITLE,
             Self::Classes => "Classi di servizio",
             other => other.label(),
         }
@@ -254,6 +260,12 @@ pub(crate) fn menu_for(identity: &Identity) -> Vec<Section> {
             sections.extend(
                 (permissions.actuators >= AccessLevel::Elenco).then_some(Section::Actuators),
             );
+            // Gli instradamenti dinamici con `DynamicRoutes: Elenco`, subito
+            // dopo gli attuatori (come nel gruppo «Automazioni» della web).
+            sections.extend(
+                (permissions.dynamic_routes >= AccessLevel::Elenco)
+                    .then_some(Section::DynamicRoutes),
+            );
             // Token personali: l'elenco del tenant con `Users: Elenco`; «I
             // miei token» sono di ogni utente (la TUI non ha il gruppo
             // «Personale»: la voce sta prima del cambio password).
@@ -366,6 +378,7 @@ impl Content {
             | Section::Applications
             | Section::Vault
             | Section::Actuators
+            | Section::DynamicRoutes
             | Section::PersonalTokens
             | Section::MyTokens => (Self::Empty, Vec::new()),
         }
