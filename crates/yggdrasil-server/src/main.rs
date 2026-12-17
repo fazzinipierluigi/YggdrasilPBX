@@ -574,9 +574,7 @@ async fn service_main() {
         tftp: Default::default(),
         regeneration: Default::default(),
         vault,
-        secret_references: std::sync::Arc::new(
-            yggdrasil_server::services::actuators::ActuatorSecretReferences,
-        ),
+        secret_references: std::sync::Arc::new(yggdrasil_server::services::FlowSecretReferences),
     };
 
     // Dati e legami dei contatti personali di utenti che non esistono più,

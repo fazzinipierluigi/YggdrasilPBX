@@ -291,6 +291,11 @@ pub fn manage_error(error: ServiceError, entity: Entity) -> (StatusCode, ManageE
         ServiceError::StepsInvalid { .. } => {
             ManageError::at("steps", yggdrasil_ui::actuators::INVALID_STEPS)
         }
+        // Catena di instradamenti dinamici troppo lunga (pezzo 3 §11): il
+        // percorso, già nostro e senza valori.
+        ServiceError::ChainTooLong { path } => {
+            ManageError::general(&crate::services::chain_too_long_message(&path))
+        }
     };
     (status, error)
 }

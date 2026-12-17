@@ -324,17 +324,30 @@ pub struct FlowFilter<'a> {
 
 /// Esecuzioni di un flusso, dalla più recente, senza `steps`. `cursor` è
 /// `(started_at, _id)` dell'ultima riga della pagina precedente.
+/// `fallback` filtra le esecuzioni uscite (o no) dal ripiego di un
+/// instradamento dinamico (Ruling P7); un documento senza il campo conta
+/// come `false`.
 pub async fn list_runs(
     db: &Database,
     flow: FlowFilter<'_>,
     outcome: Option<RunOutcome>,
     since: Option<DateTime>,
+    fallback: Option<bool>,
     cursor: Option<(DateTime, ObjectId)>,
     limit: i64,
 ) -> Result<Vec<FlowRun>, DbError> {
     let mut filter = doc! { "flow.kind": flow.kind, "flow.id": flow.id };
     if let Some(outcome) = outcome {
         filter.insert("outcome", to_b(&outcome)?);
+    }
+    match fallback {
+        Some(true) => {
+            filter.insert("fallback", true);
+        }
+        Some(false) => {
+            filter.insert("fallback", doc! { "$ne": true });
+        }
+        None => {}
     }
     let mut and: Vec<Document> = Vec::new();
     if let Some(since) = since {

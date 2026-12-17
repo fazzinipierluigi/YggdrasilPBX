@@ -21,7 +21,7 @@ pub struct ApiError {
     pub message: String,
     /// Campo del corpo o della query a cui l'errore si riferisce.
     pub field: Option<&'static str>,
-    /// Solo per `in_use`: chi usa l'elemento.
+    /// Solo per `in_use` (chi usa l'elemento) e `chain_too_long` (la catena).
     pub users: Option<Vec<String>>,
     /// Solo per `import_rejected` e per i 422 di tasti e file personalizzati:
     /// le righe rifiutate (in una scatola: il tipo resta sotto i 128 byte di
@@ -44,7 +44,8 @@ pub struct ErrorDetail {
     /// `duplicate`, `in_use`, `last_user_manager`, `unsupported_auth_source`,
     /// `method_not_allowed`, `user_required`, `token_expired`,
     /// `token_revoked`, `application_disabled`, `rate_limited`,
-    /// `limit_reached`, `cycle`, `import_rejected`, `too_many_connections`,
+    /// `limit_reached`, `cycle`, `chain_too_long`, `import_rejected`,
+    /// `too_many_connections`,
     /// `unavailable`, `insufficient_storage`, `operation_failed`,
     /// `restart_required`, `internal`; dei comandi sulle chiamate
     /// `extension_not_allowed`, `call_not_controllable`,
@@ -58,7 +59,8 @@ pub struct ErrorDetail {
     /// Campo a cui l'errore si riferisce (solo validazione e duplicati).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub field: Option<String>,
-    /// Chi usa l'elemento (solo `in_use`).
+    /// Chi usa l'elemento (`in_use`); per `chain_too_long` gli elementi
+    /// della catena, in ordine.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub users: Option<Vec<String>>,
     /// Righe rifiutate: `import_rejected` (una per riga importata), tasti non
@@ -480,6 +482,17 @@ impl From<ServiceError> for ApiError {
             // riprovare (spec 7a §6.4).
             ServiceError::Unavailable { message } => Self::new(status, "unavailable", message),
             ServiceError::VaultUnavailable => Self::vault_unavailable(),
+            // La catena di instradamenti dinamici troppo lunga, col percorso
+            // in `users` (spec del pezzo 3 §16).
+            ServiceError::ChainTooLong { path } => {
+                let mut api = Self::new(
+                    status,
+                    "chain_too_long",
+                    crate::services::chain_too_long_message(&path),
+                );
+                api.users = Some(path);
+                api
+            }
             ServiceError::SecretInUse { references } => {
                 let mut api = Self::in_use(crate::services::secret_in_use_message(&references));
                 api.users = Some(crate::services::secret_in_use_users(&references));

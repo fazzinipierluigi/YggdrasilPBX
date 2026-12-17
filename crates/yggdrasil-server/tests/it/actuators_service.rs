@@ -10,10 +10,9 @@ use serde_json::{Value, json};
 use yggdrasil_heimdall::runs::{
     FlowRef, FlowRun, HttpRecord, RunOutcome, StepRecord, StepResult, VarRecord, start_run,
 };
+use yggdrasil_server::services::FlowSecretReferences;
 use yggdrasil_server::services::actor::Actor;
-use yggdrasil_server::services::actuators::{
-    self, ActuatorInput, ActuatorPatchInput, ActuatorSecretReferences,
-};
+use yggdrasil_server::services::actuators::{self, ActuatorInput, ActuatorPatchInput};
 use yggdrasil_server::services::page::PageRequest;
 use yggdrasil_server::services::vault::{self, NewVaultSecret};
 use yggdrasil_server::services::{ServiceError, audit};
@@ -42,7 +41,7 @@ async fn afx() -> Ax {
         vault: Vault::load(data.path()).unwrap(),
         ..fx.state.clone()
     }
-    .with_secret_references(std::sync::Arc::new(ActuatorSecretReferences));
+    .with_secret_references(std::sync::Arc::new(FlowSecretReferences));
     let id = add_user(&fx, "admin", &["tenant-admin"]).await;
     let admin = actor(&fx, &id).await;
     Ax {
