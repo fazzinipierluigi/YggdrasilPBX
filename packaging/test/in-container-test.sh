@@ -26734,7 +26734,7 @@ f5c_rc=0
 f5c_timed_call f5cpm "$f5c_did" 20 || f5c_rc=$?
 kill -CONT "$f5c_pid"
 check "il moroso chiama col server fermo: dopo 3 s l'exten T porta la chiamata a err, cioè a B" test "$f5c_rc" = 0
-check "risposta di B fra 2 e 9 s ($f5c_elapsed s)" test "$f5c_elapsed" -ge 2 -a "$f5c_elapsed" -le 9
+check "risposta di B fra 3 e 5 s ($f5c_elapsed s; T scade a 3 s, più 1 di granularità del canale SIPp e 1 di relay)" test "$f5c_elapsed" -ge 3 -a "$f5c_elapsed" -le 5
 check "B ha ricevuto un INVITE in più" f5c_count_above tel f5cpb 'INVITE sip:' "$f5c_inv"
 check "il moroso chiude" f5c_pv f5cpm bye
 check "il servizio riprende: sano entro 30 s" wait_for 30 health_is_200
@@ -26769,8 +26769,8 @@ check "f5c_c3 (goto interno B) -> 201" f5c_create f5c_c3 "$(f5c_json 'route("f5c
 check "f5c_c2 (goto f5c_c3) -> 201" f5c_create f5c_c2 "$(f5c_json 'route("f5c_c2", [goto("dynamic_route", "f5c_c3")])')"
 check "f5c_c1 (goto f5c_c2): catena di 3 ammessa -> 201" f5c_create f5c_c1 "$(f5c_json 'route("f5c_c1", [goto("dynamic_route", "f5c_c2")])')"
 ui_status=$(f5c_v catena POST /api/v1/dynamic-routes "$f5c_admin" "$(f5c_json 'route("f5c_c4", [goto("dynamic_route", "f5c_c1")])')")
-check "f5c_c4 (goto f5c_c1): 409 chain_too_long con il percorso in users (stato $ui_status)" \
-    test "$ui_status $(v_get f5c catena '(d["error"]["code"], len(d["error"]["users"]) >= 4)')" = "409 ('chain_too_long', True)"
+check "f5c_c4 (goto f5c_c1): 409 chain_too_long con il percorso f5c_c4, f5c_c1, f5c_c2, f5c_c3 in users (stato $ui_status)" \
+    test "$ui_status $(v_get f5c catena '(d["error"]["code"], d["error"]["users"][:4] == ["dynamic_route f5c_c4", "dynamic_route f5c_c1", "dynamic_route f5c_c2", "dynamic_route f5c_c3"])')" = "409 ('chain_too_long', True)"
 
 echo "-- 14. permessi: senza modulo 403 ovunque e voce di menu assente; Lettura senza PersonalData con numeri mascherati e URL, corpi e valori null; applicazione con Elenco"
 v1 f5c-runs-admin GET "/api/v1/dynamic-routes/${f5c_id[f5c_moroso]}/runs?limit=200" "$f5c_admin" >/dev/null
