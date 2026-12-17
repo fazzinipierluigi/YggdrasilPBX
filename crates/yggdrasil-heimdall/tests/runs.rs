@@ -239,7 +239,12 @@ async fn interrupt_running_keeps_live() {
         start_run(&fx.db, r).await.unwrap();
     }
     let keep: HashSet<ObjectId> = [live.id].into();
-    assert_eq!(interrupt_running(&fx.db, &keep).await.unwrap(), 1);
+    assert_eq!(
+        interrupt_running(&fx.db, &keep, DateTime::from_millis(10_000))
+            .await
+            .unwrap(),
+        1
+    );
     let outcome = |id| {
         let db = fx.db.clone();
         async move { get_run(&db, flow, id).await.unwrap().unwrap().outcome }
@@ -247,6 +252,32 @@ async fn interrupt_running_keeps_live() {
     assert_eq!(outcome(live.id).await, RunOutcome::Running);
     assert_eq!(outcome(dead.id).await, RunOutcome::Interrupted);
     assert_eq!(outcome(done.id).await, RunOutcome::Completed);
+}
+
+/// Un'esecuzione cominciata dopo l'istante di taglio (sessione nata dopo
+/// l'istantanea delle esecuzioni vive) resta `running`.
+#[tokio::test]
+async fn interrupt_running_spares_runs_after_cutoff() {
+    let fx = fixture().await;
+    let flow = ObjectId::new();
+    let old = run_doc(flow, 1_000, RunOutcome::Running);
+    let fresh = run_doc(flow, 5_000, RunOutcome::Running);
+    for r in [&old, &fresh] {
+        start_run(&fx.db, r).await.unwrap();
+    }
+    let cutoff = DateTime::from_millis(2_500);
+    assert_eq!(
+        interrupt_running(&fx.db, &HashSet::new(), cutoff)
+            .await
+            .unwrap(),
+        1
+    );
+    let outcome = |id| {
+        let db = fx.db.clone();
+        async move { get_run(&db, flow, id).await.unwrap().unwrap().outcome }
+    };
+    assert_eq!(outcome(old.id).await, RunOutcome::Interrupted);
+    assert_eq!(outcome(fresh.id).await, RunOutcome::Running);
 }
 
 #[tokio::test]

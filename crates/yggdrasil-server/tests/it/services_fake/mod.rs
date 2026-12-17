@@ -31,6 +31,8 @@ pub struct FakeAri {
     devices: Mutex<HashMap<String, Vec<String>>>,
     /// Metodi che falliscono, con quante volte ancora.
     failing: Mutex<HashMap<&'static str, usize>>,
+    /// Variabili la cui lettura fallisce sempre (`fail_var`).
+    failing_vars: Mutex<HashSet<String>>,
     /// Ritardo di ogni `add_to_bridge`.
     pub add_delay: Mutex<Duration>,
     /// Ritardo di ogni `set_variable`.
@@ -114,6 +116,11 @@ impl FakeAri {
     /// `method` fallisce le prossime `times` volte.
     pub fn fail(&self, method: &'static str, times: usize) {
         self.failing.lock().unwrap().insert(method, times);
+    }
+
+    /// La lettura della variabile `name` fallisce (ARI non risponde).
+    pub fn fail_var(&self, name: &str) {
+        self.failing_vars.lock().unwrap().insert(name.to_string());
     }
 
     /// Esito di `method`: un errore se deve fallire.
@@ -285,6 +292,9 @@ impl ServicesAri for FakeAri {
         channel: &'a str,
         name: &'a str,
     ) -> AriFuture<'a, Option<String>> {
+        if self.failing_vars.lock().unwrap().contains(name) {
+            return Box::pin(async { Err(AriError::UnexpectedStatus(500)) });
+        }
         let value = self
             .vars
             .lock()

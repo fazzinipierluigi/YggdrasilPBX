@@ -696,6 +696,18 @@ async fn read_limited(
 /// legge per riferimento: i suoi campi non si spostano (il suo `Drop` li
 /// azzera). Nessun valore della richiesta nei log: dell'URL solo l'origine,
 /// e il testo di `reqwest` solo a `debug`.
+///
+/// Copie non azzerate (rischio residuo accettato): `reqwest::Url` (query con
+/// il segreto in modo `query`), i `HeaderValue` di `http` (intestazione di
+/// `auth`, marcate sensibili), il corpo copiato in `reqwest::Body` e i
+/// buffer di `hyper` durante l'invio. Vivono quanto la richiesta e nessuna
+/// finisce in un log o in un errore: le librerie non le azzerano alla
+/// caduta.
+///
+/// L'origine nel log di `debug` di [`translate`] è statica: la compilazione
+/// rifiuta variabili in schema, host e porta (`host_template_rejected`) e qui
+/// si rifiutano credenziali nell'URL, quindi schema, host e porta vengono
+/// solo dal testo salvato del passo, mai da un modello.
 pub async fn send_step(
     shared: &WebhooksShared,
     tenant: &str,

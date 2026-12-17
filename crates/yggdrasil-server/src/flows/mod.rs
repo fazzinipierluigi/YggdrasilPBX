@@ -165,7 +165,9 @@ pub async fn run_flows_with(
                 // senza tenant né attuatore va al ramo d'errore del dialplan.
                 tracing::warn!("attuatori: canale entrato con un trasferimento; ramo d'errore");
                 let ari = ari.clone();
-                tokio::spawn(async move { session::leave_in_place(ari.as_ref(), &entered).await });
+                tokio::spawn(
+                    async move { session::leave_from_channel(ari.as_ref(), &entered).await },
+                );
             }
             StasisEvent::End { .. } => {
                 sessions.send(&channel, event);

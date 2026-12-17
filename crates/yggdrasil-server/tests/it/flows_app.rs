@@ -143,10 +143,23 @@ impl Harness {
             .unwrap();
     }
 
-    /// Chiamata `channel` già risposta verso l'attuatore `id`.
+    /// Chiamata `channel` già risposta verso l'attuatore `id` (numero 600).
     pub(crate) fn call(&self, channel: &str, id: &ObjectId) {
+        self.call_number(channel, id, "600");
+    }
+
+    /// Chiamata `channel` già risposta, nel context dell'attuatore `number`.
+    pub(crate) fn call_number(&self, channel: &str, id: &ObjectId, number: &str) {
         self.ari.set_var(channel, "CHANNEL(state)", "Up");
+        self.in_context(channel, &format!("tenant-acme-act_{number}"));
         self.start(channel, &["actuator", "acme", &id.to_hex()]);
+    }
+
+    /// Il canale esegue `Stasis()` nel context `context`, che ha `err`.
+    pub(crate) fn in_context(&self, channel: &str, context: &str) {
+        self.ari.set_var(channel, "CONTEXT", context);
+        self.ari
+            .set_var(channel, &format!("DIALPLAN_EXISTS({context},err,1)"), "1");
     }
 
     pub(crate) fn end(&self, channel: &str) {
@@ -234,18 +247,27 @@ async fn bad_args_go_to_err() {
         h.ari.set_var(channel, "CHANNEL(state)", "Up");
         h.start(channel, args);
     }
+    // Con il context del canale noto (e un `err` che c'è) si va lì.
+    h.ari.set_var("c7", "CHANNEL(state)", "Up");
+    h.in_context("c7", CONTEXT_600);
+    h.start("c7", &["actuator", "acme"]);
+    let err7 = format!("continue c7 {CONTEXT_600},err,1");
+    until(&err7, || async { h.ari.has(&err7) }).await;
+    assert_eq!(
+        h.actions_of("c7"),
+        vec!["setvar c7 TIMEOUT(absolute)=0".to_string(), err7]
+    );
+    // Context `tenant-…` senza `err` (non è di un attuatore): sul posto.
+    h.ari.set_var("c8", "CHANNEL(state)", "Up");
+    h.ari.set_var("c8", "CONTEXT", "tenant-acme-sys_internal");
+    h.start("c8", &["actuator", "acme"]);
+    until("c8 sul posto", || async { h.ari.has("continue c8 ,,0") }).await;
+    assert_eq!(h.actions_of("c8"), vec!["continue c8 ,,0".to_string()]);
     for (channel, _) in &cases {
         let wanted = format!("continue {channel} ,,0");
         until(&wanted, || async { h.ari.has(&wanted) }).await;
-        let actions = h.actions_of(channel);
-        assert_eq!(
-            actions,
-            vec![
-                format!("setvar {channel} TIMEOUT(absolute)=0"),
-                wanted.clone()
-            ],
-            "{channel}"
-        );
+        // Context ignoto: niente azzeramento, la rete di 3 s resta.
+        assert_eq!(h.actions_of(channel), vec![wanted.clone()], "{channel}");
     }
     // Un id valido di un attuatore che non c'è: il context non si conosce.
     h.ari.set_var("c6", "CHANNEL(state)", "Up");
@@ -407,9 +429,10 @@ async fn every_continue_resets_timeout() {
     );
     h.call("c1", &goto);
     h.call("c2", &goto);
-    h.call("c3", &off);
-    h.call("c4", &broken);
+    h.call_number("c3", &off, "601");
+    h.call_number("c4", &broken, "602");
     h.ari.set_var("c5", "CHANNEL(state)", "Up");
+    h.in_context("c5", CONTEXT_600);
     h.start("c5", &["actuator"]);
     for channel in ["c1", "c2", "c3", "c4", "c5"] {
         until(channel, || async {
@@ -447,6 +470,7 @@ async fn ring_before_first_step_when_unanswered() {
         )
         .await;
     h.ari.set_var("c1", "CHANNEL(state)", "Ring");
+    h.in_context("c1", CONTEXT_600);
     h.start("c1", &["actuator", "acme", &id.to_hex()]);
     let wanted = format!("continue c1 {CONTEXT_600},err,1");
     until(&wanted, || async { h.ari.has(&wanted) }).await;
@@ -555,6 +579,11 @@ async fn reconcile_orphans_and_interrupts() {
     // Un canale dell'applicazione senza sessione (server riavviato) e un
     // documento rimasto `running` di un'esecuzione precedente.
     h.ari.add_channel(app_channel("orphan", &id));
+    h.ari.set_var(
+        "orphan",
+        &format!("DIALPLAN_EXISTS({CONTEXT_600},err,1)"),
+        "1",
+    );
     let stale = ObjectId::new();
     h.db.collection::<Document>(FLOW_RUNS_COLLECTION)
         .insert_one(doc! {
@@ -780,4 +809,43 @@ async fn playback_finished_is_not_stopped() {
     until("esito hangup", || async { h.count("hangup").await == 1 }).await;
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(h.ari.count("stop_playback"), 0);
+}
+
+#[tokio::test]
+async fn context_mismatch_goes_to_err() {
+    let h = harness().await;
+    let id = h.actuator("600", true, goto_201()).await;
+    // Argomenti dell'attuatore 600 da un canale nel context del 601.
+    h.ari.set_var("c1", "CHANNEL(state)", "Up");
+    h.in_context("c1", "tenant-acme-act_601");
+    h.start("c1", &["actuator", "acme", &id.to_hex()]);
+    let wanted = "continue c1 tenant-acme-act_601,err,1".to_string();
+    until(&wanted, || async { h.ari.has(&wanted) }).await;
+    assert_eq!(
+        h.actions_of("c1"),
+        vec!["setvar c1 TIMEOUT(absolute)=0".to_string(), wanted]
+    );
+    // Context illeggibile: sul posto, senza eseguire nulla.
+    h.ari.set_var("c2", "CHANNEL(state)", "Up");
+    h.start("c2", &["actuator", "acme", &id.to_hex()]);
+    until("c2 sul posto", || async { h.ari.has("continue c2 ,,0") }).await;
+    assert_eq!(h.actions_of("c2"), vec!["continue c2 ,,0".to_string()]);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(h.runs(doc! {}).await.is_empty(), "nessuna esecuzione");
+}
+
+#[tokio::test]
+async fn unreadable_state_does_not_ring() {
+    let h = harness().await;
+    let id = h.actuator("600", true, json!([{ "type": "hangup" }])).await;
+    h.ari.fail_var("CHANNEL(state)");
+    h.in_context("c1", CONTEXT_600);
+    h.start("c1", &["actuator", "acme", &id.to_hex()]);
+    until("hangup", || async { h.ari.has("hangup c1") }).await;
+    let actions = h.actions_of("c1");
+    assert_eq!(actions[0], "setvar c1 TIMEOUT(absolute)=45");
+    assert!(
+        !actions.iter().any(|a| a.starts_with("ring ")),
+        "{actions:?}"
+    );
 }

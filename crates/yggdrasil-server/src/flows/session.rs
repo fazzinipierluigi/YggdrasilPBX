@@ -37,11 +37,14 @@ use yggdrasil_heimdall::runs::{FlowRef, FlowRun, RunOutcome, finish_run, start_r
 use yggdrasil_heimdall::vars::Predefined;
 use yggdrasil_telephony::actuator::{Actuator, find_actuator};
 use yggdrasil_telephony::config_gen_actuators::{
-    ACTUATOR_ARG, ERR_EXTEN, FLOW_HANDLED_VAR, actuator_context,
+    ACTUATOR_ARG, ENTRY_TIMEOUT_S, ERR_EXTEN, FLOW_HANDLED_VAR, actuator_context,
 };
 use yggdrasil_telephony::settings::{DEFAULT_TIMEZONE, get_settings};
 
 const TIMEOUT_VAR: &str = "TIMEOUT(absolute)";
+/// Oltre questo tempo la lettura di tenant e attuatore è vicina alla
+/// scadenza di `s` ([`ENTRY_TIMEOUT_S`]): un `warn`.
+const SLOW_ADMIT: Duration = Duration::from_secs(2);
 /// Tipo di flusso nel registro e nella variabile `flow.kind`.
 const FLOW_KIND: &str = "actuator";
 
@@ -66,12 +69,47 @@ async fn session(
     args: &[String],
     inbox: &Arc<Inbox>,
 ) {
-    let Some((slug, db, actuator)) = admit(&context.mongo, args).await else {
+    // Il context in cui il canale esegue `Stasis()`: quello dell'attuatore,
+    // se il canale viene dal dialplan generato.
+    let channel_context = match ari.get_variable(channel, "CONTEXT").await {
+        Ok(context) => context,
+        Err(error) => {
+            tracing::debug!(
+                "attuatori: context del canale non letto: {}",
+                error.without_url()
+            );
+            None
+        }
+    };
+    let reading = std::time::Instant::now();
+    let admitted = admit(&context.mongo, args).await;
+    let elapsed = reading.elapsed();
+    if elapsed > SLOW_ADMIT {
+        tracing::warn!(
+            elapsed_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
+            "attuatori: lettura lenta di tenant e attuatore, vicina alla scadenza di {ENTRY_TIMEOUT_S} s del dialplan"
+        );
+    }
+    let Some((slug, db, actuator)) = admitted else {
         tracing::warn!("attuatori: argomenti non validi o attuatore inesistente; ramo d'errore");
-        leave_in_place(ari.as_ref(), channel).await;
+        leave_in_place(ari.as_ref(), channel, channel_context.as_deref()).await;
         return;
     };
     let err_context = actuator_context(slug.as_str(), &actuator.number);
+    // Difesa in profondità: gli argomenti devono venire dal context del loro
+    // attuatore. Ogni canale del dialplan generato entra in `Stasis()` dall'exten
+    // `s` di quel context, anche il `;2` di una consultazione (che ci arriva con
+    // il `Goto` dell'exten del numero); i canali entrati con un trasferimento
+    // non hanno argomenti e non passano di qui (`Transfer` nel dispatcher).
+    if channel_context.as_deref() != Some(err_context.as_str()) {
+        tracing::warn!(
+            tenant = slug.as_str(),
+            actuator = %actuator.id.to_hex(),
+            "attuatori: canale fuori dal context dell'attuatore; ramo d'errore"
+        );
+        leave_in_place(ari.as_ref(), channel, channel_context.as_deref()).await;
+        return;
+    }
     let flow = FlowRef {
         kind: FLOW_KIND.to_string(),
         id: actuator.id,
@@ -109,10 +147,24 @@ async fn session(
             error.without_url()
         );
     }
-    let answered = read_var(ari.as_ref(), channel, "CHANNEL(state)").await == "Up";
-    if !answered && let Err(error) = ari.ring(channel).await {
-        tracing::debug!("attuatori: squillo non inviato: {}", error.without_url());
-    }
+    // Stato illeggibile: nessuno squillo (potrebbe aver già risposto); il
+    // motore risponde comunque al primo audio.
+    let answered = match ari.get_variable(channel, "CHANNEL(state)").await {
+        Ok(state) => {
+            let up = state.as_deref() == Some("Up");
+            if !up && let Err(error) = ari.ring(channel).await {
+                tracing::debug!("attuatori: squillo non inviato: {}", error.without_url());
+            }
+            up
+        }
+        Err(error) => {
+            tracing::debug!(
+                "attuatori: stato del canale non letto, nessuno squillo: {}",
+                error.without_url()
+            );
+            false
+        }
+    };
     let predefined = predefined(ari.as_ref(), context, &db, &slug, channel, &actuator).await;
 
     let run_id = ObjectId::new();
@@ -344,10 +396,20 @@ async fn to_err(ari: &dyn ServicesAri, channel: &str, err_context: &str) {
     }
 }
 
-/// Senza context noto: `continue` alla priorità dopo `Stasis()` (contesto,
-/// exten e priorità vuoti), che con `YGG_FLOW_HANDLED` vuoto va a `err`.
-pub(crate) async fn leave_in_place(ari: &dyn ServicesAri, channel: &str) {
-    reset_timeout(ari, channel).await;
+/// Il canale va a `err` senza un attuatore noto: se il suo context
+/// (`context`) è di un tenant e ha l'exten `err`, `continue` lì (con
+/// l'azzeramento); altrimenti `continue` alla priorità dopo `Stasis()`
+/// (context, exten e priorità vuoti), che con `YGG_FLOW_HANDLED` vuoto va a
+/// `err`. In quel caso `TIMEOUT(absolute)` non si azzera: se il `continue`
+/// finisse altrove, la scadenza di 3 s di `s` resta la rete di sicurezza.
+pub(crate) async fn leave_in_place(ari: &dyn ServicesAri, channel: &str, context: Option<&str>) {
+    if let Some(context) = context.filter(|context| context.starts_with("tenant-")) {
+        let probe = format!("DIALPLAN_EXISTS({context},{ERR_EXTEN},1)");
+        if read_var(ari, channel, &probe).await == "1" {
+            to_err(ari, channel, context).await;
+            return;
+        }
+    }
     if let Err(error) = ari.continue_in_dialplan(channel, "", "", 0).await {
         tracing::warn!(
             "attuatori: canale non rimesso nel dialplan ({}); chiuso",
@@ -355,6 +417,12 @@ pub(crate) async fn leave_in_place(ari: &dyn ServicesAri, channel: &str) {
         );
         hangup(ari, channel).await;
     }
+}
+
+/// [`leave_in_place`] con il context letto dal canale.
+pub(crate) async fn leave_from_channel(ari: &dyn ServicesAri, channel: &str) {
+    let context = ari.get_variable(channel, "CONTEXT").await.ok().flatten();
+    leave_in_place(ari, channel, context.as_deref()).await;
 }
 
 async fn reset_timeout(ari: &dyn ServicesAri, channel: &str) {

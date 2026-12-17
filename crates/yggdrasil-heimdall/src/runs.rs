@@ -249,12 +249,25 @@ pub async fn finish_run(
 
 /// Le esecuzioni `running` senza sessione diventano `interrupted` (avvio del
 /// server, riconnessione). Restituisce quante.
-pub async fn interrupt_running(db: &Database, keep: &HashSet<ObjectId>) -> Result<u64, DbError> {
+///
+/// `keep` è l'istantanea delle esecuzioni vive e `cutoff` l'istante preso
+/// **prima** dell'istantanea: un'esecuzione cominciata dopo (sessione nata
+/// fra l'istantanea e questo aggiornamento) non è nell'istantanea ma ha
+/// `started_at >= cutoff`, e resta `running`.
+pub async fn interrupt_running(
+    db: &Database,
+    keep: &HashSet<ObjectId>,
+    cutoff: DateTime,
+) -> Result<u64, DbError> {
     let keep: Vec<ObjectId> = keep.iter().copied().collect();
     let result = db
         .collection::<Document>(FLOW_RUNS_COLLECTION)
         .update_many(
-            doc! { "outcome": "running", "_id": { "$nin": keep } },
+            doc! {
+                "outcome": "running",
+                "_id": { "$nin": keep },
+                "started_at": { "$lt": cutoff },
+            },
             doc! { "$set": { "outcome": "interrupted", "ended_at": DateTime::now() } },
         )
         .await?;

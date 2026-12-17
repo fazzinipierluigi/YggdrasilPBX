@@ -21,7 +21,7 @@ use std::time::Duration;
 use yggdrasil_ari::{AriChannel, StasisEvent};
 use yggdrasil_db::TenantSlug;
 use yggdrasil_heimdall::runs::interrupt_running;
-use yggdrasil_telephony::config_gen_actuators::{ERR_EXTEN, FLOWS_APP};
+use yggdrasil_telephony::config_gen_actuators::FLOWS_APP;
 
 /// Quanto ha fatto una riconciliazione.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -85,43 +85,17 @@ pub async fn reconcile(
             continue;
         }
         // Il canale è nell'exten `s` del context dell'attuatore: `err` sta
-        // nello stesso context.
+        // nello stesso context (controllato con `DIALPLAN_EXISTS`).
         let context_name = channel
             .dialplan
             .as_ref()
-            .map(|dialplan| dialplan.context.as_str())
-            .unwrap_or_default();
-        if context_name.starts_with("tenant-") {
-            reset_and_continue(ari, &channel.id, context_name).await;
-        } else {
-            leave_in_place(ari, &channel.id).await;
-        }
+            .map(|dialplan| dialplan.context.as_str());
+        leave_in_place(ari, &channel.id, context_name).await;
         report.orphans += 1;
     }
 
     report.interrupted = interrupt_all(context).await?;
     Ok(report)
-}
-
-async fn reset_and_continue(ari: &dyn ServicesAri, channel: &str, context: &str) {
-    if let Err(error) = ari.set_variable(channel, "TIMEOUT(absolute)", "0").await {
-        tracing::debug!(
-            "attuatori: rete di sicurezza non azzerata: {}",
-            error.without_url()
-        );
-    }
-    if let Err(error) = ari
-        .continue_in_dialplan(channel, context, ERR_EXTEN, 1)
-        .await
-    {
-        tracing::warn!(
-            "attuatori: canale senza sessione non mandato a err ({}); chiuso",
-            error.without_url()
-        );
-        if let Err(error) = ari.hangup(channel).await {
-            tracing::debug!("attuatori: riaggancio: {}", error.without_url());
-        }
-    }
 }
 
 /// In ogni tenant le esecuzioni `running` che nessuna sessione di questo
@@ -131,6 +105,9 @@ pub async fn interrupt_all(context: &FlowsContext) -> Result<u64, String> {
     let slugs = yggdrasil_db::list_tenant_slugs(&context.mongo)
         .await
         .map_err(|error| format!("tenant non letti: {error}"))?;
+    // Prima l'istante, poi l'istantanea: una sessione nata dopo
+    // l'istantanea ha `started_at` dopo il taglio e non si tocca.
+    let cutoff = mongodb::bson::DateTime::now();
     let keep = context.live().snapshot();
     let mut total = 0;
     let mut failed = false;
@@ -138,7 +115,7 @@ pub async fn interrupt_all(context: &FlowsContext) -> Result<u64, String> {
         let Ok(slug) = TenantSlug::parse(&slug) else {
             continue;
         };
-        match interrupt_running(&context.mongo.tenant(&slug), &keep).await {
+        match interrupt_running(&context.mongo.tenant(&slug), &keep, cutoff).await {
             Ok(count) => total += count,
             Err(error) => {
                 tracing::warn!(
