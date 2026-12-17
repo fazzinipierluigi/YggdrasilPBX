@@ -356,3 +356,99 @@
   - un REFER chiesto al telefono: ARI non lo offre per un canale in un bridge del server;
   - attesa con la musica sul canale e `mute` nel bridge principale (resta il ripiego);
   - tipi di evento nuovi per i comandi.
+
+## ADR-0007 — Sequenze di passi in Stasis
+
+- **Stato**: DECISA (2026-12-17, Fase 5, pezzo 2). Si costruisce su ADR-0005; scelte del
+  progettista, con l'utente che ha chiesto di procedere senza domande. Spec:
+  `docs/superpowers/specs/2026-12-17-phase5-engine-actuators-design.md` (§7). Prova:
+  `docs/progress/tasks/2026-12-17-prova-ari-attuatori.md`.
+- **Contesto**: la Fase 5 esegue sequenze di passi (HTTP, condizioni, audio, cifre,
+  destinazioni) su una chiamata viva: attuatori (pezzo 2) e instradamento dinamico (pezzo 3). Il
+  dialplan non può farlo in modo sicuro: `CURL()` non ha protezione SSRF né mascheramento dei
+  segreti né tempi affidabili. ADR-0005 ha già il modello: il server prende il canale in Stasis,
+  il dialplan resta responsabile di instradamento e destinazioni, e un ripiego dichiarato copre
+  il server assente.
+- **Decisione**:
+  - **Applicazione** nuova **`yggdrasil-heimdall`** (Ruling 3), con dispatcher, sessioni e
+    riconciliazione proprie, nello stile di `call_services`. Argomenti di `Stasis()` scritti
+    solo dal dialplan generato, mai da dati del chiamante: `actuator,{slug},{id}` (pezzo 3:
+    `route,{slug},{id}`). Il tenant viene solo da qui.
+  - **Ingresso**: ogni attuatore ha un context `tenant-{slug}-act_{numero}` (nome lungo con
+    `context_name`). L'exten `s` conta il salto (`hop_guard`, come IVR e ring group), azzera
+    `YGG_FLOW_HANDLED`, scrive `TIMEOUT(absolute)=3` ed entra in Stasis. L'exten del numero nel
+    context interno (`tenant-{slug}-sys_internal`) e ogni destinazione `actuator` fanno
+    `Goto(tenant-{slug}-act_{numero},s,1)`.
+  - **Presa del canale**: la prima azione del server è sostituire il `TIMEOUT(absolute)` con una
+    **rete di sicurezza** pari al limite complessivo della sequenza più 15 s (Ruling 5); poi
+    manda `ring` (indicazione di squillo) se il canale non ha risposto.
+  - **Risposta pigra** (Ruling 15): il server risponde (`answer`) solo al primo passo che usa
+    l'audio (Riproduci, Leggi cifre); una sequenza di soli HTTP e destinazioni non risponde mai
+    (nessun addebito per chi chiama da un trunk, la destinazione squilla normalmente).
+  - **Ritorno al dialplan per «Vai a destinazione»** (Ruling 4): il context dell'attuatore ha un
+    exten per ogni destinazione distinta che compare nei suoi passi, di nome `g` + i primi 12
+    caratteri esadecimali dello SHA-256 della destinazione serializzata (tipo, numero, priorità,
+    saluto). Ogni exten azzera `TIMEOUT(absolute)` e contiene i passi di `AppTargets::steps`
+    (classe esterna, priorità della coda, controllo di esistenza): il dialplan resta l'unico a
+    sapere come si raggiunge una destinazione. Il server controlla che l'exten esista
+    (`DIALPLAN_EXISTS({context},g…,1)` letto via ARI), scrive `YGG_FLOW_HANDLED=1`, azzera
+    `TIMEOUT(absolute)` e fa `continue` verso `(tenant-{slug}-act_{numero}, g…, 1)`. Il nome
+    dipende dal contenuto: una modifica dei passi durante una chiamata non manda la chiamata in
+    corso altrove; se la destinazione è sparita (`DIALPLAN_EXISTS` = `0`) vale l'errore, e
+    l'exten **`i`** del context (`Goto(err,1)`) copre la modifica fra il controllo e il
+    `continue`, che ARI accetta comunque (nota della prova).
+  - **Fine, riaggancio**: il server chiude il canale.
+  - **Errore, limite, rifiuto**: il server fa `continue` verso l'exten **`err`** del context,
+    che azzera `TIMEOUT(absolute)`, riproduce l'audio d'errore dell'attuatore (`ss-noservice`
+    se non scelto) e riaggancia.
+- **Ripiego se il server non risponde**:
+  - applicazione non connessa (`STASISSTATUS=FAILED`, immediato): la priorità dopo `Stasis()`
+    va a `err`;
+  - server connesso ma fermo: dopo 3 s l'exten `T` va a `err`;
+  - server che lascia il canale senza `continue` né riaggancio (`YGG_FLOW_HANDLED` vuoto dopo
+    `Stasis()`): `err`;
+  - server che cade a metà sequenza: la rete di sicurezza (`T` dopo limite + 15 s) porta a
+    `err`; alla riconnessione la riconciliazione manda a `err` ogni canale dell'applicazione
+    senza sessione e segna `interrupted` le esecuzioni rimaste `running`;
+  - nessun rifiuto: un attuatore che non risponde dice «servizio non disponibile» e chiude.
+- **Comportamenti di Asterisk 22.11 provati** (Task 1, 2026-12-17, 128 PASS e 0 FAIL; nessun
+  ripiego del §7.4 della spec serve):
+  1. `TIMEOUT(absolute)` riscritto via ARI con il canale in Stasis, anche non risposto:
+     **realizzabile**. `T` scatta all'ora nuova (8,02 s su 8 s) con il WebSocket aperto o
+     chiuso; la priorità dopo `Stasis()` non gira. Confermati i tre ripieghi del §7.3
+     (`FAILED` in 0,05 s, server fermo → `T` a 3 s, `continue` senza destinazione → `err`).
+  2. `POST /channels/{id}/ring` su un canale non risposto: **realizzabile**. 180 Ringing al
+    telefono e al trunk; prima, solo 100 Trying. Lo stato ARI resta `Ring`.
+  3. `continue` verso `g…` con `Gosub(sys_dial…)`: **realizzabile con avvertenza**. `StasisEnd`
+    in `yggdrasil-heimdall`, poi `StasisStart` dello stesso canale in `yggdrasil-calls`
+    (`dial,{slug}`); la chiamata resta controllabile (attesa e ripresa di ADR-0006) oltre la rete
+    di sicurezza. Avvertenza: un `continue` verso un exten che non esiste risponde 204 e
+    Asterisk chiude il canale (603 al chiamante, «sent to invalid extension but no invalid
+    handler»), senza `err`: da qui il controllo `DIALPLAN_EXISTS` e l'exten `i`, entrambi
+    provati.
+  4. `ChannelDtmfReceived` durante una riproduzione e durante l'attesa: **realizzabile**, con
+    RFC 4733 e SIP INFO, cifre in ordine, `*` e `#` compresi. ARI non ferma la riproduzione:
+    il passo che lo chiede fa `DELETE /playbacks/{id}`.
+  5. `;2` della consultazione di un cieco dall'API verso un attuatore: **realizzabile**. Arriva
+    con gli argomenti del dialplan; `ring` diventa `RINGING` sul `;1`; audio e cifre passano fra
+    trasferito e `;2`; il riaggancio del `;2` (o `T` → `err`) chiude il `;1` e la sessione del
+    pezzo 4 chiude il trasferito.
+- **Conseguenze**:
+  - Un WebSocket ARI in più (`app=yggdrasil-heimdall`); un context per attuatore, con `s`,
+    `g…`, `err`, `i` e `T`.
+  - Il server tiene in memoria le esecuzioni in corso (sessioni, contatori di concorrenza): un
+    riavvio le interrompe (riconciliazione, vedi ripiego).
+  - Le destinazioni di una sequenza sono note al salvataggio: lo script del pezzo 4 sceglie fra
+    destinazioni dichiarate nel passo, mai una qualunque.
+  - Il 204 di un `continue` non dice che la destinazione esiste: il server la controlla prima.
+  - Un `g…` eseguito dal `;2` di una consultazione passa da `sys_dial` al `Dial()` classico
+    (regola dei `Local` di ADR-0005): la chiamata resta controllabile dal bridge del server che
+    tiene il `;1`.
+- **Scartate**:
+  - passi compilati nel dialplan (`CURL()`, `GotoIf`): niente SSRF, segreti in chiaro nel
+    dialplan e nei log di Asterisk, tempi non controllabili;
+  - riuso di `yggdrasil-services` con un ramo in più: la sua riconciliazione (parcheggio,
+    paging, conferenze) ha regole diverse; un errore in un dominio non deve toccare l'altro;
+  - `continue` diretto verso il context della destinazione calcolato dal server: duplica nel
+    server la logica di `AppTargets::steps` (classi, priorità, esistenza);
+  - AGI/FastAGI: un secondo protocollo da esporre, senza gli eventi di ARI.
