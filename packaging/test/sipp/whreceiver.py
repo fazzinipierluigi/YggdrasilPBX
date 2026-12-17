@@ -2,7 +2,7 @@
 """Destinatario di prova dei webhook (sezione f4k di in-container-test.sh).
 
 Uso:
-  whreceiver.py <porta http> <porta https> <cert> <chiave> <file segreti> <file comando> <uscita jsonl>
+  whreceiver.py <porta http> <porta https> <cert> <chiave> <file segreti> <file comando> <uscita jsonl> [file morosi]
 
 Ascolta su tutte le interfacce in HTTP e, se <cert> non è «-», in HTTPS con il
 certificato e la chiave dati. Solo libreria standard.
@@ -33,6 +33,14 @@ registro, con tutte le intestazioni ricevute):
   /f5b/500       500
   /f5b/big       200 con un JSON di oltre 300 KiB
   /f5b/redirect  302 verso /f5b/open
+
+Percorsi propri della sezione f5c (instradamento dinamico), con l'ottavo
+argomento facoltativo <file morosi> (un numero per riga, riletto a ogni
+richiesta; senza l'argomento, o con il file assente, nessuno è moroso):
+  /f5c/crm/<numero>   200 con {"moroso": true} se <numero> è nel file,
+                      {"moroso": false} altrimenti (ogni metodo)
+  /f5c/slow/<numero>  risponde dopo 10 s con {"moroso": false} (la riga è
+                      scritta all'arrivo della richiesta)
 """
 
 import base64
@@ -118,7 +126,28 @@ def next_status(command_path):
     return 200
 
 
-def make_handler(scheme, secrets_path, command_path, out):
+def read_debtors(path):
+    """I numeri del file dei morosi (insieme vuoto senza file)."""
+    if not path:
+        return set()
+    try:
+        lines = open(path, encoding="utf-8").read().split("\n")
+    except OSError:
+        return set()
+    return {line.strip() for line in lines if line.strip()}
+
+
+def f5c_answer(path, debtors_path):
+    """La risposta di un percorso /f5c/… (stato, corpo, Location, attesa), o None."""
+    if path.startswith("/f5c/crm/"):
+        moroso = path[len("/f5c/crm/"):] in read_debtors(debtors_path)
+        return (200, json.dumps({"moroso": moroso}).encode(), None, 0)
+    if path.startswith("/f5c/slow/"):
+        return (200, b'{"moroso": false}', None, 10)
+    return None
+
+
+def make_handler(scheme, secrets_path, command_path, out, debtors_path=None):
     class Handler(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
         server_version = "whreceiver"
@@ -143,7 +172,7 @@ def make_handler(scheme, secrets_path, command_path, out):
                 parsed = json.loads(body.decode("utf-8"))
             except ValueError:
                 parsed = None
-            special = F5B_PATHS.get(path)
+            special = F5B_PATHS.get(path) or f5c_answer(path, debtors_path)
             with lock:
                 status = next_status(command_path) if special is None else special[0]
                 counter += 1
@@ -182,15 +211,18 @@ def make_handler(scheme, secrets_path, command_path, out):
 
 
 def main():
-    if len(sys.argv) != 8:
+    if len(sys.argv) not in (8, 9):
         print(__doc__, file=sys.stderr)
         return 2
     http_port, https_port, cert, key, secrets_path, command_path, out = sys.argv[1:8]
+    debtors_path = sys.argv[8] if len(sys.argv) == 9 else None
     servers = [http.server.ThreadingHTTPServer(("0.0.0.0", int(http_port)),
-                                               make_handler("http", secrets_path, command_path, out))]
+                                               make_handler("http", secrets_path, command_path, out,
+                                                            debtors_path))]
     if cert != "-":
         https = http.server.ThreadingHTTPServer(("0.0.0.0", int(https_port)),
-                                                make_handler("https", secrets_path, command_path, out))
+                                                make_handler("https", secrets_path, command_path, out,
+                                                             debtors_path))
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(cert, key)
         https.socket = context.wrap_socket(https.socket, server_side=True)

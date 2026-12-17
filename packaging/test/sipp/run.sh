@@ -36,7 +36,10 @@
 #       stampa l'output (/work/<nome>.out) di uno script avviato con pystart.
 #   run.sh put-file <nome> <contenuto in base64 su una riga>
 #       scrive /work/<nome> (certificati e chiavi dell'operatore TLS della
-#       16r); il nome è di sole lettere, cifre, punti e trattini.
+#       16r); il nome è di sole lettere, cifre, punti e trattini. Il file
+#       compare già intero (scritto a parte e rinominato): la f5c lo usa per
+#       dare a un telefono vmphone.py un comando senza aspettarne l'esito
+#       (/work/<telefono>.cmd.<id>), che ctl non permette.
 #   run.sh prov-ca <PEM in base64 su una riga>
 #       scrive la CA del test in /work/ca.pem (questi container non montano
 #       /relay): prov-get e prov-burst la usano per verificare il
@@ -247,8 +250,10 @@ put-file)
     case "$1" in
     '' | *[!A-Za-z0-9.-]*) echo "nome non valido: $1" >&2; exit 2 ;;
     esac
-    printf '%s' "$2" | base64 -d >"$work/$1"
-    echo "scritto $work/$1 ($(wc -c <"$work/$1") byte)"
+    printf '%s' "$2" | base64 -d >"$work/.put-file.$$"
+    size=$(wc -c <"$work/.put-file.$$")
+    mv -f "$work/.put-file.$$" "$work/$1"
+    echo "scritto $work/$1 ($size byte)"
     ;;
 prov-ca)
     printf '%s' "$1" | base64 -d >"$work/ca.pem"
