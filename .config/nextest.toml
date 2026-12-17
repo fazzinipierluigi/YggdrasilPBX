@@ -32,3 +32,9 @@ threads-required = "num-cpus"
 [[profile.default.overrides]]
 filter = 'binary(ui_server_fn_access) & test(/^declared_server_fns_/)'
 slow-timeout = { period = "60s", terminate-after = 10, grace-period = "5s" }
+
+# Sul runner di GitHub i test sui tempi (`_under_<n>ms`) sforano a volte di
+# pochi millisecondi: nella CI si riprovano fino a due volte.
+[[profile.ci.overrides]]
+filter = 'test(/_under_[0-9]+_?ms/)'
+retries = 2

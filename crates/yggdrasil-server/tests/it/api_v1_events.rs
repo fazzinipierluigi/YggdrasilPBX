@@ -775,7 +775,10 @@ async fn auth_rate_limited_4429() {
     let (_, token_id, token) = app_with_token(&fx, "App", &[]).await;
     {
         let mut limits = fx.state.security.api_limits.lock().unwrap();
-        let now = std::time::Instant::now();
+        // Svuotato «nel futuro»: fino a quell'istante il secchiello non si
+        // ricarica (`saturating_duration_since`), anche su un runner lento
+        // fra lo svuotamento e l'autenticazione.
+        let now = std::time::Instant::now() + std::time::Duration::from_secs(60);
         let mut emptied = false;
         for _ in 0..1000 {
             if limits.check(&token_id, now).is_err() {
