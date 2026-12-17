@@ -54,6 +54,9 @@ use crate::ui::manage::{clip, form_overlay};
 
 const MAX_URL_CHARS: usize = 2048;
 const MAX_TEXT_CHARS: usize = 4096;
+/// Corpo e intestazioni: quanto accetta il server (`MAX_BODY_BYTES` di
+/// heimdall, 16 KiB); oltre, il 422 lo dice.
+const MAX_BODY_CHARS: usize = 16 * 1024;
 const MAX_NAME_CHARS: usize = 64;
 
 const NO_BRANCHES: &str =
@@ -388,7 +391,7 @@ fn http_form(step: &HttpStep, data: &FormData<'_>) -> Vec<Field> {
             ),
         Field::text("headers", "Intestazioni")
             .with_value(pack(&texts::format_headers(&step.headers)))
-            .max_chars(MAX_TEXT_CHARS)
+            .max_chars(MAX_BODY_CHARS)
             .hint(format!("«Nome: valore», una per riga. {LINES_HINT}")),
         Field::select("auth_mode", "Autenticazione", pairs(&texts::AUTH_MODES))
             .with_value(mode)
@@ -404,7 +407,7 @@ fn http_form(step: &HttpStep, data: &FormData<'_>) -> Vec<Field> {
             .max_chars(MAX_NAME_CHARS),
         Field::text("body", "Contenuto del corpo")
             .with_value(pack(&body_text))
-            .max_chars(MAX_TEXT_CHARS)
+            .max_chars(MAX_BODY_CHARS)
             .hint(format!(
                 "Per «Modulo»: «nome=valore», uno per riga. {VARIABLES_HINT} {LINES_HINT}"
             )),
@@ -1287,5 +1290,45 @@ impl StepsScreen {
 impl From<StepsScreen> for Overlay {
     fn from(screen: StepsScreen) -> Self {
         Overlay::ActuatorSteps(Box::new(screen))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use yggdrasil_wire::flow::{HttpMethod, HttpStep};
+
+    /// Corpo e intestazioni accettano quanto il server (16 KiB): un corpo
+    /// lungo scritto dalla v1 si apre intero e si allunga ancora.
+    #[test]
+    fn body_and_headers_take_the_server_limit() {
+        let long = "x".repeat(10_000);
+        let step = HttpStep {
+            method: HttpMethod::Post,
+            url: "https://h.example/".to_string(),
+            headers: Vec::new(),
+            auth: None,
+            body: Some(HttpBody::Json {
+                template: long.clone(),
+            }),
+            timeout_s: None,
+            any_status: false,
+            status_var: None,
+            extract: Vec::new(),
+            on_error: Vec::new(),
+        };
+        let choices = DestinationChoices::default();
+        let data = FormData {
+            choices: &choices,
+            secrets: None,
+            can_use_secrets: false,
+        };
+        let fields = http_form(&step, &data);
+        for name in ["body", "headers"] {
+            let field = fields.iter().find(|field| field.name == name).unwrap();
+            assert_eq!(field.max_chars, Some(16 * 1024), "{name}");
+        }
+        let body = fields.iter().find(|field| field.name == "body").unwrap();
+        assert_eq!(body.value.chars().count(), 10_000);
     }
 }
