@@ -740,6 +740,9 @@ async fn service_main() {
     let cdr_mongo = state.mongo.clone();
     let hotdesk = state.hotdesk.clone();
     let services = state.services.clone();
+    // Il portafoglio dello stato: l'applicazione degli attuatori risolve i
+    // segreti con la stessa chiave.
+    let vault = state.vault.clone();
     // Rotte del listener HTTP in `direct_tls`: il provisioning, con lo stesso
     // firewall del listener HTTPS.
     let plain_app = yggdrasil_server::provisioning::plain_app(state.clone());
@@ -759,6 +762,7 @@ async fn service_main() {
         hotdesk,
         services,
         https_tls,
+        vault,
     )
     .await;
     // Anche se il servizio è fallito: il task notturno si ferma e una

@@ -43,7 +43,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use yggdrasil_ari::{ActiveCalls, AriClient};
-use yggdrasil_db::{TenantSlug, TenantStatus, get_tenant};
+use yggdrasil_db::{MongoContext, TenantSlug, TenantStatus, get_tenant};
 use yggdrasil_telephony::contacts::{
     CallerNameMode, ContactStore, caller_label, dialplan_safe_name, linked_user,
     load_contacts_settings, load_personal_settings, lookup_keys,
@@ -198,7 +198,7 @@ async fn cnam(
         .unwrap_or_default();
     let found = tokio::time::timeout(
         LOOKUP_TIMEOUT,
-        resolve(&state, &slug, &query.n, &query.c, &query.d),
+        resolve(&state.mongo, &slug, &query.n, &query.c, &query.d),
     )
     .await;
     let name = match found {
@@ -258,7 +258,7 @@ struct Found {
 /// inesistente, `mai`, `se_manca` con un nome del provider, numero senza
 /// cifre, nessun contatto).
 async fn resolve(
-    state: &AppState,
+    mongo: &MongoContext,
     slug: &str,
     number: &str,
     current_name: &str,
@@ -270,11 +270,11 @@ async fn resolve(
     let Ok(slug) = TenantSlug::parse(slug) else {
         return Ok(None);
     };
-    let tenant = get_tenant(&state.mongo, &slug).await.map_err(|_| Failed)?;
+    let tenant = get_tenant(mongo, &slug).await.map_err(|_| Failed)?;
     if !tenant.is_some_and(|tenant| tenant.status == TenantStatus::Active) {
         return Ok(None);
     }
-    let db = state.mongo.tenant(&slug);
+    let db = mongo.tenant(&slug);
     let settings = load_contacts_settings(&db).await.map_err(|_| Failed)?;
     match settings.caller_name {
         CallerNameMode::Mai => return Ok(None),
@@ -440,9 +440,21 @@ pub async fn lookup_name(
     current_name: &str,
     destination: &str,
 ) -> Option<String> {
+    lookup_name_in(&state.mongo, slug, number, current_name, destination).await
+}
+
+/// Come [`lookup_name`], per chi ha solo MongoDB (l'applicazione Stasis
+/// degli attuatori, che gira fuori dallo stato HTTP).
+pub async fn lookup_name_in(
+    mongo: &MongoContext,
+    slug: &str,
+    number: &str,
+    current_name: &str,
+    destination: &str,
+) -> Option<String> {
     tokio::time::timeout(
         LOOKUP_TIMEOUT,
-        resolve(state, slug, number, current_name, destination),
+        resolve(mongo, slug, number, current_name, destination),
     )
     .await
     .ok()
