@@ -594,7 +594,9 @@ pub(crate) async fn ensure_destination_exists(
             "la sala di conferenza",
         ),
         DestinationKind::Actuator => (
-            crate::actuator::find_actuator(db, number).await?.is_some(),
+            crate::actuator::find_actuator_by_number(db, number)
+                .await?
+                .is_some(),
             "l'attuatore",
         ),
         DestinationKind::Voicemail => {

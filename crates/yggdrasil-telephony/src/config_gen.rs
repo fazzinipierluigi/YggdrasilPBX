@@ -352,6 +352,7 @@ fn dial_leg_text(slug: &str) -> String {
     out
 }
 
+use crate::actuator::{Actuator, list_actuators};
 use crate::astdb;
 use crate::class_of_service::{ClassOfService, list_classes_of_service};
 use crate::conference::{ConferenceRoom, list_rooms};
@@ -3187,6 +3188,8 @@ struct TenantData {
     boxes: Vec<VoicemailBox>,
     /// Sale di conferenza.
     rooms: Vec<ConferenceRoom>,
+    /// Attuatori (Fase 5, pezzo 2).
+    actuators: Vec<Actuator>,
     /// Audio dell'avviso delle registrazioni scelto dal tenant (Fase 2,
     /// pezzo 6).
     recording_announce_sound: Option<String>,
@@ -3296,6 +3299,7 @@ async fn load_tenant(
         filters,
         boxes,
         rooms,
+        actuators,
         extensions,
         outbound_routes,
         inbound_routes,
@@ -3314,6 +3318,7 @@ async fn load_tenant(
         list_filters(&db),
         list_boxes(&db),
         list_rooms(&db),
+        list_actuators(&db),
         list_extensions(&db),
         list_outbound_routes(&db),
         list_inbound_routes(&db),
@@ -3457,6 +3462,7 @@ async fn load_tenant(
         filters,
         boxes,
         rooms,
+        actuators,
         recording_announce_sound,
         tls_trunks_skipped,
         extensions,
@@ -4322,6 +4328,7 @@ pub async fn generate_config_with_ca_root(
             })
             .collect();
         let rooms = services::usable_rooms(slug_str, &tenant.rooms);
+        let actuators = apps::usable_actuators(slug_str, &tenant.actuators);
         // Interni il cui `Dial` aggiunge cellulare, postazione o altri
         // telefoni: le rotte in entrata passano dal loro `exten`.
         let follow_me: HashMap<&str, &crate::follow_me::FollowMe> = plans
@@ -4380,6 +4387,7 @@ pub async fn generate_config_with_ca_root(
                 .collect(),
             boxes,
             rooms,
+            actuators,
             &recording,
         );
         let extended: HashSet<&str> = plans
@@ -4609,6 +4617,22 @@ pub async fn generate_config_with_ca_root(
             }
             let _ = writeln!(internal_context, "exten => {number},1,{goto}");
         }
+        // Attuatori: il numero nel context interno e un context ciascuno. Un
+        // numero già preso resta a chi lo aveva (il context resta: una
+        // destinazione `actuator` ci arriva).
+        let mut actuator_contexts = String::new();
+        for actuator in apps.actuators.values().copied() {
+            actuator_contexts.push_str(&apps.actuator_dialplan(actuator));
+            if taken.insert(actuator.number.as_str()) {
+                internal_context.push_str(&apps.actuator_exten(actuator));
+            } else {
+                tracing::warn!(
+                    "tenant {slug_str}: il numero dell'attuatore {} è già usato; raggiungibile solo come destinazione",
+                    actuator.number.escape_debug()
+                );
+            }
+        }
+        tenant_contexts.push_str(&actuator_contexts);
         // Parcheggio, paging e filtro segretaria (vedi
         // `config_gen_services.rs`): i numeri si aggiungono a quelli presi.
         let services = services::services_dialplan(

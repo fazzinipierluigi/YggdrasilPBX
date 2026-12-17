@@ -218,6 +218,10 @@ async fn exits_of(db: &Database, node: &Ref) -> Result<Vec<Ref>, TelephonyError>
             .await?
             .map(|queue| queue.references())
             .unwrap_or_default(),
+        Ref::Actuator(number) => crate::actuator::find_actuator_by_number(db, number)
+            .await?
+            .map(|actuator| actuator.references())
+            .unwrap_or_default(),
         Ref::Extension(number) => {
             let mut refs = crate::extension::find_extension(db, number)
                 .await?

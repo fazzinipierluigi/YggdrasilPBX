@@ -74,8 +74,10 @@ use super::{
     desk_check_steps, desk_steps, dial_step, dialplan_name, exten_block, exten_block_into,
     pattern_matches, web_dial_steps,
 };
+use crate::actuator::Actuator;
 use crate::astdb;
 use crate::conference::ConferenceRoom;
+use crate::config_gen_actuators::{DEFAULT_ERROR_SOUND, ERR_EXTEN};
 use crate::extension::{Extension, MobileMode};
 use crate::follow_me::{FollowMe, INITIAL_RING_RANGE, STEP_RING_RANGE, validate_follow_me};
 use crate::ivr::{IVR_ATTEMPTS_RANGE, IVR_OPTION_KEYS, IVR_REPEATS_RANGE, IVR_TIMEOUT_RANGE, Ivr};
@@ -99,6 +101,8 @@ use std::path::Path;
 
 /// Salti automatici (IVR, ring group) ammessi in una chiamata.
 pub(super) const MAX_HOPS: u32 = 20;
+/// Azzera la rete di sicurezza del canale: primo passo di ogni `g…` e di `err`.
+const RESET_TIMEOUT: &str = "Set(TIMEOUT(absolute)=0)";
 /// Audio di sistema per la scelta non valida se l'IVR non ne ha uno: «That
 /// option is invalid. Please try again» (i core sounds non hanno
 /// `option-is-invalid`, che sta negli extra sounds).
@@ -335,6 +339,8 @@ pub(super) struct AppTargets<'a> {
     pub boxes: BTreeMap<&'a str, &'a VoicemailBox>,
     /// Sale di conferenza valide, per numero.
     pub rooms: BTreeMap<&'a str, &'a ConferenceRoom>,
+    /// Attuatori con un numero valido, per numero.
+    pub actuators: BTreeMap<&'a str, &'a Actuator>,
     /// Registrazioni del tenant (vedi `config_gen_recording.rs`).
     pub recording: &'a super::rec::TenantRecording<'a>,
     /// Quello che le destinazioni scritte chiedono. [`AppTargets::steps`]
@@ -398,6 +404,27 @@ pub(super) fn playable_sounds<'s>(
         .collect()
 }
 
+/// Attuatori con un numero identificatore, per numero; gli altri (documenti
+/// modificati a mano) sono ignorati con un `warn`.
+pub(super) fn usable_actuators<'r>(
+    slug: &str,
+    actuators: &'r [Actuator],
+) -> BTreeMap<&'r str, &'r Actuator> {
+    let mut usable = BTreeMap::new();
+    for actuator in actuators {
+        let number = actuator.number.as_str();
+        if validate_identifier(number).is_err() {
+            tracing::warn!(
+                "tenant {slug}: l'attuatore {} ha un numero non valido; ignorato",
+                number.escape_debug()
+            );
+            continue;
+        }
+        usable.insert(number, actuator);
+    }
+    usable
+}
+
 /// Il numero interno di un IVR o di un ring group, se è un identificatore.
 fn element_number(number: Option<&String>) -> &str {
     number
@@ -424,6 +451,7 @@ impl<'a> AppTargets<'a> {
         classes: HashSet<&'a str>,
         boxes: BTreeMap<&'a str, &'a VoicemailBox>,
         rooms: BTreeMap<&'a str, &'a ConferenceRoom>,
+        actuators: BTreeMap<&'a str, &'a Actuator>,
         recording: &'a super::rec::TenantRecording<'a>,
     ) -> Self {
         Self {
@@ -445,6 +473,7 @@ impl<'a> AppTargets<'a> {
             classes,
             boxes,
             rooms,
+            actuators,
             recording,
             used: RefCell::new(Used::default()),
             finished: Cell::new(false),
@@ -467,9 +496,7 @@ impl<'a> AppTargets<'a> {
             DestinationKind::Voicemail => self.boxes.contains_key(number),
             DestinationKind::VoicemailMain => true,
             DestinationKind::Conference => self.rooms.contains_key(number),
-            // Il Task 4 carica gli attuatori in `AppTargets`: finché non ci
-            // sono, la destinazione non esiste e `or_hangup` riaggancia.
-            DestinationKind::Actuator => false,
+            DestinationKind::Actuator => self.actuators.contains_key(number),
         }
     }
 
@@ -617,6 +644,102 @@ impl<'a> AppTargets<'a> {
             format!("Set(__YGG_XCLASS={ALL_ROUTES})"),
             destination_goto(self.slug, destination),
         ]
+    }
+
+    /// Context di un attuatore (spec §7.2, ADR-0007): `s` conta il salto ed
+    /// entra in Stasis; `g…` ritorna al dialplan verso una destinazione
+    /// distinta dei suoi passi (un exten per destinazione, il nome viene dal
+    /// contenuto: [`yggdrasil_heimdall::exten::goto_exten`]); `err` suona
+    /// l'audio d'errore e riaggancia; `T` (rete di sicurezza e silenzio del
+    /// server) e `i` (exten assente) vanno a `err`. Spento: `s` va subito a
+    /// `err`. Ogni `g…` ed `err` azzera `TIMEOUT(absolute)` per primo.
+    pub(super) fn actuator_dialplan(&self, actuator: &Actuator) -> String {
+        let slug = self.slug;
+        let number = actuator.number.as_str();
+        let owner = format!("l'attuatore {number}");
+        let context = crate::config_gen_actuators::actuator_context(slug, number);
+        let mut text = format!("[{context}]\n");
+
+        if actuator.enabled {
+            let mut steps = hop_guard("actuator", number, number);
+            steps.extend(crate::config_gen_actuators::entry_steps(
+                slug,
+                &actuator.id.to_hex(),
+            ));
+            exten_block_into(&mut text, "s", &steps);
+        } else {
+            exten_block_into(&mut text, "s", &[format!("Goto({ERR_EXTEN},1)")]);
+        }
+
+        // Una destinazione distinta per exten, in ordine di nome.
+        let mut gotos: BTreeMap<String, &Destination> = BTreeMap::new();
+        for destination in actuator.destinations() {
+            gotos
+                .entry(yggdrasil_heimdall::exten::goto_exten(destination))
+                .or_insert(destination);
+        }
+        for (exten, destination) in gotos {
+            let target = self.or_hangup(&owner, "un passo «vai a destinazione»", destination);
+            let mut steps = vec![RESET_TIMEOUT.to_string()];
+            steps.extend(self.steps(&owner, &target, actuator.external_class.as_deref()));
+            exten_block_into(&mut text, &exten, &steps);
+        }
+
+        let sound = match actuator.error_sound.as_deref() {
+            Some(name) => match self.sounds.get(name) {
+                Some(path) => path.clone(),
+                None => {
+                    tracing::warn!(
+                        "tenant {slug}: {owner} ha l'audio d'errore {}, inesistente; vale {DEFAULT_ERROR_SOUND}",
+                        name.escape_debug()
+                    );
+                    DEFAULT_ERROR_SOUND.to_string()
+                }
+            },
+            None => DEFAULT_ERROR_SOUND.to_string(),
+        };
+        exten_block_into(
+            &mut text,
+            ERR_EXTEN,
+            &[
+                RESET_TIMEOUT.to_string(),
+                format!("Set(CHANNEL(language)={})", self.language),
+                format!("Playback({sound})"),
+                "Hangup()".to_string(),
+            ],
+        );
+        for exten in ["T", "i"] {
+            exten_block_into(&mut text, exten, &[format!("Goto({ERR_EXTEN},1)")]);
+        }
+        text.push('\n');
+        text
+    }
+
+    /// L'exten del numero dell'attuatore nel context interno: entra nel suo
+    /// context; con `allowed_extensions` non vuota solo chi chiama da uno di
+    /// quegli interni (`YGG_AGENT`), gli altri vanno a `err`.
+    pub(super) fn actuator_exten(&self, actuator: &Actuator) -> String {
+        let slug = self.slug;
+        let number = actuator.number.as_str();
+        let context = crate::config_gen_actuators::actuator_context(slug, number);
+        let enter = format!("Goto({context},s,1)");
+        let mut text = String::new();
+        if actuator.allowed_extensions.is_empty() {
+            exten_block_into(&mut text, number, &[enter]);
+            return text;
+        }
+        let mut steps = caller_steps(slug);
+        for allowed in actuator
+            .allowed_extensions
+            .iter()
+            .filter(|allowed| validate_identifier(allowed).is_ok())
+        {
+            steps.push(format!("GotoIf($[\"${{YGG_AGENT}}\"=\"{allowed}\"]?enter)"));
+        }
+        steps.push(format!("Goto({context},{ERR_EXTEN},1)"));
+        steps.push(format!("(enter){enter}"));
+        exten_block_into(&mut text, number, &steps);
+        text
     }
 
     /// `warn` per ogni giro di salti automatici (IVR «nessuna scelta», ring

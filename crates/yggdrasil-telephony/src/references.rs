@@ -177,16 +177,18 @@ async fn collect_uses(
         }
         inbound
     } else {
-        let (extensions, queues, ivrs, ring_groups, lots, page_groups, filters, inbound) = futures::try_join!(
-            crate::extension::list_extensions(db),
-            crate::queue::list_queues(db),
-            list_ivrs(db),
-            list_ring_groups(db),
-            crate::parking::list_lots(db),
-            crate::page_group::list_page_groups(db),
-            crate::secretary_filter::list_filters(db),
-            inbound
-        )?;
+        let (extensions, queues, ivrs, ring_groups, lots, page_groups, filters, actuators, inbound) =
+            futures::try_join!(
+                crate::extension::list_extensions(db),
+                crate::queue::list_queues(db),
+                list_ivrs(db),
+                list_ring_groups(db),
+                crate::parking::list_lots(db),
+                crate::page_group::list_page_groups(db),
+                crate::secretary_filter::list_filters(db),
+                crate::actuator::list_actuators(db),
+                inbound
+            )?;
         for extension in extensions {
             let references = extension.references();
             holders.push((Ref::Extension(extension.number), references));
@@ -214,6 +216,10 @@ async fn collect_uses(
         for filter in filters {
             let references = filter.references();
             holders.push((Ref::SecretaryFilter(filter.extension), references));
+        }
+        for actuator in actuators {
+            let references = actuator.references();
+            holders.push((Ref::Actuator(actuator.number), references));
         }
         inbound
     };
@@ -293,6 +299,10 @@ async fn call_steps(db: &Database) -> Result<HashMap<Ref, Vec<Ref>>, TelephonyEr
         let next = loop_steps(queue.steps());
         graph.insert(Ref::Queue(queue.number), next);
     }
+    for actuator in crate::actuator::list_actuators(db).await? {
+        let next = loop_steps(actuator.steps());
+        graph.insert(Ref::Actuator(actuator.number), next);
+    }
     for extension in crate::extension::list_extensions(db).await? {
         if let Some(follow_me) = &extension.follow_me {
             let next = loop_steps(follow_me.steps());
@@ -358,7 +368,7 @@ pub(crate) async fn reject_cycle(
 }
 
 /// Chi ha il numero interno `number`: un interno, una coda, un IVR o un
-/// ring group, un gruppo di paging, una sala di conferenza, un lotto di
+/// ring group, un gruppo di paging, una sala di conferenza, un attuatore, un lotto di
 /// parcheggio o uno dei suoi slot (tutti nello
 /// stesso context del dialplan).
 pub async fn number_taken(db: &Database, number: &str) -> Result<Option<Ref>, TelephonyError> {
@@ -394,6 +404,12 @@ pub async fn number_taken(db: &Database, number: &str) -> Result<Option<Ref>, Te
     }
     if crate::conference::find_room(db, number).await?.is_some() {
         return Ok(Some(Ref::Conference(number.to_string())));
+    }
+    if crate::actuator::find_actuator_by_number(db, number)
+        .await?
+        .is_some()
+    {
+        return Ok(Some(Ref::Actuator(number.to_string())));
     }
     // Numero del lotto o di uno dei suoi slot.
     let slot = number.parse::<u32>().ok();
