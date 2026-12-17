@@ -328,10 +328,12 @@ async fn list_and_get_by_flow() {
         kind: "actuator",
         id: a,
     };
-    let all = list_runs(&fx.db, flow, None, None, None, 10).await.unwrap();
+    let all = list_runs(&fx.db, flow, None, None, None, None, 10)
+        .await
+        .unwrap();
     let order: Vec<_> = all.iter().map(|r| r.id).collect();
     assert_eq!(order, ids.iter().rev().copied().collect::<Vec<_>>());
-    let failed = list_runs(&fx.db, flow, Some(RunOutcome::Failed), None, None, 10)
+    let failed = list_runs(&fx.db, flow, Some(RunOutcome::Failed), None, None, None, 10)
         .await
         .unwrap();
     assert_eq!(failed.len(), 2);
@@ -341,16 +343,20 @@ async fn list_and_get_by_flow() {
         None,
         Some(DateTime::from_millis(4000)),
         None,
+        None,
         10,
     )
     .await
     .unwrap();
     assert_eq!(since.len(), 2);
-    let page1 = list_runs(&fx.db, flow, None, None, None, 2).await.unwrap();
+    let page1 = list_runs(&fx.db, flow, None, None, None, None, 2)
+        .await
+        .unwrap();
     let last = page1.last().unwrap();
     let page2 = list_runs(
         &fx.db,
         flow,
+        None,
         None,
         None,
         Some((last.started_at, last.id)),

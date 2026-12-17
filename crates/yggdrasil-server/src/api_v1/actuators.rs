@@ -342,6 +342,9 @@ pub struct FlowRunBody {
     pub caller_number: Option<String>,
     /// Mascherato senza `PersonalData: Lettura`.
     pub dialed: Option<String>,
+    /// Solo per gli instradamenti dinamici: la chiamata è uscita dal ripiego
+    /// (sempre `false` per gli attuatori).
+    pub fallback: bool,
 }
 
 impl From<FlowRunSummary> for FlowRunBody {
@@ -353,6 +356,7 @@ impl From<FlowRunSummary> for FlowRunBody {
             outcome: run.outcome,
             caller_number: run.caller_number,
             dialed: run.dialed,
+            fallback: run.fallback,
         }
     }
 }
@@ -365,7 +369,8 @@ pub struct FlowRunDetailBody {
     pub call_id: String,
     /// RFC 3339.
     pub ended_at: Option<String>,
-    /// Solo per l'esito `goto`.
+    /// La destinazione dell'esito `goto` o, con `fallback`, quella del
+    /// ripiego di un instradamento dinamico.
     pub destination: Option<Destination>,
     /// Solo per l'esito `failed`.
     pub error: Option<FlowRunError>,

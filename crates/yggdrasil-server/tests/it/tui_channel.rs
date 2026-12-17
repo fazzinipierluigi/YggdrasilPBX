@@ -8786,7 +8786,7 @@ async fn seeded_with_actuators() -> (common::TestMongo, Service) {
     let (mut state, control) = state_with(ctx, config_dir);
     state.vault = yggdrasil_vault::Vault::load(&dir.path().join("vault-data")).unwrap();
     let state = state.with_secret_references(std::sync::Arc::new(
-        yggdrasil_server::services::actuators::ActuatorSecretReferences,
+        yggdrasil_server::services::FlowSecretReferences,
     ));
     let service = start_with_state(dir, state, control, ServiceMode::Normal).await;
     let state = &service.state;
