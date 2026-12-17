@@ -46,6 +46,7 @@ macro_rules! platform {
     };
 }
 
+pub mod actuators;
 pub mod applications;
 pub mod call_routes;
 pub mod calls;
@@ -977,6 +978,7 @@ pub fn all_routes() -> impl Iterator<Item = &'static V1Route> {
         .chain(me_tokens::ROUTES)
         .chain(personal_tokens::ROUTES)
         .chain(vault::ROUTES)
+        .chain(actuators::ROUTES)
         .chain(docs::ROUTES)
 }
 
@@ -1020,6 +1022,7 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
     document.merge(me_tokens::Doc::openapi());
     document.merge(personal_tokens::Doc::openapi());
     document.merge(vault::Doc::openapi());
+    document.merge(actuators::Doc::openapi());
     document.info.version = env!("CARGO_PKG_VERSION").to_string();
     if let Some(components) = document.components.as_mut() {
         components.add_security_scheme(

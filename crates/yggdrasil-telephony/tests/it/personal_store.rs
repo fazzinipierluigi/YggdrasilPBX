@@ -117,7 +117,7 @@ async fn migration_19_up_creates_indexes_and_down_drops_data() {
 
     // Di nuovo su: gli indici tornano.
     let applied = apply_pending(&db, &TELEPHONY_MIGRATIONS).await.unwrap();
-    assert_eq!(applied, vec![19, 20]);
+    assert_eq!(applied, vec![19, 20, 21]);
     assert!(
         indexes(&db, "extensions")
             .await

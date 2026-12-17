@@ -19,7 +19,8 @@ use crate::error::TelephonyError;
 use crate::ivr::{IVRS_COLLECTION, Ivr, list_ivrs};
 use crate::ring_group::{RING_GROUPS_COLLECTION, RingGroup, list_ring_groups};
 use crate::route::{
-    Destination, InboundRoute, OutboundRoute, list_inbound_routes, list_outbound_routes,
+    Destination, DestinationKind, InboundRoute, OutboundRoute, list_inbound_routes,
+    list_outbound_routes,
 };
 use mongodb::Database;
 use mongodb::bson::doc;
@@ -41,6 +42,8 @@ pub enum Ref {
     Extension(String),
     /// Casella vocale dell'interno (destinazione `voicemail`).
     Voicemail(String),
+    /// Attuatore, per numero.
+    Actuator(String),
     /// Sala di conferenza, per numero.
     Conference(String),
     Class(String),
@@ -65,6 +68,7 @@ impl fmt::Display for Ref {
             Ref::Extension(name) => ("extension", name),
             Ref::Voicemail(name) => ("voicemail", name),
             Ref::Conference(name) => ("conference", name),
+            Ref::Actuator(number) => ("actuator", number),
             Ref::Class(name) => ("class", name),
             Ref::Schedule(name) => ("schedule", name),
             Ref::InboundRoute(name) => ("inbound_route", name),
@@ -80,15 +84,34 @@ impl Ref {
     fn is_call_step(&self) -> bool {
         matches!(
             self,
-            Ref::Ivr(_) | Ref::RingGroup(_) | Ref::Queue(_) | Ref::Extension(_)
+            Ref::Ivr(_) | Ref::RingGroup(_) | Ref::Queue(_) | Ref::Extension(_) | Ref::Actuator(_)
         )
+    }
+}
+
+/// L'elemento a cui porta una destinazione, se è un elemento del tenant (non
+/// per `hangup`, `external` e `voicemail_main`).
+pub fn target_of(destination: &Destination) -> Option<Ref> {
+    let name = destination.number.clone();
+    match destination.kind {
+        DestinationKind::Extension => Some(Ref::Extension(name)),
+        DestinationKind::Queue => Some(Ref::Queue(name)),
+        DestinationKind::Ivr => Some(Ref::Ivr(name)),
+        DestinationKind::RingGroup => Some(Ref::RingGroup(name)),
+        DestinationKind::Sound => Some(Ref::Sound(name)),
+        DestinationKind::Voicemail => Some(Ref::Voicemail(name)),
+        DestinationKind::Conference => Some(Ref::Conference(name)),
+        DestinationKind::Actuator => Some(Ref::Actuator(name)),
+        DestinationKind::Hangup | DestinationKind::External | DestinationKind::VoicemailMain => {
+            None
+        }
     }
 }
 
 fn inbound_references(route: &InboundRoute) -> Vec<Ref> {
     route
         .destinations()
-        .filter_map(Destination::target)
+        .filter_map(target_of)
         .chain(
             route
                 .rules
@@ -250,7 +273,7 @@ fn loop_steps<'a>(steps: impl IntoIterator<Item = CallStep<'a>>) -> Vec<Ref> {
     steps
         .into_iter()
         .filter(|(kind, _)| kind.closes_loops())
-        .filter_map(|(_, destination)| destination.target())
+        .filter_map(|(_, destination)| target_of(destination))
         .filter(Ref::is_call_step)
         .collect()
 }

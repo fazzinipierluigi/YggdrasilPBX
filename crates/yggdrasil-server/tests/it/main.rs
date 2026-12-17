@@ -4,6 +4,9 @@
 //! (nextest: un processo per test, quindi segnali, variabili d'ambiente e
 //! stato globale restano isolati come prima).
 
+mod actuators_backup;
+mod actuators_service;
+mod api_v1_actuators;
 mod api_v1_applications;
 mod api_v1_bearer;
 mod api_v1_call_apps_inventory;
@@ -84,6 +87,9 @@ mod events_presence;
 mod extensions;
 mod extensions_webrtc;
 mod firmware_api;
+mod flows_app;
+mod flows_http;
+mod flows_logs;
 mod health;
 mod hotdesk;
 mod lifecycle;
@@ -132,6 +138,7 @@ mod tls;
 mod trunks;
 mod tui_channel;
 mod tui_contract;
+mod ui_actuators;
 mod ui_applications;
 mod ui_assets;
 mod ui_auth;

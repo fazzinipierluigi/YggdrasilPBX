@@ -15,12 +15,10 @@ use crate::validation::{
     validate_caller_id, validate_did, validate_external_number, validate_identifier, validate_name,
     validate_number_prefix, validate_pattern, validate_prepend,
 };
-use crate::voicemail::Greeting;
 use futures::stream::TryStreamExt;
 use mongodb::Database;
 use mongodb::bson::{DateTime, Document, doc};
 use serde::{Deserialize, Serialize};
-use std::ops::RangeInclusive;
 use yggdrasil_db::{collect_sorted, is_duplicate_key_error};
 
 pub const OUTBOUND_ROUTES_COLLECTION: &str = "outbound_routes";
@@ -215,105 +213,7 @@ impl TryFrom<StoredOutboundRoute> for OutboundRoute {
     }
 }
 
-/// Tipo di destinazione. `number` di [`Destination`] porta il numero o il
-/// nome dell'elemento; i valori su MongoDB sono quelli di serde, in
-/// snake_case, e un tipo nuovo (per esempio `voicemail`) si aggiunge senza
-/// migrare i documenti.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[serde(rename_all = "snake_case")]
-pub enum DestinationKind {
-    Extension,
-    Queue,
-    Ivr,
-    RingGroup,
-    /// Riproduce l'audio della libreria e riaggancia.
-    Sound,
-    /// Riaggancia; `number` vuoto.
-    Hangup,
-    /// Numero esterno, chiamato con la classe per le uscite esterne
-    /// dell'elemento.
-    External,
-    /// Casella vocale dell'interno `number`, con `greeting` a scelta.
-    Voicemail,
-    /// Accesso alle caselle (chiede casella e PIN); `number` vuoto.
-    VoicemailMain,
-    /// Sala di conferenza di numero `number`.
-    Conference,
-}
-
-impl DestinationKind {
-    /// Valore memorizzato su MongoDB, identico a quello di serde.
-    pub fn as_storage_str(self) -> &'static str {
-        match self {
-            DestinationKind::Extension => "extension",
-            DestinationKind::Queue => "queue",
-            DestinationKind::Ivr => "ivr",
-            DestinationKind::RingGroup => "ring_group",
-            DestinationKind::Sound => "sound",
-            DestinationKind::Hangup => "hangup",
-            DestinationKind::External => "external",
-            DestinationKind::Voicemail => "voicemail",
-            DestinationKind::VoicemailMain => "voicemail_main",
-            DestinationKind::Conference => "conference",
-        }
-    }
-}
-
-/// Priorità di chi entra in coda da una destinazione `queue`: più alta passa
-/// avanti.
-pub const QUEUE_PRIORITY_RANGE: RangeInclusive<u8> = 0..=10;
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-pub struct Destination {
-    pub kind: DestinationKind,
-    pub number: String,
-    /// Solo per `queue` ([`QUEUE_PRIORITY_RANGE`]). Assente nei documenti
-    /// del pezzo 2 e non scritto quando manca: il documento resta uguale.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub priority: Option<u8>,
-    /// Solo per `voicemail`: quale saluto. Assente nei documenti precedenti
-    /// e non scritto quando manca (vale «non disponibile»).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub greeting: Option<Greeting>,
-}
-
-impl Destination {
-    /// Destinazione senza priorità né saluto.
-    pub fn new(kind: DestinationKind, number: &str) -> Self {
-        Self {
-            kind,
-            number: number.to_string(),
-            priority: None,
-            greeting: None,
-        }
-    }
-
-    /// Il saluto di una destinazione `voicemail`: «non disponibile» se non è
-    /// scelto.
-    pub fn voicemail_greeting(&self) -> Greeting {
-        self.greeting.unwrap_or_default()
-    }
-
-    /// L'elemento a cui porta, se è un elemento del tenant (non per
-    /// `hangup` ed `external`).
-    pub fn target(&self) -> Option<Ref> {
-        let name = self.number.clone();
-        match self.kind {
-            DestinationKind::Extension => Some(Ref::Extension(name)),
-            DestinationKind::Queue => Some(Ref::Queue(name)),
-            DestinationKind::Ivr => Some(Ref::Ivr(name)),
-            DestinationKind::RingGroup => Some(Ref::RingGroup(name)),
-            DestinationKind::Sound => Some(Ref::Sound(name)),
-            DestinationKind::Voicemail => Some(Ref::Voicemail(name)),
-            DestinationKind::Conference => Some(Ref::Conference(name)),
-            DestinationKind::Hangup
-            | DestinationKind::External
-            | DestinationKind::VoicemailMain => None,
-        }
-    }
-}
+pub use yggdrasil_wire::destination::{Destination, DestinationKind, QUEUE_PRIORITY_RANGE};
 
 /// Formato della destinazione, senza guardare il database: `hangup` e
 /// `voicemail_main` con `number` vuoto, `external` con un numero esatto (come
@@ -542,7 +442,10 @@ async fn check_inbound_rules(
     check_destinations(db, &destinations, external_class).await?;
     // Da trunk si arriva solo alle sale che lo ammettono, anche attraverso gli
     // IVR.
-    let refs: Vec<Ref> = destinations.iter().filter_map(|d| d.target()).collect();
+    let refs: Vec<Ref> = destinations
+        .iter()
+        .filter_map(|d| crate::references::target_of(d))
+        .collect();
     crate::conference::check_trunk_exposure(db, refs, None).await
 }
 
@@ -689,6 +592,10 @@ pub(crate) async fn ensure_destination_exists(
         DestinationKind::Conference => (
             crate::conference::find_room(db, number).await?.is_some(),
             "la sala di conferenza",
+        ),
+        DestinationKind::Actuator => (
+            crate::actuator::find_actuator(db, number).await?.is_some(),
+            "l'attuatore",
         ),
         DestinationKind::Voicemail => {
             // Una casella spenta non registra: la destinazione è rifiutata

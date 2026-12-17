@@ -84,6 +84,7 @@ fn options_of(choices: &DestinationChoices, kind: DestinationType) -> Option<&[D
         DestinationType::Hangup
         | DestinationType::External
         | DestinationType::VoicemailMain
+        | DestinationType::Actuator
         | DestinationType::Unsupported => None,
     }
 }

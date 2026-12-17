@@ -4,6 +4,7 @@
 //! (nextest: un processo per test, quindi segnali, variabili d'ambiente e
 //! stato globale restano isolati come prima).
 
+mod actuators;
 mod blf_context;
 mod call_apps;
 mod call_apps_dialplan;

@@ -37,6 +37,7 @@ fn options_of(
         DestinationType::Hangup
         | DestinationType::External
         | DestinationType::VoicemailMain
+        | DestinationType::Actuator
         | DestinationType::Unsupported => Some(Vec::new()),
     }
 }

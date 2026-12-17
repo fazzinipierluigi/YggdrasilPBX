@@ -5,13 +5,16 @@
 //! tipi dal percorso di prima. I moduli per dominio hanno gli stessi nomi
 //! di `yggdrasil-ui/src/server/`.
 
+pub mod actuators;
 pub mod call_apps;
 pub mod classes;
 pub mod conferences;
 pub mod contacts;
 pub mod cti;
+pub mod destination;
 pub mod extensions;
 pub mod firmware;
+pub mod flow;
 pub mod mac;
 pub mod personal_contacts;
 pub mod phone_files;

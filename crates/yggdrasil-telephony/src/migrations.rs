@@ -2,6 +2,7 @@
 //! provisioning e, all'avvio, a ogni tenant esistente
 //! (`yggdrasil_server::migrate_tenants`).
 
+use crate::actuator::ACTUATORS_COLLECTION;
 use crate::cdr::record::CDR_COLLECTION;
 use crate::cdr::store::ttl_index;
 use crate::conference::{CONFERENCE_ROOMS_COLLECTION, CONFERENCE_SESSIONS_COLLECTION};
@@ -836,6 +837,37 @@ fn phone_directory_down(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
     })
 }
 
+/// Indici unici degli attuatori, con i nomi predefiniti di MongoDB.
+const ACTUATOR_NUMBER_INDEX: &str = "number_1";
+const ACTUATOR_NAME_INDEX: &str = "name_lower_1";
+
+fn actuators_up(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async move {
+        let actuators = db.collection::<Document>(ACTUATORS_COLLECTION);
+        for keys in [doc! { "number": 1 }, doc! { "name_lower": 1 }] {
+            actuators
+                .create_index(
+                    IndexModel::builder()
+                        .keys(keys)
+                        .options(IndexOptions::builder().unique(true).build())
+                        .build(),
+                )
+                .await?;
+        }
+        Ok(())
+    })
+}
+
+/// Toglie i due indici; i documenti restano.
+fn actuators_down(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(async move {
+        for name in [ACTUATOR_NUMBER_INDEX, ACTUATOR_NAME_INDEX] {
+            drop_index_if_present(db, ACTUATORS_COLLECTION, name).await?;
+        }
+        Ok(())
+    })
+}
+
 pub const TELEPHONY_MIGRATIONS: MigrationSet = MigrationSet {
     owner: "yggdrasil-telephony",
     steps: &[
@@ -960,6 +992,12 @@ pub const TELEPHONY_MIGRATIONS: MigrationSet = MigrationSet {
             description: "directory per i telefoni: nessuna scrittura (down: toglie last_directory e last_personal dai telefoni, cancella il documento directory di provisioning, toglie phone_directory da personal_settings e i tasti directory da phones e phone_key_templates)",
             up: phone_directory_up,
             down: phone_directory_down,
+        },
+        MigrationStep {
+            version: 21,
+            description: "attuatori: indici unici di actuators (number, name_lower) (down: toglie gli indici)",
+            up: actuators_up,
+            down: actuators_down,
         },
     ],
 };

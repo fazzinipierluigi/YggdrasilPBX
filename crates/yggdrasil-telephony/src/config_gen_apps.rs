@@ -274,6 +274,10 @@ pub(super) fn destination_goto(slug: &str, destination: &Destination) -> String 
             "Goto({},s,1)",
             super::services::conference_context(slug, number)
         ),
+        DestinationKind::Actuator => format!(
+            "Goto({},s,1)",
+            crate::config_gen_actuators::actuator_context(slug, number)
+        ),
     }
 }
 
@@ -463,6 +467,9 @@ impl<'a> AppTargets<'a> {
             DestinationKind::Voicemail => self.boxes.contains_key(number),
             DestinationKind::VoicemailMain => true,
             DestinationKind::Conference => self.rooms.contains_key(number),
+            // Il Task 4 carica gli attuatori in `AppTargets`: finché non ci
+            // sono, la destinazione non esiste e `or_hangup` riaggancia.
+            DestinationKind::Actuator => false,
         }
     }
 

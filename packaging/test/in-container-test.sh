@@ -14735,8 +14735,8 @@ f4b_app_id=$(v_get f4b app 'd["id"]')
 check "POST /api/v1/applications f4b-gestionale -> 201, attiva, tre voci, nessun token (stato $ui_status)" \
     test "$ui_status $(v_get f4b app '(d["active"], sorted((g["module"], g["level"]) for g in d["grants"] if g["level"] != "Nessuno"), d["active_tokens"])')" \
     = "201 (True, [('ActiveCalls', 'Elenco'), ('Cdr', 'Lettura'), ('Contacts', 'Scrittura')], 0)"
-check "i grants escono per tutti i moduli concedibili (21: 20 dal pezzo 6 con Presence, più Vault della Fase 5), senza Users né Applications" \
-    test "$(v_get f4b app '(len(d["grants"]), {"Users", "Applications"} & {g["module"] for g in d["grants"]})')" = "(21, set())"
+check "i grants escono per tutti i moduli concedibili (22: 20 dal pezzo 6 con Presence, più Vault e Actuators della Fase 5), senza Users né Applications" \
+    test "$(v_get f4b app '(len(d["grants"]), {"Users", "Applications"} & {g["module"] for g in d["grants"]})')" = "(22, set())"
 ui_status=$(v_v1 f4b app-modifica PATCH "/api/v1/applications/$f4b_app_id" "$f4b_admin" '{"description":"Gestionale di prova (f4b)"}')
 f4b_show app-modifica "$ui_status"
 check "PATCH della descrizione -> 200 (stato $ui_status)" \

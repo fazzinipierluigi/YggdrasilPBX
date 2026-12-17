@@ -264,6 +264,9 @@ pub enum DestinationType {
     VoicemailMain,
     /// Sala di conferenza.
     Conference,
+    /// Attuatore (sequenza di passi). Non è ancora fra le scelte
+    /// ([`DestinationType::ALL`]): le offre il selettore del Task 8.
+    Actuator,
     /// Destinazione che il pannello non sa leggere: mostrata come tale, mai
     /// fra le scelte ([`DestinationType::ALL`]) né riscritta.
     Unsupported,
@@ -296,6 +299,7 @@ impl DestinationType {
             DestinationType::Voicemail => "voicemail",
             DestinationType::VoicemailMain => "voicemail_main",
             DestinationType::Conference => "conference",
+            DestinationType::Actuator => "actuator",
             DestinationType::Unsupported => "unsupported",
         }
     }
@@ -318,6 +322,7 @@ impl DestinationType {
             DestinationType::Voicemail => "Casella vocale",
             DestinationType::VoicemailMain => "Accesso alla casella",
             DestinationType::Conference => "Conferenza",
+            DestinationType::Actuator => "Attuatore",
             DestinationType::Unsupported => "Non gestita dal pannello",
         }
     }
@@ -332,6 +337,7 @@ impl DestinationType {
             DestinationType::Sound => format!("/{tenant}/admin/sounds/{number}"),
             DestinationType::Voicemail => format!("/{tenant}/admin/voicemail/{number}"),
             DestinationType::Conference => format!("/{tenant}/admin/conferences/{number}"),
+            DestinationType::Actuator => format!("/{tenant}/admin/actuators/{number}"),
             DestinationType::Hangup
             | DestinationType::External
             | DestinationType::VoicemailMain

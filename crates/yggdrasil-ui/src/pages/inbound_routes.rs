@@ -91,6 +91,7 @@ fn can_open(permissions: &Permissions, kind: DestinationType) -> bool {
         DestinationType::Hangup
         | DestinationType::External
         | DestinationType::VoicemailMain
+        | DestinationType::Actuator
         | DestinationType::Unsupported => {
             return false;
         }

@@ -8,11 +8,13 @@
 // `write!` sul buffer invece di `push_str(&format!(…))` (T-10).
 #![warn(clippy::format_push_string)]
 
+pub mod actuator;
 pub mod astdb;
 pub mod cdr;
 pub mod class_of_service;
 pub mod conference;
 pub mod config_gen;
+pub mod config_gen_actuators;
 pub mod config_gen_contacts;
 pub mod contacts;
 pub mod context_names;

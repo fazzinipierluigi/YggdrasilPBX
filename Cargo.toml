@@ -171,6 +171,9 @@ age = { version = "0.13.0", default-features = false }
 chacha20poly1305 = "0.10.1"
 hkdf = "0.12.4"
 zeroize = "1.9.0"
+# Motore dei passi degli attuatori (Fase 5, pezzo 2): espressioni regolari
+# delle condizioni `regex`, con `size_limit` (già nel Cargo.lock, indiretta).
+regex = "1.13.1"
 
 # Build di sviluppo e test: solo le tabelle delle righe (backtrace con file e
 # riga) per i crate del workspace, nessun debuginfo per le dipendenze. Con il

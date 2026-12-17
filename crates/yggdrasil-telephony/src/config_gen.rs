@@ -2069,7 +2069,8 @@ impl InboundTargets<'_> {
             | DestinationKind::Hangup
             | DestinationKind::External
             | DestinationKind::Voicemail
-            | DestinationKind::VoicemailMain => self
+            | DestinationKind::VoicemailMain
+            | DestinationKind::Actuator => self
                 .apps
                 .exists(destination)
                 .then(|| self.apps.steps(owner, destination, class)),

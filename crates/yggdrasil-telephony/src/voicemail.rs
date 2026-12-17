@@ -136,31 +136,7 @@ pub(crate) fn validate_secret_pin(pin: &Secret, what: &str) -> Result<(), Teleph
     }
 }
 
-/// Saluto della destinazione `voicemail`: i comandi `u`, `b` e `s` di
-/// `VoiceMail()`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[serde(rename_all = "snake_case")]
-pub enum Greeting {
-    /// «Non disponibile» (`u`).
-    #[default]
-    Unavailable,
-    /// «Occupato» (`b`).
-    Busy,
-    /// Nessun saluto, solo il bip (`s`).
-    None,
-}
-
-impl Greeting {
-    /// Il comando di `VoiceMail(casella@context,comando)`.
-    pub fn flag(self) -> &'static str {
-        match self {
-            Greeting::Unavailable => "u",
-            Greeting::Busy => "b",
-            Greeting::None => "s",
-        }
-    }
-}
+pub use yggdrasil_wire::destination::Greeting;
 
 /// Casella vocale di un interno.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
