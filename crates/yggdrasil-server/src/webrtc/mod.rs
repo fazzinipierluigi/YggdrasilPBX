@@ -483,7 +483,16 @@ impl Connection {
         let end = self.serve(&mut browser, &mut upstream).await;
         release(&self.key, self.id);
         if let Some(mut upstream) = upstream {
-            let _ = tokio::time::timeout(self.write, upstream.close(None)).await;
+            // Chiusura completa: dopo il Close si leggono le risposte ancora in
+            // arrivo fino al Close di Asterisk. Un socket chiuso con dati non
+            // letti manda un RST, e il RST fa scartare ad Asterisk i frame
+            // inoltrati poco prima e non ancora letti (visto in CI su
+            // `violations_close_1008_with_audit`).
+            let _ = tokio::time::timeout(self.write, async {
+                let _ = upstream.close(None).await;
+                while let Some(Ok(_)) = upstream.next().await {}
+            })
+            .await;
         }
         let code = match &end {
             Err(Some(close)) => close.code,
