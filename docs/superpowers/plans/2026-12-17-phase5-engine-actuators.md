@@ -256,12 +256,12 @@ Scelte che la spec lascia aperte, nel formato della spec (§24). Numerate `P` pe
 - Consumes: Task 7 (`services::actuators::*`, `SecretInUse { references }`), tipi di P10, `services::vault::list` per il `Select` delle credenziali, la libreria degli audio, `DestinationChoices`.
 - Produces: `ActuatorsBackend` (campo `actuators` di `ManageBackend`) con le sette operazioni; voce «Attuatori» nel gruppo «Automazioni» dopo «Credenziali»; pagine del §18 (elenco, `Tabs` «Passi»/«Impostazioni»/«Esecuzioni», editor a lista con rami, `Sheet` per tipo, errori del 422 tradotti per percorso, `Alert` dei `problems`); «Attuatore» in `DestinationChoices` e nel selettore condiviso; il dialogo di cancellazione della pagina «Credenziali» mostra l'elenco strutturato di `in_use`.
 
-- [ ] **Step 1: Test.** `ui_actuators_requires_module` (senza `Actuators: Elenco` la voce non c'è e le server function rispondono 403); `ui_actuators_crud_and_rows` (creazione, modifica dei passi con un errore → righe coi percorsi, cancellazione con `in_use` strutturato); `ui_runs_masked_without_personal_data`; `ui_credentials_select_needs_vault_list`; `ui_routes_declared` e `ui_server_fns_match_declarations` passano.
-- [ ] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server ui_actuators:: ui_routes ui_server_fns`. Atteso: FAIL.
-- [ ] **Step 3: Implementare** pagine, editor e selettori con soli componenti rust-ui; traduzione dei percorsi («Passo 3 → Allora → passo 1: …») in `crates/yggdrasil-ui/src/actuators.rs`, condivisa con la TUI.
-- [ ] **Step 4: Eseguire e vedere passare.** Lo stesso comando, più `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server ui_vault:: ui_call_apps:: ui_routing::` e `timeout -s KILL 900 cargo check -p yggdrasil-ui --features ssr` (e `hydrate` se il target `wasm32` è installato; altrimenti scriverlo nel resoconto). Atteso: PASS.
-- [ ] **Step 5: fmt e clippy puliti**
-- [ ] **Step 6: Commit.** `feat(ui): pagina Attuatori con editor dei passi`
+- [x] **Step 1: Test.** `ui_actuators_requires_module` (senza `Actuators: Elenco` la voce non c'è e le server function rispondono 403); `ui_actuators_crud_and_rows` (creazione, modifica dei passi con un errore → righe coi percorsi, cancellazione con `in_use` strutturato); `ui_runs_masked_without_personal_data`; `ui_credentials_select_needs_vault_list`; `ui_routes_declared` e `ui_server_fns_match_declarations` passano.
+- [x] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server ui_actuators:: ui_routes ui_server_fns`. Atteso: FAIL.
+- [x] **Step 3: Implementare** pagine, editor e selettori con soli componenti rust-ui; traduzione dei percorsi («Passo 3 → Allora → passo 1: …») in `crates/yggdrasil-ui/src/actuators.rs`, condivisa con la TUI.
+- [x] **Step 4: Eseguire e vedere passare.** Lo stesso comando, più `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server ui_vault:: ui_call_apps:: ui_routing::` e `timeout -s KILL 900 cargo check -p yggdrasil-ui --features ssr` (e `hydrate` se il target `wasm32` è installato; altrimenti scriverlo nel resoconto). Atteso: PASS.
+- [x] **Step 5: fmt e clippy puliti**
+- [x] **Step 6: Commit.** `feat(ui): pagina Attuatori con editor dei passi`
 
 ### Task 9: TUI (dopo i Task 6 e 8)
 
