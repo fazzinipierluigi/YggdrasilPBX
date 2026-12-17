@@ -35,9 +35,7 @@ fn options_of(
         DestinationType::Voicemail => choices.voicemail.clone(),
         DestinationType::Conference => choices.conferences.clone(),
         DestinationType::Actuator => choices.actuators.clone(),
-        // L'elenco arriva col Task 6 del piano: fino ad allora il nome si
-        // scrive.
-        DestinationType::DynamicRoute => None,
+        DestinationType::DynamicRoute => choices.dynamic_routes.clone(),
         DestinationType::Hangup
         | DestinationType::External
         | DestinationType::VoicemailMain

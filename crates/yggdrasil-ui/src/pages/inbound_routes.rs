@@ -29,11 +29,11 @@ use crate::pages::record_option::{RecordKind, RecordOptionCard};
 use crate::pages::route_rules::{rules_outcome, schedule_names};
 use crate::pages::{PageHeader, TenantShell, path_param};
 use crate::server::{
-    ANY_DID, AccessLevel, DestinationChoices, DestinationOption, DestinationType,
-    InboundFormOptions, InboundRouteCreate, InboundRouteDelete, InboundRouteList, InboundRouteRow,
-    InboundRouteUpdate, InboundRulesView, ManageError, Permissions, RuleDestination,
-    current_permissions, inbound_route_get, inbound_route_options, inbound_route_rules,
-    inbound_routes_list, schedules_list,
+    ANY_DID, AccessLevel, DestinationOption, DestinationType, InboundFormOptions,
+    InboundRouteCreate, InboundRouteDelete, InboundRouteList, InboundRouteRow, InboundRouteUpdate,
+    InboundRulesView, ManageError, Permissions, RuleDestination, current_permissions,
+    inbound_route_get, inbound_route_options, inbound_route_rules, inbound_routes_list,
+    schedules_list,
 };
 use crate::server::{RefusedExit, inbound_route_refused};
 use icons::PhoneIncoming;
@@ -89,9 +89,8 @@ fn can_open(permissions: &Permissions, kind: DestinationType) -> bool {
         DestinationType::Voicemail => permissions.voicemail,
         DestinationType::Conference => permissions.conferences,
         DestinationType::Actuator => permissions.actuators,
-        // Il permesso del pannello arriva col Task 6 del piano.
-        DestinationType::DynamicRoute
-        | DestinationType::Hangup
+        DestinationType::DynamicRoute => permissions.dynamic_routes,
+        DestinationType::Hangup
         | DestinationType::External
         | DestinationType::VoicemailMain
         | DestinationType::Unsupported => {
@@ -468,20 +467,11 @@ fn DestinationField(
     rules_external: Signal<bool>,
     error: Signal<Option<ManageError>>,
 ) -> impl IntoView {
-    let classes = options.classes.clone();
-    let choices = StoredValue::new(DestinationChoices {
-        extensions: options.extensions,
-        queues: options.queues,
-        ivrs: options.ivrs,
-        ring_groups: options.ring_groups,
-        sounds: options.sounds,
-        // Le rotte in entrata non portano ancora caselle e sale fra le
-        // scelte: si scrive il numero.
-        voicemail: None,
-        conferences: None,
-        actuators: None,
-        classes: options.classes,
-    });
+    // Le scelte del costruttore comune (Ruling 10 del pezzo 3): caselle,
+    // sale, attuatori e instradamenti dinamici compresi, ognuno col suo
+    // permesso.
+    let classes = options.choices.classes.clone();
+    let choices = StoredValue::new(options.choices);
     let first = RuleDestination {
         number: if initial.number.is_empty() && initial.kind == DestinationType::Extension.value() {
             choices
@@ -836,17 +826,7 @@ pub fn InboundRouteEditor(
     };
     let choices = schedules.map(|schedules| InboundRuleChoices {
         schedules,
-        destinations: DestinationChoices {
-            extensions: options.extensions.clone(),
-            queues: options.queues.clone(),
-            ivrs: options.ivrs.clone(),
-            ring_groups: options.ring_groups.clone(),
-            sounds: options.sounds.clone(),
-            voicemail: None,
-            conferences: None,
-            actuators: None,
-            classes: options.classes.clone(),
-        },
+        destinations: options.choices.clone(),
     });
     let rules_card = rules_card(choices, tenant.clone(), name.clone());
     let update = ServerAction::<InboundRouteUpdate>::new();

@@ -123,7 +123,7 @@ fn fail(error: ServiceError) -> ManageError {
 }
 
 /// Un campo del corpo non valido: 422 con il messaggio del campo.
-fn rejected(field: &str, message: &str) -> ManageError {
+pub(crate) fn rejected(field: &str, message: &str) -> ManageError {
     with_status(
         StatusCode::UNPROCESSABLE_ENTITY,
         ManageError::at(field, message),
@@ -131,7 +131,7 @@ fn rejected(field: &str, message: &str) -> ManageError {
 }
 
 /// Le righe d'errore dei passi, come le vede l'editor.
-fn rows_of(rows: Vec<yggdrasil_heimdall::error::StepIssue>) -> Vec<StepIssueRow> {
+pub(crate) fn rows_of(rows: Vec<yggdrasil_heimdall::error::StepIssue>) -> Vec<StepIssueRow> {
     rows.into_iter()
         .map(|row| StepIssueRow {
             path: row.path,
@@ -154,7 +154,7 @@ fn row_of(detail: &ActuatorDetail, last_outcome: Option<String>) -> ActuatorRow 
     }
 }
 
-fn run_row(run: FlowRunSummary) -> RunRow {
+pub(crate) fn run_row(run: FlowRunSummary) -> RunRow {
     RunRow {
         id: run.id,
         started_at: run.started_at.map_or(0, timestamp_seconds),
@@ -162,6 +162,7 @@ fn run_row(run: FlowRunSummary) -> RunRow {
         outcome: run.outcome,
         caller_number: run.caller_number,
         dialed: run.dialed,
+        fallback: run.fallback,
     }
 }
 
@@ -189,7 +190,9 @@ async fn resolve_id(guard: &TenantGuard, id_or_number: &str) -> Result<String, M
 }
 
 /// Le credenziali da scegliere in un passo `http`, solo con `Vault: Elenco`.
-async fn secret_choices(guard: &TenantGuard) -> Result<Option<Vec<SecretChoice>>, ManageError> {
+pub(crate) async fn secret_choices(
+    guard: &TenantGuard,
+) -> Result<Option<Vec<SecretChoice>>, ManageError> {
     if !guard.allowed(VAULT_ELENCO) {
         return Ok(None);
     }

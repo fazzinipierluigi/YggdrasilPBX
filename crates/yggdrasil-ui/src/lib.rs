@@ -22,6 +22,9 @@ pub mod contacts;
 /// Testi e conversioni della Web CTI, la pagina «Il mio telefono» (Fase 4,
 /// pezzo 11).
 pub mod cti;
+/// Testi e regole pure degli instradamenti dinamici (Fase 5, pezzo 3):
+/// avviso, rami aperti, messaggi; condivisi con la TUI.
+pub mod dynamic_routes;
 /// Testi del legame utente-interno (Fase 3, pezzo 7), condivisi con la TUI.
 pub mod extensions;
 /// Componenti rust-ui copiati dal registro (`ui add`): sorgente generato, non

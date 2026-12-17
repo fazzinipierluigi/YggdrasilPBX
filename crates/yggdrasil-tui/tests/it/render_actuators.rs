@@ -721,6 +721,7 @@ fn run_row(id: &str, outcome: &str) -> RunRow {
         outcome: outcome.to_string(),
         caller_number: Some("3•••".to_string()),
         dialed: Some("600".to_string()),
+        fallback: false,
     }
 }
 

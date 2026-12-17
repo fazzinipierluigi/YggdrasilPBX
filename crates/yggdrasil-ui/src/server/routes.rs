@@ -401,23 +401,17 @@ impl DestinationOption {
     }
 }
 
-/// Dati per il modulo di una rotta in entrata: ogni elenco solo a chi vede
-/// il modulo relativo (`Trunks`, `Extensions`, `Queues`: `Elenco`).
+/// Dati per il modulo di una rotta in entrata e delle sue regole orarie: i
+/// trunk (`Trunks: Elenco`) e le scelte delle destinazioni dal costruttore
+/// comune degli altri moduli (Ruling 10 del pezzo 3), ogni elenco solo a chi
+/// vede il modulo relativo.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InboundFormOptions {
     pub trunks: Option<Vec<TrunkOption>>,
-    pub extensions: Option<Vec<DestinationOption>>,
-    pub queues: Option<Vec<DestinationOption>>,
-    /// IVR, ring group, audio (solo a chi vede il modulo).
+    /// Interni, code, IVR, ring group, audio, caselle, sale, attuatori,
+    /// instradamenti dinamici e classi per le uscite esterne.
     #[serde(default)]
-    pub ivrs: Option<Vec<DestinationOption>>,
-    #[serde(default)]
-    pub ring_groups: Option<Vec<DestinationOption>>,
-    #[serde(default)]
-    pub sounds: Option<Vec<DestinationOption>>,
-    /// Classi di servizio per le uscite esterne.
-    #[serde(default)]
-    pub classes: Vec<String>,
+    pub choices: super::call_apps::DestinationChoices,
 }
 
 /// Dati del modulo di una rotta in entrata: `did` è un numero oppure

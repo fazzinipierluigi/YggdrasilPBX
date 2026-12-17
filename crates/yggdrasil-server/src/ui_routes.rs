@@ -28,11 +28,11 @@ use yggdrasil_acl::{Level, Module, RequiredPermission};
 use yggdrasil_telephony::route::{Destination, DestinationKind, MoveDirection};
 use yggdrasil_telephony::trunk::{TrunkApproval, TrunkAuthMode};
 use yggdrasil_ui::server::{
-    DestinationOption, DestinationType, INVALID_DESTINATION_TYPE, INVALID_DIRECTION,
-    INVALID_PRIORITY, INVALID_STRIP, InboundFormOptions, InboundRouteInput, InboundRouteList,
-    InboundRouteRow, LIST_CHANGED, MOVE_DOWN, MOVE_UP, ManageError, ManageFuture,
-    OutboundFormOptions, OutboundRouteDetail, OutboundRouteInput, OutboundRouteList,
-    OutboundRouteRow, RouteTrunkState, TrunkOption, UNSUPPORTED_DESTINATION,
+    DestinationType, INVALID_DESTINATION_TYPE, INVALID_DIRECTION, INVALID_PRIORITY, INVALID_STRIP,
+    InboundFormOptions, InboundRouteInput, InboundRouteList, InboundRouteRow, LIST_CHANGED,
+    MOVE_DOWN, MOVE_UP, ManageError, ManageFuture, OutboundFormOptions, OutboundRouteDetail,
+    OutboundRouteInput, OutboundRouteList, OutboundRouteRow, RouteTrunkState, TrunkOption,
+    UNSUPPORTED_DESTINATION,
 };
 
 pub const ROUTES_ELENCO: RequiredPermission = RequiredPermission {
@@ -487,50 +487,11 @@ pub fn inbound_route_get(tenant: String, name: String) -> ManageFuture<Option<In
 pub fn inbound_route_options(tenant: String) -> ManageFuture<InboundFormOptions> {
     Box::pin(async move {
         let guard = tenant_guard(&tenant, Some(ROUTES_SCRITTURA)).await?;
-        let (state, context) = (&guard.state, &guard.ctx);
         let trunks = visible_trunks(&guard).await?.map(trunk_options);
-        let extensions = if guard.allowed(EXTENSIONS_ELENCO) {
-            let extensions = extension_service::list_extensions(state, context)
-                .await
-                .map_err(|error| fail(error, Entity::InboundRoute))?;
-            Some(
-                extensions
-                    .into_iter()
-                    .map(|extension| DestinationOption {
-                        number: extension.number,
-                        display_name: extension.display_name,
-                    })
-                    .collect(),
-            )
-        } else {
-            None
-        };
-        let queues = if guard.allowed(QUEUES_ELENCO) {
-            let queues = queue_service::list_queues(state, context)
-                .await
-                .map_err(|error| fail(error, Entity::InboundRoute))?;
-            Some(
-                queues
-                    .into_iter()
-                    .map(|queue| DestinationOption {
-                        number: queue.number,
-                        display_name: queue.display_name,
-                    })
-                    .collect(),
-            )
-        } else {
-            None
-        };
-        let apps = crate::ui_call_apps::destination_lists(&guard).await?;
-        Ok(InboundFormOptions {
-            trunks,
-            extensions,
-            queues,
-            ivrs: apps.ivrs,
-            ring_groups: apps.ring_groups,
-            sounds: apps.sounds,
-            classes: apps.classes,
-        })
+        // Le scelte dal costruttore comune degli altri moduli (Ruling 10 del
+        // pezzo 3): ogni elenco solo con l'`Elenco` del suo modulo.
+        let choices = crate::ui_call_apps::destination_lists(&guard).await?;
+        Ok(InboundFormOptions { trunks, choices })
     })
 }
 

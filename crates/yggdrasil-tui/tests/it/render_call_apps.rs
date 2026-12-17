@@ -163,6 +163,7 @@ fn choices() -> DestinationChoices {
         voicemail: None,
         conferences: None,
         actuators: None,
+        dynamic_routes: None,
         classes: vec!["italia".into()],
     }
 }
@@ -320,12 +321,16 @@ fn route_options() -> InboundFormOptions {
             display_name: "Sede".into(),
             state: RouteTrunkState::Active,
         }]),
-        extensions: Some(vec![option("101", "Anna")]),
-        queues: Some(vec![option("500", "Assistenza")]),
-        ivrs: Some(vec![option("menu", "")]),
-        ring_groups: Some(vec![option("vendite", "")]),
-        sounds: Some(vec![option("benvenuto", "")]),
-        classes: vec!["italia".into()],
+        // Ruling 10 del pezzo 3: le scelte del costruttore comune.
+        choices: DestinationChoices {
+            extensions: Some(vec![option("101", "Anna")]),
+            queues: Some(vec![option("500", "Assistenza")]),
+            ivrs: Some(vec![option("menu", "")]),
+            ring_groups: Some(vec![option("vendite", "")]),
+            sounds: Some(vec![option("benvenuto", "")]),
+            classes: vec!["italia".into()],
+            ..DestinationChoices::default()
+        },
     }
 }
 

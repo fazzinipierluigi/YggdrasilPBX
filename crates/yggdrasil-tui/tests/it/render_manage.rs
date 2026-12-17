@@ -1145,9 +1145,12 @@ fn inbound_options(lists: bool) -> Value {
     };
     to_json(&InboundFormOptions {
         trunks: Some(vec![sede()]),
-        extensions: destinations("100", "Mario"),
-        queues: destinations("500", "Assistenza"),
-        ..InboundFormOptions::default()
+        // Ruling 10 del pezzo 3: le scelte del costruttore comune.
+        choices: yggdrasil_ui::server::DestinationChoices {
+            extensions: destinations("100", "Mario"),
+            queues: destinations("500", "Assistenza"),
+            ..Default::default()
+        },
     })
 }
 

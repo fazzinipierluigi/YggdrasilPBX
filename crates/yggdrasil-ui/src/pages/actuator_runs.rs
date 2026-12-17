@@ -1,5 +1,8 @@
 //! Registro delle esecuzioni di un attuatore (Fase 5, pezzo 2, spec §14 e
-//! §18): la scheda «Esecuzioni» di `/{t}/admin/actuators/{id}`.
+//! §18) o di un instradamento dinamico (pezzo 3, spec §17): la scheda
+//! «Esecuzioni» di `/{t}/admin/actuators/{id}` e di
+//! `/{t}/admin/dynamic-routes/{id}`. Per gli instradamenti c'è in più la
+//! colonna «Ripiego» e la destinazione finale nell'esecuzione aperta.
 //!
 //! L'elenco (dalla più recente, per sette giorni) si filtra per esito; una
 //! riga apre l'esecuzione sopra l'elenco (`?scheda=esecuzioni&esecuzione=…`)
@@ -15,13 +18,16 @@ use crate::components::ui::select_native::SelectNative;
 use crate::components::ui::table::{
     Table, TableBody, TableCell, TableHead, TableHeader, TableRow, TableWrapper,
 };
+use crate::dynamic_routes as route_texts;
 use crate::pages::dashboard::format_restart;
+use crate::pages::flow_steps::FlowKind;
 use crate::pages::manage::{
     EmptyState, ErrorAlert, GridColumn, ListGrid, Loading, SectionCard, encode_query,
     link_button_class,
 };
 use crate::server::{
-    RunDetailView, RunRow, RunStepRow, RunsPage, ui_actuator_run, ui_actuator_runs,
+    DestinationType, RunDetailView, RunRow, RunStepRow, RunsPage, ui_actuator_run,
+    ui_actuator_runs, ui_dynamic_route_run, ui_dynamic_route_runs,
 };
 use leptos::prelude::*;
 use std::sync::Arc;
@@ -40,24 +46,33 @@ pub fn run_id_param(value: Option<String>) -> Option<String> {
     })
 }
 
-fn runs_href(tenant: &str, id: &str, outcome: &str) -> String {
-    let mut href = format!("/{tenant}/admin/actuators/{id}?scheda=esecuzioni");
+/// La pagina del flusso: `/{t}/admin/actuators/{id}` o
+/// `/{t}/admin/dynamic-routes/{id}`.
+fn flow_href(kind: FlowKind, tenant: &str, id: &str) -> String {
+    match kind {
+        FlowKind::Actuator => format!("/{tenant}/admin/actuators/{id}"),
+        FlowKind::DynamicRoute => format!("/{tenant}/admin/dynamic-routes/{id}"),
+    }
+}
+
+fn runs_href(kind: FlowKind, tenant: &str, id: &str, outcome: &str) -> String {
+    let mut href = format!("{}?scheda=esecuzioni", flow_href(kind, tenant, id));
     if !outcome.is_empty() {
         href.push_str(&format!("&stato={outcome}"));
     }
     href
 }
 
-fn next_href(tenant: &str, id: &str, outcome: &str, cursor: &str) -> String {
+fn next_href(kind: FlowKind, tenant: &str, id: &str, outcome: &str, cursor: &str) -> String {
     format!(
         "{}&dopo={}",
-        runs_href(tenant, id, outcome),
+        runs_href(kind, tenant, id, outcome),
         encode_query(cursor)
     )
 }
 
-fn open_href(tenant: &str, id: &str, outcome: &str, run: &str) -> String {
-    format!("{}&esecuzione={run}", runs_href(tenant, id, outcome))
+fn open_href(kind: FlowKind, tenant: &str, id: &str, outcome: &str, run: &str) -> String {
+    format!("{}&esecuzione={run}", runs_href(kind, tenant, id, outcome))
 }
 
 fn outcome_badge(code: &str) -> AnyView {
@@ -87,16 +102,20 @@ pub fn RunsTab(
     outcome: String,
     after: String,
     run: Option<String>,
+    #[prop(default = FlowKind::Actuator)] kind: FlowKind,
 ) -> impl IntoView {
-    let data = OnceResource::new(ui_actuator_runs(
-        tenant.clone(),
-        id.clone(),
-        after,
-        outcome.clone(),
-    ));
-    let detail = run
-        .clone()
-        .map(|run_id| OnceResource::new(ui_actuator_run(tenant.clone(), id.clone(), run_id)));
+    let (t, i, o) = (tenant.clone(), id.clone(), outcome.clone());
+    let data = match kind {
+        FlowKind::Actuator => OnceResource::new(ui_actuator_runs(t, i, after, o)),
+        FlowKind::DynamicRoute => OnceResource::new(ui_dynamic_route_runs(t, i, after, o)),
+    };
+    let detail = run.clone().map(|run_id| {
+        let (t, i) = (tenant.clone(), id.clone());
+        match kind {
+            FlowKind::Actuator => OnceResource::new(ui_actuator_run(t, i, run_id)),
+            FlowKind::DynamicRoute => OnceResource::new(ui_dynamic_route_run(t, i, run_id)),
+        }
+    });
     let detail_context = (tenant.clone(), id.clone(), outcome.clone());
     view! {
         <div class="flex flex-col gap-3" data-name="RunsTab">
@@ -106,7 +125,7 @@ pub fn RunsTab(
                     Suspend::new(async move {
                         match data.await {
                             Ok(page) => {
-                                view! { <RunsBody page=page tenant=tenant id=id outcome=outcome /> }
+                                view! { <RunsBody page=page tenant=tenant id=id outcome=outcome kind=kind /> }
                                     .into_any()
                             }
                             Err(error) => {
@@ -126,7 +145,7 @@ pub fn RunsTab(
                                 Suspend::new(async move {
                                     match detail.await {
                                         Ok(view) => {
-                                            view! { <RunDetail view=view tenant=tenant id=id outcome=outcome /> }
+                                            view! { <RunDetail view=view tenant=tenant id=id outcome=outcome kind=kind /> }
                                                 .into_any()
                                         }
                                         Err(error) => {
@@ -144,9 +163,15 @@ pub fn RunsTab(
 }
 
 #[component]
-fn RunsBody(page: RunsPage, tenant: String, id: String, outcome: String) -> impl IntoView {
+fn RunsBody(
+    page: RunsPage,
+    tenant: String,
+    id: String,
+    outcome: String,
+    kind: FlowKind,
+) -> impl IntoView {
     let filter = {
-        let action = format!("/{tenant}/admin/actuators/{id}");
+        let action = flow_href(kind, &tenant, &id);
         let current = outcome.clone();
         let value = RwSignal::new(outcome.clone());
         let on_change =
@@ -190,7 +215,7 @@ fn RunsBody(page: RunsPage, tenant: String, id: String, outcome: String) -> impl
         }
     });
     let next = page.next_after.clone().map(|cursor| {
-        let href = next_href(&tenant, &id, &outcome, &cursor);
+        let href = next_href(kind, &tenant, &id, &outcome, &cursor);
         view! {
             <div>
                 <a href=href rel="external" class=link_button_class(ButtonVariant::Outline)>
@@ -203,18 +228,29 @@ fn RunsBody(page: RunsPage, tenant: String, id: String, outcome: String) -> impl
         view! { <EmptyState title=texts::NO_RUNS_TITLE description=texts::NO_RUNS_DESCRIPTION /> }
             .into_any()
     } else {
-        let columns = vec![
+        let mut columns = vec![
             GridColumn::new("started", texts::COL_STARTED, 200)
                 .primary()
                 .class("tabular-nums"),
             GridColumn::new("outcome", texts::COL_OUTCOME, 220),
+        ];
+        // Gli instradamenti dicono se la chiamata è andata al ripiego.
+        if kind == FlowKind::DynamicRoute {
+            columns.push(GridColumn::new("fallback", route_texts::COL_FALLBACK, 100));
+        }
+        columns.extend([
             GridColumn::new("duration", texts::COL_DURATION, 100).class("tabular-nums"),
             GridColumn::new("caller", texts::COL_CALLER, 170).class("font-mono"),
             GridColumn::new("dialed", texts::COL_DIALED, 170).class("font-mono"),
-        ];
+        ]);
         let cell = Arc::new(|row: &RunRow, column: &'static str| match column {
             "started" => format_restart(row.started_at).into_any(),
             "outcome" => outcome_badge(&row.outcome),
+            "fallback" if row.fallback => view! {
+                <Badge variant=BadgeVariant::Outline>{route_texts::FALLBACK_YES}</Badge>
+            }
+            .into_any(),
+            "fallback" => texts::NONE.into_any(),
             "duration" => duration_label(row.duration_ms).into_any(),
             "caller" => row
                 .caller_number
@@ -230,7 +266,7 @@ fn RunsBody(page: RunsPage, tenant: String, id: String, outcome: String) -> impl
         let key = Arc::new(|row: &RunRow| row.id.clone());
         let href = {
             let (tenant, id, outcome) = (tenant.clone(), id.clone(), outcome.clone());
-            Arc::new(move |row: &RunRow| Some(open_href(&tenant, &id, &outcome, &row.id)))
+            Arc::new(move |row: &RunRow| Some(open_href(kind, &tenant, &id, &outcome, &row.id)))
         };
         view! {
             <ListGrid
@@ -269,15 +305,30 @@ fn Fact(label: &'static str, children: Children) -> impl IntoView {
 
 /// L'esecuzione aperta: dati generali e passi eseguiti.
 #[component]
-fn RunDetail(view: RunDetailView, tenant: String, id: String, outcome: String) -> impl IntoView {
+fn RunDetail(
+    view: RunDetailView,
+    tenant: String,
+    id: String,
+    outcome: String,
+    kind: FlowKind,
+) -> impl IntoView {
     let run = view.run;
     let summary = run.summary;
+    let fallback = summary.fallback;
     let destination = run.destination.map(|destination| {
         view! {
             <Fact label=texts::RUN_DESTINATION>
-                {format!("{} {}", destination.kind.as_storage_str(), destination.number)}
+                {destination_text(destination.kind.as_storage_str(), &destination.number)}
             </Fact>
         }
+    });
+    let fallback = (kind == FlowKind::DynamicRoute).then(|| {
+        let label = if fallback {
+            route_texts::FALLBACK_YES
+        } else {
+            texts::NONE
+        };
+        view! { <Fact label=route_texts::COL_FALLBACK>{label}</Fact> }
     });
     let error = run.error.map(|error| {
         let step = texts::step_path_label(&error.step);
@@ -320,7 +371,7 @@ fn RunDetail(view: RunDetailView, tenant: String, id: String, outcome: String) -
         }
         .into_any()
     };
-    let close = runs_href(&tenant, &id, &outcome);
+    let close = runs_href(kind, &tenant, &id, &outcome);
     view! {
         <div data-name="RunDetail">
             <SectionCard title=texts::RUN_TITLE>
@@ -337,6 +388,7 @@ fn RunDetail(view: RunDetailView, tenant: String, id: String, outcome: String) -
                             {summary.dialed.unwrap_or_else(|| texts::NONE.to_string())}
                         </Fact>
                         <Fact label=texts::RUN_CALL_ID>{run.call_id}</Fact>
+                        {fallback}
                         {destination}
                         {error}
                     </div>
@@ -352,6 +404,17 @@ fn RunDetail(view: RunDetailView, tenant: String, id: String, outcome: String) -
         </div>
     }
     .into_any()
+}
+
+/// Una destinazione del registro in italiano («Coda 600»); un tipo che il
+/// pannello non conosce resta col suo codice.
+fn destination_text(kind: &str, number: &str) -> String {
+    let label = DestinationType::from_value(kind).map_or(kind, |kind| kind.label());
+    if number.is_empty() {
+        label.to_string()
+    } else {
+        format!("{label} {number}")
+    }
 }
 
 /// Una riga di un passo eseguito, con richiesta, risposta e variabili.
@@ -469,18 +532,30 @@ mod tests {
 
     #[test]
     fn links_keep_the_filter() {
+        let actuator = FlowKind::Actuator;
         assert_eq!(
-            runs_href("acme", "a1", "failed"),
+            runs_href(actuator, "acme", "a1", "failed"),
             "/acme/admin/actuators/a1?scheda=esecuzioni&stato=failed"
         );
         assert_eq!(
-            open_href("acme", "a1", "", "r1"),
+            open_href(actuator, "acme", "a1", "", "r1"),
             "/acme/admin/actuators/a1?scheda=esecuzioni&esecuzione=r1"
         );
         assert_eq!(
-            next_href("acme", "a1", "", "1 2"),
+            next_href(actuator, "acme", "a1", "", "1 2"),
             "/acme/admin/actuators/a1?scheda=esecuzioni&dopo=1%202"
         );
+        assert_eq!(
+            runs_href(FlowKind::DynamicRoute, "acme", "r1", ""),
+            "/acme/admin/dynamic-routes/r1?scheda=esecuzioni"
+        );
+    }
+
+    #[test]
+    fn destinations_read_in_italian() {
+        assert_eq!(destination_text("queue", "600"), "Coda 600");
+        assert_eq!(destination_text("hangup", ""), "Riaggancia");
+        assert_eq!(destination_text("altro", "1"), "altro 1");
     }
 
     #[test]

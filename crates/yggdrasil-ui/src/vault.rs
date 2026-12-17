@@ -149,11 +149,13 @@ pub const IN_USE: &str = "La credenziale è usata da altri elementi: toglila pri
 /// Intestazione dell'elenco di chi usa la credenziale.
 pub const IN_USE_LIST: &str = "Usata da";
 
-/// Chi usa un segreto come voce dell'elenco: «Attuatore 600 Cancello». Un
+/// Chi usa un segreto come voce dell'elenco: «Attuatore 600 Cancello»,
+/// «Instradamento dinamico cattivi_pagatori». Un
 /// tipo che il pannello non conosce lascia il codice.
 pub fn usage_label(kind: &str, name: &str) -> String {
     match kind {
         "actuator" => format!("Attuatore {name}"),
+        "dynamic_route" => crate::dynamic_routes::usage_label(name),
         other => format!("{other} {name}"),
     }
 }
@@ -175,6 +177,10 @@ mod tests {
         assert_eq!(
             usage_label("actuator", "600 Cancello"),
             "Attuatore 600 Cancello"
+        );
+        assert_eq!(
+            usage_label("dynamic_route", "f5c_moroso"),
+            "Instradamento dinamico f5c_moroso"
         );
         assert_eq!(usage_label("altro", "x"), "altro x");
     }

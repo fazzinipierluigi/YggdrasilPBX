@@ -34,8 +34,8 @@ use icons::{
     ChevronsUpDown, DatabaseBackup, FileCog, HardDriveDownload, Headset, History, KeyRound,
     LayoutDashboard, ListOrdered, LockKeyhole, Megaphone, Mic, Moon, Network, PanelLeft, Phone,
     PhoneCall, PhoneIncoming, PhoneOutgoing, Presentation, Server, Settings, ShieldAlert,
-    ShieldCheck, ShieldUser, Smartphone, SquareParking, Sun, Table as TableIcon, UserRound, Users,
-    Vault, Voicemail, Workflow, Zap,
+    ShieldCheck, ShieldUser, Signpost, Smartphone, SquareParking, Sun, Table as TableIcon,
+    UserRound, Users, Vault, Voicemail, Workflow, Zap,
 };
 use leptos::prelude::*;
 
@@ -156,6 +156,8 @@ pub enum NavIcon {
     Vault,
     /// Attuatori (gruppo «Automazioni»).
     Actuators,
+    /// Instradamenti dinamici (gruppo «Automazioni»).
+    DynamicRoutes,
     /// Tenant della piattaforma e i loro utenti.
     Tenants,
 }
@@ -195,7 +197,7 @@ impl NavIcon {
             Self::Users | Self::Roles | Self::PersonalTokens | Self::Applications => {
                 crate::users::NAV_GROUP
             }
-            Self::Vault | Self::Actuators => crate::vault::NAV_GROUP,
+            Self::Vault | Self::Actuators | Self::DynamicRoutes => crate::vault::NAV_GROUP,
         }
     }
 
@@ -237,6 +239,7 @@ impl NavIcon {
             Self::Applications => view! { <Blocks /> }.into_any(),
             Self::Vault => view! { <Vault /> }.into_any(),
             Self::Actuators => view! { <Zap /> }.into_any(),
+            Self::DynamicRoutes => view! { <Signpost /> }.into_any(),
             Self::Tenants => view! { <Building2 /> }.into_any(),
         }
     }
@@ -504,9 +507,9 @@ fn users_nav_group(tenant: &str, permissions: &Permissions) -> Option<NavGroup> 
     })
 }
 
-/// Il gruppo «Automazioni» (Fase 5): «Credenziali» con `Vault: Elenco` e
-/// «Attuatori» con `Actuators: Elenco` (lo stesso permesso delle pagine); gli
-/// instradamenti dinamici del pezzo successivo si aggiungono qui. Senza voci
+/// Il gruppo «Automazioni» (Fase 5): «Credenziali» con `Vault: Elenco`,
+/// «Attuatori» con `Actuators: Elenco` e «Instradamenti dinamici» con
+/// `DynamicRoutes: Elenco` (gli stessi permessi delle pagine). Senza voci
 /// non compare; la TUI non ha i gruppi, quindi [`tenant_nav`] non cambia.
 fn automations_nav_group(tenant: &str, permissions: &Permissions) -> Option<NavGroup> {
     let mut items = Vec::new();
@@ -522,6 +525,13 @@ fn automations_nav_group(tenant: &str, permissions: &Permissions) -> Option<NavG
             format!("/{tenant}/admin/actuators"),
             crate::actuators::TITLE,
             NavIcon::Actuators,
+        ));
+    }
+    if permissions.dynamic_routes >= AccessLevel::Elenco {
+        items.push(NavItem::new(
+            format!("/{tenant}/admin/dynamic-routes"),
+            crate::dynamic_routes::TITLE,
+            NavIcon::DynamicRoutes,
         ));
     }
     (!items.is_empty()).then_some(NavGroup {
@@ -1483,6 +1493,40 @@ mod nav_tests {
             super::tenant_nav("acme", &Permissions::all(AccessLevel::Scrittura))
                 .iter()
                 .all(|item| item.icon != NavIcon::Actuators)
+        );
+    }
+
+    /// «Instradamenti dinamici» segue «Attuatori» nel gruppo «Automazioni»,
+    /// con `DynamicRoutes: Elenco`.
+    #[test]
+    fn dynamic_routes_follow_actuators_in_the_automations_group() {
+        let group = |permissions: &Permissions| {
+            tenant_nav_groups("acme", permissions)
+                .into_iter()
+                .find(|group| group.label == "Automazioni")
+        };
+        let only = Permissions {
+            dynamic_routes: AccessLevel::Elenco,
+            ..Permissions::default()
+        };
+        let items = group(&only).unwrap().items;
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].href, "/acme/admin/dynamic-routes");
+        assert_eq!(items[0].label, "Instradamenti dinamici");
+        let labels: Vec<&str> = group(&Permissions::all(AccessLevel::Elenco))
+            .unwrap()
+            .items
+            .iter()
+            .map(|i| i.label)
+            .collect();
+        assert_eq!(
+            labels,
+            ["Credenziali", "Attuatori", "Instradamenti dinamici"]
+        );
+        assert!(
+            super::tenant_nav("acme", &Permissions::all(AccessLevel::Scrittura))
+                .iter()
+                .all(|item| item.icon != NavIcon::DynamicRoutes)
         );
     }
 

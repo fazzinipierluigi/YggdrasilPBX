@@ -64,6 +64,7 @@ pub const MANAGE_BACKEND: ManageBackend = ManageBackend {
     webhooks: crate::ui_webhooks::BACKEND,
     vault: crate::ui_vault::BACKEND,
     actuators: crate::ui_actuators::BACKEND,
+    dynamic_routes: crate::ui_dynamic_routes::BACKEND,
     firmware: crate::ui_firmware::BACKEND,
     sip_tls: crate::ui_sip_tls::BACKEND,
     call_apps: crate::ui_call_apps::BACKEND,
@@ -291,10 +292,11 @@ pub fn manage_error(error: ServiceError, entity: Entity) -> (StatusCode, ManageE
         ServiceError::StepsInvalid { .. } => {
             ManageError::at("steps", yggdrasil_ui::actuators::INVALID_STEPS)
         }
-        // Catena di instradamenti dinamici troppo lunga (pezzo 3 §11): il
-        // percorso, già nostro e senza valori.
-        ServiceError::ChainTooLong { path } => {
-            ManageError::general(&crate::services::chain_too_long_message(&path))
+        // Catena di instradamenti dinamici troppo lunga (pezzo 3 §11),
+        // anche da IVR, rotte e altri scrittori: il testo condiviso con la
+        // TUI; il percorso resta nella risposta della v1.
+        ServiceError::ChainTooLong { .. } => {
+            ManageError::general(yggdrasil_ui::dynamic_routes::CHAIN_TOO_LONG)
         }
     };
     (status, error)

@@ -305,6 +305,36 @@ pub(crate) async fn choices(guard: &TenantGuard) -> Result<DestinationChoices, M
     } else {
         None
     };
+    let route_rows = if guard.allowed(crate::ui_dynamic_routes::DYNAMIC_ROUTES_ELENCO) {
+        let mut rows = Vec::new();
+        let mut after = None;
+        loop {
+            let page = crate::services::dynamic_routes::list(
+                state,
+                context,
+                crate::services::page::PageRequest {
+                    limit: 200,
+                    after: after.take(),
+                },
+                None,
+                None,
+            )
+            .await
+            .map_err(bad)?;
+            rows.extend(
+                page.items
+                    .into_iter()
+                    .map(|row| option(row.name, row.description)),
+            );
+            match page.next_after {
+                Some(next) => after = Some(next),
+                None => break,
+            }
+        }
+        Some(rows)
+    } else {
+        None
+    };
     let classes = classes::list(state, context)
         .await
         .map_err(bad)?
@@ -320,6 +350,7 @@ pub(crate) async fn choices(guard: &TenantGuard) -> Result<DestinationChoices, M
         voicemail: boxes,
         conferences: rooms,
         actuators: actuator_rows,
+        dynamic_routes: route_rows,
         classes,
     })
 }

@@ -35,8 +35,9 @@ const FORM: &str = "inbound-rules-form";
 pub const RULES_DESCRIPTION: &str = "Vince la prima regola il cui orario vale in quel momento; se nessuna vale, la chiamata va alla destinazione «altrimenti» dei dati della rotta.";
 
 /// Dati per modificare le regole (con `Routes: Scrittura`): gli orari del
-/// tenant e interni e code da scegliere (ognuno solo con `Elenco` sul suo
-/// modulo, altrimenti il numero si scrive).
+/// tenant e le scelte delle destinazioni di `InboundFormOptions::choices`,
+/// le stesse del selettore condiviso (Ruling 10 del pezzo 3): ogni elenco
+/// solo con `Elenco` sul suo modulo, altrimenti il numero si scrive.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InboundRuleChoices {
     pub schedules: Vec<String>,

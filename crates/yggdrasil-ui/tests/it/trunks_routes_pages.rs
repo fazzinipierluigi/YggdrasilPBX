@@ -1081,15 +1081,18 @@ fn inbound_route() -> InboundRouteRow {
 fn inbound_options() -> InboundFormOptions {
     InboundFormOptions {
         trunks: Some(trunk_options()),
-        extensions: Some(vec![DestinationOption {
-            number: "100".to_string(),
-            display_name: "Reception".to_string(),
-        }]),
-        queues: Some(vec![DestinationOption {
-            number: "500".to_string(),
-            display_name: "Assistenza".to_string(),
-        }]),
-        ..InboundFormOptions::default()
+        // Ruling 10 del pezzo 3: le scelte del costruttore comune.
+        choices: yggdrasil_ui::server::DestinationChoices {
+            extensions: Some(vec![DestinationOption {
+                number: "100".to_string(),
+                display_name: "Reception".to_string(),
+            }]),
+            queues: Some(vec![DestinationOption {
+                number: "500".to_string(),
+                display_name: "Assistenza".to_string(),
+            }]),
+            ..Default::default()
+        },
     }
 }
 
