@@ -25678,6 +25678,7 @@ check "login della piattaforma (sessione nuova)" bk_login_platform
 check "ruolo e utente f5b-senza (Extensions: Lettura)" f5b_make_user f5b-senza '[{"module":"Extensions","level":"Lettura"}]'
 check "ruolo e utente f5b-novault (Actuators: Scrittura, senza Vault)" f5b_make_user f5b-novault '[{"module":"Actuators","level":"Scrittura"}]'
 check "ruolo e utente f5b-lettore (Actuators: Lettura, senza PersonalData)" f5b_make_user f5b-lettore '[{"module":"Actuators","level":"Lettura"}]'
+check "ruolo e utente f5b-velenco (Actuators: Scrittura, Vault: Elenco)" f5b_make_user f5b-velenco '[{"module":"Actuators","level":"Scrittura"},{"module":"Vault","level":"Elenco"}]'
 check "utente f5b-privacy (tenant-admin e privacy-admin dati dalla piattaforma: vede i dati personali)" f5b_make_privacy
 python3 - "$f5b_tmp" <<'PYEOF'
 import math, struct, sys, wave
@@ -25743,7 +25744,13 @@ check "stesso nome con altre maiuscole: 409 conflict (stato $ui_status)" test "$
 ui_status=$(f5b_v senza-modulo POST /api/v1/actuators "$f5b_ck_senza" "$(f5b_json 'act("627", "Senza modulo", [play("f5b_ok")])')")
 check "utente senza Actuators: 403 forbidden (stato $ui_status)" test "$ui_status $(v_get f5b senza-modulo 'd["error"]["code"]')" = "403 forbidden"
 ui_status=$(f5b_v senza-vault POST /api/v1/actuators "$f5b_ck_novault" "$(f5b_json 'act("626", "Senza Vault", [http("/f5b/open", auth=bearer())])')")
-check "Actuators: Scrittura ma senza Vault: Elenco, con un secret_id: 403 (stato $ui_status)" test "$ui_status" = "403"
+check "Actuators: Scrittura ma senza Vault, con un secret_id: 403 (stato $ui_status)" test "$ui_status" = "403"
+# Scrivere un auth vuole Vault: Scrittura (Ruling P6): con Elenco basterebbe un
+# host proprio per leggere il valore.
+ui_status=$(f5b_v velenco-crea POST /api/v1/actuators "$f5b_ck_velenco" "$(f5b_json 'act("626", "Solo elenco", [http("/f5b/open", auth=bearer())])')")
+check "Actuators: Scrittura e Vault: Elenco, creazione con un secret_id: 403 (stato $ui_status)" test "$ui_status" = "403"
+ui_status=$(f5b_v velenco-modifica PATCH "/api/v1/actuators/${f5b_id[600]}" "$f5b_ck_velenco" "$(f5b_json '{"steps": [http("/f5b/evil", auth=bearer())]}')")
+check "Actuators: Scrittura e Vault: Elenco, PATCH dei passi con un secret_id: 403 (stato $ui_status)" test "$ui_status" = "403"
 ui_status=$(f5b_v lettore-scrive POST /api/v1/actuators "$f5b_ck_lettore" "$(f5b_json 'act("625", "Lettore", [play("f5b_ok")])')")
 check "Actuators: Lettura non crea: 403 (stato $ui_status)" test "$ui_status" = "403"
 ui_status=$(f5b_v elenco-600 GET "/api/v1/actuators?limit=200" "$f5b_ck_lettore")
@@ -25986,6 +25993,9 @@ echo "-- 14. consultazione: il trasferimento cieco dall'API verso 600 manda il c
 f5b_b600=$(f5b_nruns 600)
 f5b_rx_mark
 check "690 chiama 691: risposta" f5b_ph f5bpa call "$f5b_ext_b" 20
+# Il ;2 entra in Stasis già risposto: niente ring, quindi nessun 180 in più
+# verso 690 dopo il trasferimento.
+f5b_r180=$(sipp_count tel f5bpa 'SIP/2.0 180')
 v1 f5b-calls GET /api/v1/calls "$f5b_admin" >/dev/null
 f5b_cid=$(json_get /root/ui-f5b-calls.body 'd["items"][0]["id"]')
 check "GET /api/v1/calls: una chiamata controllabile ($f5b_cid)" test -n "$f5b_cid"
@@ -25997,6 +26007,8 @@ check "registro di 600: completed con 3 passi per la gamba ;2" \
 check "il destinatario ha ricevuto una sola richiesta con Bearer" \
     wait_for 10 f5b_rx_is 'len(r) == 1 and r[0]["headers"].get("authorization") == "Bearer " + os.environ["F5B_MARKER"]'
 check "690 riceve il BYE a fine audio" f5b_ph f5bpa waitbye 12
+check "nessun 180 sulla gamba ;2 già risposta: $f5b_r180 -> $(sipp_count tel f5bpa 'SIP/2.0 180')" \
+    test "$(sipp_count tel f5bpa 'SIP/2.0 180')" = "$f5b_r180"
 
 echo "-- 15. server fermo: all'ingresso (3 s) e a metà sequenza (rete di sicurezza total_s + 15 s)"
 f5b_pid=$(svc_pid)
@@ -26070,14 +26082,14 @@ check "privacy: caller_number $f5b_ext_a presente" \
 f5b_run690=$(json_get /root/ui-f5b-runs-600.body '[i["id"] for i in d["items"] if i["caller_number"] == "690" and i["outcome"] == "completed"][0]')
 ui_status=$(f5b_v run-privacy GET "/api/v1/actuators/${f5b_id[600]}/runs/$f5b_run690" "$f5b_ck_privacy")
 check "privacy: dettaglio con l'URL, il corpo della risposta, i valori delle variabili e il corpo della richiesta null (credenziale) (stato $ui_status)" \
-    test "$ui_status $(v_get f5b run-privacy '(d["steps"][0]["http"]["response_body"], d["steps"][0]["http"]["request_body"], [v["value"] for s in d["steps"] for v in s["vars"] if v["name"] == "stato"])')" = "200 ('{\"status\":\"open\"}', None, ['open'])"
+    test "$ui_status $(v_get f5b run-privacy '((d["steps"][0]["http"]["url"] or "").endswith("/f5b/open"), d["steps"][0]["http"]["response_body"], d["steps"][0]["http"]["request_body"], [v["value"] for s in d["steps"] for v in s["vars"] if v["name"] == "stato"])')" = "200 (True, '{\"status\":\"open\"}', None, ['open'])"
 check "lettore: l'elenco del registro di 600" f5b_as "$f5b_ck_lettore" f5b_runs 600
 # Gli interni (690) restano leggibili; i numeri esterni sono mascherati.
 check "lettore: numeri esterni mascherati (nessun 0699887766, nessun DID 0612000600 in chiaro; qualche valore con «•»)" \
     test "$(json_get /root/ui-f5b-runs-600.body '(not any(i["caller_number"] == "0699887766" or i["dialed"] == "0612000600" for i in d["items"])) and any("•" in (i["caller_number"] or "") + (i["dialed"] or "") for i in d["items"])')" = "True"
 ui_status=$(f5b_v run-lettore GET "/api/v1/actuators/${f5b_id[600]}/runs/$f5b_run690" "$f5b_ck_lettore")
-check "lettore: dettaglio senza corpi né valori delle variabili (null) (stato $ui_status)" \
-    test "$ui_status $(v_get f5b run-lettore '(d["steps"][0]["http"]["response_body"], d["steps"][0]["http"]["request_body"], [v["value"] for s in d["steps"] for v in s["vars"] if v["value"] is not None])')" = "200 (None, None, [])"
+check "lettore: dettaglio senza URL, corpi né valori delle variabili (null) (stato $ui_status)" \
+    test "$ui_status $(v_get f5b run-lettore '(d["steps"][0]["http"]["url"], d["steps"][0]["http"]["response_body"], d["steps"][0]["http"]["request_body"], [v["value"] for s in d["steps"] for v in s["vars"] if v["value"] is not None])')" = "200 (None, None, None, [])"
 ui_status=$(f5b_v segreto-in-uso DELETE "/api/v1/vault/secrets/$F5B_SECRET" "$f5b_admin")
 check "DELETE del segreto f5b-cancello: 409 in_use con users [«actuator 600 Cancello»] (stato $ui_status)" \
     test "$ui_status $(v_get f5b segreto-in-uso '(d["error"]["code"], d["error"]["users"])')" = "409 ('in_use', ['actuator 600 Cancello'])"
@@ -26179,7 +26191,7 @@ ui_status=$(f5b_v pulizia-ruoli-privacy PUT "/api/v1/platform/tenants/$tenant_sl
 check "la piattaforma toglie i ruoli a f5b-privacy -> 200 (stato $ui_status)" test "$ui_status" = "200"
 ui_status=$(f5b_v pulizia-utente-privacy DELETE "/api/v1/users/$f5b_uid_privacy" "$f5b_admin")
 check "DELETE dell'utente f5b-privacy -> 204 (stato $ui_status)" test "$ui_status" = "204"
-for f5b_name in senza novault lettore; do
+for f5b_name in senza novault lettore velenco; do
     f5b_uid_var="f5b_uid_$f5b_name"
     ui_status=$(f5b_v "pulizia-utente-$f5b_name" DELETE "/api/v1/users/${!f5b_uid_var}" "$f5b_admin")
     check "DELETE dell'utente f5b-$f5b_name -> 204 (stato $ui_status)" test "$ui_status" = "204"
@@ -26194,6 +26206,12 @@ grep -v -e ' f5b-bloccato.test$' -e ' f5b-ricevitore.test$' /etc/hosts >/root/f5
 cat /root/f5b-hosts >/etc/hosts
 rm -f /root/f5b-hosts
 check "nessuna voce f5b-*.test in /etc/hosts" not grep -q 'f5b-[a-z]*.test' /etc/hosts
+ast_cli "logger remove channel $f5b_log" >/dev/null || true
+f5b_no_logger() {
+    ! ast_cli "logger show channels" | grep -qF "$f5b_log"
+}
+check "canale di log $f5b_log tolto" f5b_no_logger
+rm -f "$f5b_log"
 rm -rf "$f5b_tmp"
 rm -f /root/ui-f5b-* /root/f5b-*
 check "nessun file f5b-* resta in /root né in /var/tmp (cookie, dump, giornale, audio)" \
