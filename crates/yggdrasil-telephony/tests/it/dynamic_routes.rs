@@ -1248,3 +1248,44 @@ async fn inbound_and_ivr_goto_dynamic_route_context() {
         section(&generated.text, "tenant-acme-ivr_menu").contains(&format!("Goto({CONTEXT},s,1)"))
     );
 }
+
+/// Un instradamento raggiunto da trunk non porta a una sala interna: se ci
+/// porta il ripiego l'errore è del ripiego (`InvalidFallback`), se ci porta
+/// un passo è un valore non valido dei passi.
+#[tokio::test]
+async fn trunk_exposure_blames_fallback_or_steps() {
+    use yggdrasil_telephony::conference::{ConferenceRoom, create_room};
+    let mongo = common::start().await;
+    let db = tenant(&mongo).await;
+    create_room(&db, &ConferenceRoom::new("interna", "800"))
+        .await
+        .unwrap();
+    let id = create_dynamic_route(&db, &simple("aperta")).await.unwrap();
+    create_inbound_route(
+        &db,
+        "principale",
+        "prov",
+        "0611111",
+        &to(DestinationKind::DynamicRoute, "aperta"),
+    )
+    .await
+    .unwrap();
+
+    let mut by_fallback = simple("aperta");
+    by_fallback.id = id;
+    by_fallback.fallback = to(DestinationKind::Conference, "800");
+    let result = update_dynamic_route(&db, &by_fallback).await;
+    assert!(
+        matches!(&result, Err(TelephonyError::InvalidFallback(message)) if message.contains("800")),
+        "{result:?}"
+    );
+
+    let mut by_step = simple("aperta");
+    by_step.id = id;
+    by_step.steps = vec![goto(DestinationKind::Conference, "800")];
+    let result = update_dynamic_route(&db, &by_step).await;
+    assert!(
+        matches!(&result, Err(TelephonyError::InvalidValue(message)) if message.contains("800")),
+        "{result:?}"
+    );
+}

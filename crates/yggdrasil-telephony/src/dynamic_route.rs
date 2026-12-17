@@ -213,7 +213,21 @@ pub async fn check_dynamic_route(
     }
     let steps: Vec<CallStep<'_>> = route.steps().collect();
     check_call_graph(db, own.clone(), &steps).await?;
-    crate::conference::check_exposure_of(db, &own, route.references()).await
+    // Prima le uscite dei passi, poi il ripiego da solo: una sala interna
+    // raggiunta dal ripiego è un errore del ripiego, non dei passi.
+    let exits: Vec<Ref> = route
+        .destinations()
+        .into_iter()
+        .filter_map(crate::references::target_of)
+        .collect();
+    crate::conference::check_exposure_of(db, &own, exits).await?;
+    let Some(fallback) = crate::references::target_of(&route.fallback) else {
+        return Ok(());
+    };
+    match crate::conference::check_exposure_of(db, &own, vec![fallback]).await {
+        Err(TelephonyError::InvalidValue(message)) => Err(TelephonyError::InvalidFallback(message)),
+        other => other,
+    }
 }
 
 fn map_duplicate(error: mongodb::error::Error) -> TelephonyError {
