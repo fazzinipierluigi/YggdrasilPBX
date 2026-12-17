@@ -26729,12 +26729,25 @@ echo "-- 11. server fermo (SIGSTOP, Asterisk vivo, Ruling P8): T dopo 3 s porta 
 f5c_pid=$(svc_pid)
 check "PID del servizio ($f5c_pid)" test -n "$f5c_pid"
 f5c_inv=$(f5c_b_invites)
+# Canale di log verboso, solo per questo caso: il passaggio da T.
+f5c_alog=/var/log/yggdrasil/asterisk-f5c.log
+ast_cli "logger add channel $f5c_alog notice,warning,error,verbose(3)" >/dev/null || true
+wait_for 5 test -f "$f5c_alog" || true
+f5c_alog_start=$(($(wc -l <"$f5c_alog" 2>/dev/null || echo 0) + 1))
 kill -STOP "$f5c_pid"
 f5c_rc=0
 f5c_timed_call f5cpm "$f5c_did" 20 || f5c_rc=$?
 kill -CONT "$f5c_pid"
+echo "   | log Asterisk dalla chiamata (ultime 30 righe):"
+tail -n "+$f5c_alog_start" "$f5c_alog" 2>/dev/null | tail -n 30 | cut -c1-220 | sed 's/^/   |   /' || true
+check "il giornale di Asterisk mostra l'exten T del context di f5c_moroso" \
+    grep -qF "Executing [T@tenant-$tenant_slug-dyn_f5c_moroso:1]" "$f5c_alog"
+ast_cli "logger remove channel $f5c_alog" >/dev/null || true
 check "il moroso chiama col server fermo: dopo 3 s l'exten T porta la chiamata a err, cioè a B" test "$f5c_rc" = 0
-check "risposta di B fra 3 e 5 s ($f5c_elapsed s; T scade a 3 s, più 1 di granularità del canale SIPp e 1 di relay)" test "$f5c_elapsed" -ge 3 -a "$f5c_elapsed" -le 5
+# Col server fermo scadono due reti di sicurezza in fila: T dell'instradamento
+# (3 s) e, sulla via di B, quella di sys_dial (Stasis yggdrasil-calls, altri
+# 3 s). Il passaggio da T lo prova il giornale qui sopra.
+check "risposta di B fra 6 e 8 s ($f5c_elapsed s; T a 3 s più i 3 s di sys_dial, più 1 di granularità del canale SIPp e 1 di relay)" test "$f5c_elapsed" -ge 6 -a "$f5c_elapsed" -le 8
 check "B ha ricevuto un INVITE in più" f5c_count_above tel f5cpb 'INVITE sip:' "$f5c_inv"
 check "il moroso chiude" f5c_pv f5cpm bye
 check "il servizio riprende: sano entro 30 s" wait_for 30 health_is_200
