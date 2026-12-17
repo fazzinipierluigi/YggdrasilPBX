@@ -1,15 +1,22 @@
 # STATE
 
-Aggiornato: 2026-12-14 (Fase 4 in corso: pezzo 12b — telefono nel browser: JsSIP 3.10.10
-vendorizzata e servita da `/webphone/`, strato `webphone.js`, contesto `WebPhone` nel guscio del
-tenant, `Card` «Telefono nel browser» e barra del telefono, una scheda attiva per utente con le altre
-in specchio, f4n casi 15-17 — completato sul branch `feat/phase4-webrtc-b`; il **pezzo 12 è chiuso**;
-giri completi verdi senza la 16s (6633 verifiche su debian-12 e 6634 su alpine-3.22), suite della
-workspace 5078 test verdi (1 saltato); merge in `develop` a cura del controllore; **prossima azione: la prova visiva del
-telefono nel browser, dell'utente** (elenco sotto e nel JOURNAL), poi Fase 5 in attesa dell'utente.
-Prima: pezzi 1-12a in `develop`; Fase 3 chiusa il 2026-12-08, Fase 2 chiusa dal 2026-12-04)
+Aggiornato: 2026-12-17 (Fase 5 in corso: **pezzo 1 — portafoglio credenziali chiuso** e in
+`develop`: crate `yggdrasil-vault` (XChaCha20-Poly1305, chiave per tenant HKDF-SHA256, AAD
+slug/id/versione), chiave di macchina in `/var/lib/yggdrasil/vault/master.key` (0600, cartella 0700,
+mai rigenerata se esistono segreti: 503 `vault_unavailable`), modulo `Vault` (seed 15, 25 moduli),
+sei rotte `/api/v1/vault/secrets…`, pannello «Automazioni → Credenziali», schermo TUI «Credenziali»,
+backup con la chiave e ripristino che ricifra con la chiave locale, controllo di sicurezza 18, prova
+f5a. Giri completi verdi con tutte le sezioni, 16s compresa: 6914 verifiche su debian-12 e 6915 su
+alpine-3.22; suite della workspace 5280 test (1 instabile: `webrtc_proxy::violations_close_1008_with_audit`,
+verde da solo). **Prossima azione: Fase 5, pezzo 2 — motore dei passi e attuatori.** Prima: Fase 4
+chiusa (pezzi 1-12 in `develop`); la prova visiva del telefono nel browser resta dell'utente)
 
 ## Fase corrente
+Fase 5 — Instradamento dinamico e Attuatori: **in corso** (scomposizione in
+`docs/superpowers/specs/2026-12-16-phase5-decomposition.md`, sei pezzi). Pezzo 1 (portafoglio
+credenziali; spec `docs/superpowers/specs/2026-12-16-phase5-vault-design.md`, piano
+`docs/superpowers/plans/2026-12-16-phase5-vault.md`) chiuso e in `develop` (JOURNAL del 2026-12-17).
+
 Fase 4 — API/WebSocket/Web CTI: **in corso** (scomposizione in
 `docs/superpowers/specs/2026-12-08-phase4-decomposition.md`). Pezzo 7a (configurazione del
 tenant nella v1: interni e postazioni, trunk, rotte in uscita e in entrata, classi di servizio,
