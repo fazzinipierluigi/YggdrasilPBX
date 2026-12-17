@@ -1515,10 +1515,10 @@ impl StepsScreen {
         if self.mode != FlowMode::DynamicRoute {
             return 0;
         }
-        let inside = usize::from(width.saturating_sub(2)).max(1);
-        let words = route_texts::NOTICE_TEXT.chars().count();
-        // A capo sulle parole: un margine di un quinto sulla stima.
-        let lines = (words + words / 5).div_ceil(inside);
+        // Le righe a capo per parole come le disegna il `Paragraph`
+        // (`wrapped`), dentro i due bordi.
+        let inside = usize::from(width.saturating_sub(2));
+        let lines = crate::ui::form::wrapped_rows(route_texts::NOTICE_TEXT, inside);
         u16::try_from(lines + 2).unwrap_or(u16::MAX)
     }
 
@@ -1540,6 +1540,40 @@ impl From<StepsScreen> for Overlay {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Il riquadro dell'avviso è alto quanto le righe a capo del testo più
+    /// i due bordi, a ogni larghezza: nessuna riga tagliata né vuota.
+    #[test]
+    fn notice_height_follows_the_wrapped_lines() {
+        let screen = StepsScreen::new(
+            FlowMode::DynamicRoute,
+            "r1".to_string(),
+            "moroso".to_string(),
+            Vec::new(),
+            DestinationChoices::default(),
+            None,
+            false,
+        );
+        for width in [40_u16, 60, 78, 80, 100, 108, 120] {
+            let rows =
+                crate::ui::form::wrapped_rows(route_texts::NOTICE_TEXT, usize::from(width - 2));
+            assert_eq!(
+                usize::from(screen.notice_height(width)),
+                rows + 2,
+                "{width}"
+            );
+        }
+        let actuator = StepsScreen::new(
+            FlowMode::Actuator,
+            "a1".to_string(),
+            "600".to_string(),
+            Vec::new(),
+            DestinationChoices::default(),
+            None,
+            false,
+        );
+        assert_eq!(actuator.notice_height(100), 0);
+    }
     use yggdrasil_wire::flow::{HttpMethod, HttpStep};
 
     /// Corpo e intestazioni accettano quanto il server (16 KiB): un corpo

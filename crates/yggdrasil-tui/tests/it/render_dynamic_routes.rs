@@ -251,6 +251,19 @@ fn choose(app: &mut App, field: &str, wanted: &str) {
     panic!("scelta {wanted} assente in {field}");
 }
 
+/// Il testo del riquadro dell'avviso a video: le righe fra i due bordi
+/// doppi («││»), unite con uno spazio.
+fn notice_text(out: &str) -> String {
+    out.lines()
+        .filter_map(|line| {
+            let start = line.find("││")? + "││".len();
+            let end = line.rfind("││")?;
+            (end > start).then(|| line[start..end].trim().to_string())
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 // --------------------------------------------------------------- test ----
 
 /// La voce sta subito dopo «Attuatori», solo con `DynamicRoutes: Elenco`.
@@ -314,6 +327,21 @@ fn route_editor_shows_notice_and_open_ends() {
     let out = draw(&app, 120, 50);
     assert!(out.contains(texts::NOTICE_TITLE), "{out}");
     assert!(out.contains("ogni chiamata in arrivo"), "{out}");
+    // L'avviso intero, fino all'ultima frase, a larghezza normale e sul
+    // terminale più stretto ammesso (80 colonne) fino a 120: l'altezza del riquadro
+    // segue le righe a capo.
+    assert!(
+        notice_text(&out).contains("servizio esterno che non risponde."),
+        "{out}"
+    );
+    for width in 80..=120 {
+        let narrow = draw(&app, width, 40);
+        assert!(narrow.contains(texts::NOTICE_TITLE), "{narrow}");
+        assert!(
+            notice_text(&narrow).contains("servizio esterno che non risponde."),
+            "{width} colonne:\n{narrow}"
+        );
+    }
     assert!(out.contains(texts::WRITES_BADGE), "{out}");
     assert!(
         out.contains("Passo 2 → Altrimenti: finisce senza destinazione"),
