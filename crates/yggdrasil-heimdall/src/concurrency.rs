@@ -1,6 +1,6 @@
 //! Limite di esecuzioni contemporanee (spec §11, Ruling P5; pezzo 3, Ruling
-//! P2): per tenant e tipo di flusso, e per piattaforma in comune. Il permesso si rilascia nel `Drop`, quindi anche se il task
-//! che lo tiene va in panic.
+//! P2): per tenant e tipo di flusso, e per piattaforma in comune. Il permesso
+//! si rilascia nel `Drop`, quindi anche se il task che lo tiene va in panic.
 
 use crate::runs::FlowKind;
 use std::collections::HashMap;
