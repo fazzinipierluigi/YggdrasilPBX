@@ -3,21 +3,15 @@
 
 use crate::compile::{CBody, CHttp};
 use crate::error::StepErrorCode;
-use crate::template::{Escape, form_encode};
+use crate::template::{Escape, UNRESERVED, form_encode};
 use crate::vars::Vars;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
+use percent_encoding::utf8_percent_encode;
 use std::fmt;
 use yggdrasil_vault::SecretValue;
 use yggdrasil_wire::flow::{AuthMode, HttpMethod};
 use zeroize::{Zeroize, Zeroizing};
-
-const UNRESERVED: &AsciiSet = &NON_ALPHANUMERIC
-    .remove(b'-')
-    .remove(b'.')
-    .remove(b'_')
-    .remove(b'~');
 
 /// Richiesta pronta: porta intestazioni e query con il valore del segreto,
 /// quindi il suo `Debug` scrive solo metodo e origine.
@@ -115,7 +109,7 @@ pub fn prepare(
 ) -> Result<PreparedRequest, StepErrorCode> {
     let mut url = step
         .url
-        .try_render(vars, Escape::UrlAfterHost)
+        .render_url(vars)
         .map_err(|_| StepErrorCode::Blocked)?;
     let mut headers: Vec<(String, String)> = step
         .headers
@@ -162,7 +156,8 @@ pub fn prepare(
             }
             AuthMode::Basic => {
                 let user = secret.username.as_deref().unwrap_or("");
-                let token = Zeroizing::new(STANDARD.encode(format!("{user}:{value}")));
+                let raw = Zeroizing::new(format!("{user}:{value}"));
+                let token = Zeroizing::new(STANDARD.encode(raw.as_bytes()));
                 let line = Zeroizing::new(format!("Basic {}", token.as_str()));
                 headers.push(("Authorization".into(), line.to_string()));
             }
@@ -173,17 +168,28 @@ pub fn prepare(
             }
             AuthMode::Query => {
                 if let Some(param) = &auth.param {
-                    let pair = format!(
+                    // Le copie intermedie si azzerano alla caduta; l'URL
+                    // composto resta solo nella richiesta (azzerata da `Drop`).
+                    let pair = Zeroizing::new(format!(
                         "{}={}",
                         utf8_percent_encode(param, UNRESERVED),
                         utf8_percent_encode(value, UNRESERVED)
-                    );
+                    ));
                     let (base, fragment) = match url.find('#') {
-                        Some(i) => (url[..i].to_string(), url[i..].to_string()),
-                        None => (url.clone(), String::new()),
+                        Some(i) => (
+                            Zeroizing::new(url[..i].to_string()),
+                            Zeroizing::new(url[i..].to_string()),
+                        ),
+                        None => (Zeroizing::new(url.clone()), Zeroizing::new(String::new())),
                     };
                     let sep = if base.contains('?') { '&' } else { '?' };
-                    url = format!("{base}{sep}{pair}{fragment}");
+                    url.zeroize();
+                    url = format!(
+                        "{}{sep}{}{}",
+                        base.as_str(),
+                        pair.as_str(),
+                        fragment.as_str()
+                    );
                 }
             }
         }

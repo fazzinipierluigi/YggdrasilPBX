@@ -3,6 +3,7 @@
 
 use crate::limits::{MAX_VAR_BYTES, MAX_VARS};
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 
 /// Nomi delle variabili predefinite.
 pub const PREDEFINED_NAMES: [&str; 14] = [
@@ -27,8 +28,9 @@ pub fn is_predefined(name: &str) -> bool {
     PREDEFINED_NAMES.contains(&name)
 }
 
-/// Valori di partenza dell'esecuzione.
-#[derive(Debug, Clone)]
+/// Valori di partenza dell'esecuzione. `Debug` a mano: portano il numero e
+/// il nome del chiamante, che non vanno in un log.
+#[derive(Clone)]
 pub struct Predefined {
     pub caller_number: String,
     pub caller_name: String,
@@ -55,13 +57,33 @@ pub enum SetNote {
     ReadOnly,
 }
 
-/// Le variabili di un'esecuzione.
-#[derive(Debug, Clone)]
+/// Le variabili di un'esecuzione. `Debug` a mano: solo i nomi, mai i
+/// valori (numeri del chiamante, cifre digitate, valori estratti).
+#[derive(Clone)]
 pub struct Vars {
     values: BTreeMap<String, String>,
     /// Nomi distinti assegnati da `set` (predefinita `error.code` compresa).
     assigned: BTreeSet<String>,
     user_count: usize,
+}
+
+impl fmt::Debug for Predefined {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Predefined")
+            .field("flow_kind", &self.flow_kind)
+            .field("flow_number", &self.flow_number)
+            .field("tenant_slug", &self.tenant_slug)
+            .finish_non_exhaustive()
+    }
+}
+
+impl fmt::Debug for Vars {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Vars")
+            .field("names", &self.values.keys().collect::<Vec<_>>())
+            .field("user_count", &self.user_count)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Vars {
@@ -152,6 +174,23 @@ mod tests {
         let text = format!("{}é", "z".repeat(4095));
         assert_eq!(vars.set("b", &text), SetNote::Truncated);
         assert_eq!(vars.get("b").len(), 4095);
+    }
+
+    /// Numeri e valori del chiamante non escono da `Debug`: solo i nomi.
+    #[test]
+    fn debug_hides_values() {
+        let mut vars = test_vars();
+        vars.set("pin", "segreto-1234");
+        let printed = format!("{vars:?}");
+        assert!(!printed.contains("+39333"), "{printed}");
+        assert!(!printed.contains("segreto-1234"), "{printed}");
+        assert!(printed.contains("pin"), "{printed}");
+        let mut predefined = test_predefined();
+        predefined.caller_number = "+39333".into();
+        predefined.caller_name = "Mario".into();
+        let printed = format!("{predefined:?}");
+        assert!(!printed.contains("+39333"), "{printed}");
+        assert!(!printed.contains("Mario"), "{printed}");
     }
 
     #[test]

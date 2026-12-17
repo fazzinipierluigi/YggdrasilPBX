@@ -1,13 +1,18 @@
 //! Modelli `{{nome}}` (spec §9.2): sintassi propria, senza espressioni, filtri
 //! né cicli. Il valore di una variabile si sostituisce con l'escaping del campo
 //! in cui il modello sta; il testo scritto dall'amministratore resta com'è
-//! Il corpo `text` (`Escape::None`) non si protegge: un'iniezione XML o di altro
-//! formato è responsabilità dell'amministratore, come da spec. Il valore di
-//! un'intestazione perde i caratteri di controllo e porta il non-ASCII in
-//! percent-encoding (sempre valido come `http::HeaderValue`). Nell'URL usare
-//! [`Template::try_render`], che rifiuta i segmenti `.` e `..`.
 //! (con l'unica eccezione di [`Escape::FormValue`], che codifica tutto il
 //! risultato).
+//!
+//! Il valore di un'intestazione perde i caratteri di controllo e porta il
+//! non-ASCII in percent-encoding (sempre valido come `http::HeaderValue`).
+//! L'URL ha una via a parte, [`Template::render_url`]: percent-encoding dei
+//! valori dopo l'host e rifiuto dei segmenti `.` e `..`. Non c'è un
+//! [`Escape`] per l'URL, quindi [`Template::render`] non può saltare quel
+//! controllo.
+//!
+//! Il corpo `text` ([`Escape::None`]) non si protegge: un'iniezione XML o di
+//! altro formato è responsabilità dell'amministratore, come da spec.
 
 use crate::vars::Vars;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
@@ -15,10 +20,8 @@ use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 /// Come si tratta il valore sostituito, per campo (§9.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Escape {
-    /// `url`, solo dopo l'host: percent-encoding di tutto tranne i caratteri
-    /// non riservati (`A-Z a-z 0-9 - . _ ~`).
-    UrlAfterHost,
-    /// `headers[].value`: caratteri di controllo tolti (niente CR/LF).
+    /// `headers[].value`: caratteri di controllo tolti (niente CR/LF) e
+    /// non-ASCII in percent-encoding.
     HeaderValue,
     /// Corpo `json`: escaping di stringa JSON, senza virgolette.
     JsonString,
@@ -29,7 +32,9 @@ pub enum Escape {
     None,
 }
 
-const UNRESERVED: &AsciiSet = &NON_ALPHANUMERIC
+/// Tutto tranne i caratteri non riservati (`A-Z a-z 0-9 - . _ ~`): l'URL e
+/// la credenziale in modo `query`.
+pub(crate) const UNRESERVED: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'-')
     .remove(b'.')
     .remove(b'_')
@@ -68,7 +73,6 @@ fn has_dot_segment(url: &str) -> bool {
 fn push_escaped(out: &mut String, text: &str, escape: Escape) {
     match escape {
         Escape::None => out.push_str(text),
-        Escape::UrlAfterHost => out.push_str(&utf8_percent_encode(text, UNRESERVED).to_string()),
         Escape::HeaderValue => {
             // Controlli tolti; il non-ASCII in percent-encoding, così il
             // valore è sempre valido per `http::HeaderValue`.
@@ -140,14 +144,23 @@ impl Template {
         Ok(Template { parts })
     }
 
-    /// Come [`Template::render`], ma con `Escape::UrlAfterHost` rifiuta un
-    /// percorso con un segmento `.` o `..` (anche percent-encoded, in
-    /// qualunque maiuscola): il client lo collasserebbe e la richiesta
-    /// uscirebbe dal percorso scelto dall'amministratore. L'errore non cita il
-    /// valore.
-    pub fn try_render(&self, vars: &Vars, escape: Escape) -> Result<String, String> {
-        let out = self.render(vars, escape);
-        if escape == Escape::UrlAfterHost && has_dot_segment(&out) {
+    /// L'URL (`url`, i valori solo dopo l'host, che la compilazione tiene
+    /// senza variabili): percent-encoding dei valori, tranne i caratteri non
+    /// riservati (`A-Z a-z 0-9 - . _ ~`). Rifiuta un percorso con un segmento
+    /// `.` o `..` (anche percent-encoded, in qualunque maiuscola): il client
+    /// lo collasserebbe e la richiesta uscirebbe dal percorso scelto
+    /// dall'amministratore. L'errore non cita il valore.
+    pub fn render_url(&self, vars: &Vars) -> Result<String, String> {
+        let mut out = String::new();
+        for part in &self.parts {
+            match part {
+                Part::Lit(text) => out.push_str(text),
+                Part::Var(name) => {
+                    out.push_str(&utf8_percent_encode(vars.get(name), UNRESERVED).to_string());
+                }
+            }
+        }
+        if has_dot_segment(&out) {
             return Err("il valore di una variabile forma un segmento `.` o `..` nell'URL".into());
         }
         Ok(out)
@@ -174,7 +187,8 @@ impl Template {
         })
     }
 
-    /// Sostituisce le variabili (vuote se non assegnate).
+    /// Sostituisce le variabili (vuote se non assegnate). Per l'URL c'è
+    /// [`Template::render_url`].
     pub fn render(&self, vars: &Vars, escape: Escape) -> String {
         let mut out = String::new();
         for part in &self.parts {
@@ -245,16 +259,20 @@ pub(crate) mod tests {
         assert_eq!(value["da"], hostile);
     }
 
+    fn render_url(template: &str, vars: &Vars) -> String {
+        Template::parse(template).unwrap().render_url(vars).unwrap()
+    }
+
     #[test]
     fn url_template_encodes_reserved() {
         let mut vars = test_vars();
         vars.set("n", "a&b/c?d e");
         assert_eq!(
-            render("https://h.example/p?x={{n}}", Escape::UrlAfterHost, &vars),
+            render_url("https://h.example/p?x={{n}}", &vars),
             "https://h.example/p?x=a%26b%2Fc%3Fd%20e"
         );
         vars.set("n", "Az09-._~");
-        assert_eq!(render("{{n}}", Escape::UrlAfterHost, &vars), "Az09-._~");
+        assert_eq!(render_url("{{n}}", &vars), "Az09-._~");
     }
 
     #[test]
@@ -263,31 +281,28 @@ pub(crate) mod tests {
         let template = Template::parse("https://h.example/api/doors/{{n}}/open").unwrap();
         for hostile in ["..", "."] {
             vars.set("n", hostile);
-            assert!(
-                template.try_render(&vars, Escape::UrlAfterHost).is_err(),
-                "{hostile}"
-            );
+            assert!(template.render_url(&vars).is_err(), "{hostile}");
         }
         // un `%2e%2E` nel valore si ricodifica (`%252e…`): resta testo
         vars.set("n", "%2e%2E");
         assert_eq!(
-            template.try_render(&vars, Escape::UrlAfterHost).unwrap(),
+            template.render_url(&vars).unwrap(),
             "https://h.example/api/doors/%252e%252E/open"
         );
         // valore ottenuto da `extract` (stessa via: `Vars::set`)
         vars.set("n", "ok.x");
         assert_eq!(
-            template.try_render(&vars, Escape::UrlAfterHost).unwrap(),
+            template.render_url(&vars).unwrap(),
             "https://h.example/api/doors/ok.x/open"
         );
         // un segmento `..` nella query non conta
         let query = Template::parse("https://h.example/p?x={{n}}").unwrap();
         vars.set("n", "..");
-        assert!(query.try_render(&vars, Escape::UrlAfterHost).is_ok());
+        assert!(query.render_url(&vars).is_ok());
         // due variabili che compongono `..`
         let pair = Template::parse("https://h.example/{{n}}{{n}}/z").unwrap();
         vars.set("n", ".");
-        assert!(pair.try_render(&vars, Escape::UrlAfterHost).is_err());
+        assert!(pair.render_url(&vars).is_err());
     }
 
     #[test]
