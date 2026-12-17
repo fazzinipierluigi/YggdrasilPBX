@@ -191,8 +191,16 @@ const HEAD_LEN: usize = 256;
 
 /// Primi byte del file (al massimo [`HEAD_LEN`]).
 async fn read_head(path: &Path) -> Vec<u8> {
+    match tokio::fs::File::open(path).await {
+        Ok(mut file) => read_head_of(&mut file).await,
+        Err(_) => Vec::new(),
+    }
+}
+
+/// Primi byte di un file già aperto (al massimo [`HEAD_LEN`]).
+async fn read_head_of(file: &mut tokio::fs::File) -> Vec<u8> {
     let mut buffer = Vec::new();
-    if let Ok(file) = tokio::fs::File::open(path).await {
+    if file.seek(SeekFrom::Start(0)).await.is_ok() {
         let _ = file.take(HEAD_LEN as u64).read_to_end(&mut buffer).await;
     }
     buffer
@@ -262,12 +270,23 @@ async fn poll(
     cursor: &mut Option<Cursor>,
     tx: &mpsc::Sender<SecEvent>,
 ) -> Poll {
-    let meta = match tokio::fs::metadata(path).await {
-        Ok(meta) => meta,
+    // Un solo file aperto per inode, testa e lettura: con `metadata(path)`
+    // e poi una riapertura per nome, una rotazione nel mezzo faceva leggere
+    // il file nuovo con l'inode del vecchio, e le sue righe si rileggevano al
+    // giro dopo (eventi contati due volte).
+    let mut file = match tokio::fs::File::open(path).await {
+        Ok(file) => file,
         Err(error) => {
             if error.kind() != std::io::ErrorKind::NotFound {
                 tracing::warn!("security.log non leggibile: {error}");
             }
+            return Poll::Waiting;
+        }
+    };
+    let meta = match file.metadata().await {
+        Ok(meta) => meta,
+        Err(error) => {
+            tracing::warn!("security.log non leggibile: {error}");
             return Poll::Waiting;
         }
     };
@@ -280,7 +299,7 @@ async fn poll(
             head: Vec::new(),
         },
     };
-    let head = read_head(path).await;
+    let head = read_head_of(&mut file).await;
     let rewritten = current.inode == meta.ino()
         && !current.head.is_empty()
         && !head.starts_with(&current.head)
@@ -307,13 +326,13 @@ async fn poll(
         current.offset = 0;
         current.head = Vec::new();
     }
-    let Some(consumed) = read_new(path, current.offset, tx).await else {
+    let Some(consumed) = read_new(&mut file, current.offset, tx).await else {
         return Poll::Closed;
     };
     current.offset += consumed;
     // Il contenuto iniziale può essere cresciuto: si tiene il più lungo.
     if current.head.len() < HEAD_LEN {
-        current.head = read_head(path).await;
+        current.head = read_head_of(&mut file).await;
     }
     *cursor = Some(current);
     Poll::Read
@@ -327,7 +346,10 @@ async fn drain_old(
     offset: u64,
     tx: &mpsc::Sender<SecEvent>,
 ) -> Option<()> {
-    let Ok(meta) = tokio::fs::metadata(rotated).await else {
+    let Ok(mut file) = tokio::fs::File::open(rotated).await else {
+        return Some(());
+    };
+    let Ok(meta) = file.metadata().await else {
         return Some(());
     };
     if inode.is_some_and(|inode| inode != meta.ino()) || meta.len() <= offset {
@@ -336,7 +358,7 @@ async fn drain_old(
     // Il resto può superare un blocco di lettura: si legge fino in fondo.
     let mut offset = offset;
     loop {
-        let consumed = read_new(rotated, offset, tx).await?;
+        let consumed = read_new(&mut file, offset, tx).await?;
         if consumed == 0 {
             return Some(());
         }
@@ -347,11 +369,11 @@ async fn drain_old(
 /// Legge da `offset` fino alla fine del file (al massimo [`READ_CHUNK`]) e
 /// inoltra gli eventi delle righe complete. Restituisce i byte consumati;
 /// `None` se il ricevitore è chiuso.
-async fn read_new(path: &Path, offset: u64, tx: &mpsc::Sender<SecEvent>) -> Option<u64> {
-    let mut file = match tokio::fs::File::open(path).await {
-        Ok(file) => file,
-        Err(_) => return Some(0),
-    };
+async fn read_new(
+    file: &mut tokio::fs::File,
+    offset: u64,
+    tx: &mpsc::Sender<SecEvent>,
+) -> Option<u64> {
     if file.seek(SeekFrom::Start(offset)).await.is_err() {
         return Some(0);
     }
