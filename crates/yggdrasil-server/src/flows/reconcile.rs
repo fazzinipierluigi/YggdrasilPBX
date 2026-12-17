@@ -17,12 +17,14 @@ use super::session::leave_in_place;
 use super::{FlowsContext, Sessions};
 use crate::call_services::ServicesAri;
 use crate::calls_common::retry_with_backoff;
+use mongodb::bson::oid::ObjectId;
 use std::collections::HashSet;
 use std::time::Duration;
 use yggdrasil_ari::{AriChannel, StasisEvent};
 use yggdrasil_db::TenantSlug;
-use yggdrasil_heimdall::runs::interrupt_running;
+use yggdrasil_heimdall::runs::{FlowFilter, FlowKind, interrupt_running, interrupt_to_fallback};
 use yggdrasil_telephony::config_gen_actuators::FLOWS_APP;
+use yggdrasil_telephony::dynamic_route::find_dynamic_route;
 
 /// Quanto ha fatto una riconciliazione.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -92,12 +94,54 @@ pub async fn reconcile(
             .dialplan
             .as_ref()
             .map(|dialplan| dialplan.context.as_str());
-        leave_in_place(ari, &channel.id, context_name).await;
+        if leave_in_place(ari, &channel.id, context_name).await {
+            record_route_fallback(context, channel).await;
+        }
         report.orphans += 1;
     }
 
     report.interrupted = interrupt_all(context).await?;
     Ok(report)
+}
+
+/// L'orfano di un instradamento dinamico (`Stasis(yggdrasil-heimdall,route,
+/// {slug},{id})`) è arrivato a `err`: la sua esecuzione `running` diventa
+/// `interrupted` con `fallback: true` e il ripiego dell'instradamento (spec
+/// del pezzo 3, §10.3). Gli altri orfani li chiude [`interrupt_all`] senza
+/// ripiego. Un errore si registra e basta: il canale è già al ripiego.
+async fn record_route_fallback(context: &FlowsContext, channel: &AriChannel) {
+    let Some(dialplan) = channel.dialplan.as_ref() else {
+        return;
+    };
+    let args: Vec<&str> = dialplan.app_data.split(',').skip(1).collect();
+    let [arg, slug, id] = args.as_slice() else {
+        return;
+    };
+    if FlowKind::from_stasis_arg(arg) != Some(FlowKind::DynamicRoute) {
+        return;
+    }
+    let (Ok(slug), Ok(id)) = (TenantSlug::parse(slug), ObjectId::parse_str(id)) else {
+        return;
+    };
+    let db = context.mongo.tenant(&slug);
+    let route = match find_dynamic_route(&db, &id).await {
+        Ok(Some(route)) => route,
+        Ok(None) => return,
+        Err(error) => {
+            tracing::warn!("flussi: instradamento dinamico dell'orfano non letto: {error}");
+            return;
+        }
+    };
+    let flow = FlowFilter {
+        kind: FlowKind::DynamicRoute.as_str(),
+        id,
+    };
+    if let Err(error) = interrupt_to_fallback(&db, flow, &channel.id, &route.fallback).await {
+        tracing::warn!(
+            tenant = slug.as_str(),
+            "flussi: ripiego dell'orfano non registrato: {error}"
+        );
+    }
 }
 
 /// In ogni tenant le esecuzioni `running` che nessuna sessione di questo

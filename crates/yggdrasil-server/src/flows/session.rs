@@ -515,12 +515,18 @@ async fn to_err(ari: &dyn ServicesAri, channel: &str, err_context: &str) -> bool
 /// (context, exten e priorità vuoti), che con `YGG_FLOW_HANDLED` vuoto va a
 /// `err`. In quel caso `TIMEOUT(absolute)` non si azzera: se il `continue`
 /// finisse altrove, la scadenza di 3 s di `s` resta la rete di sicurezza.
-pub(crate) async fn leave_in_place(ari: &dyn ServicesAri, channel: &str, context: Option<&str>) {
+///
+/// Dice se il canale è arrivato con certezza a `err` (il primo caso, col
+/// `continue` riuscito).
+pub(crate) async fn leave_in_place(
+    ari: &dyn ServicesAri,
+    channel: &str,
+    context: Option<&str>,
+) -> bool {
     if let Some(context) = context.filter(|context| context.starts_with("tenant-")) {
         let probe = format!("DIALPLAN_EXISTS({context},{ERR_EXTEN},1)");
         if read_var(ari, channel, &probe).await == "1" {
-            to_err(ari, channel, context).await;
-            return;
+            return to_err(ari, channel, context).await;
         }
     }
     if let Err(error) = ari.continue_in_dialplan(channel, "", "", 0).await {
@@ -530,6 +536,7 @@ pub(crate) async fn leave_in_place(ari: &dyn ServicesAri, channel: &str, context
         );
         hangup(ari, channel).await;
     }
+    false
 }
 
 /// [`leave_in_place`] con il context letto dal canale.

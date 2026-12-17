@@ -323,6 +323,40 @@ pub async fn interrupt_running(
     Ok(result.modified_count)
 }
 
+/// L'esecuzione del flusso `flow` sul canale `call_id`, rimasta senza
+/// sessione e uscita da `err` di un instradamento dinamico con la
+/// riconciliazione, diventa `interrupted` con `fallback: true` e il ripiego
+/// (spec del pezzo 3, §10.3). Può essere ancora `running` o già
+/// `interrupted` (all'avvio [`interrupt_running`] gira prima della
+/// riconciliazione); `ended_at` già scritto resta. Dice se ce n'era una.
+pub async fn interrupt_to_fallback(
+    db: &Database,
+    flow: FlowFilter<'_>,
+    call_id: &str,
+    fallback: &Destination,
+) -> Result<bool, DbError> {
+    let result = db
+        .collection::<Document>(FLOW_RUNS_COLLECTION)
+        .update_many(
+            doc! {
+                "outcome": { "$in": ["running", "interrupted"] },
+                "call_id": call_id,
+                "flow.kind": flow.kind,
+                "flow.id": flow.id,
+            },
+            doc! {
+                "$set": {
+                    "outcome": "interrupted",
+                    "fallback": true,
+                    "destination": to_b(fallback)?,
+                },
+                "$min": { "ended_at": DateTime::now() },
+            },
+        )
+        .await?;
+    Ok(result.modified_count > 0)
+}
+
 /// Il flusso di cui si elencano le esecuzioni.
 #[derive(Debug, Clone, Copy)]
 pub struct FlowFilter<'a> {

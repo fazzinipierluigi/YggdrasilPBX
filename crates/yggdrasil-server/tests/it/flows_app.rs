@@ -1244,14 +1244,11 @@ async fn route_hangup_step_hangs_up() {
     );
 }
 
-#[tokio::test]
-async fn reconcile_route_orphan_to_err() {
-    let h = harness().await;
-    let id = h
-        .route("cattivi", true, json!([{ "type": "wait", "seconds": 60 }]))
-        .await;
-    let context = route_context("cattivi");
-    let mut orphan = app_channel("orphan", &id);
+/// Un canale fermo nell'instradamento `id` senza sessione (server
+/// riavviato a metà esecuzione), col suo documento rimasto `running`.
+async fn route_orphan(h: &Harness, id: &ObjectId, name: &str) -> ObjectId {
+    let context = route_context(name);
+    let mut orphan = app_channel("orphan", id);
     if let Some(dialplan) = orphan.dialplan.as_mut() {
         dialplan.context = context.clone();
         dialplan.app_data = format!("yggdrasil-heimdall,route,acme,{}", id.to_hex());
@@ -1259,16 +1256,65 @@ async fn reconcile_route_orphan_to_err() {
     h.ari.add_channel(orphan);
     h.ari
         .set_var("orphan", &format!("DIALPLAN_EXISTS({context},err,1)"), "1");
+    let run = ObjectId::new();
+    h.db.collection::<Document>(FLOW_RUNS_COLLECTION)
+        .insert_one(doc! {
+            "_id": run,
+            "flow": { "kind": "dynamic_route", "id": id, "number": "", "name": name },
+            "call_id": "orphan", "caller_number": "", "dialed": "",
+            "started_at": DateTime::now(), "outcome": "running", "steps": []
+        })
+        .await
+        .unwrap();
     h.events
         .send(StasisMessage {
             channel: String::new(),
             event: StasisEvent::Connected,
         })
         .unwrap();
+    run
+}
+
+#[tokio::test]
+async fn reconcile_route_orphan_to_err() {
+    let h = harness().await;
+    let id = h
+        .route("cattivi", true, json!([{ "type": "wait", "seconds": 60 }]))
+        .await;
+    let context = route_context("cattivi");
+    let run = route_orphan(&h, &id, "cattivi").await;
     let wanted = format!("continue orphan {context},err,1");
     until(&wanted, || async { h.ari.has(&wanted) }).await;
     assert_eq!(
         h.actions_of("orphan"),
         vec!["setvar orphan TIMEOUT(absolute)=0".to_string(), wanted]
     );
+    // L'orfano è uscito da `err`: interrotto, ma dal ripiego (§10.3).
+    let run = run_of_id(&h, run, "interrupted").await;
+    assert_fallback(&run);
+}
+
+/// Il `continue` dell'orfano verso `err` non riesce: il canale si chiude e
+/// il registro non dice che la chiamata è uscita dal ripiego.
+#[tokio::test]
+async fn reconcile_route_orphan_not_reached_is_not_fallback() {
+    let h = harness().await;
+    let id = h
+        .route("cattivi", true, json!([{ "type": "wait", "seconds": 60 }]))
+        .await;
+    h.ari.fail("continue_in_dialplan", 1);
+    let run = route_orphan(&h, &id, "cattivi").await;
+    until("hangup", || async { h.ari.has("hangup orphan") }).await;
+    let run = run_of_id(&h, run, "interrupted").await;
+    assert_ne!(run.get_bool("fallback"), Ok(true), "{run:?}");
+    assert!(run.get("destination").is_none_or(|d| d.as_null().is_some()));
+}
+
+/// Il documento `id`, quando ha l'esito `outcome`.
+async fn run_of_id(h: &Harness, id: ObjectId, outcome: &str) -> Document {
+    until(&format!("{id} {outcome}"), || async {
+        h.runs(doc! { "_id": id, "outcome": outcome }).await.len() == 1
+    })
+    .await;
+    h.runs(doc! { "_id": id }).await.remove(0)
 }
