@@ -45,6 +45,9 @@ pub struct ExitInfo {
 pub struct ScriptChild {
     child: Child,
     pgid: Option<i32>,
+    /// Vero dopo che `wait_exit` ha raccolto il processo: da lì il numero
+    /// del gruppo può essere riusato e `kill(-pgid)` non si manda più.
+    reaped: bool,
     stdin: Option<ChildStdin>,
     stdout: Option<ChildStdout>,
     stderr: Option<ChildStderr>,
@@ -76,6 +79,7 @@ impl ScriptChild {
             stderr: child.stderr.take(),
             child,
             pgid,
+            reaped: false,
         })
     }
 
@@ -103,8 +107,12 @@ impl ScriptChild {
     }
 
     /// `kill(-pgid, SIGKILL)`: uccide il processo e ogni suo discendente
-    /// rimasto nel gruppo. Ripetibile.
+    /// rimasto nel gruppo. Ripetibile; nessun effetto dopo che `wait_exit`
+    /// ha raccolto il processo.
     pub fn kill_group(&mut self) {
+        if self.reaped {
+            return;
+        }
         if let Some(pgid) = self.pgid.filter(|pgid| *pgid > 1) {
             // SAFETY: segnale al solo gruppo creato per questo processo
             // (`pgid` > 1: mai il gruppo del chiamante né tutti i processi).
@@ -122,6 +130,9 @@ impl ScriptChild {
                 self.child.wait().await
             }
         };
+        if status.is_ok() {
+            self.reaped = true;
+        }
         match status {
             Ok(status) => ExitInfo {
                 code: status.code(),
@@ -202,6 +213,34 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         assert_eq!(live_members(pgid), Vec::<i32>::new());
+    }
+
+    /// Dopo che `wait_exit` ha raccolto il processo, il numero del gruppo
+    /// può essere riusato: `Drop` non deve più mandare `kill(-pgid)`. Il
+    /// `sleep` rimasto nel gruppo (tenuto vivo apposta) lo dimostra.
+    #[tokio::test]
+    async fn drop_after_reap_does_not_kill_the_group() {
+        let mut child = sh("sleep 30 & exit 0");
+        let pgid = child.pgid().unwrap();
+        let info = child.wait_exit(Duration::from_secs(5)).await;
+        assert_eq!(info.code, Some(0));
+        let started = Instant::now();
+        while live_members(pgid).is_empty() && started.elapsed() < Duration::from_secs(5) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(live_members(pgid).len(), 1, "sleep non avviato");
+        drop(child);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let survivors = live_members(pgid);
+        // Pulizia: il gruppo esiste ancora (il `sleep` lo tiene), il numero
+        // non è stato riusato.
+        // SAFETY: segnale al gruppo creato da questo test.
+        unsafe { libc::kill(-pgid, libc::SIGKILL) };
+        assert_eq!(
+            survivors.len(),
+            1,
+            "Drop ha ucciso il gruppo dopo la raccolta"
+        );
     }
 
     #[tokio::test]

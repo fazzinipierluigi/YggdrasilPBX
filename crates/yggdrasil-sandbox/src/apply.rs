@@ -67,6 +67,11 @@ fn prctl(name: &'static str, option: libc::c_int, arg: libc::c_ulong) -> Result<
 /// `PR_SET_DUMPABLE 0`, `PR_SET_NO_NEW_PRIVS`, chiusura dei descrittori
 /// oltre il 2.
 pub fn prepare_process() -> Result<(), ApplyError> {
+    // Limite noto: se il server muore fra la `fork` e questa prima
+    // `getppid`, il padre letto qui è già `init` (o un subreaper) e il
+    // controllo sotto non se ne accorge. Lo copre la guardia del server:
+    // ogni sua via d'uscita uccide il gruppo del processo (`kill(-pgid)`,
+    // `kill_on_drop`), quindi nessun `muspell` orfano sopravvive.
     // SAFETY: getppid non fallisce e non tocca memoria.
     let parent = unsafe { libc::getppid() };
     prctl(
@@ -201,16 +206,11 @@ fn cond(arg: u8, op: SeccompCmpOp, value: u64) -> Result<SeccompCondition, Apply
 /// bassi: descrittori, `prot`, pid e richieste `ioctl` sono `int` nel kernel).
 fn conditions(rule: &SyscallRule, own_pid: u64) -> Result<Vec<SeccompCondition>, ApplyError> {
     let fd_at_most = |n: u32| cond(0, SeccompCmpOp::Le, u64::from(n));
-    let empty_path = libc::AT_EMPTY_PATH as u64;
     Ok(match rule.cond {
         ArgCond::Any => Vec::new(),
         ArgCond::FdAtMost(n) => vec![fd_at_most(n)?],
         ArgCond::NoProtExec => vec![cond(2, SeccompCmpOp::MaskedEq(libc::PROT_EXEC as u64), 0)?],
         ArgCond::OwnPid => vec![cond(0, SeccompCmpOp::Eq, own_pid)?],
-        ArgCond::EmptyPathFd0To2 { flags_arg } => vec![
-            fd_at_most(2)?,
-            cond(flags_arg, SeccompCmpOp::MaskedEq(empty_path), empty_path)?,
-        ],
         ArgCond::IoctlTcgets => vec![fd_at_most(2)?, cond(1, SeccompCmpOp::Eq, TCGETS)?],
     })
 }
@@ -467,6 +467,61 @@ mod tests {
             0
         });
         assert_eq!(outcome, (Some(0), None));
+    }
+
+    /// `newfstatat` e `statx` non sono nella lista: con un percorso assoluto
+    /// il descrittore è ignorato e Landlock non media `stat`, quindi anche
+    /// la forma «innocua» (fd 0, `AT_EMPTY_PATH`) deve uccidere.
+    #[test]
+    fn seccomp_kills_newfstatat_and_statx_in_child() {
+        let sigsys = Some(libc::SIGSYS);
+        // SAFETY: il filtro uccide il figlio prima che la chiamata abbia effetto.
+        let newfstatat = under_filter(|| unsafe {
+            let mut st: libc::stat = std::mem::zeroed();
+            libc::syscall(
+                libc::SYS_newfstatat,
+                0,
+                c"/etc/passwd".as_ptr(),
+                &mut st as *mut libc::stat,
+                libc::AT_EMPTY_PATH,
+            )
+        });
+        assert_eq!(newfstatat.1, sigsys, "newfstatat");
+        // SAFETY: come sopra; `buf` è abbastanza grande per `struct statx`.
+        let statx = under_filter(|| unsafe {
+            let mut buf = [0u8; 512];
+            libc::syscall(
+                libc::SYS_statx,
+                0,
+                c"/etc/passwd".as_ptr(),
+                libc::AT_EMPTY_PATH,
+                libc::STATX_ALL,
+                buf.as_mut_ptr(),
+            )
+        });
+        assert_eq!(statx.1, sigsys, "statx");
+    }
+
+    /// Un panico (`abort`) finisce con SIGABRT, non con SIGSYS: `tgkill`
+    /// (glibc) e `tkill` (musl) verso sé stessi sono ammessi; `tkill` verso
+    /// un altro processo uccide.
+    #[test]
+    fn abort_under_filter_dies_by_sigabrt() {
+        let sigabrt = Some(libc::SIGABRT);
+        // SAFETY: `abort` termina il figlio.
+        assert_eq!(
+            under_filter(|| unsafe { libc::abort() }).1,
+            sigabrt,
+            "abort"
+        );
+        // SAFETY: segnale al solo figlio stesso (un thread: tid = pid).
+        let own = under_filter(|| unsafe {
+            libc::syscall(libc::SYS_tkill, libc::getpid(), libc::SIGABRT)
+        });
+        assert_eq!(own.1, sigabrt, "tkill proprio");
+        // SAFETY: il filtro uccide il figlio prima che il segnale parta.
+        let other = under_filter(|| unsafe { libc::syscall(libc::SYS_tkill, libc::getppid(), 0) });
+        assert_eq!(other.1, Some(libc::SIGSYS), "tkill altrui");
     }
 
     type Attempt = Box<dyn FnOnce() -> i64>;

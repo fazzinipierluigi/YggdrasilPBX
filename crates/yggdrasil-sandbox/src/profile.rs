@@ -12,11 +12,13 @@
 //! Nessuna voce apre file (`open`, `openat`, `openat2`: musl su x86_64 usa
 //! `open`), socket o processi, né porta memoria eseguibile.
 //!
-//! Limite noto: seccomp legge solo i registri, non la memoria puntata. Per
-//! `newfstatat` e `statx` non può controllare il percorso: il filtro vincola il
-//! descrittore (0-2, mai `AT_FDCWD`) e il flag `AT_EMPTY_PATH`. Un percorso non
-//! vuoto relativo ai descrittori 0-2 (pipe del server, non cartelle) fallisce
-//! con `ENOTDIR`; e Landlock nega comunque ogni accesso al file system.
+//! `newfstatat` e `statx` **non** sono ammesse, nemmeno su un descrittore
+//! 0-2 con `AT_EMPTY_PATH`: seccomp legge solo i registri, non il percorso,
+//! e con un percorso assoluto il descrittore è ignorato; Landlock non media
+//! `stat`, quindi chi uscisse da QuickJS leggerebbe i metadati di qualunque
+//! file (per esempio `master.key`). Su x86_64 `fstat` di musl usa
+//! direttamente `SYS_fstat` (ammessa solo sui descrittori 0-2), e lo `strace`
+//! del Task 1 non ha mai visto né `newfstatat` né `statx`.
 
 /// Condizione sugli argomenti di una chiamata ammessa.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,11 +29,9 @@ pub enum ArgCond {
     FdAtMost(u32),
     /// Terzo argomento (`prot`) senza `PROT_EXEC`.
     NoProtExec,
-    /// Primo argomento uguale al pid del processo, costante nel filtro.
+    /// Primo argomento uguale al pid del processo, costante nel filtro
+    /// (`muspell` ha un solo thread: il tid coincide con il pid).
     OwnPid,
-    /// Descrittore 0-2 nel primo argomento e `AT_EMPTY_PATH` nell'argomento
-    /// dei flag (`flags_arg`: 3 per `newfstatat`, 2 per `statx`).
-    EmptyPathFd0To2 { flags_arg: u8 },
     /// `ioctl(fd ≤ 2, TCGETS)`.
     IoctlTcgets,
 }
@@ -187,25 +187,19 @@ pub const RUN_SYSCALLS: &[SyscallRule] = &[
         "tgkill",
         libc::SYS_tgkill,
         ArgCond::OwnPid,
-        "`abort` (panico): solo verso il proprio pid, costante nel filtro",
+        "`abort` di glibc (panico): solo verso il proprio pid, costante nel filtro",
+    ),
+    rule(
+        "tkill",
+        libc::SYS_tkill,
+        ArgCond::OwnPid,
+        "`abort`/`raise` di musl (panico → SIGABRT, non SIGSYS): solo verso il proprio tid, costante nel filtro",
     ),
     rule(
         "fstat",
         libc::SYS_fstat,
         ArgCond::FdAtMost(2),
-        "controlli della libreria standard sui descrittori 0-2",
-    ),
-    rule(
-        "newfstatat",
-        libc::SYS_newfstatat,
-        ArgCond::EmptyPathFd0To2 { flags_arg: 3 },
-        "`fstat` di musl passa da `fstatat(fd, \"\", AT_EMPTY_PATH)`",
-    ),
-    rule(
-        "statx",
-        libc::SYS_statx,
-        ArgCond::EmptyPathFd0To2 { flags_arg: 2 },
-        "`fstatat` di musl recente prova prima `statx` con `AT_EMPTY_PATH`",
+        "controlli della libreria standard sui descrittori 0-2 (`fstat` di musl su x86_64)",
     ),
     rule(
         "lseek",
@@ -268,13 +262,8 @@ mod tests {
             ("getpid", libc::SYS_getpid, Any),
             ("gettid", libc::SYS_gettid, Any),
             ("tgkill", libc::SYS_tgkill, OwnPid),
+            ("tkill", libc::SYS_tkill, OwnPid),
             ("fstat", libc::SYS_fstat, FdAtMost(2)),
-            (
-                "newfstatat",
-                libc::SYS_newfstatat,
-                EmptyPathFd0To2 { flags_arg: 3 },
-            ),
-            ("statx", libc::SYS_statx, EmptyPathFd0To2 { flags_arg: 2 }),
             ("lseek", libc::SYS_lseek, Any),
             ("ioctl", libc::SYS_ioctl, IoctlTcgets),
             ("poll", libc::SYS_poll, Any),
@@ -316,7 +305,13 @@ mod tests {
             ("execveat", libc::SYS_execveat),
             ("ptrace", libc::SYS_ptrace),
             ("kill", libc::SYS_kill),
-            ("tkill", libc::SYS_tkill),
+            ("newfstatat", libc::SYS_newfstatat),
+            ("statx", libc::SYS_statx),
+            ("stat", libc::SYS_stat),
+            ("lstat", libc::SYS_lstat),
+            ("access", libc::SYS_access),
+            ("faccessat", libc::SYS_faccessat),
+            ("readlink", libc::SYS_readlink),
             ("process_vm_readv", libc::SYS_process_vm_readv),
             ("process_vm_writev", libc::SYS_process_vm_writev),
             ("pkey_mprotect", libc::SYS_pkey_mprotect),
@@ -349,7 +344,9 @@ mod tests {
             assert_eq!(r.cond, ArgCond::NoProtExec, "{}", r.name);
         }
         // Segnali solo verso sé stesso.
-        let tgkill = RUN_SYSCALLS.iter().find(|r| r.name == "tgkill");
-        assert_eq!(tgkill.map(|r| r.cond), Some(ArgCond::OwnPid));
+        for name in ["tgkill", "tkill"] {
+            let rule = RUN_SYSCALLS.iter().find(|r| r.name == name);
+            assert_eq!(rule.map(|r| r.cond), Some(ArgCond::OwnPid), "{name}");
+        }
     }
 }
