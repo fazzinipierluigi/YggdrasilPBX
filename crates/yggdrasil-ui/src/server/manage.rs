@@ -91,6 +91,9 @@ pub struct Permissions {
     /// Instradamenti dinamici (Fase 5, pezzo 3).
     #[serde(default)]
     pub dynamic_routes: AccessLevel,
+    /// Script (Fase 5, pezzo 4a).
+    #[serde(default)]
+    pub scripts: AccessLevel,
 }
 
 impl Permissions {
@@ -122,6 +125,7 @@ impl Permissions {
             vault: level,
             actuators: level,
             dynamic_routes: level,
+            scripts: level,
         }
     }
 }
@@ -152,8 +156,8 @@ pub struct ManageError {
     pub field: Option<String>,
     pub message: String,
     /// Chi blocca l'operazione, uno per voce («Attuatore 600 Cancello»):
-    /// solo con [`crate::vault::IN_USE`] o [`crate::dynamic_routes::IN_USE`],
-    /// mostrato come elenco dall'avviso
+    /// solo con [`crate::vault::IN_USE`], [`crate::dynamic_routes::IN_USE`]
+    /// o [`crate::scripts::IN_USE`], mostrato come elenco dall'avviso
     /// ([`ManageError::sanitized`] lo toglie da ogni altro messaggio).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub users: Vec<String>,
@@ -215,6 +219,7 @@ impl ManageError {
         // voci di testo corto senza caratteri di controllo.
         let users = if self.message == crate::vault::IN_USE
             || self.message == crate::dynamic_routes::IN_USE
+            || self.message == crate::scripts::IN_USE
         {
             self.users
                 .iter()
@@ -857,6 +862,18 @@ pub const MANAGE_MESSAGES: &[&str] = &[
     crate::dynamic_routes::LIMIT_REACHED,
     crate::dynamic_routes::CHAIN_TOO_LONG,
     crate::dynamic_routes::IN_USE,
+    // Script (Fase 5, pezzo 4a): testi condivisi con la TUI.
+    crate::scripts::NOT_FOUND,
+    crate::scripts::INVALID_NAME,
+    crate::scripts::DUPLICATE_NAME,
+    crate::scripts::LIMIT_REACHED,
+    crate::scripts::IN_USE,
+    crate::scripts::INVALID_GRANTS,
+    crate::scripts::EXEC_NOT_AVAILABLE,
+    crate::scripts::VAULT_WRITE_REQUIRED,
+    crate::scripts::SANDBOX_UNAVAILABLE,
+    crate::scripts::CHECK_BUSY,
+    crate::scripts::MODIFIED,
     INVALID_RECORDING_RETENTION,
     INVALID_RECORD_MODE,
     MISSING_ANNOUNCE_SOUND,
@@ -1083,6 +1100,10 @@ pub const MANAGE_FIELDS: &[&str] = &[
     "max_seconds",
     "allowed_classes",
     "secretaries",
+    // Script (Fase 5, pezzo 4a).
+    "code",
+    "credentials",
+    "exec",
     "ring_seconds",
     "pass_numbers",
     "pass_extensions",
@@ -1228,6 +1249,8 @@ mod backend {
         /// Instradamenti dinamici e registro delle esecuzioni (Fase 5,
         /// pezzo 3).
         pub dynamic_routes: crate::server::dynamic_routes::DynamicRoutesBackend,
+        /// Script (Fase 5, pezzo 4a).
+        pub scripts: crate::server::scripts::ScriptsBackend,
         /// Contatti personali dell'utente (Fase 3, pezzo 7).
         pub personal: crate::server::personal_contacts::PersonalContactsBackend,
         /// Non disturbare e stato manuale (Fase 4, pezzo 6).

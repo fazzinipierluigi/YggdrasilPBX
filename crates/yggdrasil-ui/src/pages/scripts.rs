@@ -1,0 +1,1350 @@
+//! Script (Fase 5, pezzo 4a, spec degli script §23): `/{t}/admin/scripts`
+//! (elenco, gruppo «Automazioni», `Scripts: Elenco`) e
+//! `/{t}/admin/scripts/{id}` (pagina di uno script, anche `new`, con le
+//! schede «Codice», «Permessi» e «Uso»).
+//!
+//! In cima a entrambe, se l'ultima sonda non ha confermato l'isolamento,
+//! l'avviso non chiudibile [`SandboxAlert`] (lo stesso dell'editor dei
+//! passi). Le credenziali e gli host che citano si cambiano solo con
+//! `Vault: Scrittura`: senza, si vedono in sola lettura con una nota. La
+//! «Card» «Programmi» del pezzo 4a non ha controlli.
+//!
+//! Nessuna pagina esegue uno script («Verifica» compila soltanto) né
+//! mostra il valore di una credenziale: un permesso porta solo
+//! l'identificatore del segreto.
+
+use crate::actuators as step_texts;
+use crate::components::ui::alert::{AlertDescription, AlertTitle};
+use crate::components::ui::alert_dialog::AlertDialogTrigger;
+use crate::components::ui::badge::{Badge, BadgeVariant};
+use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
+use crate::components::ui::checkbox::Checkbox;
+use crate::components::ui::field::{Field, FieldDescription, FieldError, FieldLabel};
+use crate::components::ui::tabs::{Tabs, TabsContent, TabsList, TabsTrigger, TabsVariant};
+use crate::components::ui::textarea::Textarea;
+use crate::pages::flow_steps::{ChoiceRow, TextRow};
+use crate::pages::manage::{
+    DestructiveAlert, EmptyState, ErrorAlert, GridColumn, ListGrid, Loading, NoScriptNotice,
+    SectionCard, SuccessNotice, WarningAlert, encode_query, field_error, general_error,
+    link_button_class, notice, tab_of, use_hydrated,
+};
+use crate::pages::users::{RowDialogButton, RowDialogKey};
+use crate::pages::{ConfirmActionDialog, PageHeader, TenantShell, go, path_param};
+use crate::scripts as texts;
+use crate::server::{
+    CredentialGrant, CredentialMode, NetworkGrant, SandboxView, Scheme, ScriptCheck,
+    ScriptEditorView, ScriptInput, ScriptPatchInput, ScriptRow, ScriptSaved, ScriptsPage,
+    SecretChoice, StepIssueRow, ui_script_check, ui_script_create, ui_script_delete, ui_script_get,
+    ui_script_update, ui_scripts_list,
+};
+use icons::{Plus, Trash2};
+use leptos::prelude::*;
+use leptos_router::hooks::use_query_map;
+use std::sync::Arc;
+
+/// Avviso dell'esito dall'URL (`?esito=…`).
+pub fn scripts_notice(outcome: Option<String>) -> Option<&'static str> {
+    notice(
+        outcome,
+        &[
+            ("creato", "Script creato."),
+            ("salvato", "Script salvato."),
+            ("eliminato", "Script eliminato."),
+        ],
+    )
+}
+
+fn list_href(tenant: &str) -> String {
+    format!("/{tenant}/admin/scripts")
+}
+
+fn detail_href(tenant: &str, id: &str, tab: &str, outcome: &str) -> String {
+    format!("{}/{id}?scheda={tab}&esito={outcome}", list_href(tenant))
+}
+
+fn next_href(tenant: &str, cursor: &str) -> String {
+    format!("{}?dopo={}", list_href(tenant), encode_query(cursor))
+}
+
+fn row_key(kind: &str, id: &str) -> String {
+    format!("{kind}:{id}")
+}
+
+// ------------------------------------------------------------ isolamento ----
+
+/// L'avviso dell'isolamento (§10.6): sempre visibile, senza chiusura,
+/// quando l'ultima sonda non ha confermato Landlock e seccomp.
+#[component]
+pub fn SandboxAlert(sandbox: SandboxView) -> impl IntoView {
+    (!sandbox.available).then(|| {
+        let reason = sandbox
+            .reason
+            .as_deref()
+            .map(|reason| view! { <p class="text-xs">{texts::sandbox_reason(reason)}</p> });
+        view! {
+            <DestructiveAlert attr:role="alert" attr:data-name="SandboxAlert">
+                <AlertTitle>{texts::SANDBOX_TITLE}</AlertTitle>
+                <AlertDescription>
+                    <p>{texts::SANDBOX_TEXT}</p>
+                    {reason}
+                </AlertDescription>
+            </DestructiveAlert>
+        }
+    })
+}
+
+// ---------------------------------------------------------------- elenco ----
+
+/// Pagina «Script».
+#[component]
+pub fn ScriptsPage() -> impl IntoView {
+    let tenant = path_param("tenant");
+    let query = use_query_map().read_untracked();
+    let notice = scripts_notice(query.get("esito"));
+    let after = query.get("dopo").unwrap_or_default();
+    let data = OnceResource::new(ui_scripts_list(tenant.clone(), after));
+    view! {
+        <TenantShell>
+            <div class="flex w-full min-w-0 flex-col gap-3">
+                <Suspense fallback=Loading>
+                    {move || {
+                        let tenant = tenant.clone();
+                        Suspend::new(async move {
+                            match data.await {
+                                Ok(view) => {
+                                    view! { <ScriptsBody view=view tenant=tenant notice=notice /> }
+                                        .into_any()
+                                }
+                                Err(error) => {
+                                    view! {
+                                        <PageHeader title=texts::TITLE description=texts::DESCRIPTION />
+                                        <ErrorAlert error=error tenant=tenant />
+                                    }
+                                        .into_any()
+                                }
+                            }
+                        })
+                    }}
+                </Suspense>
+            </div>
+        </TenantShell>
+    }
+    .into_any()
+}
+
+fn grant_badges(row: &ScriptRow) -> AnyView {
+    let badge = |label: String, count: u32| {
+        let variant = if count == 0 {
+            BadgeVariant::Outline
+        } else {
+            BadgeVariant::Secondary
+        };
+        view! { <Badge variant=variant>{label}</Badge> }
+    };
+    view! {
+        <span class="flex flex-wrap gap-1">
+            {badge(texts::network_badge(row.network_count), row.network_count)}
+            {badge(texts::credentials_badge(row.credential_count), row.credential_count)}
+            {badge(texts::programs_badge(row.exec_count), row.exec_count)}
+        </span>
+    }
+    .into_any()
+}
+
+#[component]
+fn ScriptsBody(view: ScriptsPage, tenant: String, notice: Option<&'static str>) -> impl IntoView {
+    let can_write = view.can_write;
+    let actions = can_write.then(|| {
+        view! {
+            <a
+                href=format!("{}/new", list_href(&tenant))
+                rel="external"
+                class=link_button_class(ButtonVariant::Default)
+                data-script-action="new"
+            >
+                <Plus />
+                {texts::NEW_SCRIPT}
+            </a>
+        }
+        .into_any()
+    });
+    let dialogs = can_write.then(|| {
+        view.items
+            .iter()
+            .map(|row| view! { <DeleteScriptDialog tenant=tenant.clone() row=row.clone() /> })
+            .collect_view()
+    });
+    let next = view.next_after.clone().map(|cursor| {
+        let href = next_href(&tenant, &cursor);
+        view! {
+            <div>
+                <a href=href rel="external" class=link_button_class(ButtonVariant::Outline)>
+                    {step_texts::LOAD_MORE}
+                </a>
+            </div>
+        }
+    });
+    let columns = vec![
+        GridColumn::new("name", texts::COL_NAME, 240)
+            .primary()
+            .class("font-mono")
+            .grow(),
+        GridColumn::new("language", texts::COL_LANGUAGE, 120),
+        GridColumn::new("grants", texts::COL_GRANTS, 330),
+        GridColumn::new("used", texts::COL_USED_BY, 120),
+    ];
+    let cell = Arc::new(|row: &ScriptRow, column: &'static str| match column {
+        "name" => {
+            let (name, description) = (row.name.clone(), row.description.clone());
+            view! {
+                <span class="truncate font-medium" title=description>
+                    {name}
+                </span>
+            }
+            .into_any()
+        }
+        "language" => {
+            view! { <Badge variant=BadgeVariant::Outline>{texts::LANGUAGE_JAVASCRIPT}</Badge> }
+                .into_any()
+        }
+        "grants" => grant_badges(row),
+        _ => {
+            let variant = if row.used_by_count == 0 {
+                BadgeVariant::Outline
+            } else {
+                BadgeVariant::Secondary
+            };
+            let label = texts::used_by_badge(row.used_by_count);
+            view! { <Badge variant=variant>{label}</Badge> }.into_any()
+        }
+    });
+    let key = Arc::new(|row: &ScriptRow| row.id.clone());
+    let href = {
+        let tenant = tenant.clone();
+        Arc::new(move |row: &ScriptRow| Some(format!("{}/{}", list_href(&tenant), row.id)))
+    };
+    let actions_cell = Arc::new(|row: &ScriptRow| {
+        view! {
+            <div class="flex items-center justify-end gap-1">
+                <RowDialogButton
+                    key=row_key("delete", &row.id)
+                    title=step_texts::DELETE
+                    variant=ButtonVariant::Destructive
+                >
+                    <Trash2 />
+                </RowDialogButton>
+            </div>
+        }
+        .into_any()
+    });
+    let grid = if view.items.is_empty() {
+        view! { <EmptyState title=texts::EMPTY_TITLE description=texts::EMPTY_DESCRIPTION /> }
+            .into_any()
+    } else if can_write {
+        view! {
+            <ListGrid
+                label=texts::TITLE
+                columns=columns
+                rows=Signal::stored(view.items)
+                row_key=key
+                cell=cell
+                row_href=href
+                actions=actions_cell
+                actions_width=70
+                empty=|| ()
+                unbounded=true
+            />
+        }
+        .into_any()
+    } else {
+        view! {
+            <ListGrid
+                label=texts::TITLE
+                columns=columns
+                rows=Signal::stored(view.items)
+                row_key=key
+                cell=cell
+                row_href=href
+                empty=|| ()
+                unbounded=true
+            />
+        }
+        .into_any()
+    };
+    view! {
+        <PageHeader title=texts::TITLE description=texts::DESCRIPTION actions=actions />
+        {notice.map(|message| view! { <SuccessNotice message=message /> })}
+        <SandboxAlert sandbox=view.sandbox />
+        <NoScriptNotice />
+        <div class="-mt-3 h-0" data-name="ScriptDialogs">{dialogs}</div>
+        {grid}
+        {next}
+    }
+    .into_any()
+}
+
+/// «Elimina» dall'elenco, con conferma; chi usa lo script arriva
+/// nell'avviso come elenco.
+#[component]
+fn DeleteScriptDialog(tenant: String, row: ScriptRow) -> impl IntoView {
+    let delete = {
+        let (tenant, id) = (tenant.clone(), row.id.clone());
+        Action::new(move |_: &()| {
+            let (tenant, id) = (tenant.clone(), id.clone());
+            async move { ui_script_delete(tenant, id).await }
+        })
+    };
+    let href = format!("{}?esito=eliminato", list_href(&tenant));
+    let question = format!("{} {}?", step_texts::DELETE, row.name);
+    view! {
+        <ConfirmActionDialog
+            title=question
+            description=Some(texts::DELETE_DESCRIPTION)
+            action=delete
+            done_href=href
+            tenant=tenant
+            confirm=step_texts::DELETE
+        >
+            <RowDialogKey key=row_key("delete", &row.id) />
+        </ConfirmActionDialog>
+    }
+    .into_any()
+}
+
+// -------------------------------------------------------------- dettaglio ----
+
+/// Pagina di uno script (o di uno nuovo, `new`).
+#[component]
+pub fn ScriptDetailPage() -> impl IntoView {
+    let tenant = path_param("tenant");
+    let id = path_param("id");
+    let query = use_query_map().read_untracked();
+    let notice = scripts_notice(query.get("esito"));
+    let tab = tab_of(&texts::TABS, query.get("scheda").as_deref(), |_| true);
+    let data = OnceResource::new(ui_script_get(tenant.clone(), id));
+    view! {
+        <TenantShell>
+            <div class="flex w-full min-w-0 flex-col gap-3">
+                <Suspense fallback=Loading>
+                    {move || {
+                        let tenant = tenant.clone();
+                        Suspend::new(async move {
+                            match data.await {
+                                Ok(view) => {
+                                    view! { <ScriptEditor view=view tenant=tenant tab=tab notice=notice /> }
+                                        .into_any()
+                                }
+                                Err(error) => {
+                                    view! {
+                                        <PageHeader title=texts::TITLE description=texts::DESCRIPTION />
+                                        <ErrorAlert error=error tenant=tenant />
+                                    }
+                                        .into_any()
+                                }
+                            }
+                        })
+                    }}
+                </Suspense>
+            </div>
+        </TenantShell>
+    }
+    .into_any()
+}
+
+/// Una riga dei permessi di rete.
+#[derive(Clone, Copy)]
+struct NetRow {
+    key: u32,
+    scheme: RwSignal<String>,
+    host: RwSignal<String>,
+    port: RwSignal<String>,
+    /// Host citato da una credenziale, senza `Vault: Scrittura`: non si
+    /// cambia né si toglie.
+    locked: bool,
+}
+
+impl NetRow {
+    fn new(key: u32, grant: &NetworkGrant, locked: bool) -> Self {
+        Self {
+            key,
+            scheme: RwSignal::new(scheme_code(grant.scheme).to_string()),
+            host: RwSignal::new(grant.host.clone()),
+            port: RwSignal::new(grant.port.map(|port| port.to_string()).unwrap_or_default()),
+            locked,
+        }
+    }
+}
+
+/// Una riga dei permessi di credenziale.
+#[derive(Clone, Copy)]
+struct CredRow {
+    key: u32,
+    name: RwSignal<String>,
+    secret_id: RwSignal<String>,
+    mode: RwSignal<String>,
+    header_name: RwSignal<String>,
+    param: RwSignal<String>,
+    hosts: RwSignal<Vec<String>>,
+}
+
+impl CredRow {
+    fn new(key: u32, grant: &CredentialGrant) -> Self {
+        let (mode, header_name, param) = match &grant.mode {
+            CredentialMode::Bearer => ("bearer", String::new(), String::new()),
+            CredentialMode::Basic => ("basic", String::new(), String::new()),
+            CredentialMode::Header { header_name } => {
+                ("header", header_name.clone(), String::new())
+            }
+            CredentialMode::Query { param } => ("query", String::new(), param.clone()),
+        };
+        Self {
+            key,
+            name: RwSignal::new(grant.name.clone()),
+            secret_id: RwSignal::new(grant.secret_id.clone()),
+            mode: RwSignal::new(mode.to_string()),
+            header_name: RwSignal::new(header_name),
+            param: RwSignal::new(param),
+            hosts: RwSignal::new(grant.hosts.clone()),
+        }
+    }
+
+    fn grant(&self) -> CredentialGrant {
+        let mode = match self.mode.get_untracked().as_str() {
+            "basic" => CredentialMode::Basic,
+            "header" => CredentialMode::Header {
+                header_name: self.header_name.get_untracked().trim().to_string(),
+            },
+            "query" => CredentialMode::Query {
+                param: self.param.get_untracked().trim().to_string(),
+            },
+            _ => CredentialMode::Bearer,
+        };
+        CredentialGrant {
+            name: self.name.get_untracked().trim().to_string(),
+            secret_id: self.secret_id.get_untracked().trim().to_string(),
+            mode,
+            hosts: self.hosts.get_untracked(),
+        }
+    }
+}
+
+fn scheme_code(scheme: Scheme) -> &'static str {
+    match scheme {
+        Scheme::Https => "https",
+        Scheme::Http => "http",
+    }
+}
+
+/// I permessi di rete dai campi; una porta non numerica è una riga
+/// d'errore, come quelle del server.
+fn network_of(rows: &[NetRow]) -> Result<Vec<NetworkGrant>, Vec<StepIssueRow>> {
+    let mut grants = Vec::new();
+    let mut issues = Vec::new();
+    for (index, row) in rows.iter().enumerate() {
+        let port = row.port.get_untracked();
+        let port = port.trim();
+        let port = if port.is_empty() {
+            None
+        } else if let Ok(port) = port.parse::<u16>() {
+            Some(port)
+        } else {
+            issues.push(StepIssueRow {
+                path: format!("network.{index}.port"),
+                message: "porta non valida".to_string(),
+            });
+            continue;
+        };
+        grants.push(NetworkGrant {
+            host: row.host.get_untracked().trim().to_string(),
+            scheme: if row.scheme.get_untracked() == "http" {
+                Scheme::Http
+            } else {
+                Scheme::Https
+            },
+            port,
+        });
+    }
+    if issues.is_empty() {
+        Ok(grants)
+    } else {
+        Err(issues)
+    }
+}
+
+/// La descrizione di un permesso di rete in sola lettura.
+fn network_text(grant: &NetworkGrant) -> String {
+    match grant.port {
+        Some(port) => format!("{}://{}:{port}", scheme_code(grant.scheme), grant.host),
+        None => format!("{}://{}", scheme_code(grant.scheme), grant.host),
+    }
+}
+
+/// Una credenziale in sola lettura: nome, modalità, segreto e host.
+fn credential_text(grant: &CredentialGrant, secrets: Option<&[SecretChoice]>) -> String {
+    let mode = match &grant.mode {
+        CredentialMode::Bearer => "bearer".to_string(),
+        CredentialMode::Basic => "basic".to_string(),
+        CredentialMode::Header { header_name } => format!("intestazione {header_name}"),
+        CredentialMode::Query { param } => format!("parametro {param}"),
+    };
+    let secret = secrets
+        .and_then(|secrets| secrets.iter().find(|secret| secret.id == grant.secret_id))
+        .map_or_else(|| grant.secret_id.clone(), |secret| secret.name.clone());
+    format!(
+        "{}: {mode}, credenziale {secret}, host {}",
+        grant.name,
+        grant.hosts.join(", ")
+    )
+}
+
+#[component]
+fn ScriptEditor(
+    view: ScriptEditorView,
+    tenant: String,
+    tab: &'static str,
+    notice: Option<&'static str>,
+) -> impl IntoView {
+    let hydrated = use_hydrated();
+    let ScriptEditorView {
+        detail,
+        can_write,
+        can_use_secrets,
+        secrets,
+        sandbox,
+    } = view;
+    let is_new = detail.is_none();
+    let id = detail.as_ref().map(|detail| detail.id.clone());
+    let name = RwSignal::new(detail.as_ref().map(|d| d.name.clone()).unwrap_or_default());
+    let description = RwSignal::new(
+        detail
+            .as_ref()
+            .map(|d| d.description.clone())
+            .unwrap_or_default(),
+    );
+    let code = RwSignal::new(detail.as_ref().map(|d| d.code.clone()).unwrap_or_default());
+    let original_credentials: Vec<CredentialGrant> = detail
+        .as_ref()
+        .map(|d| d.credentials.clone())
+        .unwrap_or_default();
+    let cited: Vec<String> = original_credentials
+        .iter()
+        .flat_map(|grant| grant.hosts.iter().cloned())
+        .collect();
+    let next_key = StoredValue::new(0u32);
+    let take_key = move || {
+        let key = next_key.get_value();
+        next_key.set_value(key + 1);
+        key
+    };
+    let net_rows = RwSignal::new(
+        detail
+            .as_ref()
+            .map(|d| d.network.clone())
+            .unwrap_or_default()
+            .iter()
+            .map(|grant| {
+                NetRow::new(
+                    take_key(),
+                    grant,
+                    !can_use_secrets && cited.contains(&grant.host),
+                )
+            })
+            .collect::<Vec<_>>(),
+    );
+    let cred_rows = RwSignal::new(
+        original_credentials
+            .iter()
+            .map(|grant| CredRow::new(take_key(), grant))
+            .collect::<Vec<_>>(),
+    );
+
+    // Salvataggio: creazione o modifica, con i permessi di rete e, solo a
+    // chi ha `Vault: Scrittura`, le credenziali.
+    let save = {
+        let (tenant, id) = (tenant.clone(), id.clone());
+        Action::new(move |_: &()| {
+            let (tenant, id) = (tenant.clone(), id.clone());
+            let network = net_rows.with_untracked(|rows| network_of(rows));
+            let credentials: Vec<CredentialGrant> =
+                cred_rows.with_untracked(|rows| rows.iter().map(CredRow::grant).collect());
+            let (name, description, code) = (
+                name.get_untracked().trim().to_string(),
+                description.get_untracked(),
+                code.get_untracked(),
+            );
+            async move {
+                let network = match network {
+                    Ok(network) => network,
+                    Err(rows) => {
+                        return Ok(ScriptSaved {
+                            id: None,
+                            rows,
+                            code_error: None,
+                        });
+                    }
+                };
+                match id {
+                    None => {
+                        let input = ScriptInput {
+                            name,
+                            description,
+                            language: Default::default(),
+                            code,
+                            network,
+                            credentials: if can_use_secrets {
+                                credentials
+                            } else {
+                                Vec::new()
+                            },
+                            exec: Vec::new(),
+                        };
+                        // Uno `ScriptInput` si scrive sempre in JSON.
+                        let payload = serde_json::to_string(&input).unwrap_or_default();
+                        ui_script_create(tenant, payload).await
+                    }
+                    Some(id) => {
+                        let patch = ScriptPatchInput {
+                            name: Some(name),
+                            description: Some(description),
+                            code: Some(code),
+                            network: Some(network),
+                            credentials: can_use_secrets.then_some(credentials),
+                            exec: None,
+                        };
+                        // Uno `ScriptPatchInput` si scrive sempre in JSON.
+                        let payload = serde_json::to_string(&patch).unwrap_or_default();
+                        ui_script_update(tenant, id, payload).await
+                    }
+                }
+            }
+        })
+    };
+    let pending = save.pending();
+    let outcome = move || save.value().get();
+    let error = Signal::derive(move || outcome().and_then(Result::err));
+    let rows = Signal::derive(move || match outcome() {
+        Some(Ok(saved)) => saved.rows,
+        _ => Vec::new(),
+    });
+    let code_error = Signal::derive(move || match outcome() {
+        Some(Ok(saved)) => saved.code_error,
+        _ => None,
+    });
+    {
+        let tenant = tenant.clone();
+        Effect::new(move |_| {
+            if let Some(Ok(ScriptSaved { id: Some(id), .. })) = save.value().get() {
+                let outcome = if is_new { "creato" } else { "salvato" };
+                go(&detail_href(&tenant, &id, "codice", outcome));
+            }
+        });
+    }
+    let field = move |field: &'static str| Signal::derive(move || field_error(error.get(), field));
+
+    let title = detail
+        .as_ref()
+        .map_or_else(|| texts::NEW_SCRIPT.to_string(), |d| d.name.clone());
+    let header_description = detail.as_ref().map_or_else(
+        || texts::NEW_DESCRIPTION.to_string(),
+        |d| format!("{}, revisione {}", texts::LANGUAGE_JAVASCRIPT, d.revision),
+    );
+    let delete = match (&detail, can_write) {
+        (Some(detail), true) => {
+            let action = {
+                let (tenant, id) = (tenant.clone(), detail.id.clone());
+                Action::new(move |_: &()| {
+                    let (tenant, id) = (tenant.clone(), id.clone());
+                    async move { ui_script_delete(tenant, id).await }
+                })
+            };
+            Some(
+                view! {
+                    <ConfirmActionDialog
+                        title=format!("{} {}?", step_texts::DELETE, detail.name)
+                        description=Some(texts::DELETE_DESCRIPTION)
+                        action=action
+                        done_href=format!("{}?esito=eliminato", list_href(&tenant))
+                        tenant=tenant.clone()
+                        confirm=step_texts::DELETE
+                    >
+                        <AlertDialogTrigger variant=ButtonVariant::Outline size=ButtonSize::Sm>
+                            <Trash2 />
+                            {step_texts::DELETE}
+                        </AlertDialogTrigger>
+                    </ConfirmActionDialog>
+                }
+                .into_any(),
+            )
+        }
+        _ => None,
+    };
+    let problems = detail
+        .as_ref()
+        .map(|d| d.problems.clone())
+        .unwrap_or_default();
+    let problems_alert = (!problems.is_empty()).then(|| {
+        let items = problems
+            .iter()
+            .map(|problem| view! { <li>{texts::problem_label(problem)}</li> })
+            .collect_view();
+        view! {
+            <WarningAlert attr:role="status" attr:data-name="ScriptProblems">
+                <AlertTitle>{texts::PROBLEMS_TITLE}</AlertTitle>
+                <ul class="col-start-2 mt-1 flex list-disc flex-col gap-1 pl-5 text-sm">{items}</ul>
+            </WarningAlert>
+        }
+    });
+    let issues = move || {
+        let rows = rows.get();
+        (!rows.is_empty()).then(|| {
+            let items = rows
+                .into_iter()
+                .map(|row| view! { <li>{texts::grant_issue_label(&row.path, &row.message)}</li> })
+                .collect_view();
+            view! {
+                <DestructiveAlert attr:role="alert" attr:data-name="GrantIssues">
+                    <AlertTitle>{texts::ROWS_TITLE}</AlertTitle>
+                    <ul class="col-start-2 mt-1 flex list-disc flex-col gap-1 pl-5 text-sm">{items}</ul>
+                </DestructiveAlert>
+            }
+        })
+    };
+    let code_alert = move || {
+        code_error.get().map(|message| {
+            view! {
+                <DestructiveAlert attr:role="alert" attr:data-name="CodeError">
+                    <AlertTitle>{texts::CHECK_FAILED_TITLE}</AlertTitle>
+                    <AlertDescription>{message}</AlertDescription>
+                </DestructiveAlert>
+            }
+        })
+    };
+    let login = tenant.clone();
+    let general = move || {
+        general_error(error.get(), &["name", "description"])
+            .map(|error| view! { <ErrorAlert error=error tenant=login.clone() /> })
+    };
+    let save_button = can_write.then(|| {
+        view! {
+            <div class="flex justify-end">
+                <Button
+                    attr:r#type="button"
+                    attr:data-name="SaveScript"
+                    attr:disabled=move || !hydrated.get() || pending.get()
+                    on:click=move |_| {
+                        save.dispatch(());
+                    }
+                >
+                    {texts::SAVE}
+                </Button>
+            </div>
+        }
+    });
+    let used_by = detail
+        .as_ref()
+        .map(|d| d.used_by.clone())
+        .unwrap_or_default();
+    let secrets = StoredValue::new(secrets);
+    let (code_tenant, usage_tenant) = (tenant.clone(), tenant.clone());
+    view! {
+        <PageHeader title=title description=header_description actions=delete />
+        {notice.map(|message| view! { <SuccessNotice message=message /> })}
+        <SandboxAlert sandbox=sandbox />
+        <NoScriptNotice />
+        {problems_alert}
+        {general}
+        {code_alert}
+        {issues}
+        <div class="flex flex-col gap-3" data-name="ScriptEditor">
+            <Tabs default_value=tab class="w-full gap-3">
+                <TabsList variant=TabsVariant::Line class="w-full flex-wrap justify-start">
+                    {texts::TABS
+                        .iter()
+                        .map(|(value, label)| view! { <TabsTrigger value=*value>{*label}</TabsTrigger> })
+                        .collect_view()}
+                </TabsList>
+                <TabsContent value="codice" class="w-full">
+                    <CodeTab
+                        tenant=code_tenant
+                        name=name
+                        description=description
+                        code=code
+                        can_write=can_write
+                        name_error=field("name")
+                        description_error=field("description")
+                        code_error=code_error
+                    />
+                </TabsContent>
+                <TabsContent value="permessi" class="w-full">
+                    <div class="grid gap-3 xl:grid-cols-2">
+                        <NetworkCard rows=net_rows can_write=can_write take_key=Arc::new(take_key) />
+                        <CredentialsCard
+                            rows=cred_rows
+                            network=net_rows
+                            original=original_credentials
+                            can_edit=can_write && can_use_secrets
+                            can_use_secrets=can_use_secrets
+                            secrets=secrets
+                            take_key=Arc::new(take_key)
+                        />
+                        <SectionCard title=texts::PROGRAMS_TITLE>
+                            <div class="flex flex-col gap-2 text-sm" data-name="ProgramsCard">
+                                <p>{texts::PROGRAMS_4A}</p>
+                                <p class="text-xs text-muted-foreground">{texts::OTHER_GRANTS}</p>
+                            </div>
+                        </SectionCard>
+                    </div>
+                </TabsContent>
+                <TabsContent value="uso" class="w-full">
+                    <UsageTab tenant=usage_tenant used_by=used_by />
+                </TabsContent>
+            </Tabs>
+            {save_button}
+        </div>
+    }
+    .into_any()
+}
+
+/// Scheda «Codice»: nome, descrizione, codice con il conteggio dei byte,
+/// «Verifica» e la libreria in breve.
+#[component]
+fn CodeTab(
+    tenant: String,
+    name: RwSignal<String>,
+    description: RwSignal<String>,
+    code: RwSignal<String>,
+    can_write: bool,
+    name_error: Signal<Option<String>>,
+    description_error: Signal<Option<String>>,
+    code_error: Signal<Option<String>>,
+) -> impl IntoView {
+    let hydrated = use_hydrated();
+    let check = {
+        let tenant = tenant.clone();
+        Action::new(move |_: &()| {
+            let tenant = tenant.clone();
+            let code = code.get_untracked();
+            async move { ui_script_check(tenant, code).await }
+        })
+    };
+    let checking = check.pending();
+    let login = tenant;
+    let check_result = move || {
+        check.value().get().map(|result| match result {
+            Ok(ScriptCheck { ok: true, .. }) => view! {
+                <WarningAlert
+                    class="border-green-600/40 text-green-700 dark:text-green-400"
+                    attr:role="status"
+                    attr:data-name="CheckOk"
+                >
+                    <AlertTitle>{texts::CHECK_OK_TITLE}</AlertTitle>
+                    <AlertDescription>{texts::CHECK_OK}</AlertDescription>
+                </WarningAlert>
+            }
+            .into_any(),
+            Ok(ScriptCheck { message, .. }) => view! {
+                <DestructiveAlert attr:role="alert" attr:data-name="CheckFailed">
+                    <AlertTitle>{texts::CHECK_FAILED_TITLE}</AlertTitle>
+                    <AlertDescription>{message.unwrap_or_default()}</AlertDescription>
+                </DestructiveAlert>
+            }
+            .into_any(),
+            Err(error) => view! { <ErrorAlert error=error tenant=login.clone() /> }.into_any(),
+        })
+    };
+    let check_button = can_write.then(|| {
+        view! {
+            <Button
+                variant=ButtonVariant::Outline
+                size=ButtonSize::Sm
+                attr:r#type="button"
+                attr:data-name="CheckScript"
+                attr:disabled=move || !hydrated.get() || checking.get()
+                on:click=move |_| {
+                    check.dispatch(());
+                }
+            >
+                {texts::CHECK}
+            </Button>
+        }
+    });
+    let invalid = move || {
+        if code_error.get().is_some() {
+            "true"
+        } else {
+            "false"
+        }
+    };
+    let library = texts::LIBRARY
+        .iter()
+        .map(|line| view! { <li>{*line}</li> })
+        .collect_view();
+    view! {
+        <div class="grid gap-4 xl:grid-cols-[minmax(0,1fr)_22rem]" data-name="CodeTab">
+            <div class="flex min-w-0 flex-col gap-4">
+                <TextRow
+                    id="script-name"
+                    label=texts::FIELD_NAME
+                    hint=texts::FIELD_NAME_HINT
+                    required=true
+                    value=name
+                    error=name_error
+                />
+                <TextRow
+                    id="script-description"
+                    label=texts::FIELD_DESCRIPTION
+                    value=description
+                    error=description_error
+                />
+                <Field class="gap-2" attr:data-invalid=invalid>
+                    <FieldLabel html_for="script-code">{texts::FIELD_CODE}</FieldLabel>
+                    <Textarea
+                        id="script-code"
+                        rows=24u32
+                        readonly=!can_write
+                        class="min-h-96 font-mono text-xs"
+                        bind_value=code
+                        attr:spellcheck="false"
+                        attr:aria-invalid=invalid
+                    />
+                    <FieldDescription class="text-xs">{texts::FIELD_CODE_HINT}</FieldDescription>
+                    {move || code_error.get().map(|message| view! { <FieldError>{message}</FieldError> })}
+                </Field>
+                <div class="flex flex-wrap items-center gap-3">
+                    {check_button}
+                    <span class="text-xs tabular-nums text-muted-foreground" data-name="CodeBytes">
+                        {move || texts::code_bytes_label(code.with(String::len))}
+                    </span>
+                </div>
+                {check_result}
+            </div>
+            <SectionCard title=texts::LIBRARY_TITLE description=texts::LIBRARY_DESCRIPTION>
+                <div class="flex flex-col gap-2" data-name="LibraryCard">
+                    <ul class="flex list-disc flex-col gap-1.5 pl-5 text-xs">{library}</ul>
+                    <p class="text-xs text-muted-foreground">{texts::CONSOLE_NOTE}</p>
+                </div>
+            </SectionCard>
+        </div>
+    }
+    .into_any()
+}
+
+/// La `Card` «Rete»: una riga per host, con schema, host e porta.
+#[component]
+fn NetworkCard(
+    rows: RwSignal<Vec<NetRow>>,
+    can_write: bool,
+    take_key: Arc<dyn Fn() -> u32 + Send + Sync>,
+) -> impl IntoView {
+    let schemes = vec![
+        ("https".to_string(), "https".to_string()),
+        ("http".to_string(), "http".to_string()),
+    ];
+    let list = move || {
+        let snapshot = rows.get();
+        if snapshot.is_empty() {
+            return view! { <p class="text-sm text-muted-foreground">{texts::NO_HOSTS}</p> }
+                .into_any();
+        }
+        snapshot
+            .into_iter()
+            .map(|row| {
+                if row.locked || !can_write {
+                    let grant = NetworkGrant {
+                        host: row.host.get_untracked(),
+                        scheme: if row.scheme.get_untracked() == "http" {
+                            Scheme::Http
+                        } else {
+                            Scheme::Https
+                        },
+                        port: row.port.get_untracked().trim().parse().ok(),
+                    };
+                    let note = if row.locked {
+                        format!(" ({})", texts::HOST_LOCKED)
+                    } else {
+                        String::new()
+                    };
+                    return view! {
+                        <p class="font-mono text-sm" data-name="NetworkRowReadOnly">
+                            {network_text(&grant)}
+                            <span class="font-sans text-xs text-muted-foreground">{note}</span>
+                        </p>
+                    }
+                    .into_any();
+                }
+                let id = format!("script-network-{}", row.key);
+                let key = row.key;
+                view! {
+                    <div class="grid items-end gap-2 sm:grid-cols-[7rem_minmax(0,1fr)_6rem_auto]" data-name="NetworkRow">
+                        <ChoiceRow
+                            id=format!("{id}-scheme")
+                            label=texts::FIELD_SCHEME
+                            options=schemes.clone()
+                            value=row.scheme
+                        />
+                        <TextRow id=format!("{id}-host") label=texts::FIELD_HOST value=row.host />
+                        <TextRow id=format!("{id}-port") label=texts::FIELD_PORT value=row.port />
+                        <Button
+                            variant=ButtonVariant::Outline
+                            size=ButtonSize::Icon
+                            attr:r#type="button"
+                            attr:title=texts::REMOVE_ROW
+                            on:click=move |_| rows.update(|rows| rows.retain(|row| row.key != key))
+                        >
+                            <Trash2 />
+                            <span class="sr-only">{texts::REMOVE_ROW}</span>
+                        </Button>
+                    </div>
+                }
+                .into_any()
+            })
+            .collect_view()
+            .into_any()
+    };
+    let add = can_write.then(|| {
+        view! {
+            <div>
+                <Button
+                    variant=ButtonVariant::Outline
+                    size=ButtonSize::Sm
+                    attr:r#type="button"
+                    on:click=move |_| {
+                        let key = take_key();
+                        rows.update(|rows| {
+                            rows.push(NetRow::new(
+                                key,
+                                &NetworkGrant {
+                                    host: String::new(),
+                                    scheme: Scheme::Https,
+                                    port: None,
+                                },
+                                false,
+                            ))
+                        })
+                    }
+                >
+                    <Plus />
+                    {texts::ADD_HOST}
+                </Button>
+            </div>
+        }
+    });
+    view! {
+        <SectionCard title=texts::NETWORK_TITLE description=texts::NETWORK_DESCRIPTION>
+            <div class="flex flex-col gap-3" data-name="NetworkCard">
+                {list}
+                <p class="text-xs text-muted-foreground">
+                    {format!("{} {}", texts::FIELD_HOST_HINT, texts::FIELD_PORT_HINT)}
+                </p>
+                {add}
+            </div>
+        </SectionCard>
+    }
+    .into_any()
+}
+
+/// La `Card` «Credenziali»: nome nello script, segreto del portafoglio,
+/// modalità e host ammessi; in sola lettura senza `Vault: Scrittura`.
+#[component]
+fn CredentialsCard(
+    rows: RwSignal<Vec<CredRow>>,
+    network: RwSignal<Vec<NetRow>>,
+    original: Vec<CredentialGrant>,
+    can_edit: bool,
+    can_use_secrets: bool,
+    secrets: StoredValue<Option<Vec<SecretChoice>>>,
+    take_key: Arc<dyn Fn() -> u32 + Send + Sync>,
+) -> impl IntoView {
+    if !can_edit {
+        let items = if original.is_empty() {
+            view! { <p class="text-sm text-muted-foreground">{texts::NO_CREDENTIALS}</p> }
+                .into_any()
+        } else {
+            let items = original
+                .iter()
+                .map(|grant| {
+                    let text =
+                        secrets.with_value(|secrets| credential_text(grant, secrets.as_deref()));
+                    view! { <li class="font-mono text-sm">{text}</li> }
+                })
+                .collect_view();
+            view! { <ul class="flex flex-col gap-1">{items}</ul> }.into_any()
+        };
+        let note = (!can_use_secrets).then(|| {
+            view! {
+                <p class="text-xs text-muted-foreground" data-name="CredentialsReadOnlyNote">
+                    {texts::CREDENTIALS_READ_ONLY}
+                </p>
+            }
+        });
+        return view! {
+            <SectionCard title=texts::CREDENTIALS_TITLE description=texts::CREDENTIALS_DESCRIPTION>
+                <div class="flex flex-col gap-3" data-name="CredentialsReadOnly">
+                    {items}
+                    {note}
+                </div>
+            </SectionCard>
+        }
+        .into_any();
+    }
+    let secret_options = secrets.with_value(|secrets| {
+        secrets.as_ref().map(|secrets| {
+            secrets
+                .iter()
+                .map(|secret| {
+                    (
+                        secret.id.clone(),
+                        format!("{} ({})", secret.name, secret.kind),
+                    )
+                })
+                .collect::<Vec<_>>()
+        })
+    });
+    let modes: Vec<(String, String)> = texts::MODES
+        .iter()
+        .map(|(code, label)| ((*code).to_string(), (*label).to_string()))
+        .collect();
+    let hosts = move || {
+        let mut hosts: Vec<String> = network.with(|rows| {
+            rows.iter()
+                .map(|row| row.host.get().trim().to_string())
+                .filter(|host| !host.is_empty())
+                .collect()
+        });
+        hosts.dedup();
+        hosts
+    };
+    let list = move || {
+        let snapshot = rows.get();
+        if snapshot.is_empty() {
+            return view! { <p class="text-sm text-muted-foreground">{texts::NO_CREDENTIALS}</p> }
+                .into_any();
+        }
+        snapshot
+            .into_iter()
+            .map(|row| {
+                let id = format!("script-credential-{}", row.key);
+                let key = row.key;
+                let secret = match secret_options.clone() {
+                    Some(options) => {
+                        let current = row.secret_id.get_untracked();
+                        let options = crate::pages::flow_steps::with_empty(
+                            "Scegli una credenziale",
+                            options,
+                            &current,
+                        );
+                        view! {
+                            <ChoiceRow
+                                id=format!("{id}-secret")
+                                label=texts::FIELD_SECRET
+                                options=options
+                                value=row.secret_id
+                            />
+                        }
+                        .into_any()
+                    }
+                    None => view! {
+                        <TextRow id=format!("{id}-secret") label=texts::FIELD_SECRET_ID value=row.secret_id />
+                        <p class="text-xs text-muted-foreground">{step_texts::NO_SECRETS_LIST}</p>
+                    }
+                    .into_any(),
+                };
+                let extra = {
+                    let id = id.clone();
+                    move || match row.mode.get().as_str() {
+                        "header" => view! {
+                            <TextRow id=format!("{id}-header") label=texts::FIELD_HEADER_NAME value=row.header_name />
+                        }
+                        .into_any(),
+                        "query" => view! {
+                            <TextRow id=format!("{id}-param") label=texts::FIELD_PARAM value=row.param />
+                        }
+                        .into_any(),
+                        _ => ().into_any(),
+                    }
+                };
+                let host_boxes = {
+                    let id = id.clone();
+                    move || {
+                        let hosts = hosts();
+                        if hosts.is_empty() {
+                            return view! {
+                                <p class="text-xs text-muted-foreground">{texts::NO_NETWORK_FOR_HOSTS}</p>
+                            }
+                            .into_any();
+                        }
+                        hosts
+                            .into_iter()
+                            .enumerate()
+                            .map(|(index, host)| {
+                                let box_id = format!("{id}-host-{index}");
+                                let label_for = box_id.clone();
+                                let (checked_host, toggled) = (host.clone(), host.clone());
+                                view! {
+                                    <label for=label_for class="flex cursor-pointer items-center gap-2 text-sm">
+                                        <Checkbox
+                                            attr:id=box_id
+                                            aria_label=host.clone()
+                                            checked=Signal::derive(move || {
+                                                row.hosts.with(|list| list.contains(&checked_host))
+                                            })
+                                            on_checked_change=Callback::new(move |on: bool| {
+                                                row.hosts.update(|list| {
+                                                    list.retain(|item| *item != toggled);
+                                                    if on {
+                                                        list.push(toggled.clone());
+                                                    }
+                                                })
+                                            })
+                                        />
+                                        <span class="font-mono">{host}</span>
+                                    </label>
+                                }
+                            })
+                            .collect_view()
+                            .into_any()
+                    }
+                };
+                view! {
+                    <div class="flex flex-col gap-3 rounded-lg border p-3" data-name="CredentialRow">
+                        <TextRow id=format!("{id}-name") label=texts::FIELD_CREDENTIAL_NAME value=row.name />
+                        {secret}
+                        <ChoiceRow id=format!("{id}-mode") label=texts::FIELD_MODE options=modes.clone() value=row.mode />
+                        {extra}
+                        <div class="flex flex-col gap-1.5">
+                            <span class="text-sm font-medium">{texts::FIELD_CREDENTIAL_HOSTS}</span>
+                            {host_boxes}
+                        </div>
+                        <div>
+                            <Button
+                                variant=ButtonVariant::Outline
+                                size=ButtonSize::Sm
+                                attr:r#type="button"
+                                on:click=move |_| rows.update(|rows| rows.retain(|row| row.key != key))
+                            >
+                                <Trash2 />
+                                {texts::REMOVE_ROW}
+                            </Button>
+                        </div>
+                    </div>
+                }
+                .into_any()
+            })
+            .collect_view()
+            .into_any()
+    };
+    view! {
+        <SectionCard title=texts::CREDENTIALS_TITLE description=texts::CREDENTIALS_DESCRIPTION>
+            <div class="flex flex-col gap-3" data-name="CredentialsCard">
+                {list}
+                <div>
+                    <Button
+                        variant=ButtonVariant::Outline
+                        size=ButtonSize::Sm
+                        attr:r#type="button"
+                        on:click=move |_| {
+                            let key = take_key();
+                            rows.update(|rows| {
+                                rows.push(CredRow::new(
+                                    key,
+                                    &CredentialGrant {
+                                        name: String::new(),
+                                        secret_id: String::new(),
+                                        mode: CredentialMode::Bearer,
+                                        hosts: Vec::new(),
+                                    },
+                                ))
+                            })
+                        }
+                    >
+                        <Plus />
+                        {texts::ADD_CREDENTIAL}
+                    </Button>
+                </div>
+            </div>
+        </SectionCard>
+    }
+    .into_any()
+}
+
+/// Scheda «Uso»: attuatori e instradamenti che usano lo script, con i
+/// collegamenti alle loro pagine.
+#[component]
+fn UsageTab(tenant: String, used_by: Vec<String>) -> impl IntoView {
+    if used_by.is_empty() {
+        return view! {
+            <p class="text-sm text-muted-foreground" data-name="ScriptUsage">
+                {texts::NO_USERS}
+            </p>
+        }
+        .into_any();
+    }
+    let items = used_by
+        .iter()
+        .map(|raw| {
+            let (label, href) = texts::user_link(&tenant, raw);
+            match href {
+                Some(href) => view! {
+                    <li>
+                        <a href=href rel="external" class="underline underline-offset-4">
+                            {label}
+                        </a>
+                    </li>
+                }
+                .into_any(),
+                None => view! { <li>{label}</li> }.into_any(),
+            }
+        })
+        .collect_view();
+    view! {
+        <SectionCard title=texts::USAGE_TITLE>
+            <ul class="flex list-disc flex-col gap-1 pl-5 text-sm" data-name="ScriptUsage">
+                {items}
+            </ul>
+        </SectionCard>
+    }
+    .into_any()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn notices_and_links() {
+        assert_eq!(
+            scripts_notice(Some("creato".to_string())),
+            Some("Script creato.")
+        );
+        assert_eq!(scripts_notice(Some("altro".to_string())), None);
+        assert_eq!(
+            detail_href("acme", "s1", "codice", "salvato"),
+            "/acme/admin/scripts/s1?scheda=codice&esito=salvato"
+        );
+        assert_eq!(next_href("acme", "a b"), "/acme/admin/scripts?dopo=a%20b");
+    }
+
+    #[test]
+    fn read_only_texts_never_carry_values() {
+        let grant = CredentialGrant {
+            name: "crm".to_string(),
+            secret_id: "6760".to_string(),
+            mode: CredentialMode::Header {
+                header_name: "X-Api-Key".to_string(),
+            },
+            hosts: vec!["crm.example.com".to_string()],
+        };
+        assert_eq!(
+            credential_text(&grant, None),
+            "crm: intestazione X-Api-Key, credenziale 6760, host crm.example.com"
+        );
+        assert_eq!(
+            network_text(&NetworkGrant {
+                host: "a.example".to_string(),
+                scheme: Scheme::Http,
+                port: Some(8080),
+            }),
+            "http://a.example:8080"
+        );
+    }
+}

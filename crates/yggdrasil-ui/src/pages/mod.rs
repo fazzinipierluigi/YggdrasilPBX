@@ -53,6 +53,7 @@ pub mod roles;
 pub mod route_rules;
 pub mod schedule_rules;
 pub mod schedules;
+pub mod scripts;
 pub mod secretary_filter;
 pub mod security;
 pub mod settings;

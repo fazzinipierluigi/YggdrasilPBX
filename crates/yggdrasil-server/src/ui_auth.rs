@@ -639,6 +639,19 @@ pub const UI_PAGES: &[UiPage] = &[
         access: UiAccess::Tenant(crate::ui_dynamic_routes::DYNAMIC_ROUTES_LETTURA),
         operation: "ui.dynamic_route_detail",
     },
+    // Script (Fase 5, pezzo 4a): elenco con `Scripts: Elenco`, pagina di uno
+    // script (anche `new`) con `Lettura`; le scritture le controllano le
+    // server function.
+    UiPage {
+        path: "/{tenant}/admin/scripts",
+        access: UiAccess::Tenant(crate::ui_scripts::SCRIPTS_ELENCO),
+        operation: "ui.scripts",
+    },
+    UiPage {
+        path: "/{tenant}/admin/scripts/{id}",
+        access: UiAccess::Tenant(crate::ui_scripts::SCRIPTS_LETTURA),
+        operation: "ui.script_detail",
+    },
     UiPage {
         path: "/{tenant}/password",
         access: UiAccess::TenantSelf,
@@ -2565,6 +2578,50 @@ ui_server_fns! {
             op: "ui.manage.dynamic_route_run",
             probe: "tenant=acme&id=0123456789abcdef01234567&run_id=0123456789abcdef01234567",
         },
+        // Script (Fase 5, pezzo 4a): `Scripts` del tenant. Nessuna di queste
+        // funzioni esegue uno script: la verifica compila soltanto.
+        {
+            path: "/api/ui_scripts_list",
+            access: Tenant(crate::ui_scripts::SCRIPTS_ELENCO),
+            op: "ui.manage.scripts_list",
+            probe: "tenant=acme&after=",
+        },
+        {
+            path: "/api/ui_script_choices",
+            access: Tenant(crate::ui_scripts::SCRIPTS_ELENCO),
+            op: "ui.manage.script_choices",
+            probe: "tenant=acme",
+        },
+        {
+            path: "/api/ui_script_get",
+            access: Tenant(crate::ui_scripts::SCRIPTS_LETTURA),
+            op: "ui.manage.script_get",
+            probe: "tenant=acme&id=0123456789abcdef01234567",
+        },
+        {
+            path: "/api/ui_script_create",
+            access: Tenant(crate::ui_scripts::SCRIPTS_SCRITTURA),
+            op: "ui.manage.script_create",
+            probe: "tenant=acme&payload=%7B%7D",
+        },
+        {
+            path: "/api/ui_script_update",
+            access: Tenant(crate::ui_scripts::SCRIPTS_SCRITTURA),
+            op: "ui.manage.script_update",
+            probe: "tenant=acme&id=0123456789abcdef01234567&payload=%7B%7D",
+        },
+        {
+            path: "/api/ui_script_delete",
+            access: Tenant(crate::ui_scripts::SCRIPTS_SCRITTURA),
+            op: "ui.manage.script_delete",
+            probe: "tenant=acme&id=0123456789abcdef01234567",
+        },
+        {
+            path: "/api/ui_script_check",
+            access: Tenant(crate::ui_scripts::SCRIPTS_SCRITTURA),
+            op: "ui.manage.script_check",
+            probe: "tenant=acme&code=x",
+        },
         {
             path: "/api/ui_change_password",
             access: TenantSelf,
@@ -2975,6 +3032,7 @@ pub fn ui_permissions(roles: &[Role], elevated: bool) -> yggdrasil_ui::server::P
         vault: level(Module::Vault),
         actuators: level(Module::Actuators),
         dynamic_routes: level(Module::DynamicRoutes),
+        scripts: level(Module::Scripts),
     }
 }
 
@@ -3847,6 +3905,7 @@ mod tests {
                 vault: AccessLevel::Nessuno,
                 actuators: AccessLevel::Nessuno,
                 dynamic_routes: AccessLevel::Nessuno,
+                scripts: AccessLevel::Nessuno,
             }
         );
         assert_eq!(

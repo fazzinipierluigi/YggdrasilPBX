@@ -45,15 +45,20 @@ use crate::pages::go;
 use crate::pages::manage::{
     DestructiveAlert, ErrorAlert, WARNING_ALERT_CLASS, WarningAlert, general_error, use_hydrated,
 };
-use crate::server::{DestinationChoices, ManageError, SecretChoice, StepIssueRow};
+use crate::pages::scripts::SandboxAlert;
+use crate::scripts as script_texts;
+use crate::server::{
+    AccessLevel, DestinationChoices, ManageError, ScriptChoices, SecretChoice, StepIssueRow,
+    current_permissions, ui_script_choices,
+};
 use icons::{ArrowDown, ArrowUp, Pencil, Plus, Trash2};
 use leptos::prelude::*;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 use yggdrasil_wire::flow::{
-    AuthMode, HttpAuth, HttpBody, HttpStep, IfStep, Match, PlayStep, ReadDigitsStep, SetStep, Step,
-    Terminator, WaitStep,
+    AuthMode, HttpAuth, HttpBody, HttpStep, IfStep, Match, PlayStep, ReadDigitsStep, ScriptStep,
+    SetStep, Step, Terminator, WaitStep,
 };
 
 /// Il tipo di flusso dell'editor: cambia il significato della fine di una
@@ -90,12 +95,27 @@ const SHEET_KEY: &str = "sheet:step";
 /// Come un passo nuovo torna alla lista dopo «Applica».
 type BuildFn = Arc<dyn Fn() -> Result<Step, String> + Send + Sync>;
 
+/// Gli script da scegliere nel passo `script` e lo stato dell'isolamento,
+/// solo a chi ha `Scripts: Elenco` (altrimenti l'identificatore si
+/// scrive).
+type ScriptsData = Option<OnceResource<Result<ScriptChoices, ManageError>>>;
+
 /// Dati per scegliere gli elementi dei passi: credenziali, audio, interni,
-/// classi e destinazioni.
+/// classi, destinazioni e script.
 #[derive(Clone)]
 struct EditorData {
     secrets: Option<Vec<SecretChoice>>,
     choices: DestinationChoices,
+    scripts: ScriptsData,
+}
+
+/// La lista contiene un passo `script`, anche in un ramo.
+fn has_script_step(steps: &[Step]) -> bool {
+    let mut found = false;
+    yggdrasil_wire::flow::walk_steps(steps, &mut |_, step| {
+        found |= matches!(step, Step::Script(_));
+    });
+    found
 }
 
 /// Il pannello dei campi, visto da una riga della lista.
@@ -362,7 +382,32 @@ pub fn FlowStepsEditor(
         can_write,
         kind,
     };
-    let data = StoredValue::new(EditorData { secrets, choices });
+    let scripts: ScriptsData = (current_permissions().scripts >= AccessLevel::Elenco)
+        .then(|| OnceResource::new(ui_script_choices(tenant.clone())));
+    let data = StoredValue::new(EditorData {
+        secrets,
+        choices,
+        scripts,
+    });
+    // L'avviso dell'isolamento (§10.6) in cima, se un passo `script` c'è e
+    // gli script non possono girare.
+    let sandbox_alert = scripts.map(|resource| {
+        view! {
+            <Suspense fallback=|| ()>
+                {move || {
+                    let present = steps.with(|steps| has_script_step(steps));
+                    Suspend::new(async move {
+                        match resource.await {
+                            Ok(choices) if present => {
+                                view! { <SandboxAlert sandbox=choices.sandbox /> }.into_any()
+                            }
+                            _ => ().into_any(),
+                        }
+                    })
+                }}
+            </Suspense>
+        }
+    });
     let save = {
         let (tenant, id) = (tenant.clone(), id.clone());
         Action::new(move |_: &()| save(tenant.clone(), id.clone(), steps.get_untracked()))
@@ -470,6 +515,7 @@ pub fn FlowStepsEditor(
     view! {
         <div class="flex flex-col gap-3" data-name="StepsEditor">
             {notice}
+            {sandbox_alert}
             <div class="flex flex-col gap-1">
                 <h2 class="text-base font-semibold">{texts::STEPS_TITLE}</h2>
                 <p class="text-sm text-muted-foreground">{texts::STEPS_DESCRIPTION}</p>
@@ -594,6 +640,16 @@ fn render_row(
             ctx,
             open,
         )),
+        // Il ramo c'è solo con il gestore acceso (`on_error` presente).
+        Step::Script(script) => script.on_error.as_ref().map(|on_error| {
+            render_branch(
+                texts::BRANCH_ON_ERROR,
+                on_error,
+                format!("{path}.on_error"),
+                ctx,
+                open,
+            )
+        }),
         _ => None,
     };
     // In un instradamento una richiesta che può scrivere è segnata.
@@ -827,18 +883,7 @@ fn StepForm(
                 Arc::new(|| Ok(Step::Hangup)),
             )
         }
-        // Sola lettura finché l'editor del passo `script` non arriva (Task 10
-        // del pezzo 4a): il passo si salva com'è.
-        Step::Script(step) => {
-            let text = format!(
-                "Esegue lo script {} (tempo massimo {} s). La modifica di questo passo arriva con la pagina degli script.",
-                step.script_id, step.timeout_s
-            );
-            (
-                view! { <p class="text-sm text-muted-foreground">{text}</p> }.into_any(),
-                Arc::new(move || Ok(Step::Script(step.clone()))),
-            )
-        }
+        Step::Script(step) => script_form(&id, step, data),
     };
     view! {
         <div class="flex flex-col gap-4" data-name="StepForm" data-kind=kind>
@@ -1425,6 +1470,197 @@ fn goto_form(
     let build: BuildFn = Arc::new(move || {
         let destination = texts::destination_of(&destination.get_untracked())?;
         Ok(Step::Goto(yggdrasil_wire::flow::GotoStep { destination }))
+    });
+    (form, build)
+}
+
+/// Una destinazione che lo script può scegliere: chiave e destinazione.
+type ScriptDestinationRow = (
+    u32,
+    RwSignal<String>,
+    RwSignal<crate::server::RuleDestination>,
+);
+
+fn script_form(id: &str, step: ScriptStep, data: StoredValue<EditorData>) -> (AnyView, BuildFn) {
+    let script_id = RwSignal::new(step.script_id.clone());
+    let timeout = RwSignal::new(step.timeout_s.to_string());
+    let outputs = RwSignal::new(script_texts::format_outputs(&step.outputs));
+    let handle_errors = RwSignal::new(step.on_error.is_some());
+    let on_error = step.on_error.clone();
+    let choices = StoredValue::new(data.with_value(|data| data.choices.clone()));
+    let scripts = data.with_value(|data| data.scripts);
+    let next = StoredValue::new(0u32);
+    let take = move || {
+        let key = next.get_value();
+        next.set_value(key + 1);
+        key
+    };
+    let destinations: RwSignal<Vec<ScriptDestinationRow>> = RwSignal::new(
+        step.destinations
+            .iter()
+            .map(|item| {
+                (
+                    take(),
+                    RwSignal::new(item.key.clone()),
+                    RwSignal::new(texts::rule_destination_of(&item.destination)),
+                )
+            })
+            .collect(),
+    );
+    // Lo script: un menu con `Scripts: Elenco`, altrimenti l'identificatore;
+    // sopra, l'avviso dell'isolamento se gli script non girano.
+    let picker = {
+        let id = id.to_string();
+        move || match scripts.and_then(|resource| resource.get()) {
+            Some(Ok(list)) => {
+                let current = script_id.get_untracked();
+                let options = with_empty(
+                    script_texts::CHOOSE_SCRIPT,
+                    list.scripts
+                        .iter()
+                        .map(|script| (script.id.clone(), script.name.clone()))
+                        .collect(),
+                    &current,
+                );
+                view! {
+                    <SandboxAlert sandbox=list.sandbox />
+                    <ChoiceRow
+                        id=format!("{id}-script")
+                        label=script_texts::FIELD_STEP_SCRIPT
+                        options=options
+                        value=script_id
+                        hint=script_texts::FIELD_STEP_SCRIPT_HINT
+                    />
+                }
+                .into_any()
+            }
+            _ => view! {
+                <TextRow
+                    id=format!("{id}-script")
+                    label=script_texts::FIELD_STEP_SCRIPT
+                    value=script_id
+                    required=true
+                    hint=script_texts::FIELD_STEP_SCRIPT_HINT
+                />
+            }
+            .into_any(),
+        }
+    };
+    let destination_rows = {
+        let id = id.to_string();
+        move || {
+            destinations
+                .get()
+                .into_iter()
+                .map(|(key, name, destination)| {
+                    let row_id = format!("{id}-destination-{key}");
+                    view! {
+                        <div class="flex flex-col gap-2 rounded-lg border p-2" data-name="ScriptDestination">
+                            <TextRow
+                                id=format!("{row_id}-key")
+                                label=script_texts::FIELD_DESTINATION_KEY
+                                value=name
+                            />
+                            <DestinationEditor
+                                id=format!("{row_id}-target")
+                                label="Destinazione"
+                                context=crate::call_apps::DestinationContext::Route
+                                value=destination
+                                choices=choices
+                            />
+                            <div>
+                                <Button
+                                    variant=ButtonVariant::Outline
+                                    size=ButtonSize::Sm
+                                    attr:r#type="button"
+                                    on:click=move |_| {
+                                        destinations.update(|rows| rows.retain(|row| row.0 != key))
+                                    }
+                                >
+                                    <Trash2 />
+                                    {script_texts::REMOVE_ROW}
+                                </Button>
+                            </div>
+                        </div>
+                    }
+                })
+                .collect_view()
+        }
+    };
+    let form = view! {
+        {picker}
+        <TextRow
+            id=format!("{id}-timeout")
+            label=script_texts::FIELD_STEP_TIMEOUT
+            value=timeout
+            kind=InputType::Number
+            hint=script_texts::FIELD_STEP_TIMEOUT_HINT
+        />
+        <AreaRow
+            id=format!("{id}-outputs")
+            label=script_texts::FIELD_STEP_OUTPUTS
+            value=outputs
+            rows=3
+            hint=script_texts::FIELD_STEP_OUTPUTS_HINT
+        />
+        <div class="flex flex-col gap-2" data-name="ScriptDestinations">
+            <span class="text-sm font-medium">{script_texts::FIELD_STEP_DESTINATIONS}</span>
+            <span class="text-xs text-muted-foreground">
+                {script_texts::FIELD_STEP_DESTINATIONS_HINT}
+            </span>
+            {destination_rows}
+            <div>
+                <Button
+                    variant=ButtonVariant::Outline
+                    size=ButtonSize::Sm
+                    attr:r#type="button"
+                    on:click=move |_| {
+                        let key = take();
+                        destinations.update(|rows| {
+                            rows.push((
+                                key,
+                                RwSignal::new(String::new()),
+                                RwSignal::new(crate::server::RuleDestination::new(
+                                    crate::server::DestinationType::Hangup,
+                                    "",
+                                )),
+                            ))
+                        })
+                    }
+                >
+                    <Plus />
+                    {script_texts::ADD_DESTINATION}
+                </Button>
+            </div>
+        </div>
+        <SwitchRow
+            id=format!("{id}-on-error")
+            label=script_texts::FIELD_STEP_ON_ERROR
+            description=script_texts::FIELD_STEP_ON_ERROR_HINT
+            value=handle_errors
+        />
+        <p class="text-xs text-muted-foreground">{script_texts::CONSOLE_NOTE}</p>
+    }
+    .into_any();
+    let build: BuildFn = Arc::new(move || {
+        let targets = destinations
+            .get_untracked()
+            .into_iter()
+            .map(|(_, key, destination)| {
+                Ok((
+                    key.get_untracked(),
+                    texts::destination_of(&destination.get_untracked())?,
+                ))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        script_texts::script_step(
+            &script_id.get_untracked(),
+            &timeout.get_untracked(),
+            &outputs.get_untracked(),
+            targets,
+            handle_errors.get_untracked(),
+            on_error.clone(),
+        )
     });
     (form, build)
 }

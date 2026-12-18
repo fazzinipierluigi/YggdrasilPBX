@@ -123,7 +123,7 @@ pub const NO_SECRETS: &str = "Nessuna credenziale nel portafoglio.";
 pub const SECRET_MISSING_MARK: &str = "(non esiste)";
 
 /// Tipi di passo: codice dell'URL e del JSON, etichetta.
-pub const STEP_KINDS: [(&str, &str); 8] = [
+pub const STEP_KINDS: [(&str, &str); 9] = [
     ("http", "Richiesta HTTP"),
     ("if", "Condizione"),
     ("set", "Variabile"),
@@ -132,6 +132,7 @@ pub const STEP_KINDS: [(&str, &str); 8] = [
     ("read_digits", "Cifre digitate"),
     ("goto", "Vai a"),
     ("hangup", "Riaggancia"),
+    ("script", crate::scripts::STEP_LABEL),
 ];
 
 /// Codice del tipo di un passo (quello del JSON).
@@ -202,6 +203,15 @@ pub fn new_step(kind: &str) -> Option<Step> {
             destination: Destination::new(yggdrasil_wire::destination::DestinationKind::Hangup, ""),
         }),
         "hangup" => Step::Hangup,
+        // Lo script si sceglie nel pannello del passo: senza, il salvataggio
+        // lo segnala sulla riga.
+        "script" => Step::Script(yggdrasil_wire::flow::ScriptStep {
+            script_id: String::new(),
+            timeout_s: yggdrasil_wire::flow::DEFAULT_SCRIPT_TIMEOUT_S,
+            outputs: Vec::new(),
+            destinations: Vec::new(),
+            on_error: None,
+        }),
         _ => return None,
     })
 }
@@ -351,6 +361,7 @@ pub fn step_summary(step: &Step) -> String {
             }
         }
         Step::Hangup => "Riaggancia".to_string(),
+        Step::Script(script) if script.script_id.is_empty() => "Script da scegliere".to_string(),
         Step::Script(script) => format!("Script {}", script.script_id),
     }
 }
@@ -379,6 +390,9 @@ fn list_at<'a>(steps: &'a mut [Step], parts: &[&str]) -> Option<&'a mut Vec<Step
         (Step::If(branch_step), "then") => &mut branch_step.then,
         (Step::If(branch_step), "else") => &mut branch_step.else_,
         (Step::Http(http), "on_error") => &mut http.on_error,
+        // Un passo `script` ha il ramo solo con il gestore acceso: senza,
+        // non c'è lista da creare (mai `[]` per «nessun gestore»).
+        (Step::Script(script), "on_error") => script.on_error.as_mut()?,
         _ => return None,
     };
     if rest.is_empty() {
@@ -785,6 +799,9 @@ pub fn error_label(code: &str) -> String {
         "sound_missing" => "Audio mancante",
         "call" => "Errore sulla chiamata",
         "invalid_flow" => "I passi non sono più validi",
+        "script" => "Errore dello script",
+        "memory" => "Memoria dello script esaurita",
+        "sandbox" => "Isolamento degli script non disponibile",
         other => return other.to_string(),
     }
     .to_string()
@@ -923,7 +940,7 @@ mod tests {
             let step = new_step(code).unwrap();
             assert_eq!(step_kind(&step), code);
         }
-        assert!(new_step("script").is_none());
+        assert!(new_step("sconosciuto").is_none());
     }
 
     #[test]

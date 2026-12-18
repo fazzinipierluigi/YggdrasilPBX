@@ -25,12 +25,14 @@ use crate::pages::manage::{
     EmptyState, ErrorAlert, GridColumn, ListGrid, Loading, SectionCard, encode_query,
     link_button_class,
 };
+use crate::scripts as script_texts;
 use crate::server::{
     DestinationType, RunDetailView, RunRow, RunStepRow, RunsPage, ui_actuator_run,
     ui_actuator_runs, ui_dynamic_route_run, ui_dynamic_route_runs,
 };
 use leptos::prelude::*;
 use std::sync::Arc;
+use yggdrasil_wire::actuators::ScriptRunRow;
 
 /// Valori ammessi del filtro «esito» dell'URL: i codici degli esiti.
 pub fn outcome_filter(value: Option<String>) -> String {
@@ -351,7 +353,7 @@ fn RunDetail(
         let rows = run
             .steps
             .iter()
-            .map(|step| step_row(step, view.personal_data))
+            .map(|step| step_row(step, view.personal_data, &tenant))
             .collect_view();
         view! {
             <TableWrapper>
@@ -417,8 +419,95 @@ fn destination_text(kind: &str, number: &str) -> String {
     }
 }
 
+/// La voce `script` di un passo eseguito (spec degli script, §19): nome e
+/// revisione con il collegamento allo script, richieste, righe di log ed
+/// errore. URL, righe e messaggio arrivano `null` senza `PersonalData:
+/// Lettura`: la pagina lo dice.
+fn script_detail(script: &ScriptRunRow, tenant: &str) -> AnyView {
+    let href = format!("/{tenant}/admin/scripts/{}", script.id);
+    let label = script_texts::run_script_label(&script.name, script.revision);
+    let requests = (!script.http.is_empty()).then(|| {
+        let items = script
+            .http
+            .iter()
+            .map(|http| {
+                let outcome = match (http.status, &http.error) {
+                    (Some(status), _) => format!(" → {status}"),
+                    (None, Some(code)) => format!(" → {}", texts::error_label(code)),
+                    (None, None) => String::new(),
+                };
+                let bytes = http
+                    .bytes
+                    .map_or_else(String::new, |bytes| format!(", {bytes} byte"));
+                let credential = http
+                    .credential
+                    .as_deref()
+                    .map_or_else(String::new, |name| format!(", credenziale {name}"));
+                let url = http.url.as_deref().unwrap_or(texts::RUN_URL_HIDDEN);
+                view! {
+                    <li class="font-mono text-xs">
+                        {format!("{} {url}{outcome}{bytes}{credential}", http.method)}
+                    </li>
+                }
+            })
+            .collect_view();
+        view! {
+            <div>
+                <span class="text-xs text-muted-foreground">{script_texts::RUN_HTTP}</span>
+                <ul class="flex flex-col gap-0.5">{items}</ul>
+            </div>
+        }
+    });
+    let logs = match &script.logs {
+        Some(logs) if logs.is_empty() => None,
+        Some(logs) => {
+            let text = logs
+                .iter()
+                .map(|line| format!("[{}] {}", line.level, line.text))
+                .collect::<Vec<_>>()
+                .join("\n");
+            Some(
+                view! {
+                    <div>
+                        <span class="text-xs text-muted-foreground">{script_texts::RUN_LOGS}</span>
+                        <pre class="max-h-40 overflow-auto rounded-md border bg-muted/40 p-2 font-mono text-xs whitespace-pre-wrap">
+                            {text}
+                        </pre>
+                    </div>
+                }
+                .into_any(),
+            )
+        }
+        None => Some(
+            view! { <p class="text-xs text-muted-foreground">{script_texts::RUN_LOGS_HIDDEN}</p> }
+                .into_any(),
+        ),
+    };
+    let error = script.error.as_ref().map(|error| {
+        let mut text = script_texts::error_kind_label(&error.kind);
+        if let Some(line) = error.line {
+            text.push_str(&format!(" (riga {line})"));
+        }
+        if let Some(message) = &error.message {
+            text.push_str(&format!(": {message}"));
+        }
+        view! { <p class="text-xs">{format!("{}: {text}", script_texts::RUN_SCRIPT_ERROR)}</p> }
+    });
+    view! {
+        <div class="flex flex-col gap-1" data-name="ScriptRun">
+            <a href=href rel="external" class="text-sm underline underline-offset-4">
+                {label}
+            </a>
+            {requests}
+            {logs}
+            {error}
+        </div>
+    }
+    .into_any()
+}
+
 /// Una riga di un passo eseguito, con richiesta, risposta e variabili.
-fn step_row(step: &RunStepRow, personal_data: bool) -> AnyView {
+fn step_row(step: &RunStepRow, personal_data: bool, tenant: &str) -> AnyView {
     let result_variant = match step.result.as_str() {
         "ok" => BadgeVariant::Secondary,
         "handled_error" | "cancelled" => BadgeVariant::Outline,
@@ -475,6 +564,9 @@ fn step_row(step: &RunStepRow, personal_data: bool) -> AnyView {
                 }
             }
         }
+    }
+    if let Some(script) = &step.script {
+        detail.push(script_detail(script, tenant));
     }
     if !step.vars.is_empty() {
         let vars = step
