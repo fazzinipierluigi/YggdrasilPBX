@@ -429,6 +429,7 @@ fn run_doc(route: &DynamicRouteDetail, started: i64, fallback: bool) -> FlowRun 
                 name: "caller.number".to_string(),
                 value: "+393331234567".to_string(),
             }],
+            script: None,
         }],
         fallback,
     }

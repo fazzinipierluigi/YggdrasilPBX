@@ -1,0 +1,32 @@
+//! Isolamento degli script nel server (Fase 5, pezzo 4a, spec
+//! `2026-12-17-phase5-muspell-js-design.md` §10.5, §15, §18, ADR-0008):
+//!
+//! - [`sandbox`]: stato della sonda (`muspell probe`, all'avvio in
+//!   background, ogni 6 ore, a ogni `check-security`);
+//! - [`limiter`]: limitatore dei processi (32 per la piattaforma, 8 per
+//!   tenant);
+//! - `mediate`: rete degli script mediata dal server (lista esatta di host,
+//!   protezione SSRF dei webhook, credenziali per riferimento, maschera di
+//!   ogni eco dei segreti).
+//!
+//! La porta del motore che li usa è
+//! [`crate::flows::script_port::ServerScripts`].
+//!
+//! Fail closed: nessun percorso avvia `muspell run` se la sonda non ha
+//! confermato Landlock, seccomp e `no_new_privs`; nessuna chiave di
+//! configurazione, variabile d'ambiente o feature salta l'isolamento.
+
+pub mod limiter;
+pub(crate) mod mediate;
+pub mod sandbox;
+
+use limiter::ScriptLimiter;
+use sandbox::SandboxState;
+
+/// Stato degli script condiviso dal servizio: isolamento e posti dei
+/// processi. Il predefinito non ha mai sondato: nessuno script gira.
+#[derive(Clone, Default)]
+pub struct ScriptsShared {
+    pub sandbox: SandboxState,
+    pub limiter: ScriptLimiter,
+}

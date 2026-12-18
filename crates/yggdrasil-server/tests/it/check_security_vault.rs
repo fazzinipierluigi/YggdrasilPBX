@@ -14,7 +14,7 @@ use yggdrasil_server::security::RuntimeStatus;
 use yggdrasil_server::security::check::{
     BackupCheckInput, CheckInput, CheckLevel, CheckResult, FirmwareCheckInput,
     ProvisioningCheckInput, SipTlsCheckInput, TftpCheckInput, VaultCheckInput, VaultKeyFile,
-    check_vault, gather_vault,
+    check_vault, gather_scripts, gather_vault,
 };
 use yggdrasil_telephony::security::SecuritySettings;
 use yggdrasil_vault::crypto::{KEY_LEN, MasterKey, seal};
@@ -67,6 +67,10 @@ fn base(vault: VaultCheckInput) -> CheckInput {
         sip_tls: SipTlsCheckInput::default(),
         tftp: TftpCheckInput::default(),
         vault,
+        scripts: yggdrasil_server::security::check::ScriptsCheckInput {
+            muspell_present: true,
+            ..Default::default()
+        },
         now: now(),
     }
 }
@@ -312,4 +316,32 @@ async fn gather_without_key_file_reports_none() {
     assert!(input.key.is_none());
     assert_eq!(input.tenants, vec![("acme".to_string(), 1, 1)]);
     assert_eq!(check_vault(&base(input)).level, CheckLevel::Error);
+}
+
+/// Controllo 19: un tenant con lo slug non valido (o illeggibile) si salta
+/// con un `warn`; i conteggi degli altri restano.
+#[tokio::test]
+async fn gather_scripts_skips_a_bad_tenant() {
+    let (_guard, mongo) = tenants(&["acme"]).await;
+    mongo
+        .control()
+        .collection::<Document>("tenants")
+        .insert_one(doc! { "_id": "Non Valido!" })
+        .await
+        .unwrap();
+    let draft = yggdrasil_heimdall::scripts::ScriptDraft {
+        name: "uno".to_string(),
+        description: String::new(),
+        language: yggdrasil_wire::scripts::Language::Javascript,
+        code: "function main(vars) { return {}; }".to_string(),
+        network: Vec::new(),
+        credentials: Vec::new(),
+        exec: Vec::new(),
+        unchecked: false,
+    };
+    let db = mongo.tenant(&TenantSlug::parse("acme").unwrap());
+    yggdrasil_heimdall::scripts::create_script(&db, &draft, "test")
+        .await
+        .unwrap();
+    assert_eq!(gather_scripts(&mongo).await, Some((1, 0)));
 }

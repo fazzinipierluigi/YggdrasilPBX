@@ -129,6 +129,7 @@ const ADMIN_NAV: &[(&str, &str)] = &[
     ("/acme/admin/vault", "Credenziali"),
     ("/acme/admin/actuators", "Attuatori"),
     ("/acme/admin/dynamic-routes", "Instradamenti dinamici"),
+    ("/acme/admin/scripts", "Script"),
     ("/acme/admin/users", "Utenti"),
     ("/acme/admin/roles", "Ruoli"),
     ("/acme/admin/personal-tokens", "Token personali"),
@@ -311,7 +312,12 @@ fn tenant_entries_are_grouped() {
             ("Sistema", vec!["Impostazioni"]),
             (
                 "Automazioni",
-                vec!["Credenziali", "Attuatori", "Instradamenti dinamici"],
+                vec![
+                    "Credenziali",
+                    "Attuatori",
+                    "Instradamenti dinamici",
+                    "Script"
+                ],
             ),
             (
                 "Utenti e ruoli",
@@ -363,6 +369,7 @@ fn tenant_entries_are_grouped() {
             NavIcon::Vault,
             NavIcon::Actuators,
             NavIcon::DynamicRoutes,
+            NavIcon::Scripts,
             NavIcon::Users,
             NavIcon::Roles,
             NavIcon::PersonalTokens,

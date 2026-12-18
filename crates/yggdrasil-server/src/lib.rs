@@ -59,6 +59,7 @@ pub mod provisioning;
 mod proxy;
 pub mod recordings;
 mod redirect;
+pub mod scripts;
 pub mod security;
 mod serve;
 pub mod services;
@@ -98,6 +99,7 @@ pub mod ui_recordings;
 pub mod ui_routes;
 pub mod ui_rules;
 pub mod ui_schedules;
+pub mod ui_scripts;
 pub mod ui_security;
 pub mod ui_sip_tls;
 pub mod ui_status;
@@ -114,8 +116,8 @@ pub mod webrtc;
 
 pub use app::app_router;
 pub use config::{
-    AsteriskRelease, Config, DEFAULT_TUI_SOCKET, LoggingConfig, Mode, ServerConfigError,
-    SipTlsSection, asterisk_log_path, load_config,
+    AsteriskRelease, Config, DEFAULT_TUI_SOCKET, LoggingConfig, Mode, ScriptsConfig,
+    ServerConfigError, SipTlsSection, asterisk_log_path, load_config,
 };
 pub use health::{HEALTH_PATH, health_router};
 pub use lifecycle::run_with_asterisk;

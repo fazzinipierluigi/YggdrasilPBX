@@ -23,6 +23,8 @@ test-fixtures = []
 yggdrasil-acl = { workspace = true }
 yggdrasil-db = { workspace = true }
 yggdrasil-heimdall = { workspace = true }
+# Protocollo con `muspell`, avvio e uccisione del gruppo (Fase 5, pezzo 4a).
+yggdrasil-sandbox = { workspace = true, features = ["client"] }
 yggdrasil-ari = { workspace = true }
 yggdrasil-asterisk-supervisor = { workspace = true }
 yggdrasil-telephony = { workspace = true, features = ["openapi"] }
@@ -77,6 +79,9 @@ rand = { workspace = true }
 age = { workspace = true }
 # Valori dei segreti del portafoglio in memoria azzerata (`services::vault`).
 zeroize = { workspace = true }
+# Credenziale in modo `query` delle richieste degli script, con la stessa
+# codifica che `heimdall::mask::mask_secret` cerca.
+percent-encoding = { workspace = true }
 tar = { workspace = true }
 flate2 = { workspace = true }
 sha2 = { workspace = true }

@@ -115,16 +115,16 @@ Scelte che la spec lascia aperte, nel formato della spec (§30). Numerate `P`.
 **Interfaces:**
 - Produces: versioni fissate in `muspell/Cargo.toml`; elenco delle chiamate di sistema osservate (per il Task 3); esiti di P1 nel file di prova.
 
-- [ ] **Step 1: Versioni.** `cargo info rquickjs`, `cargo info landlock`, `cargo info seccompiler`: scegliere le ultime stabili (rquickjs attesa ≥ 0.9), controllare che `rquickjs` senza feature non porti `loader`, `futures`, `dyn-load` né `quickjs-libc`. Annotare.
-- [ ] **Step 2: Build musl.** Prototipo compilato con `cargo build --release --target x86_64-unknown-linux-musl -p muspell` sull'host e con `packaging/container-build-release.sh` (debian 12, `musl-tools`); `file` dice «statically linked»; dimensione del binario e aumento del tarball annotati. Se le binding pregenerate mancano: P1 (a).
-- [ ] **Step 3: Kernel di sviluppo.** `muspell probe` sull'host: ABI di Landlock (`landlock::ABI` più alta accettata), `/sys/kernel/security/lsm`, `open` di un file → `EACCES`, `socket` → morte per SIGSYS (`$?` 159). Se Landlock manca: P1 (b).
-- [ ] **Step 4: Container di prova.** Copiare il binario in un container debian-12 e in uno alpine-3.22 avviati come in `packaging/install-test.sh` (`--privileged`, kernel dell'host) e ripetere lo Step 3 come utente non root (`runuser`/`su` verso un utente creato al volo). Atteso: stesso esito su entrambi.
-- [ ] **Step 5: Kernel di serie.** Nel container debian-12 `apt-get download linux-image-amd64` (e il pacchetto della versione puntata), nel container alpine-3.22 `apk fetch linux-lts`: estrarre `config-*` e annotare `CONFIG_SECURITY_LANDLOCK`, `CONFIG_LSM`, `CONFIG_SECCOMP_FILTER` e la versione. Landlock non in `CONFIG_LSM` → P1 (c), con la riga di comando del kernel da proporre.
-- [ ] **Step 6: Lista del filtro.** Prototipo senza filtro (variante locale, non committata: il commit tiene il filtro `KILL_PROCESS`) sotto `strace -f -c` e `strace -f -o`, con Landlock applicato: uno script che usa ogni funzione della §12 (log, `http` finto, `JSON`, `Date`, `Math.random`, `Promise`, eccezione, ciclo fino all'interruzione, memoria fino al limite). Annotare chiamate e argomenti; confronto con il §10.3; differenze secondo P1 (d).
-- [ ] **Step 7: Tempo d'avvio.** 100 esecuzioni di `muspell probe` (senza `strace`): mediana e 95° percentile annotati; P1 (e).
-- [ ] **Step 8: Esiti** scritti nel file di prova con una riga «ipotesi confermate / smentite» per ciascuna delle §11, §10.3, §25, §31.1; se uno stop di P1 scatta, fermarsi qui e riferire.
-- [ ] **Step 9: fmt e clippy puliti**
-- [ ] **Step 10: Commit.** `chore(muspell): prova di rquickjs su musl, Landlock e seccomp`
+- [x] **Step 1: Versioni.** `cargo info rquickjs`, `cargo info landlock`, `cargo info seccompiler`: scegliere le ultime stabili (rquickjs attesa ≥ 0.9), controllare che `rquickjs` senza feature non porti `loader`, `futures`, `dyn-load` né `quickjs-libc`. Annotare.
+- [x] **Step 2: Build musl.** Prototipo compilato con `cargo build --release --target x86_64-unknown-linux-musl -p muspell` sull'host e con `packaging/container-build-release.sh` (debian 12, `musl-tools`); `file` dice «statically linked»; dimensione del binario e aumento del tarball annotati. Se le binding pregenerate mancano: P1 (a).
+- [x] **Step 3: Kernel di sviluppo.** `muspell probe` sull'host: ABI di Landlock (`landlock::ABI` più alta accettata), `/sys/kernel/security/lsm`, `open` di un file → `EACCES`, `socket` → morte per SIGSYS (`$?` 159). Se Landlock manca: P1 (b).
+- [x] **Step 4: Container di prova.** Copiare il binario in un container debian-12 e in uno alpine-3.22 avviati come in `packaging/install-test.sh` (`--privileged`, kernel dell'host) e ripetere lo Step 3 come utente non root (`runuser`/`su` verso un utente creato al volo). Atteso: stesso esito su entrambi.
+- [x] **Step 5: Kernel di serie.** Nel container debian-12 `apt-get download linux-image-amd64` (e il pacchetto della versione puntata), nel container alpine-3.22 `apk fetch linux-lts`: estrarre `config-*` e annotare `CONFIG_SECURITY_LANDLOCK`, `CONFIG_LSM`, `CONFIG_SECCOMP_FILTER` e la versione. Landlock non in `CONFIG_LSM` → P1 (c), con la riga di comando del kernel da proporre.
+- [x] **Step 6: Lista del filtro.** Prototipo senza filtro (variante locale, non committata: il commit tiene il filtro `KILL_PROCESS`) sotto `strace -f -c` e `strace -f -o`, con Landlock applicato: uno script che usa ogni funzione della §12 (log, `http` finto, `JSON`, `Date`, `Math.random`, `Promise`, eccezione, ciclo fino all'interruzione, memoria fino al limite). Annotare chiamate e argomenti; confronto con il §10.3; differenze secondo P1 (d).
+- [x] **Step 7: Tempo d'avvio.** 100 esecuzioni di `muspell probe` (senza `strace`): mediana e 95° percentile annotati; P1 (e).
+- [x] **Step 8: Esiti** scritti nel file di prova con una riga «ipotesi confermate / smentite» per ciascuna delle §11, §10.3, §25, §31.1; se uno stop di P1 scatta, fermarsi qui e riferire.
+- [x] **Step 9: fmt e clippy puliti**
+- [x] **Step 10: Commit.** `chore(muspell): prova di rquickjs su musl, Landlock e seccomp`
 
 ### Task 2: ADR-0008 e contratti (da solo, dopo il Task 1)
 
@@ -138,14 +138,14 @@ Scelte che la spec lascia aperte, nel formato della spec (§30). Numerate `P`.
 - Produces (acl): `Module::Scripts` ultimo, concedibile; seed 18 con `down`.
 - Produces (server): `scripts` in `TENANT_INCLUDED`; costanti d'audit `SCRIPT_CREATE`/`_UPDATE`/`_DELETE`; `Config.scripts: ScriptsConfig { muspell: Option<PathBuf> }`.
 
-- [ ] **Step 1: Ricognizione** con `codebase-memory-mcp`: `run` di `engine.rs` e i suoi chiamanti; `StepIn` e i `match` su `Step` (wire, heimdall, telephony, server, UI, TUI); `HEIMDALL_MIGRATIONS` e chi le applica; `mask_secret`; `TenantResolver`, `check_addresses`, `send_step` in `webhooks/net.rs`; `ServerHttp`, `VaultSecrets`; `FlowSecretReferences`; `CheckInput` e `CHECK_TEXTS`; `form.rs` della TUI. Esito in `docs/progress/tasks/2026-12-17-ricognizione-muspell.md` (scostamenti dalla §5 della spec compresi).
-- [ ] **Step 2: ADR-0008** in `docs/progress/DECISIONS.md`.
-- [ ] **Step 3: Test dei contratti.** wire: `script_step_roundtrip`, `script_step_rejects_unknown_fields`, `credential_mode_read_rejected`, `grant_fields_pbx_api_and_fs_rejected`. heimdall: `codes_have_stable_names` esteso (`script`, `memory`, `sandbox`), `script_limits_are_the_documented_ones`, `script_run_debug_hides_vars`, `step_record_script_defaults_none`. acl: `scripts_module_listed_and_grantable` (28 moduli, 24 concedibili), seed 18 accanto al 17. server: `scripts_backed_up` in `scripts_backup.rs`, conteggi di `Module::ALL`, migrazioni e collezioni aggiornati, `config_scripts_section_optional`.
-- [ ] **Step 4: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-wire script` e `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-acl scripts`. Atteso: FAIL.
-- [ ] **Step 5: Implementare** i Produces.
-- [ ] **Step 6: Eseguire e vedere passare.** Gli stessi comandi, più `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-heimdall codes limits script`, `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-acl seed` e `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server wire_invariance backup_ scripts_backup:: tenant_migrations config`. Atteso: PASS.
-- [ ] **Step 7: fmt e clippy puliti**
-- [ ] **Step 8: Commit.** `feat: ADR-0008 e contratti degli script`
+- [x] **Step 1: Ricognizione** con `codebase-memory-mcp`: `run` di `engine.rs` e i suoi chiamanti; `StepIn` e i `match` su `Step` (wire, heimdall, telephony, server, UI, TUI); `HEIMDALL_MIGRATIONS` e chi le applica; `mask_secret`; `TenantResolver`, `check_addresses`, `send_step` in `webhooks/net.rs`; `ServerHttp`, `VaultSecrets`; `FlowSecretReferences`; `CheckInput` e `CHECK_TEXTS`; `form.rs` della TUI. Esito in `docs/progress/tasks/2026-12-17-ricognizione-muspell.md` (scostamenti dalla §5 della spec compresi).
+- [x] **Step 2: ADR-0008** in `docs/progress/DECISIONS.md`.
+- [x] **Step 3: Test dei contratti.** wire: `script_step_roundtrip`, `script_step_rejects_unknown_fields`, `credential_mode_read_rejected`, `grant_fields_pbx_api_and_fs_rejected`. heimdall: `codes_have_stable_names` esteso (`script`, `memory`, `sandbox`), `script_limits_are_the_documented_ones`, `script_run_debug_hides_vars`, `step_record_script_defaults_none`. acl: `scripts_module_listed_and_grantable` (28 moduli, 24 concedibili), seed 18 accanto al 17. server: `scripts_backed_up` in `scripts_backup.rs`, conteggi di `Module::ALL`, migrazioni e collezioni aggiornati, `config_scripts_section_optional`.
+- [x] **Step 4: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-wire script` e `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-acl scripts`. Atteso: FAIL.
+- [x] **Step 5: Implementare** i Produces.
+- [x] **Step 6: Eseguire e vedere passare.** Gli stessi comandi, più `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-heimdall codes limits script`, `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-acl seed` e `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server wire_invariance backup_ scripts_backup:: tenant_migrations config`. Atteso: PASS.
+- [x] **Step 7: fmt e clippy puliti**
+- [x] **Step 8: Commit.** `feat: ADR-0008 e contratti degli script`
 
 ### Task 3: `yggdrasil-sandbox` (worktree B, dopo il Task 2, parallelo al Task 4)
 
@@ -158,12 +158,12 @@ Scelte che la spec lascia aperte, nel formato della spec (§30). Numerate `P`.
 - Consumes: esiti del Task 1 (elenco delle chiamate), `heimdall::limits` (solo valori copiati: il crate non dipende da heimdall).
 - Produces: P3 e P4; `apply::{prepare_process() -> Result<(), ApplyError> /* pdeathsig, dumpable 0, no_new_privs, close_range */, set_run_rlimits(timeout_s: u32), landlock_deny_all() -> Result<u8 /* abi */, ApplyError>, seccomp_run(own_pid: i32)}` (feature `apply`); `client::{ScriptChild::spawn(muspell: &Path, mode: Mode) -> io::Result<ScriptChild>, ScriptChild::send(&ServerMsg), ScriptChild::recv() -> Result<ChildMsg, ClientError>, ScriptChild::kill_group(), ScriptChild::wait_exit(Duration) -> ExitInfo { code, signal }, read_stderr_capped(16 * 1024)}` con `Drop` che uccide il gruppo (feature `client`).
 
-- [ ] **Step 1: Test.** `frame_roundtrip`, `frame_rejects_over_1_mib`, `frame_truncated`, `frame_invalid_json`; `every_message_roundtrips_and_denies_unknown_fields` (tutti i tipi del §9.3); `init_debug_hides_code_and_vars`; `run_profile_is_the_documented_one` (elenco esatto con le condizioni, ognuna motivata); `run_profile_never_allows_open_socket_or_process` (nessun `open*`, `socket*`, `connect`, `fork`, `vfork`, `clone*`, `execve*`, `ptrace`, `kill`, `process_vm_*`); client: `drop_kills_whole_group` (figlio `sh -c 'sleep 30 & sleep 30'`, nessun pid del gruppo dopo il drop), `stderr_capped_at_16_kib`.
-- [ ] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-sandbox --all-features`. Atteso: FAIL.
-- [ ] **Step 3: Implementare** i Produces; `apply.rs` con `CompatLevel::HardRequirement` per `AccessFs::from_all(ABI::V1)` e `BestEffort` per le ABI successive, la rete (ABI ≥ 4) e gli ambiti (ABI ≥ 6); `mmap`/`mprotect` con maschera su `PROT_EXEC`; `tgkill` con il pid costante.
-- [ ] **Step 4: Eseguire e vedere passare.** Lo stesso comando. Atteso: PASS.
-- [ ] **Step 5: fmt e clippy puliti**
-- [ ] **Step 6: Commit.** `feat(sandbox): protocollo, profilo run e client dei processi isolati`
+- [x] **Step 1: Test.** `frame_roundtrip`, `frame_rejects_over_1_mib`, `frame_truncated`, `frame_invalid_json`; `every_message_roundtrips_and_denies_unknown_fields` (tutti i tipi del §9.3); `init_debug_hides_code_and_vars`; `run_profile_is_the_documented_one` (elenco esatto con le condizioni, ognuna motivata); `run_profile_never_allows_open_socket_or_process` (nessun `open*`, `socket*`, `connect`, `fork`, `vfork`, `clone*`, `execve*`, `ptrace`, `kill`, `process_vm_*`); client: `drop_kills_whole_group` (figlio `sh -c 'sleep 30 & sleep 30'`, nessun pid del gruppo dopo il drop), `stderr_capped_at_16_kib`.
+- [x] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-sandbox --all-features`. Atteso: FAIL.
+- [x] **Step 3: Implementare** i Produces; `apply.rs` con `CompatLevel::HardRequirement` per `AccessFs::from_all(ABI::V1)` e `BestEffort` per le ABI successive, la rete (ABI ≥ 4) e gli ambiti (ABI ≥ 6); `mmap`/`mprotect` con maschera su `PROT_EXEC`; `tgkill` con il pid costante.
+- [x] **Step 4: Eseguire e vedere passare.** Lo stesso comando. Atteso: PASS.
+- [x] **Step 5: fmt e clippy puliti**
+- [x] **Step 6: Commit.** `feat(sandbox): protocollo, profilo run e client dei processi isolati`
 
 ### Task 4: Passo Script nel motore e collezione (heimdall, worktree A, dopo il Task 2, parallelo al Task 3)
 
@@ -175,12 +175,12 @@ Scelte che la spec lascia aperte, nel formato della spec (§30). Numerate `P`.
 - Consumes: Task 2.
 - Produces: `CStep::Script { script_id, timeout: Duration, outputs, destinations: Vec<(String, Destination)>, on_error }`; `outputs` contati come assegnati e nel tetto di 64 variabili; `CompiledFlow::destinations` comprende quelle degli script; `open_ends`: uno `script` non chiude mai una lista; nel motore: orologio del passo e complessivo, assegnazione delle `vars` con le regole del pezzo 2 §9.1, `destination` → `RunEnd::Goto` col percorso del passo, `on_error` con `error.code`; `scripts::{create_script, update_script, delete_script, find_script, find_script_by_name, list_scripts, count_scripts}` con `code_sha256` e `revision` calcolati qui; migrazione 2.
 
-- [ ] **Step 1: Test.** compile: `script_outputs_count_as_assigned`, `script_rejects_duplicate_outputs`, `script_17_outputs_rejected`, `script_11_destinations_rejected`, `script_duplicate_keys_rejected`, `script_timeout_0_and_31_rejected`, `script_destinations_collected`, `open_ends_script_last_is_open`. engine con `FakeScripts`: `script_success_sets_vars`, `script_destination_is_goto_with_path`, `script_on_error_gets_code` (per `script`, `memory`, `sandbox`, `timeout`), `script_error_without_on_error_fails`, `script_step_timeout_drops_future`, `script_total_timeout_drops_future`, `script_hangup_drops_future` (il finto registra la caduta), `script_record_written_on_failure`. collezione: `crud_revision_and_sha` (revisione +1 solo se cambia `code`; SHA-256 dei byte esatti), `name_unique_and_renamable`, `limit_200`, `migration_2_up_down`.
-- [ ] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-heimdall script`. Atteso: FAIL.
-- [ ] **Step 3: Implementare** i Produces e adeguare `session.rs`.
-- [ ] **Step 4: Eseguire e vedere passare.** Lo stesso comando, più `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-heimdall` e `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server flows_`. Atteso: PASS.
-- [ ] **Step 5: fmt e clippy puliti**
-- [ ] **Step 6: Commit.** `feat(heimdall): passo script, codici nuovi e collezione scripts`
+- [x] **Step 1: Test.** compile: `script_outputs_count_as_assigned`, `script_rejects_duplicate_outputs`, `script_17_outputs_rejected`, `script_11_destinations_rejected`, `script_duplicate_keys_rejected`, `script_timeout_0_and_31_rejected`, `script_destinations_collected`, `open_ends_script_last_is_open`. engine con `FakeScripts`: `script_success_sets_vars`, `script_destination_is_goto_with_path`, `script_on_error_gets_code` (per `script`, `memory`, `sandbox`, `timeout`), `script_error_without_on_error_fails`, `script_step_timeout_drops_future`, `script_total_timeout_drops_future`, `script_hangup_drops_future` (il finto registra la caduta), `script_record_written_on_failure`. collezione: `crud_revision_and_sha` (revisione +1 solo se cambia `code`; SHA-256 dei byte esatti), `name_unique_and_renamable`, `limit_200`, `migration_2_up_down`.
+- [x] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-heimdall script`. Atteso: FAIL.
+- [x] **Step 3: Implementare** i Produces e adeguare `session.rs`.
+- [x] **Step 4: Eseguire e vedere passare.** Lo stesso comando, più `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-heimdall` e `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server flows_`. Atteso: PASS.
+- [x] **Step 5: fmt e clippy puliti**
+- [x] **Step 6: Commit.** `feat(heimdall): passo script, codici nuovi e collezione scripts`
 
 ### Task 5: `muspell` (worktree B, dopo il Task 3, parallelo al Task 6)
 
@@ -193,12 +193,12 @@ Scelte che la spec lascia aperte, nel formato della spec (§30). Numerate `P`.
 - Consumes: Task 3 (`proto`, `frame`, `apply`).
 - Produces: i tre modi dei Valori con l'ordine del §10.2; `main(vars)` con `vars` congelato; ritorno validato (§12.1: `undefined`/`null`, solo `vars` e `destination`, chiavi fra `outputs`, valori convertiti, 4 KiB, destinazione dichiarata); `log` (50 righe, 500 caratteri, nota oltre); `http.request` sincrona (`HttpError` con `code`; `json()` sulla risposta); `exec.run` → `ExecError` `not_granted`; errori `exception` (512 caratteri, riga, colonna), `memory`, `interrupted`, `invalid_result`, `syntax`; promesse risolte con `execute_pending_job`; sonda di P7.
 
-- [ ] **Step 1: Test** in `escape.rs` (binario vero, un processo per caso): `probe_succeeds_and_dies_by_sigsys`; `run_trivial_sends_ready_then_result`; `escape_attempts_fail` (`--attempt open:<file temporaneo leggibile>` → `EACCES`, `proc` → `EACCES`, `socket`/`fork`/`exec`/`kill` → SIGSYS, più `mprotect(PROT_EXEC)` e `ptrace` con due voci di sola prova di `--attempt`); `argv_other_than_mode_rejected`. In `js.rs`: `globals_absent` (`require`, `process`, `std`, `os`, `fetch`, `setTimeout`, `console` → `undefined`); `dynamic_import_rejected`; `static_import_is_syntax_error_in_check` (riga e colonna); `infinite_loop_interrupted` (entro `deadline + 200 ms`); `memory_limit` (array enorme e stringhe crescenti → `memory`); `deep_recursion_is_exception`; `invalid_results` (`main` mancante, chiave sconosciuta, variabile fuori da `outputs`, valore oltre 4 KiB, destinazione non dichiarata); `promise_from_main_resolved`; `vars_frozen`; `log_51_lines_keeps_50_and_a_note`; `http_roundtrip_through_frames` (il test fa da server: risponde a `http` con `http_reply`); `exec_run_not_granted`.
-- [ ] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p muspell`. Atteso: FAIL.
-- [ ] **Step 3: Implementare** i Produces.
-- [ ] **Step 4: Eseguire e vedere passare.** Lo stesso comando. Atteso: PASS, nessun test saltato.
-- [ ] **Step 5: fmt e clippy puliti**; `bash -n packaging/dev/test.sh`.
-- [ ] **Step 6: Commit.** `feat(muspell): JavaScript isolato con Landlock e seccomp`
+- [x] **Step 1: Test** in `escape.rs` (binario vero, un processo per caso): `probe_succeeds_and_dies_by_sigsys`; `run_trivial_sends_ready_then_result`; `escape_attempts_fail` (`--attempt open:<file temporaneo leggibile>` → `EACCES`, `proc` → `EACCES`, `socket`/`fork`/`exec`/`kill` → SIGSYS, più `mprotect(PROT_EXEC)` e `ptrace` con due voci di sola prova di `--attempt`); `argv_other_than_mode_rejected`. In `js.rs`: `globals_absent` (`require`, `process`, `std`, `os`, `fetch`, `setTimeout`, `console` → `undefined`); `dynamic_import_rejected`; `static_import_is_syntax_error_in_check` (riga e colonna); `infinite_loop_interrupted` (entro `deadline + 200 ms`); `memory_limit` (array enorme e stringhe crescenti → `memory`); `deep_recursion_is_exception`; `invalid_results` (`main` mancante, chiave sconosciuta, variabile fuori da `outputs`, valore oltre 4 KiB, destinazione non dichiarata); `promise_from_main_resolved`; `vars_frozen`; `log_51_lines_keeps_50_and_a_note`; `http_roundtrip_through_frames` (il test fa da server: risponde a `http` con `http_reply`); `exec_run_not_granted`.
+- [x] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p muspell`. Atteso: FAIL.
+- [x] **Step 3: Implementare** i Produces.
+- [x] **Step 4: Eseguire e vedere passare.** Lo stesso comando. Atteso: PASS, nessun test saltato.
+- [x] **Step 5: fmt e clippy puliti**; `bash -n packaging/dev/test.sh`.
+- [x] **Step 6: Commit.** `feat(muspell): JavaScript isolato con Landlock e seccomp`
 
 ### Task 6: Script in telephony (worktree A, dopo il Task 4, parallelo al Task 5)
 
@@ -210,12 +210,12 @@ Scelte che la spec lascia aperte, nel formato della spec (§30). Numerate `P`.
 - Consumes: Task 4 (`CStep::Script`, `CompiledFlow::destinations`), `heimdall::scripts::find_script`.
 - Produces: exten `g…` per ogni destinazione distinta dei passi `script` (stesso `goto_exten`); `collect_uses` e `call_steps` vedono le destinazioni degli script come passi automatici (giri e catene del pezzo 3); `Ref::Script(ObjectId)` con `script_users(db, id) -> Result<Vec<String>, TelephonyError>` (attuatori e instradamenti che lo citano, anche dentro `if`/`on_error`); `check_actuator`/`check_dynamic_route` rifiutano un `script_id` inesistente con la riga del passo.
 
-- [ ] **Step 1: Test.** `script_destinations_get_goto_extens` (snapshot), `cycle_through_script_destination_rejected`, `chain_through_script_counts`, `script_users_lists_actuator_and_route` (con passo annidato in `on_error`), `missing_script_id_is_step_row`.
-- [ ] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-telephony scripts::`. Atteso: FAIL.
-- [ ] **Step 3: Implementare** i Produces.
-- [ ] **Step 4: Eseguire e vedere passare.** Lo stesso comando, più `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-telephony` (snapshot esistenti invariati). Atteso: PASS.
-- [ ] **Step 5: fmt e clippy puliti**
-- [ ] **Step 6: Commit.** `feat(telephony): destinazioni degli script nel dialplan e nel grafo`
+- [x] **Step 1: Test.** `script_destinations_get_goto_extens` (snapshot), `cycle_through_script_destination_rejected`, `chain_through_script_counts`, `script_users_lists_actuator_and_route` (con passo annidato in `on_error`), `missing_script_id_is_step_row`.
+- [x] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-telephony scripts::`. Atteso: FAIL.
+- [x] **Step 3: Implementare** i Produces.
+- [x] **Step 4: Eseguire e vedere passare.** Lo stesso comando, più `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-telephony` (snapshot esistenti invariati). Atteso: PASS.
+- [x] **Step 5: fmt e clippy puliti**
+- [x] **Step 6: Commit.** `feat(telephony): destinazioni degli script nel dialplan e nel grafo`
 
 ### Task 7: `ServerScripts`, sonda, limitatore e controllo 19 (worktree A, dopo i Task 5 e 6, parallelo al Task 8)
 
@@ -228,23 +228,23 @@ Scelte che la spec lascia aperte, nel formato della spec (§30). Numerate `P`.
 - Consumes: Task 3 (`client`), Task 4 (`ScriptPort`, `find_script`), Task 5 (binario), `webhooks::net` (`TenantResolver`, `check_addresses`, `send_step`, reti aperte), `Vault::resolve`, `mask_secret`.
 - Produces: `ServerScripts` (P5) che legge lo script al momento del passo, acquisisce il permesso (P6) dentro `timeout_s`, avvia `muspell run`, controlla `ready`, media `http` (§15.1 nell'ordine, codici del §15.3; credenziale risolta solo al punto 4, in `PreparedRequest`), maschera (§15.2) risposte, `log`, errori e `vars` con tutte le credenziali risolte, compone `ScriptRecord` (al più 10 `http`, 50 `logs`; URL senza query né frammento), traduce gli esiti (§14.4: SIGSYS → `sandbox` con `warn`), risponde `err` `not_granted` a `exec`; `SandboxState` (P6, P7) avviato in `main.rs` in background e ogni 6 ore; controllo 19 (§26 senza le voci 4b) con `CheckInput.scripts: ScriptsCheckInput { probe: Option<SandboxStatus>, muspell_present: bool, scripts_total: u64, scripts_used: u64 }`; `log` `info` di fine passo (tenant, script id e revisione, esito, durata, richieste).
 
-- [ ] **Step 1: Test** in `script_port.rs` (`muspell` vero da `YGGDRASIL_TEST_MUSPELL`, server HTTP di prova sul loopback): `host_not_granted`, `port_or_scheme_mismatch_not_granted`, `grant_match_after_normalisation` (maiuscole, punto finale, porta implicita, `user@host` → `invalid_request`, IPv6); `credential_only_to_its_hosts` (altrove `not_granted`, verso il suo l'intestazione arriva); `echo_masked_in_body_and_headers`; `earlier_credential_masked_in_later_reply`; `error_text_never_carries_secret`; `redirect_not_followed`; `response_over_256_kib_too_large`; `eleventh_request_limit`; `slow_response_times_out_step` (entro `timeout_s` + 0,5 s); `group_killed_on_every_exit` (tempo, caduta del futuro, panico del task: nessun pid del gruppo dopo 1 s); `limiter_ninth_waits` (8 corse dello stesso tenant, la nona parte quando una finisce); `unavailable_sandbox_never_spawns` (sonda finta falsa, nessun processo, `sandbox`); `ready_required_before_anything` e `oversized_frame_kills` (finto `muspell` in shell indicato al posto del vero); `sigsys_is_sandbox_with_warn`; `exec_message_answered_not_granted`. In `scripts_logs.rs`: `run_never_logs_secret_or_number` (cattura a `trace`, marcatore ed eco assenti, stderr di `muspell` compreso; assert positivo sulla riga `info` di fine). Controllo: `check_19_ok_probe_ok`, `check_19_ok_no_scripts`, `check_19_warning_unused`, `check_19_error_used_or_missing_binary`, `check_texts_have_nineteen_numbered_entries` (rinominato da `…seventeen…`).
-- [ ] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server script_port:: scripts_logs:: security_check`. Atteso: FAIL.
-- [ ] **Step 3: Implementare** i Produces; in `session.rs` `UnavailableScripts` lascia il posto a `ServerScripts`.
-- [ ] **Step 4: Eseguire e vedere passare.** Lo stesso comando, più `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server flows_ webhooks` e `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-ui security_text`. Atteso: PASS.
-- [ ] **Step 5: fmt e clippy puliti**
-- [ ] **Step 6: Commit.** `feat: esecuzione degli script con rete mediata, sonda e controllo 19`
+- [x] **Step 1: Test** in `script_port.rs` (`muspell` vero da `YGGDRASIL_TEST_MUSPELL`, server HTTP di prova sul loopback): `host_not_granted`, `port_or_scheme_mismatch_not_granted`, `grant_match_after_normalisation` (maiuscole, punto finale, porta implicita, `user@host` → `invalid_request`, IPv6); `credential_only_to_its_hosts` (altrove `not_granted`, verso il suo l'intestazione arriva); `echo_masked_in_body_and_headers`; `earlier_credential_masked_in_later_reply`; `error_text_never_carries_secret`; `redirect_not_followed`; `response_over_256_kib_too_large`; `eleventh_request_limit`; `slow_response_times_out_step` (entro `timeout_s` + 0,5 s); `group_killed_on_every_exit` (tempo, caduta del futuro, panico del task: nessun pid del gruppo dopo 1 s); `limiter_ninth_waits` (8 corse dello stesso tenant, la nona parte quando una finisce); `unavailable_sandbox_never_spawns` (sonda finta falsa, nessun processo, `sandbox`); `ready_required_before_anything` e `oversized_frame_kills` (finto `muspell` in shell indicato al posto del vero); `sigsys_is_sandbox_with_warn`; `exec_message_answered_not_granted`. In `scripts_logs.rs`: `run_never_logs_secret_or_number` (cattura a `trace`, marcatore ed eco assenti, stderr di `muspell` compreso; assert positivo sulla riga `info` di fine). Controllo: `check_19_ok_probe_ok`, `check_19_ok_no_scripts`, `check_19_warning_unused`, `check_19_error_used_or_missing_binary`, `check_texts_have_nineteen_numbered_entries` (rinominato da `…seventeen…`).
+- [x] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server script_port:: scripts_logs:: security_check`. Atteso: FAIL.
+- [x] **Step 3: Implementare** i Produces; in `session.rs` `UnavailableScripts` lascia il posto a `ServerScripts`.
+- [x] **Step 4: Eseguire e vedere passare.** Lo stesso comando, più `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server flows_ webhooks` e `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-ui security_text`. Atteso: PASS.
+- [x] **Step 5: fmt e clippy puliti**
+- [x] **Step 6: Commit.** `feat: esecuzione degli script con rete mediata, sonda e controllo 19`
 
 ### Task 8: Distribuzione di `muspell` (worktree B, dopo i Task 5 e 6, parallelo al Task 7)
 
 **Files:**
 - Modify: `packaging/container-build-release.sh` (copia in `/out/muspell`, controllo «statically linked» che fa fallire la build), `packaging/build-release.sh` (`muspell` 0755 nel tarball, lista ordinata di `tar`), `packaging/assemble-release.sh` se elenca i file, `packaging/install.sh` (verifica della presenza, installazione in `versions/<ver>/muspell` con proprietario e modo di `yggdrasil`), `packaging/install-test.sh` (presenza ed eseguibilità di `current/muspell`; `muspell probe` come `yggdrasil` riesce), `packaging/README.md`
 
-- [ ] **Step 1: Ricognizione** di come `yggdrasil` entra nel tarball, nell'installazione, nel self-update e nei controlli di `install-test.sh`; annotare i punti nel log del task.
-- [ ] **Step 2: Implementare** le modifiche elencate.
-- [ ] **Step 3:** `bash -n` su ogni script toccato; `shellcheck` non installato, annotato.
-- [ ] **Step 4: Prova.** Tarball ricostruito come nei Global Constraints (copiare prima `target/site` nel worktree); `E2E_SECTIONS=16c` su debian-12 e, finita quella, su alpine-3.22. Atteso: 0 FALLITO, `muspell` presente e sonda riuscita su entrambi; dimensione del tarball confrontata con quella annotata nel Task 1.
-- [ ] **Step 5: Commit.** `build: muspell statico nel tarball e nell'installazione`
+- [x] **Step 1: Ricognizione** di come `yggdrasil` entra nel tarball, nell'installazione, nel self-update e nei controlli di `install-test.sh`; annotare i punti nel log del task.
+- [x] **Step 2: Implementare** le modifiche elencate.
+- [x] **Step 3:** `bash -n` su ogni script toccato; `shellcheck` non installato, annotato.
+- [x] **Step 4: Prova.** Tarball ricostruito come nei Global Constraints (copiare prima `target/site` nel worktree); `E2E_SECTIONS=16c` su debian-12 e, finita quella, su alpine-3.22. Atteso: 0 FALLITO, `muspell` presente e sonda riuscita su entrambi; dimensione del tarball confrontata con quella annotata nel Task 1.
+- [x] **Step 5: Commit.** `build: muspell statico nel tarball e nell'installazione`
 
 ### Task 9: Servizio, `FlowSecretReferences` e rotte v1 (dopo i Task 7 e 8)
 
@@ -257,12 +257,12 @@ Scelte che la spec lascia aperte, nel formato della spec (§30). Numerate `P`.
 - Produces (`services::scripts`): `list(state, tenant, page, q) -> Page<ScriptSummary>`; `get(state, tenant, id) -> ScriptDetail` (`used_by`, `problems`: `sandbox_unavailable`, `not_checked`, `secret_missing:<nome>`, `host_without_network:<nome>`); `create(state, tenant, actor, ScriptInput, may_use_secrets: bool)`; `update(state, tenant, actor, id, ScriptPatchInput, may_use_secrets: bool)` (P8); `delete(state, tenant, actor, id)` (409 `in_use` con `users`); `check(state, tenant, language, code) -> Result<(), ServiceError>` (`muspell check`, 2 s, limitatore con attesa di 2 s; 503 `sandbox_unavailable` se manca l'isolamento); `sandbox(state) -> SandboxView`. Validazione §13.1-§13.4 con `field`/`rows` (`network.1.host`); 422 dedicati per `mode: read` («le credenziali non sono leggibili dagli script»), `pbx_api` («Le API del centralino per gli script arrivano con gli agenti (Fase 6)»), `fs` («L'accesso ai file non è disponibile per gli script»), `exec` non vuoto («disponibile con il pezzo 4b»), host jolly, IP in classe vietata, credenziale verso un host fuori da `network`, `secret_id` inesistente o incompatibile, codice oltre 64 KiB o con NUL; i passi `script` di attuatori e instradamenti validano `script_id` nel tenant.
 - Produces: `FlowSecretReferences` legge anche `scripts.credentials` (`Reference { kind: "script", id, name }`); le 7 rotte del §22 con le operazioni dei Valori, risposte del §22, tag `scripts` con isolamento, libreria (§12), permessi e comportamento senza kernel adatto; schema `ScriptStep` nel tag `actuators`.
 
-- [ ] **Step 1: Test** in `scripts_service.rs`: `create_get_update_delete_with_audit` (`script.update` con «codice, revisione 2», mai il contenuto); `syntax_error_has_line_and_column`; `sandbox_unavailable_saves_with_problem`; `limiter_full_saves_not_checked`; `vault_write_rules` (P8: 403 per ogni cambio di `credentials` e per la rimozione di un host citato; 200 per il solo `code`); `dedicated_422_messages` (tutti quelli dei Produces); `in_use_lists_users`; `secret_in_use_lists_script`; `runs_script_entry_masked_without_personal_data` (attuatori e instradamenti: `url`, `logs`, `error.message` e valori delle `vars` a `null` senza `PersonalData: Lettura`). In `api_v1_scripts.rs`: `crud_and_codes` (200, 201 con `Location`, 204, 404, 409 `conflict`/`in_use`/`limit_reached`, 413, 422 con `field` e `rows`, 403 senza modulo); `check_route` (ok, 422 `field: "code"`, 503); `sandbox_route`; `vault_delete_in_use_has_script` (409 con `script f5d_moroso`); inventari delle rotte v1 e `no_ui_route_calls_resolve` verdi.
-- [ ] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server scripts_service:: api_v1_scripts:: api_v1_inventory::`. Atteso: FAIL.
-- [ ] **Step 3: Implementare** i Produces.
-- [ ] **Step 4: Eseguire e vedere passare.** Lo stesso comando, più `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server vault_service:: api_v1_vault:: actuators_service:: api_v1_actuators:: dynamic_routes_service:: api_v1_dynamic_routes:: api_v1_docs::`. Atteso: PASS.
-- [ ] **Step 5: fmt e clippy puliti**
-- [ ] **Step 6: Commit.** `feat: servizio e rotte v1 degli script`
+- [x] **Step 1: Test** in `scripts_service.rs`: `create_get_update_delete_with_audit` (`script.update` con «codice, revisione 2», mai il contenuto); `syntax_error_has_line_and_column`; `sandbox_unavailable_saves_with_problem`; `limiter_full_saves_not_checked`; `vault_write_rules` (P8: 403 per ogni cambio di `credentials` e per la rimozione di un host citato; 200 per il solo `code`); `dedicated_422_messages` (tutti quelli dei Produces); `in_use_lists_users`; `secret_in_use_lists_script`; `runs_script_entry_masked_without_personal_data` (attuatori e instradamenti: `url`, `logs`, `error.message` e valori delle `vars` a `null` senza `PersonalData: Lettura`). In `api_v1_scripts.rs`: `crud_and_codes` (200, 201 con `Location`, 204, 404, 409 `conflict`/`in_use`/`limit_reached`, 413, 422 con `field` e `rows`, 403 senza modulo); `check_route` (ok, 422 `field: "code"`, 503); `sandbox_route`; `vault_delete_in_use_has_script` (409 con `script f5d_moroso`); inventari delle rotte v1 e `no_ui_route_calls_resolve` verdi.
+- [x] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server scripts_service:: api_v1_scripts:: api_v1_inventory::`. Atteso: FAIL.
+- [x] **Step 3: Implementare** i Produces.
+- [x] **Step 4: Eseguire e vedere passare.** Lo stesso comando, più `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server vault_service:: api_v1_vault:: actuators_service:: api_v1_actuators:: dynamic_routes_service:: api_v1_dynamic_routes:: api_v1_docs::`. Atteso: PASS.
+- [x] **Step 5: fmt e clippy puliti**
+- [x] **Step 6: Commit.** `feat: servizio e rotte v1 degli script`
 
 ### Task 10: Pannello (dopo il Task 9)
 
@@ -275,12 +275,12 @@ Scelte che la spec lascia aperte, nel formato della spec (§30). Numerate `P`.
 - Consumes: Task 9 (`services::scripts::*`), tipi del Task 2.
 - Produces: voce di menu, elenco e pagina del §23 (4a: la `Card` «Programmi» mostra solo «Disponibile con l'approvazione della piattaforma», nessun controllo); credenziali in sola lettura con una nota senza `Vault: Scrittura`; `Alert` non chiudibile dell'isolamento in cima a «Script» e sulla scheda del passo; scheda del passo `script` in `flow_steps.rs` (`Select` dello script con `Scripts: Elenco`, altrimenti `Input` dell'id; `timeout_s`; `outputs`; `destinations` con il selettore condiviso; `on_error` come `http`); voce `script` nel dettaglio di un'esecuzione (nome e revisione con collegamento, richieste, righe di log, errore); etichetta «Script {nome}» nell'elenco «usato da» del portafoglio.
 
-- [ ] **Step 1: Test.** `ui_scripts_requires_module`; `ui_scripts_crud_and_check`; `credentials_read_only_without_vault_write`; `sandbox_alert_rendered_when_unavailable`; `script_step_in_editor_roundtrip`; `run_detail_shows_script_entry_masked_without_personal_data`; `vault_used_by_label_script`; `ui_routes_declared` e `ui_server_fns_match_declarations` passano.
-- [ ] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server ui_scripts:: ui_routes ui_server_fns`. Atteso: FAIL.
-- [ ] **Step 3: Implementare** con soli componenti rust-ui.
-- [ ] **Step 4: Eseguire e vedere passare.** Lo stesso comando, più `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server ui_actuators:: ui_dynamic_routes:: ui_vault::` e `timeout -s KILL 900 cargo check -p yggdrasil-ui --features ssr` (e `hydrate` se il target `wasm32` è installato; altrimenti scriverlo nel resoconto). Atteso: PASS.
-- [ ] **Step 5: fmt e clippy puliti**
-- [ ] **Step 6: Commit.** `feat(ui): pagina Script e passo script nell'editor`
+- [x] **Step 1: Test.** `ui_scripts_requires_module`; `ui_scripts_crud_and_check`; `credentials_read_only_without_vault_write`; `sandbox_alert_rendered_when_unavailable`; `script_step_in_editor_roundtrip`; `run_detail_shows_script_entry_masked_without_personal_data`; `vault_used_by_label_script`; `ui_routes_declared` e `ui_server_fns_match_declarations` passano.
+- [x] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server ui_scripts:: ui_routes ui_server_fns`. Atteso: FAIL.
+- [x] **Step 3: Implementare** con soli componenti rust-ui.
+- [x] **Step 4: Eseguire e vedere passare.** Lo stesso comando, più `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server ui_actuators:: ui_dynamic_routes:: ui_vault::` e `timeout -s KILL 900 cargo check -p yggdrasil-ui --features ssr` (e `hydrate` se il target `wasm32` è installato; altrimenti scriverlo nel resoconto). Atteso: PASS.
+- [x] **Step 5: fmt e clippy puliti**
+- [x] **Step 6: Commit.** `feat(ui): pagina Script e passo script nell'editor`
 
 ### Task 11: TUI (dopo il Task 10)
 
@@ -293,30 +293,30 @@ Scelte che la spec lascia aperte, nel formato della spec (§30). Numerate `P`.
 - Consumes: Task 10 (`ScriptsBackend`).
 - Produces: le 7 operazioni dei Valori; `FieldKind::Multiline` (P9); schermata «Script» accanto a «Instradamenti dinamici» (§24, senza le voci 4b); passo `script` nell'albero; riquadro dell'isolamento non disponibile; «script» nell'elenco «usato da» del portafoglio.
 
-- [ ] **Step 1: Test.** `op_name_is_the_wire_tag_for_every_variant` (+7); gemello del filtro dei nomi per `script*`; `tui_scripts_requires_module` e `tui_scripts_rows` nel canale; schermata: `multiline_field_edits_and_scrolls`, `script_editor_shows_sandbox_notice`, `credentials_read_only_without_vault_write`, `flow_tree_edits_script_step`.
-- [ ] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-tui script protocol form` e `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server tui_channel tui_contract`. Atteso: FAIL.
-- [ ] **Step 3: Implementare.**
-- [ ] **Step 4: Eseguire e vedere passare.** Gli stessi comandi, più `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-tui actuator dynamic_route`. Atteso: PASS.
-- [ ] **Step 5: fmt e clippy puliti**
-- [ ] **Step 6: Commit.** `feat(tui): schermata Script e campo multilinea`
+- [x] **Step 1: Test.** `op_name_is_the_wire_tag_for_every_variant` (+7); gemello del filtro dei nomi per `script*`; `tui_scripts_requires_module` e `tui_scripts_rows` nel canale; schermata: `multiline_field_edits_and_scrolls`, `script_editor_shows_sandbox_notice`, `credentials_read_only_without_vault_write`, `flow_tree_edits_script_step`.
+- [x] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-tui script protocol form` e `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server tui_channel tui_contract`. Atteso: FAIL.
+- [x] **Step 3: Implementare.**
+- [x] **Step 4: Eseguire e vedere passare.** Gli stessi comandi, più `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-tui actuator dynamic_route`. Atteso: PASS.
+- [x] **Step 5: fmt e clippy puliti**
+- [x] **Step 6: Commit.** `feat(tui): schermata Script e campo multilinea`
 
 ### Task 12: Prova end-to-end f5d, casi 1-22 (dopo i Task 8 e 11)
 
 **Files:**
 - Modify: `packaging/test/in-container-test.sh` (sezione `f5d` dopo la `f5c`, `[f5d]=16c` in `deps`, `f5d` in `known` dopo `f5c`, commento in testa coi dati verificati liberi; righe esistenti dei Global Constraints), `packaging/test/sipp/whreceiver.py` (P10)
 
-- [ ] **Step 1: Ricognizione.** Grep sull'intero script: verificare liberi i dati proposti nei Valori o sceglierne altri, e scriverli nel commento della sezione. Rileggere nella f5c gli aiuti (`f5c_*`), il file dei morosi del ricevitore, l'avvio e l'arresto con `sipp_relay alt pystart`/`stop`, il controllo `pgrep -u yggdrasil -x` (non `-f`) e come la f5c legge il registro e il giornale del servizio.
-- [ ] **Step 2: Ricevitore.** Percorsi di P10 in `whreceiver.py` (docstring aggiornata; percorsi della f5b e della f5c invariati). `python3 -m py_compile packaging/test/sipp/whreceiver.py`.
-- [ ] **Step 3: Scrivere la sezione** con i casi 1-22 del §28.2 della spec: caso 1 con `runuser -u yggdrasil -- …/current/muspell probe`, `file` «statically linked», `GET /api/v1/scripts/sandbox` e controllo 19 `ok`; caso 2 con ogni `--attempt` come `yggdrasil` e server e Asterisk vivi dopo; casi 3-22 come scritti (caso 12 con `pgrep -u yggdrasil -x muspell` vuoto dopo 1 s; caso 21 con `mongoexport` di `scripts` e `flow_runs` e il giornale del servizio senza marcatore; caso 22 con backup e ripristino); pulizia completa in fondo.
-- [ ] **Step 4: Righe esistenti.** Le tre righe del seed ACL a `…,16,17,18$` col testo aggiornato; moduli 27 → 28 nella f4a, f4e e f4f (valori e testi); f4b `"(24, set())"` e testo; `"/api/v1/scripts"` fra le esclusioni di `f4a_routes`.
-- [ ] **Step 5: `bash -n packaging/test/in-container-test.sh`**; `shellcheck` non installato, annotato nel log.
-- [ ] **Step 6: Prova.** Tarball ricostruito come nei Global Constraints (archivio di Asterisk collegato e `target/site` copiato nel worktree), poi `E2E_SECTIONS=f4a,f4b,f4e,f4f,f5a,f5b,f5c,f5d` su debian-12 e, finita quella, su alpine-3.22. Atteso: 0 FALLITO.
-- [ ] **Step 7: Commit.** `test(e2e): sezione f5d degli script isolati`
+- [x] **Step 1: Ricognizione.** Grep sull'intero script: verificare liberi i dati proposti nei Valori o sceglierne altri, e scriverli nel commento della sezione. Rileggere nella f5c gli aiuti (`f5c_*`), il file dei morosi del ricevitore, l'avvio e l'arresto con `sipp_relay alt pystart`/`stop`, il controllo `pgrep -u yggdrasil -x` (non `-f`) e come la f5c legge il registro e il giornale del servizio.
+- [x] **Step 2: Ricevitore.** Percorsi di P10 in `whreceiver.py` (docstring aggiornata; percorsi della f5b e della f5c invariati). `python3 -m py_compile packaging/test/sipp/whreceiver.py`.
+- [x] **Step 3: Scrivere la sezione** con i casi 1-22 del §28.2 della spec: caso 1 con `runuser -u yggdrasil -- …/current/muspell probe`, `file` «statically linked», `GET /api/v1/scripts/sandbox` e controllo 19 `ok`; caso 2 con ogni `--attempt` come `yggdrasil` e server e Asterisk vivi dopo; casi 3-22 come scritti (caso 12 con `pgrep -u yggdrasil -x muspell` vuoto dopo 1 s; caso 21 con `mongoexport` di `scripts` e `flow_runs` e il giornale del servizio senza marcatore; caso 22 con backup e ripristino); pulizia completa in fondo.
+- [x] **Step 4: Righe esistenti.** Le tre righe del seed ACL a `…,16,17,18$` col testo aggiornato; moduli 27 → 28 nella f4a, f4e e f4f (valori e testi); f4b `"(24, set())"` e testo; `"/api/v1/scripts"` fra le esclusioni di `f4a_routes`.
+- [x] **Step 5: `bash -n packaging/test/in-container-test.sh`**; `shellcheck` non installato, annotato nel log.
+- [x] **Step 6: Prova.** Tarball ricostruito come nei Global Constraints (archivio di Asterisk collegato e `target/site` copiato nel worktree), poi `E2E_SECTIONS=f4a,f4b,f4e,f4f,f5a,f5b,f5c,f5d` su debian-12 e, finita quella, su alpine-3.22. Atteso: 0 FALLITO.
+- [x] **Step 7: Commit.** `test(e2e): sezione f5d degli script isolati`
 
 ### Task 13: Suite completa, documenti, merge (da solo, ultimo)
 
-- [ ] **Step 1:** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh --all` in primo piano. Atteso: tutto verde, nessun test di `muspell` o di `ServerScripts` saltato.
-- [ ] **Step 2:** tarball ricostruito (`build-site.sh`, poi `build-release.sh`, entrambi con `YGGDRASIL_SIGNING_KEY`), giri completi di `packaging/install-test.sh` su debian-12 e poi alpine-3.22 (con la 16s se il kernel lo permette). Atteso: 0 FALLITO.
-- [ ] **Step 3:** revisione finale del branch (con il Review Focus e la §29 della spec, voci 4b escluse) e ondata di correzioni.
-- [ ] **Step 4:** documenti: `docs/progress/STATE.md`, `docs/progress/JOURNAL.md` (voce «Fase 5, pezzo 4a» con prove, esiti del Task 1, Ruling P1-P10, backlog della §33 della spec), `docs/roadmap.md` (pezzo 4a chiuso, 4b aperto), `docs/mongodb.md` (`scripts`, voce `script` di `flow_runs`), documentazione d'installazione con i requisiti del kernel (Landlock fra gli LSM, seccomp).
-- [ ] **Step 5:** merge locale in `develop`, rimozione dei worktree e del branch.
+- [x] **Step 1:** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh --all` in primo piano. Atteso: tutto verde, nessun test di `muspell` o di `ServerScripts` saltato.
+- [x] **Step 2:** tarball ricostruito (`build-site.sh`, poi `build-release.sh`, entrambi con `YGGDRASIL_SIGNING_KEY`), giri completi di `packaging/install-test.sh` su debian-12 e poi alpine-3.22 (con la 16s se il kernel lo permette). Atteso: 0 FALLITO.
+- [x] **Step 3:** revisione finale del branch (con il Review Focus e la §29 della spec, voci 4b escluse) e ondata di correzioni.
+- [x] **Step 4:** documenti: `docs/progress/STATE.md`, `docs/progress/JOURNAL.md` (voce «Fase 5, pezzo 4a» con prove, esiti del Task 1, Ruling P1-P10, backlog della §33 della spec), `docs/roadmap.md` (pezzo 4a chiuso, 4b aperto), `docs/mongodb.md` (`scripts`, voce `script` di `flow_runs`), documentazione d'installazione con i requisiti del kernel (Landlock fra gli LSM, seccomp).
+- [x] **Step 5:** merge locale in `develop`, rimozione dei worktree e del branch.

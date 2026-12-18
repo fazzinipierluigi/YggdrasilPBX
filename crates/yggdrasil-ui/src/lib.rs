@@ -50,6 +50,10 @@ pub mod route_preview;
 /// Testi e conversioni di orari, regole delle rotte e listini, condivisi
 /// con la TUI.
 pub mod routing;
+/// Testi e regole pure degli script (Fase 5, pezzo 4a): libreria in breve,
+/// avviso dell'isolamento, messaggi, passo dell'editor; condivisi con la
+/// TUI.
+pub mod scripts;
 /// Testi, etichette e validazioni della sicurezza (reti, blocchi, controllo),
 /// condivisi con la TUI e con il server.
 pub mod security;

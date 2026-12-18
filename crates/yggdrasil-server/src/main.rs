@@ -414,6 +414,8 @@ async fn service_main() {
             // In setup il portafoglio non si usa: nessuna chiave.
             vault: yggdrasil_vault::Vault::without_key(std::path::Path::new("")),
             secret_references: std::sync::Arc::new(yggdrasil_vault::NoReferences),
+            // In setup nessuno script gira: nessuna sonda.
+            scripts: Default::default(),
         };
 
         // Canale locale della TUI: in setup mode dice `Setup` e rifiuta il
@@ -537,6 +539,18 @@ async fn service_main() {
         }
     };
 
+    // Isolamento degli script (ADR-0008): `muspell` accanto all'eseguibile
+    // o in `[scripts] muspell`; la sonda prova anche la chiave maestra del
+    // portafoglio. Nasce «non verificato»: nessuno script gira prima di una
+    // sonda riuscita.
+    let scripts = yggdrasil_server::scripts::ScriptsShared {
+        sandbox: yggdrasil_server::scripts::sandbox::SandboxState::new(
+            yggdrasil_server::scripts::sandbox::resolve_muspell(config.scripts.muspell.as_deref()),
+            vault.key_path().to_path_buf(),
+        ),
+        limiter: Default::default(),
+    };
+
     let state = yggdrasil_server::AppState {
         contacts_lookup: Default::default(),
         mongo: std::sync::Arc::new(mongo),
@@ -575,6 +589,7 @@ async fn service_main() {
         regeneration: Default::default(),
         vault,
         secret_references: std::sync::Arc::new(yggdrasil_server::services::FlowSecretReferences),
+        scripts,
     };
 
     // Dati e legami dei contatti personali di utenti che non esistono più,
@@ -647,13 +662,23 @@ async fn service_main() {
     // fermare l'avvio. Gira dopo la generazione dei file di Asterisk, così vede quelli
     // veri (http.conf, manager.conf, ari.conf, pjsip.conf). Il rilevatore e Asterisk non sono ancora partiti, quindi si
     // ignora lo stato osservato (i controlli che ne dipendono diventano avvisi).
+    // Sonda dell'isolamento degli script in background (spec degli script,
+    // §10.5): la prima subito, senza fermare l'avvio, poi ogni 6 ore (prima,
+    // dopo un fallimento). Gli script restano fermi fino a una sonda riuscita.
+    let sandbox_probe = tokio::spawn(
+        state
+            .scripts
+            .sandbox
+            .clone()
+            .run_periodic(shutdown_token.clone()),
+    );
     yggdrasil_server::security::check::set_config_path(config_path.clone());
     yggdrasil_server::security::check::set_config(config.clone());
     {
         use yggdrasil_server::security::check::{
-            CheckLevel, gather_in_process, run_checks, startup_findings,
+            CheckLevel, gather_at_startup, run_checks, startup_findings,
         };
-        let mut input = gather_in_process(&state, &config).await;
+        let mut input = gather_at_startup(&state, &config).await;
         input.runtime = None;
         let results = run_checks(&input);
         for check in startup_findings(&results) {
@@ -743,6 +768,7 @@ async fn service_main() {
     // Il portafoglio dello stato: l'applicazione degli attuatori risolve i
     // segreti con la stessa chiave.
     let vault = state.vault.clone();
+    let scripts = state.scripts.clone();
     // Rotte del listener HTTP in `direct_tls`: il provisioning, con lo stesso
     // firewall del listener HTTPS.
     let plain_app = yggdrasil_server::provisioning::plain_app(state.clone());
@@ -763,12 +789,16 @@ async fn service_main() {
         services,
         https_tls,
         vault,
+        scripts,
     )
     .await;
     // Anche se il servizio è fallito: il task notturno si ferma e una
     // generazione in corso finisce (sotto il lock della generazione) prima
     // dell'uscita, senza lasciare file a metà.
     shutdown_token.cancel();
+    if let Err(error) = sandbox_probe.await {
+        tracing::error!("sonda dell'isolamento degli script terminata in modo anomalo: {error}");
+    }
     if let Err(error) = nightly.await {
         tracing::error!("rigenerazione notturna terminata in modo anomalo: {error}");
     }

@@ -146,9 +146,10 @@ pub fn label_of(table: &[(&str, &str)], value: &str) -> String {
 /// risolti (§10.3), i backup (§8.6 della spec del backup), il provisioning
 /// dei telefoni (§15 della spec del provisioning) e la libreria dei firmware
 /// (§16 della spec dei file personalizzati e dei firmware), il SIP cifrato
-/// (§19 della spec del SIP su TLS) e il TFTP (§17 della spec del pezzo 5) e il portafoglio
-/// credenziali (§13 della spec della Fase 5, pezzo 1).
-pub const CHECK_TEXTS: [(u8, &str, &str); 18] = [
+/// (§19 della spec del SIP su TLS) e il TFTP (§17 della spec del pezzo 5), il portafoglio
+/// credenziali (§13 della spec della Fase 5, pezzo 1) e l'isolamento degli
+/// script (§26 della spec della Fase 5, pezzo 4).
+pub const CHECK_TEXTS: [(u8, &str, &str); 19] = [
     (
         1,
         "Esposizione del pannello web",
@@ -238,6 +239,11 @@ pub const CHECK_TEXTS: [(u8, &str, &str); 18] = [
         18,
         "Portafoglio credenziali",
         "La chiave del portafoglio sta in vault/master.key nella cartella dei dati (modo 0600, dell'utente del servizio) e fa parte dei backup: senza non si leggono né si sostituiscono i valori delle credenziali. Se manca, ripristinala dal backup con il ripristino del tenant o con yggdrasil restore; se il file ha permessi larghi, correggili con chmod 600 e chown all'utente del servizio. Le credenziali non decifrabili si riparano sostituendone il valore. Fai un backup dopo la prima credenziale: chi ha l'archivio e la chiave di recupero ha anche i segreti.",
+    ),
+    (
+        19,
+        "Isolamento degli script",
+        "Gli script girano solo isolati con Landlock e seccomp (kernel 5.13 o successivo): non c'è modo di eseguirli senza. Se Landlock non è fra gli LSM attivi, aggiungilo alla riga di comando del kernel (per esempio lsm=landlock,lockdown,yama,integrity,apparmor, partendo dal contenuto di /sys/kernel/security/lsm) e riavvia. Il programma muspell deve stare accanto all'eseguibile del servizio (o nel percorso di [scripts] muspell) ed essere eseguibile: se manca, reinstalla la versione.",
     ),
 ];
 

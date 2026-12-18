@@ -84,6 +84,7 @@ pub mod recordings;
 pub mod ring_groups;
 pub mod roles;
 pub mod schedules;
+pub mod scripts;
 pub mod settings;
 pub mod sounds;
 pub mod trunks;
@@ -981,6 +982,7 @@ pub fn all_routes() -> impl Iterator<Item = &'static V1Route> {
         .chain(vault::ROUTES)
         .chain(actuators::ROUTES)
         .chain(dynamic_routes::ROUTES)
+        .chain(scripts::ROUTES)
         .chain(docs::ROUTES)
 }
 
@@ -1026,6 +1028,7 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
     document.merge(vault::Doc::openapi());
     document.merge(actuators::Doc::openapi());
     document.merge(dynamic_routes::Doc::openapi());
+    document.merge(scripts::Doc::openapi());
     document.info.version = env!("CARGO_PKG_VERSION").to_string();
     if let Some(components) = document.components.as_mut() {
         components.add_security_scheme(

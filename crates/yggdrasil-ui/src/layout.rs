@@ -31,9 +31,9 @@ use crate::server::{
 use crate::theme_toggle::{THEME_TOGGLE_SCRIPT, ThemeScript};
 use icons::{
     ArrowLeft, AudioLines, BellRing, Blocks, BookUser, Building2, CalendarClock, ChartNoAxesGantt,
-    ChevronsUpDown, DatabaseBackup, FileCog, HardDriveDownload, Headset, History, KeyRound,
-    LayoutDashboard, ListOrdered, LockKeyhole, Megaphone, Mic, Moon, Network, PanelLeft, Phone,
-    PhoneCall, PhoneIncoming, PhoneOutgoing, Presentation, Server, Settings, ShieldAlert,
+    ChevronsUpDown, DatabaseBackup, FileCode, FileCog, HardDriveDownload, Headset, History,
+    KeyRound, LayoutDashboard, ListOrdered, LockKeyhole, Megaphone, Mic, Moon, Network, PanelLeft,
+    Phone, PhoneCall, PhoneIncoming, PhoneOutgoing, Presentation, Server, Settings, ShieldAlert,
     ShieldCheck, ShieldUser, Signpost, Smartphone, SquareParking, Sun, Table as TableIcon,
     UserRound, Users, Vault, Voicemail, Workflow, Zap,
 };
@@ -158,6 +158,8 @@ pub enum NavIcon {
     Actuators,
     /// Instradamenti dinamici (gruppo «Automazioni»).
     DynamicRoutes,
+    /// Script (gruppo «Automazioni»).
+    Scripts,
     /// Tenant della piattaforma e i loro utenti.
     Tenants,
 }
@@ -197,7 +199,9 @@ impl NavIcon {
             Self::Users | Self::Roles | Self::PersonalTokens | Self::Applications => {
                 crate::users::NAV_GROUP
             }
-            Self::Vault | Self::Actuators | Self::DynamicRoutes => crate::vault::NAV_GROUP,
+            Self::Vault | Self::Actuators | Self::DynamicRoutes | Self::Scripts => {
+                crate::vault::NAV_GROUP
+            }
         }
     }
 
@@ -240,6 +244,7 @@ impl NavIcon {
             Self::Vault => view! { <Vault /> }.into_any(),
             Self::Actuators => view! { <Zap /> }.into_any(),
             Self::DynamicRoutes => view! { <Signpost /> }.into_any(),
+            Self::Scripts => view! { <FileCode /> }.into_any(),
             Self::Tenants => view! { <Building2 /> }.into_any(),
         }
     }
@@ -508,8 +513,9 @@ fn users_nav_group(tenant: &str, permissions: &Permissions) -> Option<NavGroup> 
 }
 
 /// Il gruppo «Automazioni» (Fase 5): «Credenziali» con `Vault: Elenco`,
-/// «Attuatori» con `Actuators: Elenco` e «Instradamenti dinamici» con
-/// `DynamicRoutes: Elenco` (gli stessi permessi delle pagine). Senza voci
+/// «Attuatori» con `Actuators: Elenco`, «Instradamenti dinamici» con
+/// `DynamicRoutes: Elenco` e «Script» con `Scripts: Elenco` (gli stessi
+/// permessi delle pagine). Senza voci
 /// non compare; la TUI non ha i gruppi, quindi [`tenant_nav`] non cambia.
 fn automations_nav_group(tenant: &str, permissions: &Permissions) -> Option<NavGroup> {
     let mut items = Vec::new();
@@ -532,6 +538,13 @@ fn automations_nav_group(tenant: &str, permissions: &Permissions) -> Option<NavG
             format!("/{tenant}/admin/dynamic-routes"),
             crate::dynamic_routes::TITLE,
             NavIcon::DynamicRoutes,
+        ));
+    }
+    if permissions.scripts >= AccessLevel::Elenco {
+        items.push(NavItem::new(
+            format!("/{tenant}/admin/scripts"),
+            crate::scripts::TITLE,
+            NavIcon::Scripts,
         ));
     }
     (!items.is_empty()).then_some(NavGroup {
@@ -1521,7 +1534,12 @@ mod nav_tests {
             .collect();
         assert_eq!(
             labels,
-            ["Credenziali", "Attuatori", "Instradamenti dinamici"]
+            [
+                "Credenziali",
+                "Attuatori",
+                "Instradamenti dinamici",
+                "Script"
+            ]
         );
         assert!(
             super::tenant_nav("acme", &Permissions::all(AccessLevel::Scrittura))

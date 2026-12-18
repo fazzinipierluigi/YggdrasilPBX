@@ -30,6 +30,8 @@ pub enum Step {
     Goto(GotoStep),
     /// Termina: riaggancio.
     Hangup,
+    /// Esegue uno script del tenant in isolamento (spec degli script, §14).
+    Script(ScriptStep),
 }
 
 /// Forma di lettura di [`Step`].
@@ -44,6 +46,7 @@ enum StepIn {
     ReadDigits(ReadDigitsStep),
     Goto(GotoStep),
     Hangup(HangupStep),
+    Script(ScriptStep),
 }
 
 /// `hangup` non ha campi.
@@ -62,6 +65,7 @@ impl From<StepIn> for Step {
             StepIn::ReadDigits(step) => Step::ReadDigits(step),
             StepIn::Goto(step) => Step::Goto(step),
             StepIn::Hangup(HangupStep {}) => Step::Hangup,
+            StepIn::Script(step) => Step::Script(step),
         }
     }
 }
@@ -293,6 +297,48 @@ pub struct GotoStep {
     pub destination: Destination,
 }
 
+/// `timeout_s` di un passo `script` se non lo dice (spec degli script,
+/// §14.1; lo stesso valore di `heimdall::limits::DEFAULT_SCRIPT_TIMEOUT_S`).
+pub const DEFAULT_SCRIPT_TIMEOUT_S: u32 = 5;
+
+fn default_script_timeout_s() -> u32 {
+    DEFAULT_SCRIPT_TIMEOUT_S
+}
+
+/// Una destinazione che lo script può scegliere, per chiave.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(deny_unknown_fields)]
+pub struct ScriptDestination {
+    /// Identificatore unico nel passo: lo script restituisce questa chiave.
+    pub key: String,
+    pub destination: Destination,
+}
+
+/// Esegue uno script del tenant (spec degli script, §14.1): legge le
+/// variabili, può assegnare quelle di `outputs` e scegliere una delle
+/// `destinations` (allora termina come un `goto`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(deny_unknown_fields)]
+pub struct ScriptStep {
+    /// Identificatore (esadecimale) dello script del tenant.
+    pub script_id: String,
+    /// Tempo del passo, avvio del processo e rete compresi.
+    #[serde(default = "default_script_timeout_s")]
+    pub timeout_s: u32,
+    /// Variabili che lo script può assegnare.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outputs: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub destinations: Vec<ScriptDestination>,
+    /// Eseguito se il passo fallisce (con `error.code`); poi la sequenza
+    /// prosegue. Assente: l'errore chiude la sequenza.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(no_recursion))]
+    pub on_error: Option<Vec<Step>>,
+}
+
 /// Visita ogni passo di `steps`, rami compresi, in ordine: prima il passo,
 /// poi i suoi rami (`on_error`; `then` ed `else`). Il percorso è quello dei
 /// campi del JSON: `"2"`, `"2.then.0"`, `"0.on_error.1"`, `"1.else.0"`.
@@ -318,6 +364,11 @@ impl Step {
         visit(path, self);
         match self {
             Step::Http(http) => walk_list(&http.on_error, &format!("{path}.on_error"), visit),
+            Step::Script(script) => {
+                if let Some(on_error) = &script.on_error {
+                    walk_list(on_error, &format!("{path}.on_error"), visit);
+                }
+            }
             Step::If(branch) => {
                 walk_list(&branch.then, &format!("{path}.then"), visit);
                 walk_list(&branch.else_, &format!("{path}.else"), visit);
@@ -467,6 +518,84 @@ mod tests {
         }
     }
 
+    fn script_example() -> Value {
+        json!({ "type": "script", "script_id": "6761a1b2c3d4e5f607182931", "timeout_s": 5,
+          "outputs": ["moroso", "nota"],
+          "destinations": [
+            { "key": "amministrazione",
+              "destination": { "kind": "extension", "number": "201" } } ],
+          "on_error": [ { "type": "set", "var": "moroso", "value": "sconosciuto" } ] })
+    }
+
+    /// L'esempio del §14.1 della spec degli script si legge e si riscrive
+    /// identico; senza `timeout_s` vale 5, senza liste restano vuote.
+    #[test]
+    fn script_step_roundtrip() {
+        let step: Step = serde_json::from_value(script_example()).unwrap();
+        let Step::Script(script) = &step else {
+            panic!("il passo è script");
+        };
+        assert_eq!(script.script_id, "6761a1b2c3d4e5f607182931");
+        assert_eq!(script.timeout_s, 5);
+        assert_eq!(script.outputs, ["moroso", "nota"]);
+        assert_eq!(
+            script.destinations,
+            vec![ScriptDestination {
+                key: "amministrazione".into(),
+                destination: Destination::new(DestinationKind::Extension, "201"),
+            }]
+        );
+        assert_eq!(script.on_error.as_ref().map(Vec::len), Some(1));
+        assert_eq!(serde_json::to_value(&step).unwrap(), script_example());
+
+        let bare: Step =
+            serde_json::from_value(json!({"type": "script", "script_id": "x"})).unwrap();
+        assert_eq!(
+            bare,
+            Step::Script(ScriptStep {
+                script_id: "x".into(),
+                timeout_s: 5,
+                outputs: vec![],
+                destinations: vec![],
+                on_error: None,
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(&bare).unwrap(),
+            json!({"type": "script", "script_id": "x", "timeout_s": 5})
+        );
+
+        let mut paths = Vec::new();
+        step.walk("3", &mut |path, _| paths.push(path.to_string()));
+        assert_eq!(paths, ["3", "3.on_error.0"]);
+    }
+
+    /// Un campo sconosciuto nel passo, in una destinazione o nel ramo
+    /// `on_error` non si legge.
+    #[test]
+    fn script_step_rejects_unknown_fields() {
+        let mut extra = script_example();
+        extra["code"] = json!("export function main() {}");
+        let mut destination = script_example();
+        destination["destinations"][0]["label"] = json!("x");
+        let mut branch = script_example();
+        branch["on_error"][0]["extra"] = json!(1);
+        let cases = [
+            extra,
+            destination,
+            branch,
+            json!({"type": "script"}),
+            json!({"type": "script", "script_id": "x", "timeout_s": "5"}),
+            json!({"type": "script", "script_id": "x", "destinations": [{"key": "a"}]}),
+        ];
+        for case in cases {
+            assert!(
+                serde_json::from_value::<Step>(case.clone()).is_err(),
+                "{case}"
+            );
+        }
+    }
+
     /// La visita è in ordine: prima il passo, poi `on_error`, `then`, `else`.
     #[test]
     fn walk_visits_branches_in_order() {
@@ -481,6 +610,7 @@ mod tests {
                 Step::Play(_) => "play",
                 Step::ReadDigits(_) => "read_digits",
                 Step::Goto(_) => "goto",
+                Step::Script(_) => "script",
                 Step::Hangup => "hangup",
             };
             seen.push((path.to_string(), kind));

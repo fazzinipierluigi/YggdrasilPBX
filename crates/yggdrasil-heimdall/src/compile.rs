@@ -3,8 +3,8 @@
 //! in una volta, con il percorso del campo (`steps.2.then.0.url`) e un
 //! messaggio senza valori. Audio, destinazioni e segreti si controllano negli
 //! strati successivi (telephony e servizio), che li leggono da
-//! [`CompiledFlow::sounds`], [`CompiledFlow::destinations`] e
-//! [`CompiledFlow::secret_ids`].
+//! [`CompiledFlow::sounds`], [`CompiledFlow::destinations`],
+//! [`CompiledFlow::secret_ids`] e [`CompiledFlow::script_ids`].
 
 use crate::condition::CompiledCondition;
 use crate::error::StepIssue;
@@ -14,9 +14,11 @@ use crate::vars::is_predefined;
 use regex::RegexBuilder;
 use std::collections::BTreeSet;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::time::Duration;
 use yggdrasil_wire::destination::Destination;
 use yggdrasil_wire::flow::{
-    AuthMode, CondOp, HttpAuth, HttpBody, HttpMethod, IfStep, Match, Step, Terminator, walk_steps,
+    AuthMode, CondOp, HttpAuth, HttpBody, HttpMethod, IfStep, Match, ScriptStep, Step, Terminator,
+    walk_steps,
 };
 
 /// Dove gira la sequenza. La modalità non cambia la validazione: cambia
@@ -37,6 +39,7 @@ pub struct CompiledFlow {
     secrets: Vec<(String, String)>,
     sounds: Vec<(String, String)>,
     destinations: Vec<(String, Destination)>,
+    scripts: Vec<(String, String)>,
 }
 
 impl CompiledFlow {
@@ -50,9 +53,16 @@ impl CompiledFlow {
         &self.sounds
     }
 
-    /// `(percorso, destinazione)` di ogni `goto`.
+    /// `(percorso, destinazione)` di ogni `goto` e di ogni destinazione dei
+    /// passi `script`.
     pub fn destinations(&self) -> &[(String, Destination)] {
         &self.destinations
+    }
+
+    /// `(percorso, script_id)` di ogni passo `script`, per il controllo
+    /// dell'esistenza degli script (servizio).
+    pub fn script_ids(&self) -> &[(String, String)] {
+        &self.scripts
     }
 }
 
@@ -62,12 +72,33 @@ impl CompiledFlow {
 pub enum CStep {
     Http(Box<CHttp>),
     If(CIf),
-    Set { var: String, value: Template },
-    Wait { seconds: u8 },
-    Play { sound: String },
+    Set {
+        var: String,
+        value: Template,
+    },
+    Wait {
+        seconds: u8,
+    },
+    Play {
+        sound: String,
+    },
     ReadDigits(CReadDigits),
     Goto(Destination),
     Hangup,
+    /// Passo `script` (spec degli script, §14.2): lo script si legge al
+    /// momento del passo, per `script_id`.
+    Script {
+        script_id: String,
+        /// `timeout_s` del passo: avvio del processo, rete ed `exec` compresi.
+        timeout: Duration,
+        /// Variabili che lo script può assegnare.
+        outputs: Vec<String>,
+        /// `(chiave, destinazione)` che lo script può scegliere.
+        destinations: Vec<(String, Destination)>,
+        /// Presente (anche vuoto): un errore lo esegue con `error.code` e la
+        /// sequenza prosegue. Assente: l'errore chiude la sequenza.
+        on_error: Option<Vec<CStep>>,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -136,6 +167,9 @@ pub fn compile(steps: &[Step], mode: Mode) -> Result<CompiledFlow, Vec<StepIssue
                 assigned.extend(http.status_var.iter().cloned());
                 assigned.extend(http.extract.iter().map(|e| e.var.clone()));
             }
+            Step::Script(script) => {
+                assigned.extend(script.outputs.iter().cloned());
+            }
             _ => {}
         }
     });
@@ -145,6 +179,7 @@ pub fn compile(steps: &[Step], mode: Mode) -> Result<CompiledFlow, Vec<StepIssue
         secrets: Vec::new(),
         sounds: Vec::new(),
         destinations: Vec::new(),
+        scripts: Vec::new(),
     };
     if total > MAX_STEPS {
         compiler.issue("steps", format!("al più {MAX_STEPS} passi, rami compresi"));
@@ -164,6 +199,7 @@ pub fn compile(steps: &[Step], mode: Mode) -> Result<CompiledFlow, Vec<StepIssue
             secrets: compiler.secrets,
             sounds: compiler.sounds,
             destinations: compiler.destinations,
+            scripts: compiler.scripts,
         })
     } else {
         Err(compiler.issues)
@@ -176,6 +212,13 @@ struct Compiler {
     secrets: Vec<(String, String)>,
     sounds: Vec<(String, String)>,
     destinations: Vec<(String, Destination)>,
+    scripts: Vec<(String, String)>,
+}
+
+/// Chiave di una destinazione di uno script: un identificatore (1-64
+/// caratteri fra lettere ASCII, cifre e `_`).
+fn valid_key(key: &str) -> bool {
+    !key.is_empty() && key.len() <= 64 && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 fn valid_user_name(name: &str) -> bool {
@@ -365,7 +408,84 @@ impl Compiler {
                 CStep::Goto(goto.destination.clone())
             }
             Step::Hangup => CStep::Hangup,
+            Step::Script(script) => self.script(script, path, depth),
         })
+    }
+
+    /// Passo `script` (spec degli script, §14.1): `timeout_s`, `outputs`
+    /// assegnabili e distinti, chiavi delle destinazioni uniche. L'esistenza
+    /// dello script e delle destinazioni la controllano servizio e
+    /// telephony.
+    fn script(&mut self, script: &ScriptStep, path: &str, depth: usize) -> CStep {
+        if script.script_id.trim().is_empty() {
+            self.issue(&format!("{path}.script_id"), "script mancante");
+        }
+        self.scripts
+            .push((format!("{path}.script_id"), script.script_id.clone()));
+        let timeout_s = if SCRIPT_TIMEOUT_S.contains(&script.timeout_s) {
+            script.timeout_s
+        } else {
+            self.issue(
+                &format!("{path}.timeout_s"),
+                format!(
+                    "`timeout_s` da {} a {}",
+                    SCRIPT_TIMEOUT_S.start(),
+                    SCRIPT_TIMEOUT_S.end()
+                ),
+            );
+            DEFAULT_SCRIPT_TIMEOUT_S
+        };
+
+        if script.outputs.len() > MAX_SCRIPT_OUTPUTS {
+            self.issue(
+                &format!("{path}.outputs"),
+                format!("al più {MAX_SCRIPT_OUTPUTS} variabili in `outputs`"),
+            );
+        }
+        let mut seen = BTreeSet::new();
+        for (index, name) in script.outputs.iter().enumerate() {
+            let opath = format!("{path}.outputs.{index}");
+            if !seen.insert(name.as_str()) {
+                self.issue(&opath, "variabile già presente in `outputs`");
+            } else {
+                self.check_assignable(name, &opath);
+            }
+        }
+
+        if script.destinations.len() > MAX_SCRIPT_DESTINATIONS {
+            self.issue(
+                &format!("{path}.destinations"),
+                format!("al più {MAX_SCRIPT_DESTINATIONS} destinazioni"),
+            );
+        }
+        let mut keys = BTreeSet::new();
+        let mut destinations = Vec::new();
+        for (index, item) in script.destinations.iter().enumerate() {
+            let dpath = format!("{path}.destinations.{index}");
+            if !valid_key(&item.key) {
+                self.issue(
+                    &format!("{dpath}.key"),
+                    "chiave non valida: da 1 a 64 lettere ASCII, cifre o `_`",
+                );
+            } else if !keys.insert(item.key.as_str()) {
+                self.issue(&format!("{dpath}.key"), "chiave già usata nel passo");
+            }
+            self.destinations
+                .push((format!("{dpath}.destination"), item.destination.clone()));
+            destinations.push((item.key.clone(), item.destination.clone()));
+        }
+
+        let on_error = script
+            .on_error
+            .as_ref()
+            .map(|steps| self.list(steps, &format!("{path}.on_error"), depth + 1));
+        CStep::Script {
+            script_id: script.script_id.clone(),
+            timeout: Duration::from_secs(u64::from(timeout_s)),
+            outputs: script.outputs.clone(),
+            destinations,
+            on_error,
+        }
     }
 
     fn branch(&mut self, branch: &IfStep, path: &str, depth: usize) -> CIf {
@@ -1265,6 +1385,221 @@ mod tests {
             ["steps.0.body.template"]
         );
         assert_eq!(paths(&issues(body("{\"a\": "))), ["steps.0.body.template"]);
+    }
+
+    fn script(extra: Value) -> Value {
+        let mut step = json!({"type": "script", "script_id": "6761a1b2c3d4e5f607182931"});
+        step.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        step
+    }
+
+    fn script_destinations(count: usize) -> Value {
+        json!(
+            (0..count)
+                .map(|i| json!({"key": format!("d{i}"),
+                    "destination": {"kind": "extension", "number": format!("20{i}")}}))
+                .collect::<Vec<_>>()
+        )
+    }
+
+    /// Gli `outputs` di uno script contano come assegnati per i passi
+    /// successivi e nel tetto di 64 variabili.
+    #[test]
+    fn script_outputs_count_as_assigned() {
+        let flow = compile(
+            &steps(json!([
+                {"type": "set", "var": "prima", "value": "{{moroso}}"},
+                script(json!({"outputs": ["moroso", "nota"]})),
+                {"type": "if", "match": "all",
+                 "conditions": [{"var": "nota", "op": "eq", "value": "x"}]}
+            ])),
+            Mode::Actuator,
+        )
+        .unwrap();
+        let CStep::Script {
+            script_id,
+            timeout,
+            outputs,
+            on_error,
+            ..
+        } = &flow.steps[1]
+        else {
+            panic!("passo script atteso");
+        };
+        assert_eq!(script_id, "6761a1b2c3d4e5f607182931");
+        assert_eq!(outputs, &["moroso", "nota"]);
+        assert_eq!(*timeout, std::time::Duration::from_secs(5));
+        assert!(on_error.is_none());
+        assert_eq!(
+            flow.script_ids(),
+            [(
+                "steps.1.script_id".to_string(),
+                "6761a1b2c3d4e5f607182931".to_string()
+            )]
+        );
+
+        // 60 `set` più 5 `outputs`: 65 nomi distinti
+        let mut many: Vec<Value> = (0..60)
+            .map(|i| json!({"type": "set", "var": format!("v{i}"), "value": "1"}))
+            .collect();
+        many.push(script(json!({"outputs": ["a", "b", "c", "d", "e"]})));
+        assert_eq!(paths(&issues(json!(many.clone()))), ["steps"]);
+        many.pop();
+        many.push(script(json!({"outputs": ["a", "b", "c", "d"]})));
+        assert!(compile(&steps(json!(many)), Mode::Actuator).is_ok());
+    }
+
+    /// Nomi doppi o non assegnabili negli `outputs`.
+    #[test]
+    fn script_rejects_duplicate_outputs() {
+        let found = issues(json!([script(
+            json!({"outputs": ["moroso", "nota", "moroso", "caller.number", "Bad"]})
+        )]));
+        assert_eq!(
+            paths(&found),
+            [
+                "steps.0.outputs.2",
+                "steps.0.outputs.3",
+                "steps.0.outputs.4"
+            ]
+        );
+    }
+
+    #[test]
+    fn script_17_outputs_rejected() {
+        let names = |count: usize| (0..count).map(|i| format!("o{i}")).collect::<Vec<_>>();
+        assert!(
+            compile(
+                &steps(json!([script(json!({"outputs": names(16)}))])),
+                Mode::Actuator
+            )
+            .is_ok()
+        );
+        assert_eq!(
+            paths(&issues(json!([script(json!({"outputs": names(17)}))]))),
+            ["steps.0.outputs"]
+        );
+    }
+
+    #[test]
+    fn script_11_destinations_rejected() {
+        assert!(
+            compile(
+                &steps(json!([script(
+                    json!({"destinations": script_destinations(10)})
+                )])),
+                Mode::Actuator
+            )
+            .is_ok()
+        );
+        assert_eq!(
+            paths(&issues(json!([script(
+                json!({"destinations": script_destinations(11)})
+            )]))),
+            ["steps.0.destinations"]
+        );
+    }
+
+    /// Chiavi doppie o non identificatori; `script_id` vuoto.
+    #[test]
+    fn script_duplicate_keys_rejected() {
+        let destination = json!({"kind": "extension", "number": "201"});
+        let found = issues(json!([
+            script(json!({"destinations": [
+                {"key": "amministrazione", "destination": destination},
+                {"key": "amministrazione", "destination": destination},
+                {"key": "con-trattino", "destination": destination},
+                {"key": "", "destination": destination},
+            ]})),
+            {"type": "script", "script_id": " "}
+        ]));
+        assert_eq!(
+            paths(&found),
+            [
+                "steps.0.destinations.1.key",
+                "steps.0.destinations.2.key",
+                "steps.0.destinations.3.key",
+                "steps.1.script_id",
+            ]
+        );
+    }
+
+    #[test]
+    fn script_timeout_0_and_31_rejected() {
+        for timeout in [0, 31] {
+            assert_eq!(
+                paths(&issues(json!([script(json!({"timeout_s": timeout}))]))),
+                ["steps.0.timeout_s"]
+            );
+        }
+        for ok in [1u64, 30] {
+            let flow = compile(
+                &steps(json!([script(json!({"timeout_s": ok}))])),
+                Mode::Actuator,
+            )
+            .unwrap();
+            let CStep::Script { timeout, .. } = &flow.steps[0] else {
+                panic!("passo script atteso");
+            };
+            assert_eq!(*timeout, std::time::Duration::from_secs(ok));
+        }
+    }
+
+    /// Le destinazioni di uno script entrano in `destinations()` (exten
+    /// `g…`, giri e catene) come quelle dei `goto`; `on_error` si compila e
+    /// i suoi `goto` compaiono anche loro.
+    #[test]
+    fn script_destinations_collected() {
+        let flow = compile(
+            &steps(json!([script(json!({
+                "destinations": [
+                    {"key": "amministrazione",
+                     "destination": {"kind": "extension", "number": "201"}},
+                    {"key": "coda", "destination": {"kind": "queue", "number": "600"}}
+                ],
+                "on_error": [
+                    {"type": "goto", "destination": {"kind": "extension", "number": "202"}}
+                ]
+            }))])),
+            Mode::Actuator,
+        )
+        .unwrap();
+        let found: Vec<(&str, &str)> = flow
+            .destinations()
+            .iter()
+            .map(|(path, destination)| (path.as_str(), destination.number.as_str()))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("steps.0.destinations.0.destination", "201"),
+                ("steps.0.destinations.1.destination", "600"),
+                ("steps.0.on_error.0.destination", "202"),
+            ]
+        );
+        let CStep::Script {
+            destinations,
+            on_error,
+            ..
+        } = &flow.steps[0]
+        else {
+            panic!("passo script atteso");
+        };
+        let keys: Vec<&str> = destinations.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(keys, ["amministrazione", "coda"]);
+        assert_eq!(on_error.as_ref().map(Vec::len), Some(1));
+        // un `on_error` presente ma vuoto resta presente
+        let flow = compile(
+            &steps(json!([script(json!({"on_error": []}))])),
+            Mode::Actuator,
+        )
+        .unwrap();
+        let CStep::Script { on_error, .. } = &flow.steps[0] else {
+            panic!("passo script atteso");
+        };
+        assert_eq!(on_error.as_ref().map(Vec::len), Some(0));
     }
 
     #[test]

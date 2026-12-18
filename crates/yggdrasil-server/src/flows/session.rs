@@ -22,6 +22,7 @@
 
 use super::ari_port::{AriCallPort, Inbox};
 use super::http_port::{ServerHttp, VaultSecrets};
+use super::script_port::{ServerScripts, TenantScripts};
 use super::{FlowsContext, Sessions};
 use crate::call_services::ServicesAri;
 use crate::contacts::lookup::lookup_name_in;
@@ -40,7 +41,10 @@ use yggdrasil_heimdall::engine::{RunEnd, RunInput, run};
 use yggdrasil_heimdall::error::StepErrorCode;
 use yggdrasil_heimdall::exten::goto_exten;
 use yggdrasil_heimdall::limits::SAFETY_MARGIN_S;
-use yggdrasil_heimdall::runs::{FlowKind, FlowRef, FlowRun, RunOutcome, finish_run, start_run};
+use yggdrasil_heimdall::ports::{ScriptFailure, ScriptOutcome, ScriptPort, ScriptRun};
+use yggdrasil_heimdall::runs::{
+    FlowKind, FlowRef, FlowRun, RunOutcome, ScriptErrorRecord, ScriptRecord, finish_run, start_run,
+};
 use yggdrasil_heimdall::vars::Predefined;
 use yggdrasil_telephony::actuator::find_actuator;
 use yggdrasil_telephony::config_gen_actuators::{
@@ -53,6 +57,41 @@ use yggdrasil_wire::destination::Destination;
 use yggdrasil_wire::flow::Step;
 
 const TIMEOUT_VAR: &str = "TIMEOUT(absolute)";
+
+/// Porta degli script quando la sonda non ha confermato l'isolamento
+/// (fail closed, spec degli script §10.6): ogni passo `script` fallisce
+/// subito con `sandbox`, senza avviare processi. `ServerScripts` ricontrolla
+/// lo stato a ogni passo.
+struct UnavailableScripts;
+
+impl ScriptPort for UnavailableScripts {
+    fn run(
+        &self,
+        request: ScriptRun,
+        _timeout: Duration,
+    ) -> futures::future::BoxFuture<'_, Result<ScriptOutcome, ScriptFailure>> {
+        Box::pin(async move {
+            Err(ScriptFailure {
+                code: StepErrorCode::Sandbox,
+                record: ScriptRecord {
+                    id: request.script_id,
+                    name: String::new(),
+                    revision: 0,
+                    sha: String::new(),
+                    http: Vec::new(),
+                    exec: Vec::new(),
+                    logs: Vec::new(),
+                    error: Some(ScriptErrorRecord {
+                        kind: "sandbox".to_string(),
+                        message: None,
+                        line: None,
+                    }),
+                },
+            })
+        })
+    }
+}
+
 /// Oltre questo tempo la lettura di tenant e flusso è vicina alla scadenza
 /// di `s` ([`ENTRY_TIMEOUT_S`]): un `warn`.
 const SLOW_ADMIT: Duration = Duration::from_secs(2);
@@ -270,7 +309,22 @@ async fn session(
                 predefined,
                 needs_answer: !answered,
             };
-            run(input, &call, &http, &secrets).await
+            let scripts: Box<dyn ScriptPort> = if context.scripts().sandbox.status().available {
+                Box::new(ServerScripts {
+                    tenant: slug.as_str().to_string(),
+                    scripts: context.scripts().clone(),
+                    source: Arc::new(TenantScripts { db: db.clone() }),
+                    secrets: Arc::new(VaultSecrets {
+                        vault: context.vault.clone(),
+                        db: db.clone(),
+                        slug: slug.as_str().to_string(),
+                    }),
+                    webhooks: context.webhooks.clone(),
+                })
+            } else {
+                Box::new(UnavailableScripts)
+            };
+            run(input, &call, &http, &secrets, scripts.as_ref()).await
         }
     };
 

@@ -25,10 +25,12 @@
 pub mod ari_port;
 pub mod http_port;
 pub mod reconcile;
+pub mod script_port;
 pub mod session;
 
 use crate::call_services::ServicesAri;
 use crate::calls_common::{SessionRegistry, retry_with_backoff};
+use crate::scripts::ScriptsShared;
 use crate::util::lock_unpoisoned;
 use crate::webhooks::WebhooksShared;
 use ari_port::Inbox;
@@ -97,6 +99,9 @@ pub struct FlowsContext {
     /// `sound_missing`.
     data_dir: Option<PathBuf>,
     live: LiveRuns,
+    /// Isolamento e limitatore degli script: senza una sonda riuscita ogni
+    /// passo `script` fallisce con `sandbox`.
+    scripts: ScriptsShared,
 }
 
 impl FlowsContext {
@@ -112,7 +117,18 @@ impl FlowsContext {
             ),
             data_dir: None,
             live: LiveRuns::default(),
+            scripts: ScriptsShared::default(),
         }
+    }
+
+    /// Lo stesso contesto con lo stato degli script del servizio.
+    pub fn with_scripts(mut self, scripts: ScriptsShared) -> Self {
+        self.scripts = scripts;
+        self
+    }
+
+    pub(crate) fn scripts(&self) -> &ScriptsShared {
+        &self.scripts
     }
 
     /// Lo stesso contesto con la cartella dei dati `data_dir`.

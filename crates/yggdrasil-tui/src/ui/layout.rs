@@ -334,7 +334,9 @@ pub fn render_form_overlay(frame: &mut Frame, overlay: &FormOverlay) {
         .iter()
         .map(|f| {
             let row = format!("{}  {}  ", f.label, f.shown());
+            // Un campo multilinea ha in più la sua finestra di righe.
             text_rows(&row)
+                + f.multiline_rows().map_or(0, usize::from)
                 + f.error
                     .as_deref()
                     .map_or(0, |e| text_rows(&format!("   ↳ {e}")))
@@ -395,11 +397,22 @@ pub fn render_form_overlay(frame: &mut Frame, overlay: &FormOverlay) {
     if overlay.busy {
         frame.render_widget(Paragraph::new("Invio in corso…"), keys);
     } else {
-        render_key_line(
-            frame,
-            keys,
-            &[("Invio", "conferma"), ("Esc", "annulla")],
-            &[],
-        );
+        // Nel campo multilinea `Invio` va a capo: si conferma con Ctrl+S.
+        let multiline = overlay
+            .form
+            .focused()
+            .and_then(|name| overlay.form.field(name))
+            .is_some_and(|field| field.multiline_rows().is_some());
+        let hints: &[KeyHint] = if multiline {
+            &[
+                ("Ctrl+S", "conferma"),
+                ("Invio", "a capo"),
+                ("Tab", "campo dopo"),
+                ("Esc", "annulla"),
+            ]
+        } else {
+            &[("Invio", "conferma"), ("Esc", "annulla")]
+        };
+        render_key_line(frame, keys, hints, &[]);
     }
 }

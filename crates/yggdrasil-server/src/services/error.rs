@@ -168,6 +168,18 @@ pub enum ServiceError {
     /// `validation` su `steps` con `rows` nella v1): heimdall, telephony e
     /// il servizio (segreti) sommano le loro righe (Ruling P3 e P11).
     StepsInvalid { rows: Vec<StepIssue> },
+    /// Una lista di un corpo con righe non valide (per esempio i permessi
+    /// di uno script, `network.1.host`): 422, `validation` su `field` con
+    /// `rows` nella v1.
+    FieldRows {
+        field: &'static str,
+        message: String,
+        rows: Vec<StepIssue>,
+    },
+    /// Gli script non possono girare: l'isolamento (Landlock, seccomp,
+    /// `no_new_privs`) non è confermato dalla sonda (503,
+    /// `sandbox_unavailable` nella v1).
+    SandboxUnavailable { message: String },
     /// Il salvataggio allungherebbe oltre il massimo una catena di
     /// instradamenti dinamici collegati da passi automatici (spec del pezzo 3
     /// §11): 409, `chain_too_long` nella v1 con il percorso in `users`.
@@ -187,6 +199,7 @@ impl ServiceError {
             | ServiceError::TooMany { .. }
             | ServiceError::KeyErrors(_)
             | ServiceError::StepsInvalid { .. }
+            | ServiceError::FieldRows { .. }
             | ServiceError::TemplateErrors(_) => StatusCode::UNPROCESSABLE_ENTITY,
             ServiceError::Malformed { .. } => StatusCode::BAD_REQUEST,
             ServiceError::NotFound | ServiceError::FileMissing { .. } => StatusCode::NOT_FOUND,
@@ -206,6 +219,7 @@ impl ServiceError {
             | ServiceError::TokenLimit { .. } => StatusCode::CONFLICT,
             ServiceError::Forbidden | ServiceError::PasswordChangeRequired => StatusCode::FORBIDDEN,
             ServiceError::Unavailable { .. }
+            | ServiceError::SandboxUnavailable { .. }
             | ServiceError::VaultUnavailable
             | ServiceError::RenderBusy => StatusCode::SERVICE_UNAVAILABLE,
             ServiceError::TooLarge { .. } => StatusCode::PAYLOAD_TOO_LARGE,
@@ -287,6 +301,7 @@ impl IntoResponse for ServiceError {
             | ServiceError::LimitReached { message }
             | ServiceError::TokenLimit { message, .. }
             | ServiceError::CallRefused { message, .. }
+            | ServiceError::SandboxUnavailable { message }
             | ServiceError::Unavailable { message } => (status, message).into_response(),
             ServiceError::PasswordUnchanged => (status, PASSWORD_UNCHANGED).into_response(),
             ServiceError::ExternalClassRequired { .. } => {
@@ -301,7 +316,7 @@ impl IntoResponse for ServiceError {
             ServiceError::TemplateErrors(errors) => {
                 (status, axum::Json(serde_json::json!({ "errors": errors }))).into_response()
             }
-            ServiceError::StepsInvalid { rows } => {
+            ServiceError::StepsInvalid { rows } | ServiceError::FieldRows { rows, .. } => {
                 (status, axum::Json(serde_json::json!({ "errors": rows }))).into_response()
             }
             ServiceError::RenderBusy => (

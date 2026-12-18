@@ -52,6 +52,7 @@ pub mod ring_groups;
 pub mod roles;
 pub mod routes;
 pub mod schedules;
+pub mod scripts;
 pub mod secretary;
 pub mod security;
 pub mod settings;
@@ -79,9 +80,10 @@ use yggdrasil_vault::{Reference, SecretReferences, VaultError};
 use yggdrasil_wire::Timestamp;
 
 /// Chi usa un segreto fra i flussi del tenant (spec §13 del pezzo 3):
-/// attuatori (`Reference { kind: "actuator", id, name: "<numero> <nome>" }`)
-/// e instradamenti dinamici (`Reference { kind: "dynamic_route", id, name:
-/// "<nome>" }`). È il registro dei riferimenti dello stato
+/// attuatori (`Reference { kind: "actuator", id, name: "<numero> <nome>" }`),
+/// instradamenti dinamici (`Reference { kind: "dynamic_route", id, name:
+/// "<nome>" }`) e script con una credenziale che lo cita (`Reference {
+/// kind: "script", id, name: "<nome>" }`). È il registro dei riferimenti dello stato
 /// dell'applicazione: la cancellazione di un segreto in uso è rifiutata.
 pub struct FlowSecretReferences;
 
@@ -129,6 +131,22 @@ impl SecretReferences for FlowSecretReferences {
                         id: route.id.to_hex(),
                         name: route.name,
                     }),
+            );
+            // Gli script: una credenziale che cita il segreto (spec degli
+            // script §14.2).
+            found.extend(
+                yggdrasil_heimdall::scripts::list_script_heads(
+                    db,
+                    mongodb::bson::doc! { "credentials.secret_id": secret_id },
+                )
+                .await
+                .map_err(VaultError::Db)?
+                .into_iter()
+                .map(|script| Reference {
+                    kind: scripts::REFERENCE_KIND,
+                    id: script.id.to_hex(),
+                    name: script.name,
+                }),
             );
             Ok(found)
         })

@@ -90,6 +90,9 @@ pub const TENANT_INCLUDED: &[&str] = &[
     // il ripristino rigenera il dialplan.
     yggdrasil_telephony::dynamic_route::DYNAMIC_ROUTES_COLLECTION,
     "_schema_migrations",
+    // Script del tenant (Fase 5, pezzo 4a): codice e permessi; il registro
+    // delle corse resta in `flow_runs`, escluso.
+    yggdrasil_heimdall::scripts::SCRIPTS_COLLECTION,
 ];
 
 /// Collezioni di un database di tenant che non si salvano (dati di esercizio:

@@ -6,12 +6,14 @@ use crate::common;
 use std::net::IpAddr;
 use std::path::PathBuf;
 use yggdrasil_server::Mode;
+use yggdrasil_server::scripts::sandbox::{SandboxState, SandboxStatus};
 use yggdrasil_server::security::RuntimeStatus;
 use yggdrasil_server::security::check::{
     BackupCheckInput, CHECK_TEXTS, CheckInput, CheckLevel, CheckResult, FirmwareCheckInput,
-    ProvisioningCheckInput, SipTlsCheckInput, TftpCheckInput, VaultCheckInput, exit_code,
-    is_weak_password, logger_security_is_json, mongodb_uri, parse_proc_status, parse_runtime_doc,
-    render_report, run_checks, startup_findings,
+    ProvisioningCheckInput, ScriptsCheckInput, SipTlsCheckInput, TftpCheckInput, VaultCheckInput,
+    check_scripts, exit_code, is_weak_password, logger_security_is_json, mongodb_uri,
+    parse_proc_status, parse_runtime_doc, render_report, run_checks, startup_findings,
+    startup_scripts,
 };
 use yggdrasil_telephony::security::{
     Access, Cidr, NetworkEntry, RuleSettings, SecuritySettings, Zone,
@@ -64,8 +66,34 @@ fn healthy() -> CheckInput {
         sip_tls: SipTlsCheckInput::default(),
         tftp: TftpCheckInput::default(),
         vault: VaultCheckInput::default(),
+        scripts: scripts_ok(),
         now: now(),
     }
+}
+
+/// Sonda riuscita con Landlock ABI 6, `muspell` presente, nessuno script.
+fn scripts_ok() -> ScriptsCheckInput {
+    ScriptsCheckInput {
+        probe: Some(SandboxStatus {
+            available: true,
+            abi: Some(6),
+            reason: None,
+            checked_at: Some(now()),
+        }),
+        muspell_present: true,
+        scripts_total: 0,
+        scripts_used: 0,
+        scripts_unreadable: false,
+    }
+}
+
+fn probe_failed() -> Option<SandboxStatus> {
+    Some(SandboxStatus {
+        available: false,
+        abi: None,
+        reason: Some("Landlock non attivo nel kernel".to_string()),
+        checked_at: Some(now()),
+    })
 }
 
 /// Backup pianificati riusciti un'ora fa, chiave salvata, cartella 0700.
@@ -93,11 +121,12 @@ fn find(results: &[CheckResult], id: u8) -> &CheckResult {
 }
 
 #[test]
-fn eighteen_checks() {
+fn nineteen_checks() {
     let results = run_checks(&healthy());
     let ids: Vec<u8> = results.iter().map(|r| r.id).collect();
-    assert_eq!(ids, (1..=18).collect::<Vec<u8>>());
-    assert_eq!(CHECK_TEXTS.len(), 18);
+    assert_eq!(ids, (1..=19).collect::<Vec<u8>>());
+    assert_eq!(CHECK_TEXTS.len(), 19);
+    assert_eq!(find(&results, 19).title, "Isolamento degli script");
     assert_eq!(find(&results, 14).title, "Provisioning");
     assert_eq!(find(&results, 15).title, "Firmware");
     assert_eq!(find(&results, 16).title, "SIP cifrato");
@@ -385,7 +414,7 @@ fn exit_code_is_1_only_with_errors() {
     let results = run_checks(&error);
     assert_eq!(exit_code(&results), 1);
     let report = render_report(&results);
-    assert_eq!(report.lines().count(), 18);
+    assert_eq!(report.lines().count(), 19);
     assert!(report.contains("[errore] 9."));
     assert!(report.contains("[ok] 1."));
 }
@@ -1079,4 +1108,155 @@ fn tftp_check_ok_errors_and_warnings() {
         ..on
     });
     assert_eq!(both.level, CheckLevel::Error);
+}
+
+// ------------------------------------------------ controllo 19, script ----
+
+fn scripts(input: ScriptsCheckInput) -> CheckResult {
+    check_scripts(&CheckInput {
+        scripts: input,
+        ..healthy()
+    })
+}
+
+#[test]
+fn check_19_ok_probe_ok() {
+    let ok = scripts(ScriptsCheckInput {
+        scripts_total: 4,
+        scripts_used: 2,
+        ..scripts_ok()
+    });
+    assert_eq!((ok.id, ok.level), (19, CheckLevel::Ok));
+    assert!(ok.remedy.contains("ABI 6"), "{}", ok.remedy);
+    // ABI < 3: resta ok, lo dice il dettaglio.
+    let mut old = scripts_ok();
+    old.probe = Some(SandboxStatus {
+        abi: Some(2),
+        ..old.probe.unwrap()
+    });
+    let old = scripts(old);
+    assert_eq!(old.level, CheckLevel::Ok);
+    assert!(
+        old.remedy.contains("ABI 2") && old.remedy.contains("truncate"),
+        "{}",
+        old.remedy
+    );
+}
+
+#[test]
+fn check_19_ok_no_scripts() {
+    for probe in [probe_failed(), None] {
+        let result = scripts(ScriptsCheckInput {
+            probe,
+            ..scripts_ok()
+        });
+        assert_eq!(result.level, CheckLevel::Ok);
+    }
+}
+
+#[test]
+fn check_19_warning_unused() {
+    let result = scripts(ScriptsCheckInput {
+        probe: probe_failed(),
+        scripts_total: 3,
+        scripts_used: 0,
+        ..scripts_ok()
+    });
+    assert_eq!(result.level, CheckLevel::Warning);
+    assert!(result.remedy.contains("Landlock non attivo nel kernel"));
+    assert!(result.remedy.contains("lsm="), "{}", result.remedy);
+}
+
+#[test]
+fn check_19_error_used_or_missing_binary() {
+    let used = scripts(ScriptsCheckInput {
+        probe: probe_failed(),
+        scripts_total: 3,
+        scripts_used: 1,
+        ..scripts_ok()
+    });
+    assert_eq!(used.level, CheckLevel::Error);
+    assert!(used.remedy.contains("Landlock non attivo nel kernel"));
+    let missing = scripts(ScriptsCheckInput {
+        probe: probe_failed(),
+        muspell_present: false,
+        ..scripts_ok()
+    });
+    assert_eq!(missing.level, CheckLevel::Error);
+    assert!(missing.remedy.contains("muspell"), "{}", missing.remedy);
+}
+
+/// Lettura degli script fallita: l'errore di `muspell` o della sonda resta
+/// errore, non diventa «non verificabile».
+#[test]
+fn check_19_unreadable_scripts_keep_the_error() {
+    let check = |input: ScriptsCheckInput| {
+        run_checks(&CheckInput {
+            scripts: input,
+            ..healthy()
+        })
+        .into_iter()
+        .find(|check| check.id == 19)
+        .unwrap()
+    };
+    let missing = check(ScriptsCheckInput {
+        muspell_present: false,
+        scripts_unreadable: true,
+        ..scripts_ok()
+    });
+    assert_eq!(missing.level, CheckLevel::Error);
+    assert!(missing.remedy.contains("muspell"), "{}", missing.remedy);
+    let failed = check(ScriptsCheckInput {
+        probe: probe_failed(),
+        scripts_unreadable: true,
+        ..scripts_ok()
+    });
+    assert_eq!(failed.level, CheckLevel::Error);
+    assert!(
+        failed.remedy.contains("Landlock non attivo nel kernel"),
+        "{}",
+        failed.remedy
+    );
+    let ok = check(ScriptsCheckInput {
+        scripts_unreadable: true,
+        ..scripts_ok()
+    });
+    assert_eq!(ok.level, CheckLevel::Ok);
+    let unknown = check(ScriptsCheckInput {
+        probe: None,
+        scripts_unreadable: true,
+        ..scripts_ok()
+    });
+    assert_eq!(unknown.level, CheckLevel::Warning);
+    assert!(
+        unknown.remedy.contains("non verificabile"),
+        "{}",
+        unknown.remedy
+    );
+}
+
+/// Il controllo d'avvio non fa la sonda (la fa il compito in background):
+/// legge lo stato, e una sonda non ancora girata è «in corso».
+#[test]
+fn startup_check_never_probes() {
+    let present = std::env::current_exe().unwrap();
+    let sandbox = SandboxState::new(present, PathBuf::new());
+    let mut input = healthy();
+    startup_scripts(&mut input, &sandbox);
+    assert!(sandbox.status().checked_at.is_none(), "sonda all'avvio");
+    let result = run_checks(&input)
+        .into_iter()
+        .find(|check| check.id == 19)
+        .unwrap();
+    assert_eq!(result.level, CheckLevel::Warning);
+    assert!(result.remedy.contains("in corso"), "{}", result.remedy);
+    // Senza `muspell` resta un errore anche prima della sonda.
+    let sandbox = SandboxState::new(PathBuf::from("/nonexistent/muspell"), PathBuf::new());
+    let mut input = healthy();
+    startup_scripts(&mut input, &sandbox);
+    let result = run_checks(&input)
+        .into_iter()
+        .find(|check| check.id == 19)
+        .unwrap();
+    assert_eq!(result.level, CheckLevel::Error);
 }

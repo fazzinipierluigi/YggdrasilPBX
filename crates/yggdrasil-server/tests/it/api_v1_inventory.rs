@@ -178,6 +178,7 @@ fn all_routes_contains_v1_routes() {
         yggdrasil_server::api_v1::vault::ROUTES,
         yggdrasil_server::api_v1::actuators::ROUTES,
         yggdrasil_server::api_v1::dynamic_routes::ROUTES,
+        yggdrasil_server::api_v1::scripts::ROUTES,
         yggdrasil_server::api_v1::docs::ROUTES,
     ];
     let expected = base.len() + modules.iter().map(|routes| routes.len()).sum::<usize>();

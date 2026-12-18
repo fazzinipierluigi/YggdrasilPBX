@@ -65,6 +65,7 @@ pub const MANAGE_BACKEND: ManageBackend = ManageBackend {
     vault: crate::ui_vault::BACKEND,
     actuators: crate::ui_actuators::BACKEND,
     dynamic_routes: crate::ui_dynamic_routes::BACKEND,
+    scripts: crate::ui_scripts::BACKEND,
     firmware: crate::ui_firmware::BACKEND,
     sip_tls: crate::ui_sip_tls::BACKEND,
     call_apps: crate::ui_call_apps::BACKEND,
@@ -298,6 +299,11 @@ pub fn manage_error(error: ServiceError, entity: Entity) -> (StatusCode, ManageE
         ServiceError::ChainTooLong { .. } => {
             ManageError::general(yggdrasil_ui::dynamic_routes::CHAIN_TOO_LONG)
         }
+        // Solo degli script (permessi di rete e di credenziale): il campo
+        // della lista; le righe restano nella risposta della v1.
+        ServiceError::FieldRows { field, .. } => ManageError::at(field, ui::INVALID_VALUE),
+        // Solo degli script: isolamento non disponibile.
+        ServiceError::SandboxUnavailable { .. } => ManageError::general(ui::SERVICE_UNAVAILABLE),
     };
     (status, error)
 }

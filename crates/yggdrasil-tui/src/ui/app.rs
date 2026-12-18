@@ -47,7 +47,7 @@ use crate::ui::trunk_pricing::PricingSave;
 use crate::ui::{
     actuator_steps, actuators, applications, backup, classes, dynamic_routes, extensions,
     follow_me, inbound_routes, ivrs, outbound_routes, paging, parking, password, personal_tokens,
-    phone_keys, phones, provisioning, queues, ring_groups, roles, route_rules, schedules,
+    phone_keys, phones, provisioning, queues, ring_groups, roles, route_rules, schedules, scripts,
     secretary_filter, security, settings, sounds, trunk_pricing, trunks, users, vault, webhooks,
 };
 
@@ -315,6 +315,9 @@ pub enum Submit {
     Actuator(actuators::ActuatorSave),
     /// Instradamento dinamico nuovo o sue impostazioni.
     DynamicRoute(dynamic_routes::RouteSave),
+    /// Script nuovo o modificato: un errore di sintassi o una riga dei
+    /// permessi tornano come dati e il modulo resta aperto.
+    Script(scripts::ScriptSave),
     /// Modulo di un passo nella finestra dei passi (attuatore o
     /// instradamento): si applica alla lista aperta e non parte come
     /// chiamata.
@@ -413,6 +416,7 @@ impl Submit {
             Self::Vault(save) => vault::op(save, form),
             Self::Actuator(save) => actuators::op(save, form),
             Self::DynamicRoute(save) => dynamic_routes::op(save, form),
+            Self::Script(save) => scripts::op(save, form),
             Self::ActuatorStep => Err(ManageError::general(
                 yggdrasil_ui::server::SERVICE_UNAVAILABLE,
             )),
@@ -503,6 +507,7 @@ impl Submit {
             Self::Vault(save) => vault::done(save),
             Self::Actuator(save) => actuators::done(save),
             Self::DynamicRoute(save) => dynamic_routes::done(save),
+            Self::Script(save) => scripts::done(save),
             Self::ActuatorStep => String::new(),
             Self::PasswordChange => password::done(),
             Self::PlatformUser(save) => users::platform_done(save),
@@ -532,6 +537,16 @@ impl Submit {
             Self::Key(save) => phone_keys::done(save),
             Self::FirmwareChoice(_) => crate::ui::phone_files::choice_done(),
             Self::FirmwareDefault(_) => crate::ui::firmware::default_done(),
+        }
+    }
+
+    /// Una risposta riuscita che però non ha salvato (errore di sintassi,
+    /// righe dei permessi di uno script): l'errore va nel modulo, che resta
+    /// aperto.
+    fn rejected(&self, reply: &Value) -> Option<ManageError> {
+        match self {
+            Self::Script(_) => scripts::rejected(reply),
+            _ => None,
         }
     }
 
@@ -1145,6 +1160,13 @@ impl App {
                 };
                 let Some(Overlay::Form(overlay)) = self.overlays.get_mut(index) else {
                     return Vec::new();
+                };
+                let result = match result {
+                    Ok(value) => match overlay.submit.rejected(&value) {
+                        Some(error) => Err(error),
+                        None => Ok(value),
+                    },
+                    Err(error) => Err(error),
                 };
                 match result {
                     Ok(value) => {

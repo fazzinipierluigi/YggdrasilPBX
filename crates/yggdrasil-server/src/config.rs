@@ -81,6 +81,16 @@ pub struct SipTlsSection {
     pub key_path: PathBuf,
 }
 
+/// Sezione opzionale `[scripts]` (Fase 5, pezzo 4a): dove sta `muspell`.
+/// Senza percorso si usa `muspell` accanto all'eseguibile del servizio
+/// (`/proc/self/exe` risolto). Nessuna chiave per eseguire gli script senza
+/// isolamento (ADR-0008): una chiave sconosciuta è un errore.
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ScriptsConfig {
+    pub muspell: Option<PathBuf>,
+}
+
 /// Socket del canale locale della TUI se `[tui] socket` manca.
 pub const DEFAULT_TUI_SOCKET: &str = "/run/yggdrasil/tui.sock";
 
@@ -91,6 +101,7 @@ struct RawConfig {
     asterisk: Option<AsteriskRelease>,
     tui: Option<TuiSection>,
     sip_tls: Option<SipTlsSection>,
+    scripts: Option<ScriptsConfig>,
 }
 
 /// Configurazione validata del layer HTTP/TLS. `tenant_routing = "domain"`
@@ -113,6 +124,9 @@ pub struct Config {
     pub trusted_proxies: Vec<Cidr>,
     /// `[sip_tls]`: fonte del certificato del SIP su TLS, se presente.
     pub sip_tls: Option<SipTlsSection>,
+    /// `[scripts]`: percorso di `muspell`, se diverso da quello accanto
+    /// all'eseguibile.
+    pub scripts: ScriptsConfig,
 }
 
 impl Config {
@@ -287,6 +301,7 @@ pub fn load_config(path: &Path) -> Result<Config, ServerConfigError> {
             .unwrap_or_else(|| PathBuf::from(DEFAULT_TUI_SOCKET)),
         trusted_proxies,
         sip_tls: raw.sip_tls,
+        scripts: raw.scripts.unwrap_or_default(),
     })
 }
 

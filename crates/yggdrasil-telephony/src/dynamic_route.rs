@@ -10,7 +10,7 @@
 //! validi escono tutti insieme in [`TelephonyError::InvalidSteps`], come per
 //! gli attuatori; il ripiego non valido in [`TelephonyError::InvalidFallback`].
 
-use crate::actuator::{issue, step_issues, text_of};
+use crate::actuator::{flow_destinations, flow_scripts, issue, step_issues, text_of};
 use crate::error::TelephonyError;
 use crate::references::{CallStep, Ref, StepKind, check_call_graph};
 use crate::route::{Destination, DestinationKind, ensure_destination_exists, validate_destination};
@@ -84,16 +84,11 @@ pub async fn count_dynamic_routes(db: &Database) -> Result<u64, TelephonyError> 
 }
 
 impl DynamicRoute {
-    /// Destinazione di ogni `goto`, rami compresi, in ordine di visita (il
-    /// ripiego escluso).
+    /// Destinazione di ogni `goto` e di ogni passo `script`, rami
+    /// compresi, in ordine di visita (il ripiego escluso;
+    /// [`crate::actuator::flow_destinations`]).
     pub fn destinations(&self) -> Vec<&Destination> {
-        let mut found = Vec::new();
-        walk_steps(&self.steps, &mut |_, step| {
-            if let Step::Goto(goto) = step {
-                found.push(&goto.destination);
-            }
-        });
-        found
+        flow_destinations(&self.steps)
     }
 
     /// Audio citati dai passi (`play`, `read_digits.prompt`).
@@ -117,7 +112,7 @@ impl DynamicRoute {
     }
 
     /// Elementi citati che ne bloccano la cancellazione: audio, destinazioni
-    /// dei `goto`, ripiego e classe esterna.
+    /// dei `goto` e degli script, ripiego, classe esterna e script.
     pub fn references(&self) -> Vec<Ref> {
         self.sounds()
             .into_iter()
@@ -129,6 +124,7 @@ impl DynamicRoute {
                     .filter_map(crate::references::target_of),
             )
             .chain(self.external_class.iter().cloned().map(Ref::Class))
+            .chain(flow_scripts(&self.steps))
             .collect()
     }
 }

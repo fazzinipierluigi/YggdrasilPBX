@@ -499,3 +499,88 @@
     Nessun numero interno: l'instradamento dinamico è una destinazione, non un interno.
   - **Ammissione**: il context del canale viene dallo `StasisStart` (spec §10.1) e deve essere
     quello dell'instradamento degli argomenti; altrimenti `leave_in_place` come oggi.
+
+## ADR-0008 — Sandbox degli script in Fase 5
+
+- **Stato**: DECISA (2026-12-17, Fase 5, pezzo 4; scelte del progettista, l'utente ha chiesto
+  di procedere senza domande; punti confermati dall'utente il 2026-12-18, nota qui sotto). Si
+  costruisce su ADR-0002 (che resta valida: linguaggi, primitive, permessi tipizzati,
+  default-deny) e la precisa. Spec: `docs/superpowers/specs/2026-12-17-phase5-muspell-js-design.md`
+  (§8, §31). Prova: `docs/progress/tasks/2026-12-17-prova-muspell.md`.
+- **Contesto**: ADR-0002 compone Landlock, seccomp e `rlimit` per ogni esecuzione e segnala due
+  limiti: Landlock filtra la rete per porta e non per host (e solo da Linux 6.7), e `exec` va
+  ammesso solo con un permesso. Il server gira come `yggdrasil`, proprietario della cartella dati
+  (binari, chiave maestra del portafoglio): ogni processo figlio ha gli stessi diritti finché non
+  li perde.
+- **Decisione**:
+  - **Un processo per esecuzione**: il server avvia `muspell run` per ogni passo `script`; nessun
+    pool. Comunicazione su stdin/stdout con cornici JSON prefissate dalla lunghezza (spec §9).
+  - **Nessuna rete nel processo dello script**: seccomp vieta `socket` del tutto; ogni richiesta
+    HTTP passa al server come messaggio, e il server applica la lista di host dello script, la
+    protezione SSRF dei webhook e le reti interne aperte. Il limite di Landlock sugli host non
+    serve più.
+  - **Nessun file nel processo dello script**: Landlock senza alcuna regola (ogni accesso al file
+    system negato), applicato prima di leggere il codice.
+  - **Credenziali solo nel server**: lo script nomina un permesso di credenziale; il server
+    inserisce il valore nella richiesta e maschera ogni sua eco nella risposta prima di
+    restituirla. La maschera cerca il valore com'è, il base64 di `basic` e il testo decodificato carattere
+    per carattere come JSON (escape brevi e `\uXXXX` in qualunque caso, anche in parte) e come
+    percent-encoding (`%XX` in qualunque caso, `+` per lo spazio) e le due forme combinate, in tempo lineare, con le occorrenze di tutte le credenziali della corsa sostituite in un solo giro (una contenuta in un'altra non scopre il resto); il server
+    chiede `Accept-Encoding: identity`, non lascia mandare `TE` e rifiuta una risposta
+    compressa. Limite noto: un'eco trasformata in altro modo (valore invertito,
+    hash, codifiche non previste) non si riconosce.
+  - **`exec` fuori dall'interprete** (pezzo 4b): il processo che esegue JavaScript non ha mai
+    `execve`. Lo script chiede al server di lanciare un programma approvato; il server avvia un
+    **lanciatore** separato (`muspell exec`) che applica un profilo proprio (Landlock: esecuzione
+    solo del programma e del suo interprete, lettura delle sole librerie di sistema; seccomp:
+    niente rete né segnali ad altri processi) e fa `execve`.
+  - **Senza supporto del kernel, niente script** (fail closed): se la sonda (`muspell probe`) non
+    conferma Landlock (ABI ≥ 1), seccomp e `no_new_privs`, ogni passo `script` fallisce con
+    `sandbox`, il controllo 19 lo segnala e pannello e TUI lo mostrano. Nessuna opzione per
+    eseguire senza isolamento.
+  - **Stesso utente, nessun namespace**: il servizio non ha privilegi per cambiare utente; non si
+    usano user namespace (non garantiti sui kernel delle due distribuzioni con systemd e OpenRC).
+    La separazione fra script dello stesso utente viene da Landlock (niente `/proc`) e seccomp
+    (niente `ptrace`, `kill`, `process_vm_*`).
+- **Conseguenze**: un processo in più per passo (pochi millisecondi con un binario statico);
+  la rete degli script è lenta quanto quella del server (un salto in più); il programma di un
+  `ExecGrant` non ha rete; i kernel senza Landlock (prima di 5.13 o con Landlock non attivo fra
+  gli LSM) non eseguono script.
+- **Scartate**: rete diretta con Landlock ABI 4 (solo porte, non su Debian 12 con 6.1); un
+  proxy HTTP locale per gli script (un socket in più da proteggere); pool di processi (stato
+  condiviso fra esecuzioni di tenant diversi); `execve` nel processo dell'interprete con seccomp
+  (seccomp non legge il percorso: tutto il controllo resterebbe a Landlock nello stesso processo
+  che esegue codice non fidato); esecuzione degradata con un avviso (il figlio leggerebbe
+  `master.key`).
+- **Conferme dell'utente 2026-12-18** (spec §31):
+  - **Niente script senza Landlock e seccomp**, senza alcuna opzione per forzarli: l'utente
+    `yggdrasil` possiede `master.key`, un ripiego degradato equivale a nessun isolamento.
+  - **Nessun permesso fa mai leggere a uno script il valore di una credenziale**: le credenziali
+    si usano solo come intestazione, `basic` o parametro verso gli host elencati; niente firme
+    HMAC calcolate nello script (`"mode": "read"` è rifiutato). Un permesso di lettura con
+    approvazione della piattaforma resta nel backlog della Fase 11.
+  - **La piattaforma vede il codice completo** dello script quando approva un `ExecGrant` (serve
+    per decidere), come chi ha `Scripts: Lettura` nel tenant.
+  - **L'approvazione di un `ExecGrant` non dipende dall'impronta del file del programma** (4b):
+    un aggiornamento del pacchetto non ferma lo script; l'impronta all'approvazione resta solo
+    come informazione. Un programma sparito o non più eseguibile fa fallire la corsa con
+    `exec_missing` (avviso anche nel controllo 19).
+  - Confermato anche: il programma di un `ExecGrant` gira senza rete e senza file scrivibili.
+- **Esiti della prova (Task 1, 2026-12-18)**: nessuno stop di P1.
+  - `rquickjs =0.15.0` senza feature (QuickJS-NG, niente `quickjs-libc`) compila per
+    `x86_64-unknown-linux-musl` con le binding pregenerate (niente `bindgen`); serve `musl-gcc`
+    (build nel container della release). Il binario è **static-pie** (nessun `INTERP` né
+    `NEEDED`): il controllo di `file` del Task 8 accetta «static-pie linked». 2,0 MiB, circa
+    0,9 MiB in più nel tarball compresso.
+  - `landlock =0.4.8`, `seccompiler =0.5.0` (senza `json`).
+  - Kernel di sviluppo 7.3.8: Landlock ABI 11, `no_new_privs` attivo, `open` negata con `EACCES`,
+    ogni tentativo vietato (`socket`, `open`, `fork`, `exec`, `kill`, `/proc`) ucciso con SIGSYS.
+    Stesso esito nei container debian-12 e alpine-3.22 (`--privileged`, utente non root).
+  - Kernel di serie: debian-12 (6.1, ABI 2, niente rete in Landlock: la rete la vieta seccomp) e
+    alpine-3.22 (6.12, ABI 6) hanno Landlock compilato e primo in `CONFIG_LSM`: gli script girano
+    su un'installazione di serie.
+  - Sotto il filtro solo `mmap` (mai `PROT_EXEC`), `munmap`, `mremap`, `write(1)`,
+    `exit_group`: tutte già nella lista del §10.3, nessuna aggiunta. musl apre i file con `open`
+    (non `openat`).
+  - Avvio di `muspell probe` fino alla morte per SIGSYS: mediana circa 1 ms, 95° percentile
+    1,6 ms: niente pool (spec §3).

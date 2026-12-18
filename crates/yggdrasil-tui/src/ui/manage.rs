@@ -46,6 +46,7 @@ use crate::ui::recordings::Recordings;
 use crate::ui::ring_groups::RingGroups;
 use crate::ui::roles::Roles;
 use crate::ui::schedules::Schedules;
+use crate::ui::scripts::Scripts;
 use crate::ui::shell::Section;
 use crate::ui::sounds::Sounds;
 use crate::ui::trunks::Trunks;
@@ -1504,6 +1505,8 @@ pub enum ManageView {
     /// In una scatola: l'elenco porta le scelte del ripiego, più grandi
     /// delle altre sezioni.
     DynamicRoutes(Box<Manage<DynamicRoutes>>),
+    /// In una scatola: la scheda porta il codice e le scelte dell'editor.
+    Scripts(Box<Manage<Scripts>>),
     MyTokens(Manage<MyTokens>),
     PersonalTokens(Manage<PersonalTokens>),
 }
@@ -1533,6 +1536,7 @@ macro_rules! each {
             ManageView::Vault($inner) => $body,
             ManageView::Actuators($inner) => $body,
             ManageView::DynamicRoutes($inner) => $body,
+            ManageView::Scripts($inner) => $body,
             ManageView::MyTokens($inner) => $body,
             ManageView::PersonalTokens($inner) => $body,
         }
@@ -1564,6 +1568,7 @@ impl ManageView {
             Section::Vault => Self::Vault(Manage::new()),
             Section::Actuators => Self::Actuators(Manage::new()),
             Section::DynamicRoutes => Self::DynamicRoutes(Box::default()),
+            Section::Scripts => Self::Scripts(Box::default()),
             Section::MyTokens => Self::MyTokens(Manage::new()),
             Section::PersonalTokens => Self::PersonalTokens(Manage::new()),
             _ => return None,
@@ -1593,6 +1598,7 @@ impl ManageView {
             Self::Vault(_) => Vault::SECTION,
             Self::Actuators(_) => Actuators::SECTION,
             Self::DynamicRoutes(_) => DynamicRoutes::SECTION,
+            Self::Scripts(_) => Scripts::SECTION,
             Self::MyTokens(_) => MyTokens::SECTION,
             Self::PersonalTokens(_) => PersonalTokens::SECTION,
         }

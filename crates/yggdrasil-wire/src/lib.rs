@@ -23,6 +23,7 @@ pub mod phone_keys;
 pub mod phones;
 pub mod provisioning;
 pub mod recordings;
+pub mod scripts;
 pub mod security;
 pub mod sip_tls;
 pub mod status;

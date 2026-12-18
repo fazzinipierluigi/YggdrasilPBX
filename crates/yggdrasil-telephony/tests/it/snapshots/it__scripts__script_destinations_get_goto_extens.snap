@@ -1,0 +1,26 @@
+---
+source: crates/yggdrasil-telephony/tests/it/scripts.rs
+expression: "section(&text, CONTEXT)"
+---
+exten => s,1,Set(YGG_HOPS=$[0${YGG_HOPS} + 1])
+same => n,GotoIf($[${YGG_HOPS} <= 20]?go)
+same => n,UserEvent(YggStep,kind: hop_limit,element: actuator,name: 600,number: 600,hops: 20)
+same => n,Hangup(${YGG_DIALCAUSE})
+same => n(go),Set(YGG_FLOW_HANDLED=)
+same => n,Set(TIMEOUT(absolute)=3)
+same => n,Stasis(yggdrasil-heimdall,actuator,acme,0123456789abcdef01234567)
+same => n,GotoIf($["${STASISSTATUS}"="FAILED"]?err,1)
+same => n,GotoIf($["${YGG_FLOW_HANDLED}"=""]?err,1)
+same => n,Hangup()
+exten => g3d3637396480,1,Set(TIMEOUT(absolute)=0)
+same => n,Goto(tenant-acme-sys_internal,201,1)
+exten => g6fdd2c9a8764,1,Set(TIMEOUT(absolute)=0)
+same => n,Goto(tenant-acme-sys_internal,202,1)
+exten => g8d22182c2ca6,1,Set(TIMEOUT(absolute)=0)
+same => n,Goto(tenant-acme-sys_hangup,s,1)
+exten => err,1,Set(TIMEOUT(absolute)=0)
+same => n,Set(CHANNEL(language)=it)
+same => n,Playback(ss-noservice)
+same => n,Hangup()
+exten => T,1,Goto(err,1)
+exten => i,1,Goto(err,1)

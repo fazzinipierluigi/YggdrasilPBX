@@ -4,7 +4,9 @@
 //! in modalità [`FlowKind::DynamicRoute`]: in più la colonna «Ripiego» con
 //! il `Badge` «Sì» e, nell'esecuzione aperta, il ripiego e la destinazione
 //! finale. Numeri, URL, corpi e valori delle variabili solo con
-//! `PersonalData: Lettura`.
+//! `PersonalData: Lettura`. Un passo `script` porta la sua voce (nome e
+//! revisione con il collegamento, richieste, righe di log ed errore), resa
+//! dalla stessa scheda degli attuatori.
 
 use crate::pages::actuator_runs::RunsTab;
 use crate::pages::flow_steps::FlowKind;

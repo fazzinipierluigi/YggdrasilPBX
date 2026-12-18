@@ -1,0 +1,562 @@
+//! `ServerScripts`, la porta [`yggdrasil_heimdall::ports::ScriptPort`] del
+//! server (Fase 5, pezzo 4a, spec `2026-12-17-phase5-muspell-js-design.md`
+//! §9, §14.3, §14.4, §15, §19, §27, ADR-0008).
+//!
+//! Per ogni passo `script`:
+//!
+//! 1. legge lo script **al momento del passo** (codice e permessi correnti);
+//! 2. senza isolamento confermato dalla sonda fallisce subito con `sandbox`,
+//!    senza avviare processi (fail closed, §10.6);
+//! 3. attende un posto del limitatore dentro il tempo del passo (§18);
+//! 4. avvia `muspell run` (un processo per passo, gruppo proprio) dal task
+//!    della sessione, cioè da un worker di tokio: `PR_SET_PDEATHSIG` è legato
+//!    al thread che crea il processo, che con `spawn_blocking` potrebbe finire
+//!    prima della corsa;
+//! 5. scrive `init` e non scrive altro finché `ready` non conferma Landlock
+//!    (ABI ≥ 1), seccomp e `no_new_privs`;
+//! 6. media `http` ([`crate::scripts::mediate`]), risponde `not_granted` a
+//!    ogni `exec` (pezzo 4b), raccoglie `log`; maschera righe, errori e
+//!    `vars` con ogni credenziale risolta nella corsa;
+//! 7. si ferma poco prima del tempo del passo: oltre, uccide il gruppo
+//!    (`http` blocca `muspell` in lettura, fuori dall'interruzione di QuickJS
+//!    e da `RLIMIT_CPU`) e restituisce `timeout` **con** il registro.
+//!
+//! Ogni via d'uscita uccide il gruppo: il tempo del passo qui, la caduta del
+//! futuro (tempo complessivo, riaggancio) e il panico del task con il `Drop`
+//! di [`ScriptChild`]. Nel log solo tenant, id e revisione dello script,
+//! esito, durata e numero di richieste; stderr di `muspell` a `debug`,
+//! mascherato, al più 16 KiB.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use futures::future::BoxFuture;
+use mongodb::Database;
+use mongodb::bson::oid::ObjectId;
+use yggdrasil_heimdall::error::StepErrorCode;
+use yggdrasil_heimdall::limits::{
+    MAX_SCRIPT_HTTP_REQUESTS, MAX_SCRIPT_LOG_CHARS, MAX_SCRIPT_LOG_LINES, MAX_SCRIPT_RESULT_BYTES,
+    SCRIPT_EXIT_GRACE_MS,
+};
+use yggdrasil_heimdall::ports::{ScriptFailure, ScriptOutcome, ScriptPort, ScriptRun, SecretPort};
+use yggdrasil_heimdall::runs::{ScriptErrorRecord, ScriptLogRecord, ScriptRecord};
+use yggdrasil_heimdall::scripts::{Script, find_script};
+use yggdrasil_sandbox::client::{ClientError, ExitInfo, ScriptChild};
+use yggdrasil_sandbox::frame::FrameError;
+use yggdrasil_sandbox::proto::{
+    ChildMsg, ErrorKind, Init, Language, LogLevel, Mode, PROTOCOL_VERSION, ReplyError, ServerMsg,
+};
+
+use crate::scripts::ScriptsShared;
+use crate::scripts::mediate::{HttpAsk, Mediator};
+use crate::scripts::sandbox::child_limits;
+use crate::webhooks::WebhooksShared;
+
+/// La corsa si ferma questo tempo prima della scadenza del passo, così il
+/// registro arriva al motore prima che il motore lasci cadere il futuro.
+const STOP_MARGIN: Duration = Duration::from_millis(100);
+/// Byte di stderr di `muspell` tenuti per il log di `debug`.
+const STDERR_CAP: usize = 16 * 1024;
+/// Tempo massimo per leggere stderr dopo la fine del processo.
+const STDERR_WAIT: Duration = Duration::from_millis(200);
+/// Caratteri del messaggio d'errore dello script nel registro.
+const MAX_ERROR_CHARS: usize = 512;
+
+/// Dove `ServerScripts` legge gli script del tenant.
+pub trait ScriptSource: Send + Sync {
+    /// Lo script con id esadecimale `id`; `Ok(None)` se non c'è (o l'id non
+    /// è valido), `Err` se la lettura fallisce (dettaglio già nel log).
+    fn find<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<Option<Script>, ()>>;
+}
+
+/// Gli script nel database del tenant.
+pub struct TenantScripts {
+    pub db: Database,
+}
+
+impl ScriptSource for TenantScripts {
+    fn find<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<Option<Script>, ()>> {
+        Box::pin(async move {
+            let Ok(id) = ObjectId::parse_str(id) else {
+                return Ok(None);
+            };
+            find_script(&self.db, &id).await.map_err(|error| {
+                tracing::debug!("script: lettura dello script non riuscita: {error}");
+            })
+        })
+    }
+}
+
+/// La porta degli script di un tenant (vedi il commento del modulo).
+pub struct ServerScripts {
+    pub tenant: String,
+    pub scripts: ScriptsShared,
+    pub source: Arc<dyn ScriptSource>,
+    pub secrets: Arc<dyn SecretPort>,
+    pub webhooks: WebhooksShared,
+}
+
+impl ScriptPort for ServerScripts {
+    fn run(
+        &self,
+        request: ScriptRun,
+        timeout: Duration,
+    ) -> BoxFuture<'_, Result<ScriptOutcome, ScriptFailure>> {
+        Box::pin(self.execute(request, timeout))
+    }
+}
+
+/// Fine della conversazione con `muspell`.
+enum End {
+    Result {
+        vars: BTreeMap<String, String>,
+        destination: Option<String>,
+    },
+    /// `error` dello script (già nel registro).
+    Failed(StepErrorCode),
+    /// Cornice oltre 1 MiB: processo ucciso, `script`.
+    TooLarge,
+    /// Messaggio fuori protocollo: processo ucciso, `sandbox` con `warn`.
+    Protocol(&'static str),
+    /// Flusso chiuso o interrotto: l'esito lo dice l'uscita del processo.
+    Broken,
+}
+
+impl ServerScripts {
+    // Il tipo dell'errore è quello della porta del motore (Ruling P5).
+    #[allow(clippy::result_large_err)]
+    async fn execute(
+        &self,
+        request: ScriptRun,
+        timeout: Duration,
+    ) -> Result<ScriptOutcome, ScriptFailure> {
+        let started = Instant::now();
+        let stop_at = started + timeout.saturating_sub(STOP_MARGIN);
+        let mut record = ScriptRecord {
+            id: request.script_id.clone(),
+            name: String::new(),
+            revision: 0,
+            sha: String::new(),
+            http: Vec::new(),
+            exec: Vec::new(),
+            logs: Vec::new(),
+            error: None,
+        };
+        let mut requests = 0usize;
+        let result = self
+            .attempt(&request, stop_at, &mut record, &mut requests)
+            .await;
+        let outcome = match &result {
+            Ok(_) => "ok",
+            Err(code) => code.as_str(),
+        };
+        tracing::info!(
+            tenant = %self.tenant,
+            script = %request.script_id,
+            revision = record.revision,
+            outcome,
+            duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            requests,
+            // Nessun `exec` concesso nella 4a.
+            exec = record.exec.len(),
+            "script: passo eseguito"
+        );
+        match result {
+            Ok((vars, destination)) => Ok(ScriptOutcome {
+                vars,
+                destination,
+                record,
+            }),
+            Err(code) => Err(ScriptFailure { code, record }),
+        }
+    }
+
+    /// La corsa: `Ok` con le variabili (già mascherate) e la destinazione,
+    /// `Err` con il codice del passo e `record.error` già scritto.
+    async fn attempt(
+        &self,
+        request: &ScriptRun,
+        stop_at: Instant,
+        record: &mut ScriptRecord,
+        requests: &mut usize,
+    ) -> Result<(BTreeMap<String, String>, Option<String>), StepErrorCode> {
+        let script = match self.source.find(&request.script_id).await {
+            Ok(Some(script)) => script,
+            Ok(None) => {
+                return Err(fail(record, StepErrorCode::Script, "missing", None, None));
+            }
+            Err(()) => {
+                return Err(fail(
+                    record,
+                    StepErrorCode::Script,
+                    "unavailable",
+                    None,
+                    None,
+                ));
+            }
+        };
+        record.name = script.name.clone();
+        record.revision = script.revision;
+        record.sha = script.code_sha256.chars().take(12).collect();
+
+        // Fail closed: senza una sonda riuscita nessun processo.
+        if !self.scripts.sandbox.status().available {
+            return Err(fail(record, StepErrorCode::Sandbox, "sandbox", None, None));
+        }
+        let Some(_permit) = self.scripts.limiter.acquire(&self.tenant, stop_at).await else {
+            return Err(fail(record, StepErrorCode::Timeout, "timeout", None, None));
+        };
+        let mut child = match ScriptChild::spawn(self.scripts.sandbox.muspell(), Mode::Run) {
+            Ok(child) => child,
+            Err(error) => {
+                tracing::debug!(tenant = %self.tenant, "script: muspell non avviato: {error}");
+                return Err(fail(record, StepErrorCode::Sandbox, "sandbox", None, None));
+            }
+        };
+
+        let mut mediator =
+            Mediator::new(&self.webhooks, &self.tenant, &script, self.secrets.as_ref());
+        let end = tokio::time::timeout_at(
+            tokio::time::Instant::from_std(stop_at),
+            converse(&mut child, &mut mediator, &script, request, stop_at, record),
+        )
+        .await;
+        *requests = mediator.sent();
+        // Ogni attesa dopo l'ultimo messaggio resta entro `stop_at`: il motore
+        // lascia cadere il futuro allo scadere del passo, e il risultato con
+        // lui. Oltre, `wait_exit` uccide il gruppo e raccoglie il processo.
+        let grace = || {
+            Duration::from_millis(SCRIPT_EXIT_GRACE_MS)
+                .min(stop_at.saturating_duration_since(Instant::now()))
+        };
+        let result = match end {
+            Err(_) => {
+                if let Some(entry) = mediator.interrupted()
+                    && record.http.len() < MAX_SCRIPT_HTTP_REQUESTS
+                {
+                    record.http.push(entry);
+                }
+                child.kill_group();
+                child.wait_exit(Duration::ZERO).await;
+                Err(fail(record, StepErrorCode::Timeout, "timeout", None, None))
+            }
+            Ok(End::TooLarge) => {
+                child.kill_group();
+                child.wait_exit(grace()).await;
+                let message = Some("messaggio troppo grande".to_string());
+                Err(fail(
+                    record,
+                    StepErrorCode::Script,
+                    "protocol",
+                    message,
+                    None,
+                ))
+            }
+            Ok(End::Protocol(what)) => {
+                child.kill_group();
+                child.wait_exit(grace()).await;
+                self.warn(&request.script_id, what);
+                Err(fail(record, StepErrorCode::Sandbox, "sandbox", None, None))
+            }
+            Ok(End::Broken) => {
+                let exit = child.wait_exit(grace()).await;
+                Err(self.exit_failure(&request.script_id, exit, record))
+            }
+            Ok(End::Failed(code)) => {
+                let exit = child.wait_exit(grace()).await;
+                if exit.signal == Some(libc::SIGSYS) {
+                    Err(self.exit_failure(&request.script_id, exit, record))
+                } else {
+                    Err(code)
+                }
+            }
+            Ok(End::Result { vars, destination }) => {
+                let exit = child.wait_exit(grace()).await;
+                if exit.signal == Some(libc::SIGSYS) {
+                    Err(self.exit_failure(&request.script_id, exit, record))
+                } else {
+                    accept(request, vars, destination, &mediator, record)
+                }
+            }
+        };
+        // Lo stderr serve solo a capire un fallimento, e mai oltre `stop_at`.
+        let wait = STDERR_WAIT.min(stop_at.saturating_duration_since(Instant::now()));
+        if result.is_err()
+            && let Ok(stderr) =
+                tokio::time::timeout(wait, child.read_stderr_capped(STDERR_CAP)).await
+            && !stderr.trim().is_empty()
+        {
+            tracing::debug!(
+                tenant = %self.tenant,
+                script = %request.script_id,
+                "script: stderr di muspell: {}",
+                mediator.mask(&stderr)
+            );
+        }
+        result
+    }
+
+    /// Il processo è finito senza un messaggio finale valido.
+    fn exit_failure(
+        &self,
+        script_id: &str,
+        exit: ExitInfo,
+        record: &mut ScriptRecord,
+    ) -> StepErrorCode {
+        match exit.signal {
+            Some(libc::SIGSYS) => {
+                self.warn(
+                    script_id,
+                    "processo ucciso da seccomp (SIGSYS), violazione dell'isolamento",
+                );
+                fail(record, StepErrorCode::Sandbox, "sandbox", None, None)
+            }
+            // `RLIMIT_CPU` (morbido SIGXCPU, rigido SIGKILL).
+            Some(libc::SIGXCPU | libc::SIGKILL) => {
+                fail(record, StepErrorCode::Timeout, "timeout", None, None)
+            }
+            _ => fail(
+                record,
+                StepErrorCode::Script,
+                "crash",
+                Some("processo dello script terminato senza esito".to_string()),
+                None,
+            ),
+        }
+    }
+
+    fn warn(&self, script_id: &str, what: &str) {
+        tracing::warn!(tenant = %self.tenant, script = %script_id, "script: {what}");
+    }
+}
+
+/// Scrive l'errore nel registro e restituisce il codice.
+fn fail(
+    record: &mut ScriptRecord,
+    code: StepErrorCode,
+    kind: &str,
+    message: Option<String>,
+    line: Option<u32>,
+) -> StepErrorCode {
+    record.error = Some(ScriptErrorRecord {
+        kind: kind.to_string(),
+        message,
+        line,
+    });
+    code
+}
+
+fn truncate_chars(text: &str, max: usize) -> String {
+    text.chars().take(max).collect()
+}
+
+/// Il risultato dello script, controllato di nuovo (il figlio non è
+/// fidato): variabili solo fra gli `outputs`, al più 4 KiB ciascuna,
+/// destinazione fra quelle del passo; valori mascherati.
+fn accept(
+    request: &ScriptRun,
+    vars: BTreeMap<String, String>,
+    destination: Option<String>,
+    mediator: &Mediator<'_>,
+    record: &mut ScriptRecord,
+) -> Result<(BTreeMap<String, String>, Option<String>), StepErrorCode> {
+    let vars_ok = vars.iter().all(|(name, value)| {
+        request.outputs.contains(name) && value.len() <= MAX_SCRIPT_RESULT_BYTES
+    });
+    let destination_ok = destination
+        .as_ref()
+        .is_none_or(|key| request.destinations.contains(key));
+    if !vars_ok || !destination_ok {
+        let message = Some("risultato non valido".to_string());
+        return Err(fail(
+            record,
+            StepErrorCode::Script,
+            "invalid_result",
+            message,
+            None,
+        ));
+    }
+    let vars = vars
+        .into_iter()
+        .map(|(name, value)| {
+            let masked = mediator.mask(&value);
+            (name, masked)
+        })
+        .collect();
+    Ok((vars, destination))
+}
+
+/// `init`, `ready`, poi i messaggi dello script fino a quello finale.
+async fn converse(
+    child: &mut ScriptChild,
+    mediator: &mut Mediator<'_>,
+    script: &Script,
+    request: &ScriptRun,
+    stop_at: Instant,
+    record: &mut ScriptRecord,
+) -> End {
+    let remaining = stop_at.saturating_duration_since(Instant::now());
+    let init = ServerMsg::Init(Init {
+        v: PROTOCOL_VERSION,
+        mode: Mode::Run,
+        language: Language::Javascript,
+        code: script.code.clone(),
+        vars: request.vars.clone(),
+        deadline_ms: u64::try_from(remaining.as_millis()).unwrap_or(u64::MAX),
+        limits: child_limits(),
+        outputs: request.outputs.clone(),
+        destinations: request.destinations.clone(),
+        http_grants: script.credentials.iter().map(|c| c.name.clone()).collect(),
+        exec_grants: Vec::new(),
+    });
+    if child.send(&init).await.is_err() {
+        return End::Broken;
+    }
+    // Niente risposte prima di un `ready` completo.
+    match child.recv().await {
+        Ok(ChildMsg::Ready {
+            landlock_abi,
+            seccomp: true,
+            no_new_privs: true,
+            probe: None,
+        }) if landlock_abi >= 1 => {}
+        Ok(ChildMsg::Error {
+            kind: ErrorKind::Sandbox,
+            ..
+        }) => {
+            // Il testo di `muspell` (Landlock, seccomp) non va nel registro.
+            fail(record, StepErrorCode::Sandbox, "sandbox", None, None);
+            return End::Failed(StepErrorCode::Sandbox);
+        }
+        Ok(_) => return End::Protocol("protocollo violato: ready mancante o incompleto"),
+        Err(error) => return broken(error),
+    }
+    loop {
+        let message = match child.recv().await {
+            Ok(message) => message,
+            Err(error) => return broken(error),
+        };
+        match message {
+            ChildMsg::Http {
+                id,
+                method,
+                url,
+                headers,
+                body,
+                credential,
+                timeout_ms,
+            } => {
+                let remaining = stop_at.saturating_duration_since(Instant::now());
+                let ask = HttpAsk {
+                    method,
+                    url,
+                    headers,
+                    body,
+                    credential,
+                    timeout_ms,
+                };
+                let (reply, entry) = mediator.request(ask, remaining).await;
+                if record.http.len() < MAX_SCRIPT_HTTP_REQUESTS {
+                    record.http.push(entry);
+                }
+                let (ok, err) = match reply {
+                    Ok(response) => (Some(response), None),
+                    Err(code) => (None, Some(code)),
+                };
+                let sent = child
+                    .send(&ServerMsg::HttpReply {
+                        id,
+                        ok,
+                        err: err.map(|code| ReplyError {
+                            code: code.to_string(),
+                        }),
+                    })
+                    .await;
+                match sent {
+                    Ok(()) => {}
+                    // La risposta mascherata e serializzata supera 1 MiB.
+                    Err(ClientError::Frame(FrameError::TooLarge)) => {
+                        if let Some(last) = record.http.last_mut() {
+                            last.status = None;
+                            last.error = Some("too_large".to_string());
+                        }
+                        let reply = ServerMsg::HttpReply {
+                            id,
+                            ok: None,
+                            err: Some(ReplyError {
+                                code: "too_large".to_string(),
+                            }),
+                        };
+                        if child.send(&reply).await.is_err() {
+                            return End::Broken;
+                        }
+                    }
+                    Err(_) => return End::Broken,
+                }
+            }
+            ChildMsg::Exec { id, .. } => {
+                // Pezzo 4b: nessun programma si lancia in 4a.
+                let reply = ServerMsg::ExecReply {
+                    id,
+                    ok: None,
+                    err: Some(ReplyError {
+                        code: "not_granted".to_string(),
+                    }),
+                };
+                if child.send(&reply).await.is_err() {
+                    return End::Broken;
+                }
+            }
+            ChildMsg::Log { level, text } => {
+                if record.logs.len() < MAX_SCRIPT_LOG_LINES {
+                    let level = match level {
+                        LogLevel::Info => "info",
+                        LogLevel::Warn => "warn",
+                    };
+                    record.logs.push(ScriptLogRecord {
+                        level: level.to_string(),
+                        text: truncate_chars(&mediator.mask(&text), MAX_SCRIPT_LOG_CHARS),
+                    });
+                }
+            }
+            ChildMsg::Result { vars, destination } => {
+                return End::Result { vars, destination };
+            }
+            ChildMsg::Error {
+                kind,
+                message,
+                line,
+                ..
+            } => {
+                let (code, name) = match kind {
+                    ErrorKind::Exception => (StepErrorCode::Script, "exception"),
+                    ErrorKind::InvalidResult => (StepErrorCode::Script, "invalid_result"),
+                    ErrorKind::Syntax => (StepErrorCode::Script, "syntax"),
+                    ErrorKind::Memory => (StepErrorCode::Memory, "memory"),
+                    ErrorKind::Interrupted => (StepErrorCode::Timeout, "interrupted"),
+                    ErrorKind::Sandbox => (StepErrorCode::Sandbox, "sandbox"),
+                };
+                let message = (kind != ErrorKind::Sandbox)
+                    .then(|| truncate_chars(&mediator.mask(&message), MAX_ERROR_CHARS));
+                fail(record, code, name, message, line);
+                return End::Failed(code);
+            }
+            ChildMsg::Ready { .. } | ChildMsg::Checked(_) => {
+                return End::Protocol("protocollo violato: messaggio fuori sequenza");
+            }
+        }
+    }
+}
+
+fn broken(error: ClientError) -> End {
+    match error {
+        ClientError::Frame(FrameError::TooLarge) => End::TooLarge,
+        ClientError::Frame(FrameError::Json) => {
+            End::Protocol("protocollo violato: messaggio non valido")
+        }
+        ClientError::Frame(FrameError::Truncated) | ClientError::Write | ClientError::NoPipe => {
+            End::Broken
+        }
+    }
+}

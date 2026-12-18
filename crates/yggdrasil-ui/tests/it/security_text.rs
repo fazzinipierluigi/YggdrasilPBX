@@ -21,9 +21,10 @@ fn texts_keep_the_values_of_the_server() {
 }
 
 #[test]
-fn check_texts_have_seventeen_numbered_entries() {
+fn check_texts_have_nineteen_numbered_entries() {
     let ids: Vec<u8> = CHECK_TEXTS.iter().map(|(id, _, _)| *id).collect();
-    assert_eq!(ids, (1..=18).collect::<Vec<u8>>());
+    assert_eq!(ids, (1..=19).collect::<Vec<u8>>());
+    assert_eq!(CHECK_TEXTS[18].1, "Isolamento degli script");
     assert!(
         CHECK_TEXTS
             .iter()

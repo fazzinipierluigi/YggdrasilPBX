@@ -4,7 +4,7 @@
 //! `running` all'inizio, un solo aggiornamento alla fine.
 
 use crate::engine::RunEnd;
-use crate::limits::{MAX_LOGGED_BODY, MAX_LOGGED_VAR, MAX_RUN_STEPS};
+use crate::limits::{MAX_LOGGED_BODY, MAX_LOGGED_SCRIPT_TEXT, MAX_LOGGED_VAR, MAX_RUN_STEPS};
 use futures::TryStreamExt;
 use futures::future::BoxFuture;
 use mongodb::bson::oid::ObjectId;
@@ -151,6 +151,82 @@ pub struct StepRecord {
     pub condition_results: Vec<bool>,
     #[serde(default)]
     pub vars: Vec<VarRecord>,
+    /// Solo per un passo `script` (spec degli script, §19): campo nuovo
+    /// facoltativo, nessuna migrazione.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script: Option<ScriptRecord>,
+}
+
+/// Una richiesta HTTP di uno script. `url` senza query né frammento.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScriptHttpRecord {
+    pub method: String,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub status: Option<u16>,
+    /// Codice di `HttpError` se la richiesta è fallita.
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub bytes: Option<u32>,
+    pub duration_ms: i64,
+    /// Nome del permesso di credenziale usato.
+    #[serde(default)]
+    pub credential: Option<String>,
+}
+
+/// Un programma lanciato da uno script (pezzo 4b): mai stdout né stderr,
+/// solo i byte.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScriptExecRecord {
+    pub name: String,
+    #[serde(default)]
+    pub exit: Option<i32>,
+    #[serde(default)]
+    pub signal: Option<i32>,
+    #[serde(default)]
+    pub timed_out: bool,
+    #[serde(default)]
+    pub stdout_bytes: u32,
+    pub duration_ms: i64,
+}
+
+/// Una riga di `log` dello script, già mascherata.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScriptLogRecord {
+    pub level: String,
+    pub text: String,
+}
+
+/// L'errore dello script: `kind` (`exception`, `memory`, `interrupted`,
+/// `invalid_result`, `sandbox`, …), messaggio mascherato, riga.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScriptErrorRecord {
+    pub kind: String,
+    #[serde(default)]
+    pub message: Option<String>,
+    #[serde(default)]
+    pub line: Option<u32>,
+}
+
+/// La voce `script` di un passo (§19): nome e revisione al momento della
+/// corsa, impronta corta del codice, richieste, programmi, log ed errore.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScriptRecord {
+    pub id: String,
+    pub name: String,
+    pub revision: u32,
+    /// Primi 12 caratteri esadecimali di `code_sha256`.
+    pub sha: String,
+    #[serde(default)]
+    pub http: Vec<ScriptHttpRecord>,
+    #[serde(default)]
+    pub exec: Vec<ScriptExecRecord>,
+    #[serde(default)]
+    pub logs: Vec<ScriptLogRecord>,
+    #[serde(default)]
+    pub error: Option<ScriptErrorRecord>,
 }
 
 /// Il documento di `flow_runs`.
@@ -209,10 +285,57 @@ pub async fn start_run(db: &Database, run: &FlowRun) -> Result<ObjectId, DbError
     Ok(run.id)
 }
 
+/// Segno di un testo tagliato dal tetto del registro dei passi `script`.
+const TRUNCATED: &str = "…";
+
+/// Tiene al più `budget` byte di `text` (tetto condiviso dalla corsa): oltre,
+/// taglia su un confine di carattere e aggiunge [`TRUNCATED`]; a tetto
+/// esaurito resta il solo segno.
+fn spend(text: &mut String, budget: &mut usize) {
+    if text.len() <= *budget {
+        *budget -= text.len();
+        return;
+    }
+    let keep = truncate_bytes(text, budget.saturating_sub(TRUNCATED.len())).len();
+    text.truncate(keep);
+    text.push_str(TRUNCATED);
+    *budget = 0;
+}
+
+/// Il tetto di [`MAX_LOGGED_SCRIPT_TEXT`] sui passi `script`, in ordine:
+/// messaggio d'errore, URL, righe di `log`. A tetto esaurito le righe in più
+/// diventano una sola riga che dice quante sono.
+fn clamp_script(script: &mut ScriptRecord, budget: &mut usize) {
+    if let Some(message) = script.error.as_mut().and_then(|e| e.message.as_mut()) {
+        spend(message, budget);
+    }
+    for url in script.http.iter_mut().filter_map(|h| h.url.as_mut()) {
+        spend(url, budget);
+    }
+    let mut kept = 0;
+    for line in &mut script.logs {
+        if *budget == 0 {
+            break;
+        }
+        spend(&mut line.text, budget);
+        kept += 1;
+    }
+    let dropped = script.logs.len() - kept;
+    if dropped > 0 {
+        script.logs.truncate(kept);
+        script.logs.push(ScriptLogRecord {
+            level: "warn".into(),
+            text: format!("{TRUNCATED} {dropped} righe omesse (limite del registro)"),
+        });
+    }
+}
+
 /// Applica i limiti del registro: 200 voci, corpi a 4 KiB, valori delle
-/// variabili a 256 caratteri. I segreti sono già mascherati dal motore.
+/// variabili a 256 caratteri, testo dei passi `script` a 1 MiB per corsa.
+/// I segreti sono già mascherati dal motore.
 fn clamp_steps(mut steps: Vec<StepRecord>) -> Vec<StepRecord> {
     steps.truncate(MAX_RUN_STEPS);
+    let mut script_budget = MAX_LOGGED_SCRIPT_TEXT;
     for step in &mut steps {
         if let Some(http) = &mut step.http {
             for body in [&mut http.request_body, &mut http.response_body]
@@ -227,6 +350,9 @@ fn clamp_steps(mut steps: Vec<StepRecord>) -> Vec<StepRecord> {
             if let Some((index, _)) = var.value.char_indices().nth(MAX_LOGGED_VAR) {
                 var.value.truncate(index);
             }
+        }
+        if let Some(script) = &mut step.script {
+            clamp_script(script, &mut script_budget);
         }
     }
     steps
@@ -427,8 +553,8 @@ pub async fn get_run(
         .await?)
 }
 
-const NAMESPACE_NOT_FOUND: i32 = 26;
-const INDEX_NOT_FOUND: i32 = 27;
+pub(crate) const NAMESPACE_NOT_FOUND: i32 = 26;
+pub(crate) const INDEX_NOT_FOUND: i32 = 27;
 
 fn indexes_up(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
     Box::pin(async move {
@@ -480,18 +606,108 @@ fn indexes_down(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
 
 pub const HEIMDALL_MIGRATIONS: MigrationSet = MigrationSet {
     owner: "yggdrasil-heimdall",
-    steps: &[MigrationStep {
-        version: 1,
-        description: "registro delle esecuzioni: indici e TTL di flow_runs",
-        up: indexes_up,
-        down: indexes_down,
-    }],
+    steps: &[
+        MigrationStep {
+            version: 1,
+            description: "registro delle esecuzioni: indici e TTL di flow_runs",
+            up: indexes_up,
+            down: indexes_down,
+        },
+        MigrationStep {
+            version: 2,
+            description: "script: indice unico di scripts",
+            up: crate::scripts::scripts_index_up,
+            down: crate::scripts::scripts_index_down,
+        },
+    ],
 };
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use mongodb::bson;
+
+    /// Un passo `script` al massimo dei suoi limiti: 50 righe da 500
+    /// caratteri di 4 byte, 10 URL da 2048 caratteri, messaggio d'errore.
+    fn fat_script_step(index: usize) -> StepRecord {
+        let wide = "\u{1f600}".repeat(500);
+        StepRecord {
+            path: index.to_string(),
+            kind: "script".into(),
+            started_ms: 0,
+            duration_ms: 1,
+            result: StepResult::Error,
+            error: Some("script".into()),
+            http: None,
+            branch: None,
+            condition_results: Vec::new(),
+            vars: Vec::new(),
+            script: Some(ScriptRecord {
+                id: "id".into(),
+                name: "s".into(),
+                revision: 1,
+                sha: "abc".into(),
+                http: (0..10)
+                    .map(|_| ScriptHttpRecord {
+                        method: "GET".into(),
+                        url: Some(format!("https://h.example/{}", "p".repeat(2030))),
+                        status: Some(200),
+                        error: None,
+                        bytes: Some(1),
+                        duration_ms: 1,
+                        credential: None,
+                    })
+                    .collect(),
+                exec: Vec::new(),
+                logs: (0..50)
+                    .map(|_| ScriptLogRecord {
+                        level: "info".into(),
+                        text: wide.clone(),
+                    })
+                    .collect(),
+                error: Some(ScriptErrorRecord {
+                    kind: "exception".into(),
+                    message: Some(wide.clone()),
+                    line: Some(1),
+                }),
+            }),
+        }
+    }
+
+    /// 200 passi `script` pieni restano ben sotto i 16 MiB di BSON: oltre
+    /// il tetto per corsa i testi si tagliano con il segno `…` e le righe
+    /// in più lasciano una riga che dice quante sono.
+    #[test]
+    fn script_records_capped_per_run() {
+        let steps: Vec<StepRecord> = (0..MAX_RUN_STEPS).map(fat_script_step).collect();
+        let clamped = clamp_steps(steps);
+        let size = bson::to_vec(&doc! { "steps": to_b(&clamped).unwrap() })
+            .unwrap()
+            .len();
+        assert!(size < 4 * 1024 * 1024, "registro di {size} byte");
+        // Il primo passo resta intero.
+        assert_eq!(clamped[0], fat_script_step(0));
+        // L'ultimo è tagliato, con i segni.
+        let last = clamped[MAX_RUN_STEPS - 1].script.as_ref().unwrap();
+        assert!(last.logs.len() <= 1);
+        assert!(last.logs.iter().all(|line| line.text.contains("omesse")));
+        assert!(
+            last.http
+                .iter()
+                .all(|http| http.url.as_deref() == Some(TRUNCATED))
+        );
+        let message = last.error.as_ref().unwrap().message.as_deref().unwrap();
+        assert_eq!(message, TRUNCATED);
+        // Da qualche parte un testo è stato tagliato a metà, con il segno.
+        assert!(clamped.iter().any(|step| {
+            step.script.as_ref().is_some_and(|script| {
+                script
+                    .logs
+                    .iter()
+                    .any(|line| line.text.ends_with(TRUNCATED) && line.text.len() > TRUNCATED.len())
+            })
+        }));
+    }
 
     #[test]
     fn run_outcome_serde_names() {
@@ -573,6 +789,7 @@ mod tests {
                     name: "stato".into(),
                     value: "open".into(),
                 }],
+                script: None,
             }],
         };
         let document = bson::to_document(&run).unwrap();
@@ -640,7 +857,76 @@ mod tests {
     #[test]
     fn migration_set_shape() {
         assert_eq!(HEIMDALL_MIGRATIONS.owner, "yggdrasil-heimdall");
-        assert_eq!(HEIMDALL_MIGRATIONS.steps.len(), 1);
+        assert_eq!(HEIMDALL_MIGRATIONS.steps.len(), 2);
         assert_eq!(HEIMDALL_MIGRATIONS.steps[0].version, 1);
+        assert_eq!(HEIMDALL_MIGRATIONS.steps[1].version, 2);
+        assert_eq!(
+            HEIMDALL_MIGRATIONS.steps[1].description,
+            "script: indice unico di scripts"
+        );
+    }
+
+    fn step(script: Option<ScriptRecord>) -> StepRecord {
+        StepRecord {
+            path: "0".into(),
+            kind: "script".into(),
+            started_ms: 0,
+            duration_ms: 12,
+            result: StepResult::Ok,
+            error: None,
+            http: None,
+            branch: None,
+            condition_results: vec![],
+            vars: vec![],
+            script,
+        }
+    }
+
+    /// Un passo scritto prima del pezzo 4 (senza `script`) si legge con
+    /// `None`; la voce `script` del §19 va su BSON e torna uguale.
+    #[test]
+    fn step_record_script_defaults_none() {
+        let mut document = bson::to_document(&step(None)).unwrap();
+        document.remove("script");
+        let back: StepRecord = bson::from_document(document).unwrap();
+        assert_eq!(back.script, None);
+
+        let record = ScriptRecord {
+            id: "6761a1b2c3d4e5f607182931".into(),
+            name: "crm_moroso".into(),
+            revision: 4,
+            sha: "0123456789ab".into(),
+            http: vec![ScriptHttpRecord {
+                method: "GET".into(),
+                url: Some("https://crm.example.com/clienti".into()),
+                status: Some(200),
+                error: None,
+                bytes: Some(321),
+                duration_ms: 40,
+                credential: Some("crm".into()),
+            }],
+            exec: vec![ScriptExecRecord {
+                name: "cancello".into(),
+                exit: Some(0),
+                signal: None,
+                timed_out: false,
+                stdout_bytes: 3,
+                duration_ms: 8,
+            }],
+            logs: vec![ScriptLogRecord {
+                level: "info".into(),
+                text: "trovato".into(),
+            }],
+            error: Some(ScriptErrorRecord {
+                kind: "exception".into(),
+                message: Some("x is not defined".into()),
+                line: Some(3),
+            }),
+        };
+        let document = bson::to_document(&step(Some(record.clone()))).unwrap();
+        let script = document.get_document("script").unwrap();
+        assert_eq!(script.get_str("sha").unwrap(), "0123456789ab");
+        let back: StepRecord = bson::from_document(document).unwrap();
+        assert_eq!(back.script, Some(record));
     }
 }

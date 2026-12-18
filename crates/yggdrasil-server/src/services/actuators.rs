@@ -26,7 +26,9 @@ use mongodb::bson::oid::ObjectId;
 use mongodb::bson::{DateTime, doc};
 use yggdrasil_heimdall::error::StepIssue;
 use yggdrasil_heimdall::limits::DEFAULT_TOTAL_S;
-use yggdrasil_heimdall::runs::{self, FlowFilter, FlowRun, RunOutcome, StepRecord, StepResult};
+use yggdrasil_heimdall::runs::{
+    self, FlowFilter, FlowRun, RunOutcome, ScriptRecord, StepRecord, StepResult,
+};
 use yggdrasil_telephony::TelephonyError;
 use yggdrasil_telephony::actuator::{self as domain, Actuator};
 use yggdrasil_telephony::cdr::number::normalize;
@@ -38,7 +40,10 @@ pub use yggdrasil_wire::actuators::{
     ActuatorDetail, ActuatorInput, ActuatorLimits, ActuatorPatchInput, ActuatorSummary,
     FlowRunDetail, FlowRunSummary, StepIssueRow,
 };
-use yggdrasil_wire::actuators::{FlowRunError, HttpRunRow, RunStepRow, VarRow};
+use yggdrasil_wire::actuators::{
+    FlowRunError, HttpRunRow, RunStepRow, ScriptErrorRow, ScriptHttpRow, ScriptLogRow,
+    ScriptRunRow, VarRow,
+};
 
 /// Voci per pagina: massimo.
 const MAX_PAGE: u32 = 200;
@@ -752,6 +757,50 @@ fn step_row(step: &StepRecord, personal_data: bool) -> RunStepRow {
                 value: personal_data.then(|| var.value.clone()),
             })
             .collect(),
+        script: step
+            .script
+            .as_ref()
+            .map(|script| script_row(script, personal_data)),
+    }
+}
+
+/// La voce `script` di un passo (spec degli script §19): URL, righe di log
+/// e messaggio d'errore solo con `personal_data` (possono portare numeri e
+/// dati del CRM). I testi sono già mascherati dai segreti.
+fn script_row(script: &ScriptRecord, personal_data: bool) -> ScriptRunRow {
+    ScriptRunRow {
+        id: script.id.clone(),
+        name: script.name.clone(),
+        revision: script.revision,
+        sha: script.sha.clone(),
+        http: script
+            .http
+            .iter()
+            .map(|http| ScriptHttpRow {
+                method: http.method.clone(),
+                url: http.url.clone().filter(|_| personal_data),
+                status: http.status,
+                error: http.error.clone(),
+                bytes: http.bytes,
+                duration_ms: http.duration_ms,
+                credential: http.credential.clone(),
+            })
+            .collect(),
+        logs: personal_data.then(|| {
+            script
+                .logs
+                .iter()
+                .map(|line| ScriptLogRow {
+                    level: line.level.clone(),
+                    text: line.text.clone(),
+                })
+                .collect()
+        }),
+        error: script.error.as_ref().map(|error| ScriptErrorRow {
+            kind: error.kind.clone(),
+            message: error.message.clone().filter(|_| personal_data),
+            line: error.line,
+        }),
     }
 }
 

@@ -145,6 +145,13 @@ pub const DYNAMIC_ROUTE_CREATE: &str = "dynamic_route.create";
 pub const DYNAMIC_ROUTE_UPDATE: &str = "dynamic_route.update";
 pub const DYNAMIC_ROUTE_DELETE: &str = "dynamic_route.delete";
 
+/// Script (Fase 5, pezzo 4a, spec degli script §27): il soggetto è
+/// `<nome>`; per [`SCRIPT_UPDATE`] anche i campi cambiati, con `code` scritto
+/// come «codice, revisione N». Mai il codice, i valori né gli URL.
+pub const SCRIPT_CREATE: &str = "script.create";
+pub const SCRIPT_UPDATE: &str = "script.update";
+pub const SCRIPT_DELETE: &str = "script.delete";
+
 /// Webhook delle applicazioni (Fase 4, pezzo 9, spec §16): il soggetto è
 /// `<nome app>: <id webhook> (<origine dell'URL>)`; per [`WEBHOOK_UPDATE`]
 /// anche i campi cambiati. Mai l'URL intero, il segreto né il corpo di una
@@ -283,6 +290,13 @@ mod tests {
         assert_eq!(PERSONAL_TOKEN_CREATE, "personal_token.create");
         assert_eq!(PERSONAL_TOKEN_REVOKE, "personal_token.revoke");
         assert_eq!(PERSONAL_TOKEN_REVOKE_ALL, "personal_token.revoke_all");
+    }
+
+    #[test]
+    fn audit_actions_scripts() {
+        assert_eq!(SCRIPT_CREATE, "script.create");
+        assert_eq!(SCRIPT_UPDATE, "script.update");
+        assert_eq!(SCRIPT_DELETE, "script.delete");
     }
 
     #[test]

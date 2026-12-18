@@ -66,6 +66,21 @@ mod tests {
         open_ends(&steps(value))
     }
 
+    /// Uno `script` può non scegliere una destinazione: non chiude mai una
+    /// lista, nemmeno con un `goto` nel suo `on_error`.
+    #[test]
+    fn open_ends_script_last_is_open() {
+        let script = json!({"type": "script", "script_id": "6761a1b2c3d4e5f607182931",
+            "destinations": [{"key": "a", "destination": {"kind": "hangup", "number": ""}}],
+            "on_error": [goto()]});
+        assert_eq!(ends(json!([script.clone()])), vec![""]);
+        assert_eq!(
+            ends(json!([cond_if(vec![script.clone()], vec![goto()])])),
+            vec!["0.then"]
+        );
+        assert_eq!(ends(json!([script, goto()])), Vec::<String>::new());
+    }
+
     #[test]
     fn open_ends_rules() {
         assert_eq!(ends(json!([http(), goto()])), Vec::<String>::new());

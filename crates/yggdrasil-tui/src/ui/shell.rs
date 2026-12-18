@@ -79,6 +79,9 @@ pub enum Section {
     /// Instradamenti dinamici del tenant: destinazioni che decidono dove va
     /// la chiamata con una sequenza di passi.
     DynamicRoutes,
+    /// Script del tenant: codice JavaScript eseguito in isolamento dai
+    /// passi Script.
+    Scripts,
     /// Token personali del tenant (amministratore).
     PersonalTokens,
     /// I propri token personali.
@@ -127,6 +130,7 @@ impl Section {
             Self::Actuators => yggdrasil_ui::actuators::TITLE,
             // Il menu è stretto: il titolo intero sopra il contenuto.
             Self::DynamicRoutes => "Instradamenti",
+            Self::Scripts => yggdrasil_ui::scripts::TITLE,
             Self::PersonalTokens => yggdrasil_ui::personal_tokens::PAGE_TITLE_ADMIN,
             Self::MyTokens => yggdrasil_ui::personal_tokens::PAGE_TITLE_MINE,
             Self::Password => yggdrasil_ui::users::PASSWORD_TITLE,
@@ -266,6 +270,11 @@ pub(crate) fn menu_for(identity: &Identity) -> Vec<Section> {
                 (permissions.dynamic_routes >= AccessLevel::Elenco)
                     .then_some(Section::DynamicRoutes),
             );
+            // Gli script con `Scripts: Elenco`, subito dopo gli
+            // instradamenti dinamici (come nel gruppo «Automazioni» della
+            // web).
+            sections
+                .extend((permissions.scripts >= AccessLevel::Elenco).then_some(Section::Scripts));
             // Token personali: l'elenco del tenant con `Users: Elenco`; «I
             // miei token» sono di ogni utente (la TUI non ha il gruppo
             // «Personale»: la voce sta prima del cambio password).
@@ -379,6 +388,7 @@ impl Content {
             | Section::Vault
             | Section::Actuators
             | Section::DynamicRoutes
+            | Section::Scripts
             | Section::PersonalTokens
             | Section::MyTokens => (Self::Empty, Vec::new()),
         }

@@ -89,6 +89,7 @@ pub async fn run_with_asterisk(
     services: crate::call_services::ServicesShared,
     https_tls: Option<axum_server::tls_rustls::RustlsConfig>,
     vault: yggdrasil_vault::Vault,
+    scripts: crate::scripts::ScriptsShared,
 ) -> Result<(), String> {
     let cancel = CancellationToken::new();
     let cancel_for_task = cancel.clone();
@@ -204,7 +205,8 @@ pub async fn run_with_asterisk(
     let flows_url = events_url.clone();
     let flows_context =
         crate::flows::FlowsContext::new(mongo.clone(), services.webhooks().clone(), vault)
-            .with_data_dir(&asterisk_config.data_dir);
+            .with_data_dir(&asterisk_config.data_dir)
+            .with_scripts(scripts);
     let flows_fut = async move {
         crate::flows::run_flows(flows_client, flows_url, flows_context, async move {
             flows_cancel.cancelled().await

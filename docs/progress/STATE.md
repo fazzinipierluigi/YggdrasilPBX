@@ -1,14 +1,15 @@
 # STATE
 
-Aggiornato: 2026-12-17 (Fase 5 in corso: **pezzo 3 — instradamento dinamico chiuso** e in
-`develop`: collezione `dynamic_routes`, destinazione «Instradamento dinamico» scelta ovunque (follow-me
-escluso), exten `err` come ripiego (ADR-0007, paragrafo del pezzo 3), giri vietati e catene di al più
-3 instradamenti su ogni scrittore, una sola sessione Stasis per attuatori e instradamenti con limiti
-per tipo, modulo `DynamicRoutes` (seed 17, 27 moduli, 23 concedibili), 7 rotte v1, pagina e schermata
-TUI con l'editor dei passi comune, prova f5c. Giri completi verdi con tutte le sezioni, 16s compresa:
-7325 verifiche su debian-12 e 7326 su alpine-3.22; suite della workspace 5584 test verdi (2 saltati);
-CI di GitHub verde su `develop`. **Prossima azione: Fase 5, pezzo 4 — `muspell`, isolamento e
-JavaScript.** Prima: pezzi 1 e 2 chiusi il 2026-12-17)
+Aggiornato: 2026-12-18 (Fase 5 in corso: **pezzo 4a — `muspell`, isolamento e JavaScript chiuso** e
+in `develop`: passo `script` negli attuatori e negli instradamenti dinamici, script JavaScript
+(QuickJS-NG) come entità del tenant, un processo `muspell` statico per passo isolato con
+`no_new_privs`, rlimit, Landlock senza regole e seccomp a elenco (ADR-0008), rete mediata dal server
+con credenziali per riferimento e risposte mascherate, sonda fail-closed, limitatore 32/8, controllo
+19, modulo `Scripts` (seed 18, 28 moduli, 24 concedibili), 7 rotte v1, pagina e schermata TUI, prova
+f5d. Giri completi verdi con tutte le sezioni: 7553 verifiche su debian-12 e 7554 su alpine-3.22;
+suite della workspace 5774 test verdi (2 saltati). **Prossima azione: Fase 5, pezzo 4b —
+`ExecGrant`** (programmi esterni approvati dall'amministratore della piattaforma; la spec del pezzo 4
+lo copre già). Prima: pezzi 1-3 chiusi il 2026-12-17)
 
 ## Fase corrente
 Fase 5 — Instradamento dinamico e Attuatori: **in corso** (scomposizione in
@@ -20,7 +21,10 @@ piano `docs/superpowers/plans/2026-12-17-phase5-engine-actuators.md`) chiuso e i
 del 2026-12-17, «Fase 5, pezzo 2»). Pezzo 3 (instradamento dinamico; spec
 `docs/superpowers/specs/2026-12-17-phase5-dynamic-routes-design.md`, piano
 `docs/superpowers/plans/2026-12-17-phase5-dynamic-routes.md`) chiuso e in `develop` (JOURNAL del
-2026-12-17, «Fase 5, pezzo 3»).
+2026-12-17, «Fase 5, pezzo 3»). Pezzo 4a (`muspell`, isolamento e JavaScript; spec
+`docs/superpowers/specs/2026-12-17-phase5-muspell-js-design.md`, piano
+`docs/superpowers/plans/2026-12-17-phase5-muspell-js.md`, ADR-0008) chiuso e in `develop` (JOURNAL
+del 2026-12-18, «Fase 5, pezzo 4a»). Restano 4b (`ExecGrant`), 5 (Python) e 6 (driver dei database).
 
 Fase 4 — API/WebSocket/Web CTI: **in corso** (scomposizione in
 `docs/superpowers/specs/2026-12-08-phase4-decomposition.md`). Pezzo 7a (configurazione del

@@ -3,8 +3,9 @@
 //! l'esito con il registro dei passi.
 //!
 //! Due orologi: quello complessivo (`total`) avvolge tutta la sequenza, quello
-//! del passo (`timeout_s`) la sola richiesta HTTP. Il riaggancio del
-//! chiamante annulla il passo in corso (il futuro viene lasciato cadere).
+//! del passo (`timeout_s`) la sola richiesta HTTP o la corsa di uno script.
+//! Il riaggancio del chiamante annulla il passo in corso (il futuro viene
+//! lasciato cadere: per uno script la porta uccide il processo).
 
 use crate::compile::{CHttp, CIf, CReadDigits, CStep, CompiledFlow};
 use crate::condition::evaluate_all;
@@ -13,10 +14,15 @@ use crate::http::{loggable_url, method_str, prepare};
 use crate::limits::{MAX_LOGGED_BODY, MAX_RESPONSE_BYTES};
 use crate::mask::mask_secret;
 use crate::pointer::extract;
-use crate::ports::{CallError, CallPort, HttpPort, SecretPort};
-use crate::runs::{FlowRef, HttpRecord, StepRecord, StepResult, VarRecord, truncate_bytes};
-use crate::vars::{Predefined, SetNote, Vars};
+use crate::ports::{
+    CallError, CallPort, HttpPort, ScriptFailure, ScriptPort, ScriptRun, SecretPort,
+};
+use crate::runs::{
+    FlowRef, HttpRecord, ScriptRecord, StepRecord, StepResult, VarRecord, truncate_bytes,
+};
+use crate::vars::{PREDEFINED_NAMES, Predefined, SetNote, Vars};
 use futures::future::BoxFuture;
+use std::collections::BTreeMap;
 use std::time::Duration;
 use tokio::time::Instant;
 use yggdrasil_vault::SecretValue;
@@ -75,6 +81,7 @@ struct Exec<'a> {
     call: &'a dyn CallPort,
     http: &'a dyn HttpPort,
     secrets: &'a dyn SecretPort,
+    scripts: &'a dyn ScriptPort,
     vars: Vars,
     records: Vec<StepRecord>,
     start: Instant,
@@ -89,6 +96,7 @@ pub async fn run(
     call: &dyn CallPort,
     http: &dyn HttpPort,
     secrets: &dyn SecretPort,
+    scripts: &dyn ScriptPort,
 ) -> (RunEnd, Vec<StepRecord>) {
     let RunInput {
         flow,
@@ -102,6 +110,7 @@ pub async fn run(
         call,
         http,
         secrets,
+        scripts,
         vars: Vars::new(predefined),
         records: Vec::new(),
         start: Instant::now(),
@@ -175,7 +184,22 @@ impl<'a> Exec<'a> {
             branch: branch.map(str::to_string),
             condition_results,
             vars,
+            script: None,
         });
+    }
+
+    /// Chiude il passo `script` in corso con la voce `script` del registro.
+    fn end_script(
+        &mut self,
+        result: StepResult,
+        error: Option<String>,
+        vars: Vec<VarRecord>,
+        record: ScriptRecord,
+    ) {
+        self.end(result, error, None, None, Vec::new(), vars);
+        if let Some(last) = self.records.last_mut() {
+            last.script = Some(record);
+        }
     }
 
     fn end_simple(&mut self, result: StepResult, error: Option<String>) {
@@ -263,7 +287,116 @@ impl<'a> Exec<'a> {
                 self.end_simple(StepResult::Ok, None);
                 Flow::Stop(RunEnd::Hangup)
             }
+            CStep::Script {
+                script_id,
+                timeout,
+                outputs,
+                destinations,
+                on_error,
+            } => {
+                let step = ScriptCall {
+                    script_id,
+                    timeout: *timeout,
+                    outputs,
+                    destinations,
+                    on_error: on_error.as_deref(),
+                };
+                self.script_step(step, path, in_handler).await
+            }
         }
+    }
+
+    /// Tutte le variabili della sequenza al momento del passo: predefinite
+    /// e dell'utente (spec degli script, §12.1).
+    fn all_vars(&self) -> BTreeMap<String, String> {
+        let mut all: BTreeMap<String, String> = PREDEFINED_NAMES
+            .iter()
+            .map(|name| ((*name).to_string(), self.vars.get(name).to_string()))
+            .collect();
+        all.extend(self.vars.snapshot());
+        all
+    }
+
+    /// Passo `script` (spec degli script, §14.3): la porta riceve le
+    /// variabili, gli `outputs` e le chiavi delle destinazioni; il tempo del
+    /// passo lascia cadere il suo futuro (la porta uccide il processo).
+    /// Riuscita: si assegnano le variabili fra gli `outputs` (regole del
+    /// pezzo 2, §9.1) e una destinazione chiude come un `goto`. Errore:
+    /// `on_error` con `error.code`, come per `http`.
+    async fn script_step(&mut self, step: ScriptCall<'_>, path: &str, in_handler: bool) -> Flow {
+        self.begin(path, "script");
+        let request = ScriptRun {
+            script_id: step.script_id.to_string(),
+            vars: self.all_vars(),
+            outputs: step.outputs.to_vec(),
+            destinations: step.destinations.iter().map(|(k, _)| k.clone()).collect(),
+        };
+        let outcome =
+            match tokio::time::timeout(step.timeout, self.scripts.run(request, step.timeout)).await
+            {
+                Err(_) => Err((StepErrorCode::Timeout, None)),
+                Ok(Err(ScriptFailure { code, record })) => Err((code, Some(record))),
+                Ok(Ok(outcome)) => match &outcome.destination {
+                    // La porta controlla già la chiave: controllo difensivo.
+                    Some(key) if !step.destinations.iter().any(|(k, _)| k == key) => {
+                        Err((StepErrorCode::Script, Some(outcome.record)))
+                    }
+                    _ => Ok(outcome),
+                },
+            };
+        let (code, record) = match outcome {
+            Ok(outcome) => {
+                let mut vars = Vec::new();
+                for name in step.outputs {
+                    if let Some(value) = outcome.vars.get(name) {
+                        self.vars.set(name, value);
+                        vars.push(self.var_record(name));
+                    }
+                }
+                self.end_script(StepResult::Ok, None, vars, outcome.record);
+                let chosen = outcome.destination.as_ref().and_then(|key| {
+                    step.destinations
+                        .iter()
+                        .find(|(k, _)| k == key)
+                        .map(|(_, destination)| destination.clone())
+                });
+                return match chosen {
+                    Some(destination) => Flow::Stop(RunEnd::Goto {
+                        destination,
+                        path: path.to_string(),
+                    }),
+                    None => Flow::Continue,
+                };
+            }
+            Err(failure) => failure,
+        };
+        let error = Some(code.as_str().to_string());
+        let handler = step.on_error.filter(|_| !in_handler);
+        let Some(handler) = handler else {
+            match record {
+                Some(record) => self.end_script(StepResult::Error, error, Vec::new(), record),
+                None => self.end_simple(StepResult::Error, error),
+            }
+            return Flow::Stop(RunEnd::Failed {
+                code,
+                path: path.to_string(),
+            });
+        };
+        self.vars.set("error.code", code.as_str());
+        let vars = vec![self.var_record("error.code")];
+        match record {
+            Some(record) => self.end_script(StepResult::HandledError, error, vars, record),
+            None => self.end(
+                StepResult::HandledError,
+                error,
+                None,
+                None,
+                Vec::new(),
+                vars,
+            ),
+        }
+        let prefix = format!("{path}.on_error");
+        self.steps(handler, &prefix, true).await
     }
 
     /// Chiude il passo in corso con errore e ferma la sequenza.
@@ -474,6 +607,15 @@ impl<'a> Exec<'a> {
     }
 }
 
+/// I campi di un `CStep::Script`, presi in prestito.
+struct ScriptCall<'s> {
+    script_id: &'s str,
+    timeout: Duration,
+    outputs: &'s [String],
+    destinations: &'s [(String, Destination)],
+    on_error: Option<&'s [CStep]>,
+}
+
 fn set_note_text(note: SetNote) -> Option<&'static str> {
     match note {
         SetNote::Stored => None,
@@ -488,6 +630,8 @@ mod tests {
     use super::*;
     use crate::compile::{Mode, compile};
     use crate::http::{HttpReply, PreparedRequest};
+    use crate::ports::ScriptOutcome;
+    use crate::runs::{ScriptErrorRecord, ScriptLogRecord};
     use mongodb::bson::oid::ObjectId;
     use serde_json::{Value, json};
     use std::collections::VecDeque;
@@ -677,7 +821,14 @@ mod tests {
     }
 
     async fn go(steps: Value, call: &FakeCall, http: &FakeHttp) -> (RunEnd, Vec<StepRecord>) {
-        run(input(steps, 120), call, http, &FakeSecrets).await
+        run(
+            input(steps, 120),
+            call,
+            http,
+            &FakeSecrets,
+            &FakeScripts::default(),
+        )
+        .await
     }
 
     fn get(url: &str) -> Value {
@@ -855,8 +1006,14 @@ mod tests {
                 ..Default::default()
             };
             let before = Instant::now();
-            let (end, records) =
-                run(input(steps, 10), &call, &FakeHttp::default(), &FakeSecrets).await;
+            let (end, records) = run(
+                input(steps, 10),
+                &call,
+                &FakeHttp::default(),
+                &FakeSecrets,
+                &FakeScripts::default(),
+            )
+            .await;
             assert_eq!(end, RunEnd::TimedOut);
             assert_eq!(before.elapsed(), Duration::from_secs(10));
             assert_eq!(records.last().unwrap().result, StepResult::Cancelled);
@@ -1099,6 +1256,336 @@ mod tests {
             }
         ));
         assert_eq!(records[0].http.as_ref().unwrap().response_body, None);
+    }
+
+    const SCRIPT_ID: &str = "6761a1b2c3d4e5f607182931";
+
+    fn script_record() -> ScriptRecord {
+        ScriptRecord {
+            id: SCRIPT_ID.into(),
+            name: "crm_moroso".into(),
+            revision: 3,
+            sha: "0123456789ab".into(),
+            http: vec![],
+            exec: vec![],
+            logs: vec![ScriptLogRecord {
+                level: "info".into(),
+                text: "chiamato".into(),
+            }],
+            error: None,
+        }
+    }
+
+    fn script_ok(vars: &[(&str, &str)], destination: Option<&str>) -> ScriptOutcome {
+        ScriptOutcome {
+            vars: vars
+                .iter()
+                .map(|(name, value)| (name.to_string(), value.to_string()))
+                .collect(),
+            destination: destination.map(str::to_string),
+            record: script_record(),
+        }
+    }
+
+    fn script_err(code: StepErrorCode) -> ScriptFailure {
+        let mut record = script_record();
+        record.error = Some(ScriptErrorRecord {
+            kind: "exception".into(),
+            message: Some("x is not defined".into()),
+            line: Some(3),
+        });
+        ScriptFailure { code, record }
+    }
+
+    /// Porta degli script finta: restituisce `result` dopo `delay`, annota
+    /// le richieste e se il futuro è caduto prima della fine.
+    struct FakeScripts {
+        result: Result<ScriptOutcome, ScriptFailure>,
+        delay: Duration,
+        requests: Mutex<Vec<(ScriptRun, Duration)>>,
+        dropped: Arc<AtomicBool>,
+    }
+
+    impl Default for FakeScripts {
+        fn default() -> FakeScripts {
+            FakeScripts::with(Ok(script_ok(&[], None)))
+        }
+    }
+
+    impl FakeScripts {
+        fn with(result: Result<ScriptOutcome, ScriptFailure>) -> FakeScripts {
+            FakeScripts {
+                result,
+                delay: Duration::ZERO,
+                requests: Mutex::new(Vec::new()),
+                dropped: Arc::new(AtomicBool::new(false)),
+            }
+        }
+        fn slow(delay: Duration) -> FakeScripts {
+            FakeScripts {
+                delay,
+                ..FakeScripts::default()
+            }
+        }
+    }
+
+    impl ScriptPort for FakeScripts {
+        fn run(
+            &self,
+            request: ScriptRun,
+            timeout: Duration,
+        ) -> BoxFuture<'_, Result<ScriptOutcome, ScriptFailure>> {
+            self.requests.lock().unwrap().push((request, timeout));
+            let flag = self.dropped.clone();
+            Box::pin(async move {
+                let mut guard = DropFlag { flag, done: false };
+                tokio::time::sleep(self.delay).await;
+                guard.done = true;
+                self.result.clone()
+            })
+        }
+    }
+
+    async fn go_script(
+        steps: Value,
+        call: &FakeCall,
+        scripts: &FakeScripts,
+        total_s: u64,
+    ) -> (RunEnd, Vec<StepRecord>) {
+        run(
+            input(steps, total_s),
+            call,
+            &FakeHttp::default(),
+            &FakeSecrets,
+            scripts,
+        )
+        .await
+    }
+
+    fn script_step(extra: Value) -> Value {
+        let mut step = json!({"type": "script", "script_id": SCRIPT_ID});
+        step.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        step
+    }
+
+    /// Le variabili restituite fra gli `outputs` si assegnano (le altre no);
+    /// la porta riceve tutte le variabili, `outputs`, chiavi e il tempo del
+    /// passo; il registro porta la voce `script`.
+    #[tokio::test(start_paused = true)]
+    async fn script_success_sets_vars() {
+        let scripts = FakeScripts::with(Ok(script_ok(&[("moroso", "si"), ("intruso", "x")], None)));
+        let steps = json!([
+            {"type": "set", "var": "prima", "value": "1"},
+            script_step(json!({"outputs": ["moroso", "nota"], "timeout_s": 7,
+                "destinations": [{"key": "amministrazione",
+                    "destination": {"kind": "extension", "number": "201"}}]})),
+            {"type": "set", "var": "dopo", "value": "{{moroso}}"}
+        ]);
+        let (end, records) = go_script(steps, &FakeCall::default(), &scripts, 120).await;
+        assert_eq!(end, RunEnd::Completed);
+        assert_eq!(records[1].kind, "script");
+        assert_eq!(records[1].result, StepResult::Ok);
+        assert_eq!(var_of(&records[1], "moroso"), "si");
+        assert_eq!(var_of(&records[1], "intruso"), "<assente>");
+        assert_eq!(records[1].script, Some(script_record()));
+        assert_eq!(var_of(&records[2], "dopo"), "si");
+
+        let requests = scripts.requests.lock().unwrap();
+        let (request, timeout) = &requests[0];
+        assert_eq!(*timeout, Duration::from_secs(7));
+        assert_eq!(request.script_id, SCRIPT_ID);
+        assert_eq!(request.outputs, ["moroso", "nota"]);
+        assert_eq!(request.destinations, ["amministrazione"]);
+        assert_eq!(
+            request.vars.get("caller.number").map(String::as_str),
+            Some("+39333")
+        );
+        assert_eq!(request.vars.get("prima").map(String::as_str), Some("1"));
+        assert!(!request.vars.contains_key("moroso"));
+    }
+
+    /// Una destinazione scelta termina come un `goto`, col percorso del
+    /// passo; una chiave sconosciuta è un errore `script`.
+    #[tokio::test(start_paused = true)]
+    async fn script_destination_is_goto_with_path() {
+        let steps = json!([
+            {"type": "set", "var": "a", "value": "1"},
+            {"type": "if", "match": "all",
+             "conditions": [{"var": "a", "op": "eq", "value": "1"}],
+             "then": [script_step(json!({"destinations": [
+                 {"key": "amministrazione",
+                  "destination": {"kind": "extension", "number": "201"}}]}))]},
+            {"type": "set", "var": "mai", "value": "1"}
+        ]);
+        let scripts = FakeScripts::with(Ok(script_ok(&[], Some("amministrazione"))));
+        let (end, records) = go_script(steps.clone(), &FakeCall::default(), &scripts, 120).await;
+        assert!(
+            matches!(&end, RunEnd::Goto { destination, path }
+                if destination.number == "201" && path == "1.then.0"),
+            "{end:?}"
+        );
+        assert_eq!(records.last().unwrap().kind, "script");
+        assert_eq!(records.last().unwrap().result, StepResult::Ok);
+
+        let scripts = FakeScripts::with(Ok(script_ok(&[], Some("sconosciuta"))));
+        let (end, _) = go_script(steps, &FakeCall::default(), &scripts, 120).await;
+        assert_eq!(
+            end,
+            RunEnd::Failed {
+                code: StepErrorCode::Script,
+                path: "1.then.0".into()
+            }
+        );
+    }
+
+    /// `on_error` vede `error.code` per ogni codice di uno script e la
+    /// sequenza prosegue.
+    #[tokio::test(start_paused = true)]
+    async fn script_on_error_gets_code() {
+        for code in [
+            StepErrorCode::Script,
+            StepErrorCode::Memory,
+            StepErrorCode::Sandbox,
+            StepErrorCode::Timeout,
+        ] {
+            let scripts = FakeScripts::with(Err(script_err(code)));
+            let steps = json!([
+                script_step(json!({"outputs": ["moroso"],
+                    "on_error": [{"type": "set", "var": "e", "value": "{{error.code}}"}]})),
+                {"type": "set", "var": "dopo", "value": "1"}
+            ]);
+            let (end, records) = go_script(steps, &FakeCall::default(), &scripts, 120).await;
+            assert_eq!(end, RunEnd::Completed, "{code:?}");
+            assert_eq!(records[0].result, StepResult::HandledError);
+            assert_eq!(records[0].error.as_deref(), Some(code.as_str()));
+            assert_eq!(var_of(&records[0], "error.code"), code.as_str());
+            assert_eq!(records[1].path, "0.on_error.0");
+            assert_eq!(var_of(&records[1], "e"), code.as_str());
+            assert_eq!(records[2].path, "1");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn script_error_without_on_error_fails() {
+        let scripts = FakeScripts::with(Err(script_err(StepErrorCode::Script)));
+        let steps = json!([
+            script_step(json!({})),
+            {"type": "set", "var": "mai", "value": "1"}
+        ]);
+        let (end, records) = go_script(steps, &FakeCall::default(), &scripts, 120).await;
+        assert_eq!(
+            end,
+            RunEnd::Failed {
+                code: StepErrorCode::Script,
+                path: "0".into()
+            }
+        );
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].result, StepResult::Error);
+        // un errore dentro un `on_error` chiude la sequenza anche se lo
+        // script ha il suo `on_error`
+        let steps = json!([
+            {"type": "http", "method": "GET", "url": "https://h.example/x",
+             "on_error": [script_step(json!({"on_error": [{"type": "hangup"}]}))]}
+        ]);
+        let http = FakeHttp::with(vec![failure(StepErrorCode::Network)]);
+        let scripts = FakeScripts::with(Err(script_err(StepErrorCode::Memory)));
+        let (end, _) = run(
+            input(steps, 120),
+            &FakeCall::default(),
+            &http,
+            &FakeSecrets,
+            &scripts,
+        )
+        .await;
+        assert_eq!(
+            end,
+            RunEnd::Failed {
+                code: StepErrorCode::Memory,
+                path: "0.on_error.0".into()
+            }
+        );
+    }
+
+    /// Il tempo del passo lascia cadere il futuro della porta (che uccide il
+    /// processo) e fallisce con `timeout`.
+    #[tokio::test(start_paused = true)]
+    async fn script_step_timeout_drops_future() {
+        let scripts = FakeScripts::slow(Duration::from_secs(10));
+        let before = Instant::now();
+        let (end, records) = go_script(
+            json!([script_step(json!({"timeout_s": 2}))]),
+            &FakeCall::default(),
+            &scripts,
+            120,
+        )
+        .await;
+        assert_eq!(
+            end,
+            RunEnd::Failed {
+                code: StepErrorCode::Timeout,
+                path: "0".into()
+            }
+        );
+        assert_eq!(before.elapsed(), Duration::from_secs(2));
+        assert!(scripts.dropped.load(Ordering::SeqCst));
+        assert_eq!(records[0].result, StepResult::Error);
+        assert_eq!(records[0].error.as_deref(), Some("timeout"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn script_total_timeout_drops_future() {
+        let scripts = FakeScripts::slow(Duration::from_secs(60));
+        let before = Instant::now();
+        let (end, records) = go_script(
+            json!([script_step(json!({"timeout_s": 30}))]),
+            &FakeCall::default(),
+            &scripts,
+            10,
+        )
+        .await;
+        assert_eq!(end, RunEnd::TimedOut);
+        assert_eq!(before.elapsed(), Duration::from_secs(10));
+        assert!(scripts.dropped.load(Ordering::SeqCst));
+        assert_eq!(records[0].kind, "script");
+        assert_eq!(records[0].result, StepResult::Cancelled);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn script_hangup_drops_future() {
+        let scripts = FakeScripts::slow(Duration::from_secs(20));
+        let call = FakeCall {
+            hang_after: Some(Duration::from_secs(1)),
+            ..Default::default()
+        };
+        let (end, records) = go_script(
+            json!([script_step(json!({"timeout_s": 30}))]),
+            &call,
+            &scripts,
+            120,
+        )
+        .await;
+        assert_eq!(end, RunEnd::CallerHangup);
+        assert!(scripts.dropped.load(Ordering::SeqCst));
+        assert_eq!(records[0].result, StepResult::Cancelled);
+    }
+
+    /// Il registro della porta si scrive anche quando lo script fallisce,
+    /// con e senza `on_error`.
+    #[tokio::test(start_paused = true)]
+    async fn script_record_written_on_failure() {
+        let failure = script_err(StepErrorCode::Script);
+        for steps in [
+            json!([script_step(json!({}))]),
+            json!([script_step(json!({"on_error": []}))]),
+        ] {
+            let scripts = FakeScripts::with(Err(failure.clone()));
+            let (_, records) = go_script(steps, &FakeCall::default(), &scripts, 120).await;
+            assert_eq!(records[0].script.as_ref(), Some(&failure.record));
+            assert_eq!(records[0].error.as_deref(), Some("script"));
+        }
     }
 
     #[test]
