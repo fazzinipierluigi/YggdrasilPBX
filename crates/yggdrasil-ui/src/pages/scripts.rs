@@ -84,10 +84,8 @@ pub fn SandboxAlert(sandbox: SandboxView) -> impl IntoView {
         view! {
             <DestructiveAlert attr:role="alert" attr:data-name="SandboxAlert">
                 <AlertTitle>{texts::SANDBOX_TITLE}</AlertTitle>
-                <AlertDescription>
-                    <p>{texts::SANDBOX_TEXT}</p>
-                    {reason}
-                </AlertDescription>
+                <AlertDescription>{texts::SANDBOX_TEXT}</AlertDescription>
+                {reason}
             </DestructiveAlert>
         }
     })
