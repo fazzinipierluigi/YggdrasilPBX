@@ -68,6 +68,7 @@ done
 
 mkdir -p /out/tools
 cp "$release/yggdrasil" /out/yggdrasil
+cp "$release/muspell" /out/muspell
 cp "$release/yggdrasil-sign" /out/yggdrasil-sign-linux-x86_64
 cp "$release/yggdrasil-sign" /out/tools/yggdrasil-sign
 cp "$release/yggdrasil-asterisk-config" /out/tools/yggdrasil-asterisk-config

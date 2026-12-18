@@ -50,7 +50,7 @@ mkdir -p "$dist/cache"
 artifact="yggdrasil-${version}-linux-x86_64"
 tarball="$dist/$artifact.tar.gz"
 unsigned="$tarball.unsigned"
-rm -f "$unsigned" "$tarball" "$dist/yggdrasil" "$dist/yggdrasil-sign-linux-x86_64" "$dist/yggdrasil-sign-linux-x86_64.sha256"
+rm -f "$unsigned" "$tarball" "$dist/yggdrasil" "$dist/muspell" "$dist/yggdrasil-sign-linux-x86_64" "$dist/yggdrasil-sign-linux-x86_64.sha256"
 rm -rf "$dist/tools"
 
 stage="$dist/stage"
@@ -58,7 +58,7 @@ name="yggdrasil-build-release-$$"
 completed=0
 cleanup() {
     docker rm -f "$name" >/dev/null 2>&1 || true
-    rm -rf "$stage" "$dist/yggdrasil" "$unsigned"
+    rm -rf "$stage" "$dist/yggdrasil" "$dist/muspell" "$unsigned"
     # Build non arrivata in fondo: nessun binario resta in dist/ (gli
     # strumenti di dist/tools sono usati dagli smoke test, che altrimenti
     # eseguirebbero binari non verificati o di una build precedente).
@@ -95,6 +95,9 @@ wait $!
 rm -rf "$stage"
 mkdir -p "$stage"
 install -m 0755 "$dist/yggdrasil" "$stage/yggdrasil"
+# Esecutore isolato degli script (ADR-0008): stessa versione di yggdrasil,
+# accanto a lui in versions/<ver>/ (il server lo cerca accanto a se stesso).
+install -m 0755 "$dist/muspell" "$stage/muspell"
 install -m 0644 "$here/yggdrasil.service" "$stage/yggdrasil.service"
 install -m 0755 "$here/yggdrasil.openrc" "$stage/yggdrasil.openrc"
 install -m 0755 "$here/yggdrasil-openrc-launcher.sh" "$stage/yggdrasil-openrc-launcher.sh"
@@ -106,9 +109,9 @@ chmod 0644 "$stage/VERSION"
 # gzip senza nome e data.
 epoch="${SOURCE_DATE_EPOCH:-$(git -C "$repo" log -1 --format=%ct)}"
 tar --owner=0 --group=0 --numeric-owner --sort=name --mtime="@$epoch" \
-    -C "$stage" -cf - VERSION yggdrasil yggdrasil-openrc-launcher.sh yggdrasil.openrc yggdrasil.service \
+    -C "$stage" -cf - VERSION muspell yggdrasil yggdrasil-openrc-launcher.sh yggdrasil.openrc yggdrasil.service \
     | gzip -n > "$unsigned"
-rm -rf "$stage" "$dist/yggdrasil"
+rm -rf "$stage" "$dist/yggdrasil" "$dist/muspell"
 
 cargo run --quiet --locked --manifest-path "$repo/Cargo.toml" -p yggdrasil-tools --bin yggdrasil-sign -- \
     sign "$YGGDRASIL_SIGNING_KEY" "$unsigned"

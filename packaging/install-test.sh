@@ -1156,6 +1156,52 @@ MONGODB_URI="$mongodb_uri" MONGO_APP_PASSWORD="$mongo_app_password" \
     -e E2E_SECTIONS \
     "$name" bash /artifacts/in-container-test.sh || status=$?
 
+# muspell (esecutore isolato degli script, ADR-0008) installato accanto a
+# yggdrasil: current/muspell è un file regolare eseguibile di yggdrasil, modo
+# 0755, e la sonda eseguita come utente yggdrasil riesce sul kernel dell'host.
+# La sonda riceve un messaggio init (cornice u32 big-endian + JSON) con due
+# percorsi da aprire dopo Landlock: risponde ready (Landlock ABI >= 1,
+# seccomp, no_new_privs, EACCES su /etc/passwd), poi tenta socket() e il
+# filtro seccomp la uccide con SIGSYS (codice 159). Lo stdout passa per una
+# pipe: con RLIMIT_FSIZE a 0 la scrittura su un file regolare la ucciderebbe
+# con SIGXFSZ.
+check_muspell() {
+    local exe=/var/lib/yggdrasil/current/muspell json frame_len out err rc
+    echo "==> muspell installato e sonda come utente yggdrasil"
+    if ! timeout -k 5 30 docker exec "$name" sh -c \
+        'f=$(realpath "$1") && [ ! -L "$f" ] && [ -f "$f" ] && [ -x "$f" ] &&
+         case "$f" in /var/lib/yggdrasil/versions/*) ;; *) exit 1 ;; esac &&
+         [ "$(stat -c "%U:%G %a" "$f")" = "yggdrasil:yggdrasil 755" ]' sh "$exe"; then
+        echo "FALLITO: $exe non è un file regolare eseguibile di yggdrasil:yggdrasil 755 sotto versions/" >&2
+        return 1
+    fi
+    json='{"t":"init","v":1,"mode":"probe","language":"javascript","code":"/var/lib/yggdrasil/vault/master.key\n/etc/passwd","vars":{},"deadline_ms":2000,"limits":{"heap_mb":64,"stack_kb":512,"max_http":0,"max_exec":0,"max_log_lines":50},"outputs":[],"destinations":[],"http_grants":[],"exec_grants":[]}'
+    frame_len=${#json}
+    out="$work/muspell-probe.out"
+    err="$work/muspell-probe.err"
+    {
+        printf "$(printf '\\x%02x\\x%02x\\x%02x\\x%02x' \
+            $((frame_len >> 24 & 255)) $((frame_len >> 16 & 255)) $((frame_len >> 8 & 255)) $((frame_len & 255)))"
+        printf '%s' "$json"
+    } >"$work/muspell-probe.in"
+    rc=0
+    timeout -k 5 30 docker exec -i "$name" sh -c \
+        'cd / && { runuser -u yggdrasil -- env -i LANG=C.UTF-8 "$1" probe; echo "codice=$?" >&2; } | cat' sh "$exe" \
+        <"$work/muspell-probe.in" >"$out" 2>"$err" || rc=$?
+    if [ "$rc" -ne 0 ] || ! grep -qx 'codice=159' "$err" ||
+        ! grep -aq '"t":"ready","landlock_abi":[1-9][0-9]*,"seccomp":true,"no_new_privs":true' "$out" ||
+        ! grep -aq '{"path":"/etc/passwd","errno":13}' "$out"; then
+        echo "FALLITO: la sonda di muspell come utente yggdrasil non riesce (docker exec: $rc)" >&2
+        echo "stdout: $(tr -c '[:print:]' '.' <"$out" | head -c 2000)" >&2
+        echo "stderr: $(head -c 2000 "$err")" >&2
+        return 1
+    fi
+    echo "ok - muspell presente ed eseguibile, sonda riuscita: $(grep -ao '"landlock_abi":[0-9]*' "$out")"
+}
+if [ "$status" -eq 0 ]; then
+    check_muspell || status=1
+fi
+
 if [ "$status" -ne 0 ]; then
     echo "il test nel container è fallito (codice $status): diagnostica" >&2
     # Log del servizio e ultimi log di Asterisk, con i segreti (chiave di
