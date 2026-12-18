@@ -44,6 +44,9 @@ const OTHER_SECRET_ID: &str = "6760a1b2c3d4e5f607182931";
 /// Un valore con i caratteri che JSON e percent-encoding trasformano.
 const ODD_SECRET: &str = "ab/cd+\u{e8}\"x\\y\u{1f600}";
 const ODD_SECRET_ID: &str = "6760a1b2c3d4e5f607182932";
+/// Una parte di [`SECRET`]: mascherata per prima non deve lasciarne il resto.
+const INNER_SECRET: &str = "SEGRETO-SCRIPT";
+const INNER_SECRET_ID: &str = "6760a1b2c3d4e5f607182933";
 
 // ------------------------------------------------------------ ambiente ----
 
@@ -117,6 +120,7 @@ impl SecretPort for MemSecrets {
                 SECRET_ID => SECRET,
                 OTHER_SECRET_ID => OTHER_SECRET,
                 ODD_SECRET_ID => ODD_SECRET,
+                INNER_SECRET_ID => INNER_SECRET,
                 _ => return Err(()),
             };
             Ok(SecretValue {
@@ -770,6 +774,38 @@ async fn echo_masked_json_escaped() {
             assert!(!text.contains(form.as_str()), "{text}");
         }
     }
+}
+
+/// Due credenziali, una dentro l'altra, risolte con la più corta per
+/// prima: l'eco della più lunga è mascherata per intero.
+#[tokio::test]
+async fn nested_credentials_masked_whole() {
+    let seen = Seen::default();
+    let port_no = serve(seen.clone()).await;
+    let data = data_dir();
+    let shared = probed(muspell(), data.path()).await;
+    let code = format!(
+        r#"function main(vars) {{
+  http.request({{ url: "http://svc.test:{port_no}/ok", credential: "corto" }});
+  const r = http.request({{ url: "http://svc.test:{port_no}/echo", credential: "crm" }});
+  return {{ vars: {{ corpo: r.body }} }};
+}}"#
+    );
+    let s = script(
+        &code,
+        vec![grant("svc.test", Scheme::Http, Some(port_no))],
+        vec![
+            credential(
+                "corto",
+                INNER_SECRET_ID,
+                CredentialMode::Bearer,
+                &["svc.test"],
+            ),
+            credential("crm", SECRET_ID, CredentialMode::Bearer, &["svc.test"]),
+        ],
+    );
+    let outcome = run(&port(&shared, &s), &s, &["corpo"], STEP).await.unwrap();
+    assert_eq!(outcome.vars["corpo"], "Bearer ***|");
 }
 
 /// Lo script non sceglie `Accept-Encoding`; il server chiede `identity` e

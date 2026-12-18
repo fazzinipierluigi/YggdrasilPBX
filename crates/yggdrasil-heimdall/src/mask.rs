@@ -27,32 +27,52 @@ use zeroize::Zeroizing;
 /// rovescia del valore lasciata com'è subito prima di una lettera di escape
 /// mentre il resto è escaped.
 pub fn mask_secret(text: &str, secret: &SecretValue) -> String {
-    let value: &str = &secret.value;
-    if value.is_empty() {
+    mask_secrets(text, [secret])
+}
+
+/// Come [`mask_secret`] con più segreti insieme: le occorrenze di tutti, in
+/// tutte le forme, si raccolgono prima e si sostituiscono in un solo giro.
+/// Così un segreto contenuto in un altro non spezza l'occorrenza di quello
+/// più lungo (mascherato uno dopo l'altro, il resto del più lungo resterebbe
+/// in chiaro).
+pub fn mask_secrets<'a>(text: &str, secrets: impl IntoIterator<Item = &'a SecretValue>) -> String {
+    let secrets: Vec<&SecretValue> = secrets
+        .into_iter()
+        .filter(|secret| !secret.value.is_empty())
+        .collect();
+    if secrets.is_empty() {
         return text.to_string();
     }
-    let raw = Zeroizing::new(format!(
-        "{}:{}",
-        secret.username.as_deref().unwrap_or(""),
-        value
-    ));
-    let basic = Zeroizing::new(STANDARD.encode(raw.as_bytes()));
-    let needle = value.as_bytes();
+    // Le forme del testo, decodificate una volta per tutti i segreti: com'è,
+    // JSON, percent-encoding (con `+` com'è o spazio) e le due combinazioni.
+    let raw = Decoded::identity(text);
+    let json = json_decoded(&raw);
+    let mut forms = vec![
+        percent_decoded(&raw, false),
+        percent_decoded(&raw, true),
+        percent_decoded(&json, false),
+        percent_decoded(&json, true),
+    ];
+    let percent_json: Vec<Decoded> = forms[..2].iter().map(json_decoded).collect();
+    forms.extend(percent_json);
+    forms.push(json);
     let mut ranges: Vec<(usize, usize)> = Vec::new();
-    find_all(text.as_bytes(), basic.as_bytes(), |start, end| {
-        ranges.push((start, end));
-    });
-    find_all(text.as_bytes(), needle, |start, end| {
-        ranges.push((start, end))
-    });
-    for decoded in [
-        json_decoded(text),
-        percent_decoded(text, false),
-        percent_decoded(text, true),
-    ] {
-        find_all(&decoded.bytes, needle, |start, end| {
-            ranges.push((decoded.spans[start].0, decoded.spans[end - 1].1));
+    for secret in secrets {
+        let value: &str = &secret.value;
+        let basic_raw = Zeroizing::new(format!(
+            "{}:{}",
+            secret.username.as_deref().unwrap_or(""),
+            value
+        ));
+        let basic = Zeroizing::new(STANDARD.encode(basic_raw.as_bytes()));
+        find_all(&raw.bytes, basic.as_bytes(), |start, end| {
+            ranges.push(raw.span(start, end));
         });
+        for form in std::iter::once(&raw).chain(&forms) {
+            find_all(&form.bytes, value.as_bytes(), |start, end| {
+                ranges.push(form.span(start, end));
+            });
+        }
     }
     replace_ranges(text, ranges)
 }
@@ -65,6 +85,20 @@ struct Decoded {
 }
 
 impl Decoded {
+    /// Il testo così com'è: ogni byte viene da sé stesso.
+    fn identity(text: &str) -> Self {
+        let mut out = Self::with_capacity(text.len());
+        for (i, &byte) in text.as_bytes().iter().enumerate() {
+            out.push(byte, (i, i + 1));
+        }
+        out
+    }
+
+    /// L'intervallo del testo originale dei byte decodificati `from..to`.
+    fn span(&self, from: usize, to: usize) -> (usize, usize) {
+        (self.spans[from].0, self.spans[to - 1].1)
+    }
+
     fn with_capacity(len: usize) -> Self {
         Self {
             bytes: Zeroizing::new(Vec::with_capacity(len)),
@@ -106,8 +140,9 @@ fn unicode_escape(bytes: &[u8], at: usize) -> Option<u16> {
 
 /// Le sequenze di escape JSON valide diventano il loro carattere; ogni altro
 /// byte (anche una `\` che non apre un escape valido) resta com'è.
-fn json_decoded(text: &str) -> Decoded {
-    let bytes = text.as_bytes();
+fn json_decoded(input: &Decoded) -> Decoded {
+    let bytes: &[u8] = &input.bytes;
+    let span = |from: usize, len: usize| input.span(from, from + len);
     let mut out = Decoded::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
@@ -124,7 +159,7 @@ fn json_decoded(text: &str) -> Decoded {
                 _ => None,
             };
             if let Some(c) = short {
-                out.push_char(c, (i, i + 2));
+                out.push_char(c, span(i, 2));
                 i += 2;
                 continue;
             }
@@ -142,13 +177,13 @@ fn json_decoded(text: &str) -> Decoded {
                     char::from_u32(u32::from(unit)).map(|c| (c, 6))
                 };
                 if let Some((c, len)) = decoded {
-                    out.push_char(c, (i, i + len));
+                    out.push_char(c, span(i, len));
                     i += len;
                     continue;
                 }
             }
         }
-        out.push(bytes[i], (i, i + 1));
+        out.push(bytes[i], span(i, 1));
         i += 1;
     }
     out
@@ -156,8 +191,9 @@ fn json_decoded(text: &str) -> Decoded {
 
 /// `%XX` (esadecimale in qualunque caso) diventa il suo byte; con
 /// `plus_space` anche `+` diventa uno spazio; ogni altro byte resta com'è.
-fn percent_decoded(text: &str, plus_space: bool) -> Decoded {
-    let bytes = text.as_bytes();
+fn percent_decoded(input: &Decoded, plus_space: bool) -> Decoded {
+    let bytes: &[u8] = &input.bytes;
+    let span = |from: usize, len: usize| input.span(from, from + len);
     let mut out = Decoded::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
@@ -168,7 +204,7 @@ fn percent_decoded(text: &str, plus_space: bool) -> Decoded {
                 .ok()
                 .and_then(|hex| u8::from_str_radix(hex, 16).ok())
         {
-            out.push(byte, (i, i + 3));
+            out.push(byte, span(i, 3));
             i += 3;
             continue;
         }
@@ -177,7 +213,7 @@ fn percent_decoded(text: &str, plus_space: bool) -> Decoded {
         } else {
             bytes[i]
         };
-        out.push(byte, (i, i + 1));
+        out.push(byte, span(i, 1));
         i += 1;
     }
     out
@@ -236,7 +272,7 @@ fn replace_ranges(text: &str, mut ranges: Vec<(usize, usize)>) -> String {
         }
         out.push_str(&text[*copied..start]);
         out.push_str("***");
-        *copied = end;
+        *copied = end.max(*copied);
     };
     for (start, end) in ranges {
         current = match current {
@@ -377,6 +413,32 @@ mod tests {
             "{:?}",
             started.elapsed()
         );
+    }
+
+    /// Un segreto dentro un altro: l'esterno si maschera tutto, in qualunque
+    /// ordine arrivino, com'è e JSON-escaped.
+    #[test]
+    fn nested_secrets_mask_the_outer_whole() {
+        let inner = secret(None, "abc");
+        let outer = secret(None, "abc/XYZ+tail");
+        for secrets in [[&inner, &outer], [&outer, &inner]] {
+            for (text, expected) in [
+                ("x abc/XYZ+tail y abc z", "x *** y *** z"),
+                (r#"{"t":"abc\/XYZ\u002Btail"}"#, r#"{"t":"***"}"#),
+            ] {
+                assert_eq!(mask_secrets(text, secrets), expected, "{text}");
+            }
+        }
+    }
+
+    /// Un'eco che mescola le due forme: escape JSON di un valore
+    /// percent-encoded, o percent-encoding di un JSON escaped.
+    #[test]
+    fn masks_json_and_percent_mixed() {
+        let s = secret(None, "a/b+c");
+        for text in ["a%2Fb\\u002Bc", "a\\/b%2bc", "a%5C%2Fb%2Bc", "a%5cu002fb+c"] {
+            assert_eq!(mask_secret(text, &s), "***", "{text}");
+        }
     }
 
     #[test]

@@ -17,7 +17,7 @@
 //! 5. `Accept-Encoding: identity` sempre (lo script non lo sceglie) e una
 //!    risposta con un `Content-Encoding` diverso è rifiutata (`network`):
 //!    la maschera vede solo testo non compresso;
-//! 6. corpo e intestazioni della risposta passano per `mask_secret` con
+//! 6. corpo e intestazioni della risposta passano per `mask_secrets` con
 //!    **ogni** credenziale risolta nella corsa (§15.2) prima di arrivare
 //!    allo script.
 //!
@@ -35,7 +35,7 @@ use yggdrasil_heimdall::http::PreparedRequest;
 use yggdrasil_heimdall::limits::{
     MAX_HEADERS, MAX_SCRIPT_HTTP_REQUESTS, MAX_SCRIPT_REQUEST_BODY, MAX_URL_CHARS,
 };
-use yggdrasil_heimdall::mask::mask_secret;
+use yggdrasil_heimdall::mask::mask_secrets;
 use yggdrasil_heimdall::ports::SecretPort;
 use yggdrasil_heimdall::runs::ScriptHttpRecord;
 use yggdrasil_heimdall::scripts::Script;
@@ -141,13 +141,10 @@ impl<'a> Mediator<'a> {
     }
 
     /// `text` con ogni credenziale risolta nella corsa sostituita da `***`
-    /// (valore, base64 di `basic`, percent-encoding).
+    /// (tutte le forme di `mask_secrets`), in un solo giro: una credenziale
+    /// contenuta in un'altra non lascia scoperto il resto della più lunga.
     pub(crate) fn mask(&self, text: &str) -> String {
-        self.resolved
-            .iter()
-            .fold(text.to_string(), |text, (_, secret)| {
-                mask_secret(&text, secret)
-            })
+        mask_secrets(text, self.resolved.iter().map(|(_, secret)| secret))
     }
 
     /// Media la richiesta (vedi il commento del modulo). `remaining` è il
