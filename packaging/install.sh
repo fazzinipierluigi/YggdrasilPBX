@@ -515,7 +515,7 @@ extract_release() {
     [ "$tar_status" -eq 0 ] || die "estrazione del tarball fallita (tar: $tar_status)"
 
     local f
-    for f in yggdrasil yggdrasil.service yggdrasil.openrc yggdrasil-openrc-launcher.sh VERSION; do
+    for f in yggdrasil muspell yggdrasil.service yggdrasil.openrc yggdrasil-openrc-launcher.sh VERSION; do
         if [ ! -f "$tmp/extract/$f" ] || [ -L "$tmp/extract/$f" ]; then
             die "il tarball non contiene il file regolare $f"
         fi
@@ -574,6 +574,22 @@ ln -sfnT "versions/$1" current.new
 mv -fT current.new current
 '
 
+# Come SERVICE_INSTALL_SCRIPT, per muspell (l'esecutore isolato degli script,
+# ADR-0008), ed eseguito PRIMA di lui: quando current passa alla nuova
+# versione, versions/<ver>/muspell è già al suo posto. Stesso proprietario
+# (yggdrasil) e stesso modo (0755) di yggdrasil.
+# shellcheck disable=SC2016 # È il testo di uno script: lo espande sh, non bash.
+MUSPELL_INSTALL_SCRIPT='
+set -eu
+umask 022
+cd /var/lib/yggdrasil
+install -d -m 0755 versions "versions/$1"
+rm -f "versions/$1/.muspell.new"
+cat >"versions/$1/.muspell.new"
+chmod 0755 "versions/$1/.muspell.new"
+mv -fT "versions/$1/.muspell.new" "versions/$1/muspell"
+'
+
 # Solo diagnosi, dopo un fallimento dello script qui sopra: dice quale voce
 # sotto /var/lib/yggdrasil non è come attesa. Legge soltanto (lstat/stat): non
 # è una protezione, root lì non scrive comunque.
@@ -612,6 +628,12 @@ verify_current() {
     if [ ! -f "$resolved" ] || [ ! -x "$resolved" ]; then
         die "$exe (${resolved@Q}) non è un file regolare eseguibile"
     fi
+    # muspell sta nella stessa directory della versione: senza, i passi
+    # Script fallirebbero tutti con «sandbox».
+    local muspell="${resolved%/*}/muspell"
+    if [ -L "$muspell" ] || [ ! -f "$muspell" ] || [ ! -x "$muspell" ]; then
+        die "$muspell non è un file regolare eseguibile"
+    fi
 }
 
 install_files() {
@@ -646,7 +668,8 @@ install_files() {
     # (0700): passa sullo stdin, già aperto da root, senza esporre la
     # directory. (Non /dev/stdin come percorso: riaprirlo richiederebbe a
     # yggdrasil il permesso di lettura sul file di root.)
-    if ! as_service_user "$tmp/extract/yggdrasil" sh -c "$SERVICE_INSTALL_SCRIPT" sh "$version"; then
+    if ! as_service_user "$tmp/extract/muspell" sh -c "$MUSPELL_INSTALL_SCRIPT" sh "$version" ||
+        ! as_service_user "$tmp/extract/yggdrasil" sh -c "$SERVICE_INSTALL_SCRIPT" sh "$version"; then
         diagnose_service_paths
         die "installazione del binario come utente yggdrasil fallita sotto $data: root lì non scrive. Controllare le voci indicate e correggerle a mano."
     fi

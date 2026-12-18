@@ -13,7 +13,7 @@ prerequisito esterno: `docs/mongodb.md`. Spec:
 
 | File | Cosa fa |
 |---|---|
-| `build-release.sh` | Sull'host: compila `yggdrasil` statico (musl) in un container Debian 12 e produce in `packaging/dist/` il tarball firmato, lo strumento di verifica e il suo SHA-256. |
+| `build-release.sh` | Sull'host: compila `yggdrasil` e `muspell` statici (musl) in un container Debian 12 e produce in `packaging/dist/` il tarball firmato, lo strumento di verifica e il suo SHA-256. |
 | `container-build-release.sh` | Eseguito dentro il container di build (non si lancia a mano). |
 | `versions.env` | Toolchain Rust della build di release (`RUST_TOOLCHAIN`) e versione di cargo-nextest della CI (`NEXTEST_VERSION`). Le immagini Docker sono quelle di `asterisk-build/versions.env`. |
 | `yggdrasil.service` | La unit systemd, copiata nel tarball. |
@@ -52,12 +52,15 @@ YGGDRASIL_SIGNING_KEY=/percorso/chiave.priv packaging/build-release.sh
 Artefatti in `packaging/dist/` (git-ignored):
 
 - `yggdrasil-VERSIONE-linux-x86_64.tar.gz`: tarball firmato (firma ed25519 in coda al flusso
-  gzip). Contiene cinque file: `VERSION`, `yggdrasil` (binario), `yggdrasil.service`,
-  `yggdrasil.openrc` e `yggdrasil-openrc-launcher.sh`, con proprietario 0/0, ordine dei file e
+  gzip). Contiene sei file: `VERSION`, `muspell` (l'esecutore isolato degli script, ADR-0008,
+  0755), `yggdrasil` (binario), `yggdrasil.service`, `yggdrasil.openrc` e
+  `yggdrasil-openrc-launcher.sh`, con proprietario 0/0, ordine dei file e
   mtime fissi (`SOURCE_DATE_EPOCH`, altrimenti la data dell'ultimo commit) e gzip senza nome e
   data. Pesa circa 22,2 MB (22160285 byte nella build del 2026-10-24, con le pagine di
   gestione; 13,8 MB il 2026-10-16 con la sola UI di Fase 0), il binario circa 72,5 MB
   (72537744 byte; 38,9 MB il 2026-10-16, 27,7 MB prima della UI, che incorpora sito e font);
+  `muspell` pesa circa 2,4 MB (2424568 byte il 2026-12-18) e aggiunge al tarball circa 1 MB
+  compresso;
 - `yggdrasil-sign-linux-x86_64` e `yggdrasil-sign-linux-x86_64.sha256`: lo strumento che
   `install.sh` usa per verificare la firma, con il suo SHA-256;
 - `tools/`: `yggdrasil-sign`, `yggdrasil-asterisk-config` e `yggdrasil-ari-ping`, statici, che
@@ -65,7 +68,7 @@ Artefatti in `packaging/dist/` (git-ignored):
   test di Asterisk richiede che `build-release.sh` sia già stato eseguito;
 - `cache/` (circa 2,5 GB): rustup, cargo e target della build, per le build successive.
 
-Tutti i binari (`yggdrasil`, `yggdrasil-sign` e i tre di `tools/`) sono collegati in modo
+Tutti i binari (`yggdrasil`, `muspell`, `yggdrasil-sign` e i tre di `tools/`) sono collegati in modo
 statico con musl (`x86_64-unknown-linux-musl`): nessun interprete dinamico e nessuna libreria
 richiesta, quindi nessuna dipendenza dalla libc del sistema. La build lo verifica con
 `readelf` (nessun `INTERP`, nessun `NEEDED`) su ogni binario prima di copiarlo, e fallisce
@@ -281,12 +284,14 @@ Passi, nell'ordine:
    script esce con 1 e il sistema non è stato modificato; la directory temporanea viene
    rimossa;
 5. estrazione in una directory temporanea (`--no-same-owner`: il proprietario scritto nel
-   tarball non conta) e controllo che i cinque file siano regolari;
+   tarball non conta) e controllo che i sei file siano regolari;
 6. utente di sistema `yggdrasil` (shell senza login), con `useradd` oppure con `adduser` di
    BusyBox, stessi attributi;
-7. directory; binario in `versions/VERSIONE/` e symlink `current`, creati come utente
-   `yggdrasil` (vedi "Regola dei proprietari"); controllo, da root e in sola lettura, che
-   `/var/lib/yggdrasil/current/yggdrasil` sia un file regolare eseguibile dentro `versions/`;
+7. directory; `muspell` e poi il binario in `versions/VERSIONE/` e symlink `current`, creati
+   come utente `yggdrasil` (vedi "Regola dei proprietari"): `muspell` è al suo posto prima che
+   `current` passi alla versione; controllo, da root e in sola lettura, che
+   `/var/lib/yggdrasil/current/yggdrasil` sia un file regolare eseguibile dentro `versions/` e
+   che `muspell` accanto a lui sia un file regolare eseguibile;
 8. `yggdrasil.env` (chiave di sessione casuale e URI di MongoDB) e `config.toml`, solo se non
    esistono già;
 9. servizio: con systemd la unit in `/etc/systemd/system`, `daemon-reload` e `enable`; con
@@ -310,6 +315,7 @@ File e directory creati:
 | `/var/lib/yggdrasil` | yggdrasil:yggdrasil | 0750 |
 | `/var/lib/yggdrasil/versions`, `versions/VERSIONE` | yggdrasil:yggdrasil | 0755 |
 | `/var/lib/yggdrasil/versions/VERSIONE/yggdrasil` | yggdrasil:yggdrasil | 0755 |
+| `/var/lib/yggdrasil/versions/VERSIONE/muspell` | yggdrasil:yggdrasil | 0755 |
 | `/var/lib/yggdrasil/current` | symlink a `versions/VERSIONE`, di yggdrasil | |
 | `/var/lib/yggdrasil/asterisk` | yggdrasil:yggdrasil | 0750 |
 | `/etc/yggdrasil` | root:yggdrasil | 0750 |
@@ -2011,6 +2017,15 @@ git l'archivio `asterisk-build/dist/asterisk-22.11.0-linux-x86_64.tar.gz` (ignor
 va collegato da quello del checkout principale (`ln -f`), altrimenti lo script esce subito con
 «artefatto mancante». Due esecuzioni possono girare insieme: container, rete e immagini hanno
 il PID nel nome e non pubblicano porte.
+
+Dopo il test nel container, se è verde, `install-test.sh` controlla `muspell` (qualunque
+`E2E_SECTIONS`): `/var/lib/yggdrasil/current/muspell` risolve dentro `versions/` in un file
+regolare eseguibile `yggdrasil:yggdrasil 755`, e `muspell probe` eseguito come utente
+`yggdrasil` (`runuser` e `env -i`, stdout in una pipe) riceve un `init` con
+`/etc/passwd` da aprire, risponde `ready` con Landlock ABI ≥ 1, `seccomp` e `no_new_privs`,
+`/etc/passwd` rifiutato con `EACCES`, e muore per SIGSYS (codice 159) al `socket()` finale.
+Prova il kernel dell'host, che il container `--privileged` condivide; un kernel senza Landlock
+fa fallire il test.
 
 Variabili facoltative: `YGGDRASIL_INSTALL_TEST_MODE` (sotto); `YGGDRASIL_RELEASE_VERSION`
 (quale tarball); `YGGDRASIL_ARTIFACTS_DIR`, una directory da cui prendere tarball, strumento e
