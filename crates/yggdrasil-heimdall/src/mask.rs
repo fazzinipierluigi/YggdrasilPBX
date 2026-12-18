@@ -65,13 +65,15 @@ pub fn mask_secrets<'a>(text: &str, secrets: impl IntoIterator<Item = &'a Secret
             value
         ));
         let basic = Zeroizing::new(STANDARD.encode(basic_raw.as_bytes()));
-        find_all(&raw.bytes, basic.as_bytes(), |start, end| {
-            ranges.push(raw.span(start, end));
-        });
-        for form in std::iter::once(&raw).chain(&forms) {
-            find_all(&form.bytes, value.as_bytes(), |start, end| {
-                ranges.push(form.span(start, end));
-            });
+        // Il valore e il base64 di `basic` (l'unica forma derivata) passano
+        // per le stesse forme: un'intestazione `Authorization` rimandata
+        // JSON-escaped o percent-encoded si maschera come il valore.
+        for needle in [value.as_bytes(), basic.as_bytes()] {
+            for form in std::iter::once(&raw).chain(&forms) {
+                find_all(&form.bytes, needle, |start, end| {
+                    ranges.push(form.span(start, end));
+                });
+            }
         }
     }
     replace_ranges(text, ranges)
@@ -438,6 +440,26 @@ mod tests {
         let s = secret(None, "a/b+c");
         for text in ["a%2Fb\\u002Bc", "a\\/b%2bc", "a%5C%2Fb%2Bc", "a%5cu002fb+c"] {
             assert_eq!(mask_secret(text, &s), "***", "{text}");
+        }
+    }
+
+    /// Il base64 di `basic` rimandato JSON-escaped (`\/`, `\u002B`) o
+    /// percent-encoded (`%2B`, `%2F`) si maschera come il valore.
+    #[test]
+    fn masks_basic_base64_in_every_form() {
+        let s = secret(Some("mario"), "p100\u{fe}\u{ff}?");
+        let b64 = STANDARD.encode("mario:p100\u{fe}\u{ff}?");
+        assert_eq!(b64, "bWFyaW86cDEwMMO+w78/");
+        for text in [
+            r#"{"auth":"Basic bWFyaW86cDEwMMO+w78\/"}"#,
+            r#"{"auth":"Basic bWFyaW86cDEwMMO\u002Bw78\/"}"#,
+            "auth=Basic%20bWFyaW86cDEwMMO%2Bw78%2F",
+            "auth=Basic+bWFyaW86cDEwMMO%2bw78%2f",
+            "auth=Basic bWFyaW86cDEwMMO%2Bw78\\/",
+        ] {
+            let masked = mask_secret(text, &s);
+            assert!(masked.contains("***"), "{text}: {masked}");
+            assert!(!masked.contains("bWFyaW86"), "{text}: {masked}");
         }
     }
 
