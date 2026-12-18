@@ -293,12 +293,12 @@ Scelte che la spec lascia aperte, nel formato della spec (§30). Numerate `P`.
 - Consumes: Task 10 (`ScriptsBackend`).
 - Produces: le 7 operazioni dei Valori; `FieldKind::Multiline` (P9); schermata «Script» accanto a «Instradamenti dinamici» (§24, senza le voci 4b); passo `script` nell'albero; riquadro dell'isolamento non disponibile; «script» nell'elenco «usato da» del portafoglio.
 
-- [ ] **Step 1: Test.** `op_name_is_the_wire_tag_for_every_variant` (+7); gemello del filtro dei nomi per `script*`; `tui_scripts_requires_module` e `tui_scripts_rows` nel canale; schermata: `multiline_field_edits_and_scrolls`, `script_editor_shows_sandbox_notice`, `credentials_read_only_without_vault_write`, `flow_tree_edits_script_step`.
-- [ ] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-tui script protocol form` e `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server tui_channel tui_contract`. Atteso: FAIL.
-- [ ] **Step 3: Implementare.**
-- [ ] **Step 4: Eseguire e vedere passare.** Gli stessi comandi, più `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-tui actuator dynamic_route`. Atteso: PASS.
-- [ ] **Step 5: fmt e clippy puliti**
-- [ ] **Step 6: Commit.** `feat(tui): schermata Script e campo multilinea`
+- [x] **Step 1: Test.** `op_name_is_the_wire_tag_for_every_variant` (+7); gemello del filtro dei nomi per `script*`; `tui_scripts_requires_module` e `tui_scripts_rows` nel canale; schermata: `multiline_field_edits_and_scrolls`, `script_editor_shows_sandbox_notice`, `credentials_read_only_without_vault_write`, `flow_tree_edits_script_step`.
+- [x] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-tui script protocol form` e `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server tui_channel tui_contract`. Atteso: FAIL.
+- [x] **Step 3: Implementare.**
+- [x] **Step 4: Eseguire e vedere passare.** Gli stessi comandi, più `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-tui actuator dynamic_route`. Atteso: PASS.
+- [x] **Step 5: fmt e clippy puliti**
+- [x] **Step 6: Commit.** `feat(tui): schermata Script e campo multilinea`
 
 ### Task 12: Prova end-to-end f5d, casi 1-22 (dopo i Task 8 e 11)
 
