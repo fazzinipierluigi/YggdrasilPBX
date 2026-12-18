@@ -40,7 +40,10 @@ use yggdrasil_heimdall::engine::{RunEnd, RunInput, run};
 use yggdrasil_heimdall::error::StepErrorCode;
 use yggdrasil_heimdall::exten::goto_exten;
 use yggdrasil_heimdall::limits::SAFETY_MARGIN_S;
-use yggdrasil_heimdall::runs::{FlowKind, FlowRef, FlowRun, RunOutcome, finish_run, start_run};
+use yggdrasil_heimdall::ports::{ScriptFailure, ScriptOutcome, ScriptPort, ScriptRun};
+use yggdrasil_heimdall::runs::{
+    FlowKind, FlowRef, FlowRun, RunOutcome, ScriptErrorRecord, ScriptRecord, finish_run, start_run,
+};
 use yggdrasil_heimdall::vars::Predefined;
 use yggdrasil_telephony::actuator::find_actuator;
 use yggdrasil_telephony::config_gen_actuators::{
@@ -53,6 +56,39 @@ use yggdrasil_wire::destination::Destination;
 use yggdrasil_wire::flow::Step;
 
 const TIMEOUT_VAR: &str = "TIMEOUT(absolute)";
+
+/// Porta degli script finché `ServerScripts` non c'è (Ruling P5 del piano
+/// degli script): ogni passo `script` fallisce subito con `sandbox`, senza
+/// avviare processi (fail closed anche a metà del pezzo).
+struct UnavailableScripts;
+
+impl ScriptPort for UnavailableScripts {
+    fn run(
+        &self,
+        request: ScriptRun,
+        _timeout: Duration,
+    ) -> futures::future::BoxFuture<'_, Result<ScriptOutcome, ScriptFailure>> {
+        Box::pin(async move {
+            Err(ScriptFailure {
+                code: StepErrorCode::Sandbox,
+                record: ScriptRecord {
+                    id: request.script_id,
+                    name: String::new(),
+                    revision: 0,
+                    sha: String::new(),
+                    http: Vec::new(),
+                    exec: Vec::new(),
+                    logs: Vec::new(),
+                    error: Some(ScriptErrorRecord {
+                        kind: "sandbox".to_string(),
+                        message: None,
+                        line: None,
+                    }),
+                },
+            })
+        })
+    }
+}
 /// Oltre questo tempo la lettura di tenant e flusso è vicina alla scadenza
 /// di `s` ([`ENTRY_TIMEOUT_S`]): un `warn`.
 const SLOW_ADMIT: Duration = Duration::from_secs(2);
@@ -270,7 +306,7 @@ async fn session(
                 predefined,
                 needs_answer: !answered,
             };
-            run(input, &call, &http, &secrets).await
+            run(input, &call, &http, &secrets, &UnavailableScripts).await
         }
     };
 

@@ -190,6 +190,16 @@ mod tests {
         assert_eq!(SCRIPT_EXIT_GRACE_MS, 200);
     }
 
+    /// Il predefinito di `timeout_s` letto da `yggdrasil-wire` è quello del
+    /// motore.
+    #[test]
+    fn script_default_timeout_matches_wire() {
+        assert_eq!(
+            yggdrasil_wire::flow::DEFAULT_SCRIPT_TIMEOUT_S,
+            DEFAULT_SCRIPT_TIMEOUT_S
+        );
+    }
+
     #[test]
     fn limits_are_the_documented_ones() {
         assert_eq!(MAX_STEPS, 100);

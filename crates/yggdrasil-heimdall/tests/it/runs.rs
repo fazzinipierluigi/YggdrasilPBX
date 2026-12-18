@@ -16,7 +16,9 @@ use yggdrasil_heimdall::compile::{Mode, compile};
 use yggdrasil_heimdall::engine::{RunEnd, RunInput, run};
 use yggdrasil_heimdall::error::StepErrorCode;
 use yggdrasil_heimdall::http::{HttpReply, PreparedRequest};
-use yggdrasil_heimdall::ports::{CallError, CallPort, HttpPort, SecretPort};
+use yggdrasil_heimdall::ports::{
+    CallError, CallPort, HttpPort, ScriptFailure, ScriptOutcome, ScriptPort, ScriptRun, SecretPort,
+};
 use yggdrasil_heimdall::runs::{
     FLOW_RUNS_COLLECTION, FlowFilter, FlowRef, FlowRun, HttpRecord, RunOutcome, StepRecord,
     StepResult, VarRecord, finish_run, get_run, interrupt_running, list_runs, start_run,
@@ -89,6 +91,19 @@ impl SecretPort for Secrets {
     }
 }
 
+/// Nessuno script in questi test: la porta non viene mai chiamata.
+struct NoScripts;
+
+impl ScriptPort for NoScripts {
+    fn run(
+        &self,
+        _: ScriptRun,
+        _: Duration,
+    ) -> BoxFuture<'_, Result<ScriptOutcome, ScriptFailure>> {
+        Box::pin(async { unreachable!("nessun passo script nei test del registro") })
+    }
+}
+
 fn flow_ref(id: ObjectId) -> FlowRef {
     FlowRef {
         kind: "actuator".into(),
@@ -153,7 +168,7 @@ async fn logged_run(fx: &Fixture, body: String, with_body: bool) -> FlowRun {
         },
         needs_answer: false,
     };
-    let (end, records) = run(input, &Call, &Echo(body), &Secrets).await;
+    let (end, records) = run(input, &Call, &Echo(body), &Secrets, &NoScripts).await;
     assert_eq!(end, RunEnd::Completed);
     let mut doc = run_doc(flow.id, 1_700_000_000_000, RunOutcome::Running);
     doc.flow = flow;

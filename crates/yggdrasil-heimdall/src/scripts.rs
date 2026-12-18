@@ -1,16 +1,20 @@
 //! Collezione `scripts` del tenant (spec degli script, §13, §21): forma del
-//! documento e migrazione 2 (indice unico sul nome). Il CRUD, con
-//! `code_sha256` e `revision` calcolati qui, arriva col passo nel motore.
+//! documento, migrazione 2 (indice unico sul nome) e CRUD, con
+//! `code_sha256` e `revision` calcolati qui. Campi, permessi, segreti e
+//! sintassi si validano nel servizio; i riferimenti dai passi (`in_use`) li
+//! controlla telephony prima di [`delete_script`].
 
+use crate::limits::MAX_SCRIPTS_PER_TENANT;
 use crate::runs::{INDEX_NOT_FOUND, NAMESPACE_NOT_FOUND};
 use futures::future::BoxFuture;
 use mongodb::bson::oid::ObjectId;
 use mongodb::bson::{DateTime, Document, doc};
 use mongodb::options::IndexOptions;
-use mongodb::{Database, IndexModel};
+use mongodb::{Collection, Database, IndexModel};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::fmt;
-use yggdrasil_db::DbError;
+use yggdrasil_db::{DbError, collect_sorted, is_duplicate_key_error};
 use yggdrasil_wire::scripts::{CredentialGrant, ExecGrant, Language, NetworkGrant};
 
 pub const SCRIPTS_COLLECTION: &str = "scripts";
@@ -56,6 +60,185 @@ impl fmt::Debug for Script {
             .field("exec", &self.exec.len())
             .finish()
     }
+}
+
+/// I campi di uno script scelti da chi lo scrive: `id`, `code_sha256`,
+/// `revision` e date li decide [`create_script`] o [`update_script`].
+/// `Debug` scritto a mano: mai il codice.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ScriptDraft {
+    pub name: String,
+    pub description: String,
+    pub language: Language,
+    pub code: String,
+    pub network: Vec<NetworkGrant>,
+    pub credentials: Vec<CredentialGrant>,
+    pub exec: Vec<ExecGrant>,
+}
+
+impl fmt::Debug for ScriptDraft {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ScriptDraft")
+            .field("name", &self.name)
+            .field("language", &self.language)
+            .field("code", &format_args!("<{} byte>", self.code.len()))
+            .field("network", &self.network.len())
+            .field("credentials", &self.credentials.len())
+            .field("exec", &self.exec.len())
+            .finish()
+    }
+}
+
+/// Errore del CRUD degli script. Il testo è nostro: quello di MongoDB resta
+/// in [`DbError`], che il servizio annota a livello `debug`.
+#[derive(Debug)]
+pub enum ScriptsError {
+    /// Un altro script del tenant ha già questo nome.
+    NameTaken,
+    /// Il tenant ha già [`MAX_SCRIPTS_PER_TENANT`] script.
+    Limit,
+    Db(DbError),
+}
+
+impl fmt::Display for ScriptsError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ScriptsError::NameTaken => f.write_str("esiste già uno script con questo nome"),
+            ScriptsError::Limit => write!(f, "al più {MAX_SCRIPTS_PER_TENANT} script per tenant"),
+            ScriptsError::Db(_) => f.write_str("errore del database degli script"),
+        }
+    }
+}
+
+impl std::error::Error for ScriptsError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            ScriptsError::Db(error) => Some(error),
+            ScriptsError::NameTaken | ScriptsError::Limit => None,
+        }
+    }
+}
+
+impl From<DbError> for ScriptsError {
+    fn from(error: DbError) -> ScriptsError {
+        ScriptsError::Db(error)
+    }
+}
+
+impl From<mongodb::error::Error> for ScriptsError {
+    fn from(error: mongodb::error::Error) -> ScriptsError {
+        if is_duplicate_key_error(&error) {
+            ScriptsError::NameTaken
+        } else {
+            ScriptsError::Db(error.into())
+        }
+    }
+}
+
+fn scripts(db: &Database) -> Collection<Script> {
+    db.collection::<Script>(SCRIPTS_COLLECTION)
+}
+
+/// SHA-256 esadecimale (minuscolo) dei byte esatti di `code`.
+pub fn code_sha256(code: &str) -> String {
+    Sha256::digest(code.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// Lo script con `_id` uguale a `id`, se c'è.
+pub async fn find_script(db: &Database, id: &ObjectId) -> Result<Option<Script>, DbError> {
+    Ok(scripts(db).find_one(doc! { "_id": id }).await?)
+}
+
+/// Lo script di nome `name`, se c'è.
+pub async fn find_script_by_name(db: &Database, name: &str) -> Result<Option<Script>, DbError> {
+    Ok(scripts(db).find_one(doc! { "name": name }).await?)
+}
+
+/// Gli script del tenant per nome.
+pub async fn list_scripts(db: &Database) -> Result<Vec<Script>, DbError> {
+    Ok(collect_sorted(&scripts(db), doc! {}, doc! { "name": 1 }).await?)
+}
+
+/// Quanti script ha il tenant.
+pub async fn count_scripts(db: &Database) -> Result<u64, DbError> {
+    Ok(scripts(db).count_documents(doc! {}).await?)
+}
+
+/// Crea lo script con revisione 1. `Limit` oltre
+/// [`MAX_SCRIPTS_PER_TENANT`]; `NameTaken` se il nome c'è già (indice unico
+/// della migrazione 2).
+pub async fn create_script(
+    db: &Database,
+    draft: &ScriptDraft,
+    by: &str,
+) -> Result<Script, ScriptsError> {
+    if count_scripts(db).await? >= MAX_SCRIPTS_PER_TENANT as u64 {
+        return Err(ScriptsError::Limit);
+    }
+    let now = DateTime::now();
+    let script = Script {
+        id: ObjectId::new(),
+        name: draft.name.clone(),
+        description: draft.description.clone(),
+        language: draft.language,
+        code: draft.code.clone(),
+        code_sha256: code_sha256(&draft.code),
+        revision: 1,
+        network: draft.network.clone(),
+        credentials: draft.credentials.clone(),
+        exec: draft.exec.clone(),
+        created_at: now,
+        updated_at: now,
+        updated_by: by.to_string(),
+    };
+    scripts(db).insert_one(&script).await?;
+    Ok(script)
+}
+
+/// Sostituisce i campi di `draft` nello script `id`: la revisione sale di
+/// uno solo se `code` cambia (byte esatti), `created_at` resta. `None` se lo
+/// script non c'è; `NameTaken` se il nome nuovo è di un altro script.
+pub async fn update_script(
+    db: &Database,
+    id: &ObjectId,
+    draft: &ScriptDraft,
+    by: &str,
+) -> Result<Option<Script>, ScriptsError> {
+    let Some(current) = find_script(db, id).await? else {
+        return Ok(None);
+    };
+    let code_changed = current.code != draft.code;
+    let script = Script {
+        id: current.id,
+        name: draft.name.clone(),
+        description: draft.description.clone(),
+        language: draft.language,
+        code: draft.code.clone(),
+        code_sha256: code_sha256(&draft.code),
+        revision: if code_changed {
+            current.revision.saturating_add(1)
+        } else {
+            current.revision
+        },
+        network: draft.network.clone(),
+        credentials: draft.credentials.clone(),
+        exec: draft.exec.clone(),
+        created_at: current.created_at,
+        updated_at: DateTime::now(),
+        updated_by: by.to_string(),
+    };
+    let result = scripts(db).replace_one(doc! { "_id": id }, &script).await?;
+    Ok((result.matched_count > 0).then_some(script))
+}
+
+/// Cancella lo script; `false` se non c'è. Chi lo usa (`in_use`) lo
+/// controlla il servizio prima, con i riferimenti di telephony.
+pub async fn delete_script(db: &Database, id: &ObjectId) -> Result<bool, DbError> {
+    let result = scripts(db).delete_one(doc! { "_id": id }).await?;
+    Ok(result.deleted_count > 0)
 }
 
 /// Migrazione 2: indice unico su `name`.
