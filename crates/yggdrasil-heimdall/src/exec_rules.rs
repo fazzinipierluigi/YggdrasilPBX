@@ -126,6 +126,12 @@ fn valid_identifier(value: &str) -> bool {
 }
 
 fn build_pattern(pattern: &str) -> Result<Regex, regex::Error> {
+    // Il testo da solo dev'essere un'espressione completa: senza questo,
+    // parentesi sbilanciate (`x)|(y`, `x)(?m)(y`) uscirebbero dal gruppo
+    // di ancoraggio.
+    RegexBuilder::new(pattern)
+        .size_limit(PATTERN_SIZE_LIMIT)
+        .build()?;
     RegexBuilder::new(&format!("^(?:{pattern})$"))
         .size_limit(PATTERN_SIZE_LIMIT)
         .build()
@@ -232,20 +238,29 @@ pub struct CompiledArgs {
     rules: Vec<CompiledRule>,
 }
 
-/// Compila le regole; `Err(indice)` alla prima non valida o fuori limite.
-pub fn compile_rules(args: &[ArgRule]) -> Result<CompiledArgs, usize> {
+/// Perché le regole non si compilano.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompileError {
+    /// Più di 16 regole.
+    TooMany,
+    /// La regola con questo indice non è valida o è fuori limite.
+    Rule(usize),
+}
+
+/// Compila le regole.
+pub fn compile_rules(args: &[ArgRule]) -> Result<CompiledArgs, CompileError> {
     if args.len() > MAX_ARG_RULES {
-        return Err(MAX_ARG_RULES);
+        return Err(CompileError::TooMany);
     }
     let mut rules = Vec::with_capacity(args.len());
     for (index, rule) in args.iter().enumerate() {
         if arg_rule_issue(rule).is_some() {
-            return Err(index);
+            return Err(CompileError::Rule(index));
         }
         rules.push(match rule {
             ArgRule::Literal(text) => CompiledRule::Literal(text.clone()),
             ArgRule::Pattern(text) => {
-                CompiledRule::Pattern(build_pattern(text).map_err(|_| index)?)
+                CompiledRule::Pattern(build_pattern(text).map_err(|_| CompileError::Rule(index))?)
             }
         });
     }
@@ -275,8 +290,9 @@ pub fn request_sha256(req: &ExecGrant) -> String {
         args: req.args.clone(),
         read_paths: req.read_paths.clone(),
     };
-    // La serializzazione di stringhe e liste non può fallire.
-    let text = serde_json::to_string(&canonical).unwrap_or_default();
+    // La serializzazione di stringhe e liste non può fallire; in ogni caso
+    // il testo non è mai vuoto, così non si calcola l'impronta di niente.
+    let text = serde_json::to_string(&canonical).unwrap_or_else(|_| format!("{canonical:?}"));
     Sha256::digest(text.as_bytes())
         .iter()
         .map(|byte| format!("{byte:02x}"))
@@ -401,7 +417,7 @@ mod tests {
                 ArgRule::Pattern("(".to_string())
             ])
             .err(),
-            Some(1)
+            Some(CompileError::Rule(1))
         );
 
         let mut request = grant();
@@ -409,7 +425,7 @@ mod tests {
         assert_eq!(paths(&rows(request)), ["exec.0.args.0"]);
         assert_eq!(
             compile_rules(&[ArgRule::Pattern("(\\pL{20}){10}".to_string())]).err(),
-            Some(0)
+            Some(CompileError::Rule(0))
         );
     }
 
@@ -456,6 +472,30 @@ mod tests {
         assert!(rules.matches(&one("12")));
         assert!(!rules.matches(&one("1\n2")));
         assert!(!rules.matches(&one("1\n")));
+    }
+
+    #[test]
+    fn unbalanced_parentheses_rejected() {
+        for bad in ["x)|(y", "x)(?m)(y", "a)|(.*"] {
+            let mut request = grant();
+            request.args = vec![ArgRule::Pattern(bad.to_string())];
+            assert_eq!(paths(&rows(request)), ["exec.0.args.0"], "{bad}");
+            assert_eq!(
+                compile_rules(&[ArgRule::Pattern(bad.to_string())]).err(),
+                Some(CompileError::Rule(0)),
+                "{bad}"
+            );
+        }
+        let valid = pattern("(a|b)[0-9]+");
+        assert!(valid.matches(&one("a12")));
+        assert!(!valid.matches(&one("xa12")));
+        assert!(!valid.matches(&one("a12\n")));
+    }
+
+    #[test]
+    fn too_many_rules_is_its_own_error() {
+        let rules = vec![ArgRule::Literal("x".to_string()); 17];
+        assert_eq!(compile_rules(&rules).err(), Some(CompileError::TooMany));
     }
 
     #[test]
