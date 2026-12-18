@@ -123,6 +123,9 @@ struct Inner {
     status: RwLock<SandboxStatus>,
     /// Una sonda alla volta.
     probing: tokio::sync::Mutex<()>,
+    /// Segnalato quando l'isolamento passa da disponibile a non
+    /// disponibile: il ciclo periodico riparte dai ritentativi brevi.
+    lost: tokio::sync::Notify,
 }
 
 /// Stato dell'isolamento condiviso da passi, controllo 19 e v1.
@@ -148,6 +151,7 @@ impl SandboxState {
                 master_key,
                 status: RwLock::new(SandboxStatus::not_checked()),
                 probing: tokio::sync::Mutex::new(()),
+                lost: tokio::sync::Notify::new(),
             }),
         }
     }
@@ -179,6 +183,9 @@ impl SandboxState {
                 .unwrap_or_else(PoisonError::into_inner),
             status.clone(),
         );
+        if previous.available && !status.available {
+            self.inner.lost.notify_one();
+        }
         if previous.available != status.available || previous.reason != status.reason {
             match (&status.abi, &status.reason) {
                 (Some(abi), _) if status.available => {
@@ -197,20 +204,37 @@ impl SandboxState {
     /// script §10.5), poi a [`next_probe_delay`], fino a `shutdown`. Fino a
     /// una sonda riuscita gli script non girano.
     pub async fn run_periodic(self, shutdown: CancellationToken) {
+        self.periodic(shutdown, true).await;
+    }
+
+    /// Il ciclo di [`Self::run_periodic`]; senza `probe_first` parte
+    /// dall'attesa dopo una sonda riuscita.
+    async fn periodic(self, shutdown: CancellationToken, probe_first: bool) {
         let mut failures = 0u32;
+        let mut probe_next = probe_first;
         loop {
-            let status = tokio::select! {
-                () = shutdown.cancelled() => return,
-                status = self.probe_now() => status,
-            };
-            failures = if status.available {
-                0
-            } else {
-                failures.saturating_add(1)
-            };
-            tokio::select! {
-                () = shutdown.cancelled() => return,
-                () = tokio::time::sleep(next_probe_delay(failures)) => {}
+            if probe_next {
+                let status = tokio::select! {
+                    () = shutdown.cancelled() => return,
+                    status = self.probe_now() => status,
+                };
+                failures = if status.available {
+                    0
+                } else {
+                    failures.saturating_add(1)
+                };
+            }
+            probe_next = true;
+            // Una sonda fallita fuori dal ciclo (controllo di sicurezza)
+            // dopo una riuscita: si ritenta dopo 1, 5 e 30 minuti, non
+            // dopo 6 ore. Una notifica lasciata dalla sonda del ciclo
+            // stesso porta allo stesso conteggio.
+            loop {
+                tokio::select! {
+                    () = shutdown.cancelled() => return,
+                    () = tokio::time::sleep(next_probe_delay(failures)) => break,
+                    () = self.inner.lost.notified() => failures = 1,
+                }
             }
         }
     }
@@ -378,6 +402,43 @@ mod tests {
                 .await
                 .is_ok()
         );
+    }
+
+    /// Una sonda fallita fuori dal ciclo (per esempio da `check-security`)
+    /// dopo una riuscita fa ripartire i ritentativi a 1 minuto, invece di
+    /// lasciare gli script spenti fino alla sonda delle 6 ore.
+    #[tokio::test(start_paused = true)]
+    async fn outside_failure_restarts_retries() {
+        let state = SandboxState::new(PathBuf::from("/nonexistent/muspell"), PathBuf::new());
+        let sentinel = SandboxStatus::ok(9);
+        let set = |status: &SandboxStatus| {
+            *state
+                .inner
+                .status
+                .write()
+                .unwrap_or_else(PoisonError::into_inner) = status.clone();
+        };
+        // Il ciclo ha appena visto una sonda riuscita e dorme 6 ore.
+        set(&sentinel);
+        let shutdown = CancellationToken::new();
+        let task = tokio::spawn(state.clone().periodic(shutdown.clone(), false));
+        tokio::task::yield_now().await;
+        // Il controllo di sicurezza fa una sonda che fallisce.
+        let failed = state.probe_now().await;
+        assert!(!failed.available);
+        // Il segnaposto mostra se il ciclo ha sondato di nuovo.
+        set(&sentinel);
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        assert_eq!(state.status(), sentinel, "sonda prima del primo ritardo");
+        tokio::time::sleep(Duration::from_secs(31)).await;
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        let status = state.status();
+        assert!(!status.available, "nessun ritentativo entro 1 minuto");
+        assert_eq!(status.reason.as_deref(), Some(MISSING));
+        shutdown.cancel();
+        assert!(task.await.is_ok());
     }
 
     #[test]
