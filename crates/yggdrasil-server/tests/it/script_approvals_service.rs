@@ -202,7 +202,7 @@ async fn detail_without_current_code_hides_it_and_supersedes() {
     assert_eq!(detail.code, None);
     assert!(!detail.code_current);
     assert_eq!(detail.approval.status, ApprovalStatus::Superseded);
-    // Un record già `approved` non cambia stato dal solo dettaglio.
+    // Una seconda lettura lo trova ancora `superseded`.
     let again = approvals::get(&ax.fx.state, &id).await.unwrap();
     assert_eq!(again.approval.status, ApprovalStatus::Superseded);
 }
@@ -432,4 +432,41 @@ async fn audit_names_and_subject() {
     for secret in ["/usr/bin", "--varco", "\"ok\"", CODE] {
         assert!(!dump.contains(secret), "{secret} in {dump}");
     }
+}
+
+#[tokio::test]
+async fn approve_after_tenant_patch_is_superseded() {
+    let ax = ax().await;
+    let script = ax.script("apri", "/usr/bin/echo").await;
+    let id = ax.only().await;
+    let detail = approvals::get(&ax.fx.state, &id).await.unwrap();
+    assert!(detail.code_current);
+    // Il tenant salva un codice nuovo dal servizio, fra dettaglio e decisione.
+    let patch: scripts::ScriptPatchInput =
+        serde_json::from_value(json!({"code": "function main(vars) { return null; } // 2"}))
+            .unwrap();
+    scripts::update(
+        &ax.fx.state,
+        &ax.fx.tenant,
+        &ax.admin,
+        &script,
+        patch,
+        false,
+    )
+    .await
+    .unwrap();
+    for refuse in [false, true] {
+        let error = if refuse {
+            approvals::refuse(&ax.fx.state, &ax.ctx, &id, "no".to_string()).await
+        } else {
+            approvals::approve(&ax.fx.state, &ax.ctx, &id, None).await
+        }
+        .unwrap_err();
+        assert_eq!(conflict_field(error), "superseded");
+    }
+    let superseded = approvals::list(&ax.fx.state, ApprovalStatus::Superseded, page())
+        .await
+        .unwrap();
+    assert_eq!(superseded.items.len(), 1);
+    assert_eq!(superseded.items[0].id, id);
 }

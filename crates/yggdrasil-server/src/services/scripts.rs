@@ -82,8 +82,8 @@ const MODE_READ: &str = "Modalità «read» non ammessa: le credenziali non sono
 script (si usano solo come intestazione, «basic» o parametro).";
 const PBX_API: &str = "Le API del centralino per gli script arrivano con gli agenti (Fase 6).";
 const FS: &str = "L'accesso ai file non è disponibile per gli script.";
-const EXEC_REQUESTS_UNAVAILABLE: &str = "Le richieste di programmi non sono state registrate: \
-riprova a salvare fra poco.";
+const EXEC_REQUESTS_UNAVAILABLE: &str = "Lo script è salvato, ma le richieste di programmi non sono \
+registrate: apri lo script e salvalo di nuovo.";
 const EXEC_STATE_UNAVAILABLE: &str = "Lo stato delle richieste di programmi non è disponibile: \
 riprova fra poco.";
 const CHECK_BUSY: &str = "Troppi script in esecuzione: riprova la verifica fra poco.";
@@ -1066,12 +1066,17 @@ pub async fn create(
     validate_draft(&draft)?;
     draft.unchecked = check_for_save(state, tenant, &draft.code).await?;
     let by = actor.audit_name();
-    let created = with_admin_lock(&tenant.db, async {
+    // La sincronizzazione delle richieste sta nello stesso lock del
+    // salvataggio: due salvataggi insieme non lasciano il codice corrente
+    // senza il suo record. Il suo errore si rende dopo l'audit.
+    let (created, synced) = with_admin_lock(&tenant.db, async {
         ensure_name_free(tenant, &draft.name, None).await?;
         credentials_invalid(secret_rows(tenant, &draft.credentials).await?)?;
-        store::create_script(&tenant.db, &draft, &by)
+        let created = store::create_script(&tenant.db, &draft, &by)
             .await
-            .map_err(store_error)
+            .map_err(store_error)?;
+        let synced = sync_exec(state, tenant, actor, &created).await;
+        Ok((created, synced))
     })
     .await?;
     record_audit(state, tenant, actor, audit::SCRIPT_CREATE, &created.name).await;
@@ -1081,7 +1086,7 @@ pub async fn create(
         created.id.to_hex(),
         created.name
     );
-    sync_exec(state, tenant, actor, &created).await?;
+    synced?;
     detail_of(state, tenant, created).await
 }
 
@@ -1171,17 +1176,19 @@ pub async fn update(
     }
     let by = actor.audit_name();
     let credentials_changed = draft.credentials != before.credentials;
-    let after = with_admin_lock(&tenant.db, async {
+    let (after, synced) = with_admin_lock(&tenant.db, async {
         if draft.name != before.name {
             ensure_name_free(tenant, &draft.name, Some(&before.id)).await?;
         }
         if credentials_changed {
             credentials_invalid(secret_rows(tenant, &draft.credentials).await?)?;
         }
-        update_script_from(&tenant.db, &before, &draft, &by)
+        let after = update_script_from(&tenant.db, &before, &draft, &by)
             .await
             .map_err(store_error)?
-            .ok_or(ServiceError::NotFound)
+            .ok_or(ServiceError::NotFound)?;
+        let synced = sync_exec(state, tenant, actor, &after).await;
+        Ok((after, synced))
     })
     .await?;
     let changed = changed_fields(&before, &after);
@@ -1195,7 +1202,7 @@ pub async fn update(
             after.revision
         );
     }
-    sync_exec(state, tenant, actor, &after).await?;
+    synced?;
     detail_of(state, tenant, after).await
 }
 

@@ -43,12 +43,20 @@ const NOT_PENDING: &str = "L'approvazione non è più in attesa: ricarica l'elen
 const NOT_APPROVED: &str = "Solo un'approvazione già concessa si può revocare: ricarica l'elenco.";
 const SUPERSEDED: &str = "Il codice dello script o la richiesta sono cambiati: l'approvazione \
 non è più quella da decidere.";
+const TENANT_DOWN: &str = "Il database del tenant non ha risposto: riprova fra poco.";
 const STORE_DOWN: &str = "Il database di controllo non ha risposto: riprova fra poco.";
 
 fn control_error(error: impl std::fmt::Display) -> ServiceError {
     tracing::error!("approvazioni exec: {error}");
     ServiceError::Unavailable {
         message: STORE_DOWN.to_string(),
+    }
+}
+
+fn tenant_error(error: impl std::fmt::Display) -> ServiceError {
+    tracing::error!("approvazioni exec, lettura dello script: {error}");
+    ServiceError::Unavailable {
+        message: TENANT_DOWN.to_string(),
     }
 }
 
@@ -124,7 +132,7 @@ async fn current_code(
     let tenant = TenantContext::new(state, slug);
     let Some(script) = find_script(&tenant.db, &script_id)
         .await
-        .map_err(control_error)?
+        .map_err(tenant_error)?
     else {
         return Ok(None);
     };
@@ -153,6 +161,15 @@ async fn supersede(state: &AppState, record: &ExecApproval) -> Result<(), Servic
     .await
     .map_err(control_error)?;
     Ok(())
+}
+
+/// Il conflitto dopo una transizione persa: se nel frattempo il record è
+/// diventato `superseded` è questo, altrimenti `not_pending`.
+async fn lost(state: &AppState, id: &str) -> Result<ServiceError, ServiceError> {
+    Ok(match load(state, id).await?.status {
+        ApprovalStatus::Superseded => conflict("superseded", SUPERSEDED),
+        _ => conflict("not_pending", NOT_PENDING),
+    })
 }
 
 async fn audit(state: &AppState, ctx: &PlatformCtx, action: &str, record: &ExecApproval) {
@@ -255,6 +272,9 @@ pub async fn approve(
 ) -> Result<ExecApprovalView, ServiceError> {
     let note = clean_note(note)?;
     let record = load(state, id).await?;
+    if record.status == ApprovalStatus::Superseded {
+        return Err(conflict("superseded", SUPERSEDED));
+    }
     if record.status != ApprovalStatus::Pending {
         return Err(conflict("not_pending", NOT_PENDING));
     }
@@ -295,7 +315,7 @@ pub async fn approve(
     .await
     .map_err(control_error)?;
     if !won {
-        return Err(conflict("not_pending", NOT_PENDING));
+        return Err(lost(state, id).await?);
     }
     audit(state, ctx, platform_audit::SCRIPT_EXEC_APPROVE, &record).await;
     log_decision(&record, ApprovalStatus::Approved);
@@ -324,7 +344,7 @@ pub async fn refuse(
     .await
     .map_err(control_error)?;
     if !won {
-        return Err(conflict("not_pending", NOT_PENDING));
+        return Err(lost(state, id).await?);
     }
     audit(state, ctx, platform_audit::SCRIPT_EXEC_REFUSE, &record).await;
     log_decision(&record, ApprovalStatus::Refused);

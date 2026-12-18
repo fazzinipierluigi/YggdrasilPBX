@@ -1232,6 +1232,12 @@ async fn sync_failure_is_503_and_retry_resyncs() {
         "{error:?}"
     );
     assert_eq!(error.status().as_u16(), 503);
+    // Il messaggio manda a salvare di nuovo lo script, non a ripetere la
+    // creazione.
+    let ServiceError::Unavailable { message } = &error else {
+        unreachable!()
+    };
+    assert!(message.contains("salvalo di nuovo"), "{message}");
     // Lo script è salvato, senza record.
     let saved = scripts::get(&sx.state, sx.tenant(), &created.id)
         .await
