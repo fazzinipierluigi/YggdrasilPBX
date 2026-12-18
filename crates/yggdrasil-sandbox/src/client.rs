@@ -15,9 +15,9 @@ use std::io;
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::Stdio;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 
 use crate::frame::{self, FrameError};
@@ -39,6 +39,65 @@ pub enum ClientError {
 pub struct ExitInfo {
     pub code: Option<i32>,
     pub signal: Option<i32>,
+}
+
+/// Uscita grezza di un programma del modo `exec` (P16): byte entro il
+/// tetto, `truncated` se uno dei due flussi l'ha superato, `timed_out` se
+/// il gruppo è stato ucciso alla scadenza.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ExecOutput {
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+    pub truncated: bool,
+    pub exit: ExitInfo,
+    pub timed_out: bool,
+}
+
+/// Solo le misure: le uscite del programma non vanno mai nei log.
+impl std::fmt::Debug for ExecOutput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ExecOutput")
+            .field("stdout_bytes", &self.stdout.len())
+            .field("stderr_bytes", &self.stderr.len())
+            .field("truncated", &self.truncated)
+            .field("exit", &self.exit)
+            .field("timed_out", &self.timed_out)
+            .finish()
+    }
+}
+
+/// Legge `reader` fino alla chiusura: tiene al più `cap` byte in `buf` e
+/// scarta il resto (il programma non resta bloccato sulla pipe), segnando
+/// `truncated` appena scarta qualcosa. Un errore di lettura vale come
+/// chiusura.
+async fn drain_capped<R: AsyncRead + Unpin>(
+    reader: Option<&mut R>,
+    buf: &mut Vec<u8>,
+    cap: usize,
+    truncated: &mut bool,
+) {
+    let Some(reader) = reader else {
+        return;
+    };
+    let mut chunk = [0u8; 8192];
+    loop {
+        let n = match reader.read(&mut chunk).await {
+            Ok(0) | Err(_) => return,
+            Ok(n) => n,
+        };
+        let keep = n.min(cap.saturating_sub(buf.len()));
+        buf.extend_from_slice(&chunk[..keep]);
+        if keep < n {
+            *truncated = true;
+        }
+    }
+}
+
+fn exit_info(status: &std::process::ExitStatus) -> ExitInfo {
+    ExitInfo {
+        code: status.code(),
+        signal: status.signal(),
+    }
 }
 
 /// Un processo `muspell` con il suo gruppo.
@@ -134,14 +193,73 @@ impl ScriptChild {
             self.reaped = true;
         }
         match status {
-            Ok(status) => ExitInfo {
-                code: status.code(),
-                signal: status.signal(),
-            },
+            Ok(status) => exit_info(&status),
             Err(_) => ExitInfo {
                 code: None,
                 signal: None,
             },
+        }
+    }
+
+    /// Raccoglie l'uscita di un programma del modo `exec` (dopo `ready`):
+    /// legge stdout e stderr in parallelo fino alla chiusura di entrambi,
+    /// tiene al più `stdout_cap`/`stderr_cap` byte e scarta il resto, poi
+    /// attende l'uscita. Alla scadenza (`deadline`) uccide il gruppo e dà
+    /// `timed_out`. Chiude prima la pipe dei messaggi del server.
+    pub async fn collect_exec(
+        &mut self,
+        stdout_cap: usize,
+        stderr_cap: usize,
+        deadline: Instant,
+    ) -> ExecOutput {
+        let deadline = tokio::time::Instant::from_std(deadline);
+        self.stdin = None;
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let mut out_cut = false;
+        let mut err_cut = false;
+        let read_both = async {
+            tokio::join!(
+                drain_capped(self.stdout.as_mut(), &mut stdout, stdout_cap, &mut out_cut),
+                drain_capped(self.stderr.as_mut(), &mut stderr, stderr_cap, &mut err_cut),
+            )
+        };
+        // Alla scadenza la lettura si ferma: quanto letto resta nei buffer.
+        let mut timed_out = tokio::time::timeout_at(deadline, read_both).await.is_err();
+        let truncated = out_cut || err_cut;
+        self.stdout = None;
+        self.stderr = None;
+        let status = if timed_out {
+            None
+        } else {
+            tokio::time::timeout_at(deadline, self.child.wait())
+                .await
+                .ok()
+        };
+        let status = match status {
+            Some(status) => status,
+            None => {
+                timed_out = true;
+                self.kill_group();
+                self.child.wait().await
+            }
+        };
+        let exit = match status {
+            Ok(status) => {
+                self.reaped = true;
+                exit_info(&status)
+            }
+            Err(_) => ExitInfo {
+                code: None,
+                signal: None,
+            },
+        };
+        ExecOutput {
+            stdout,
+            stderr,
+            truncated,
+            exit,
+            timed_out,
         }
     }
 
@@ -170,7 +288,6 @@ impl Drop for ScriptChild {
 mod tests {
     use super::*;
     use crate::proto::Checked;
-    use std::time::Instant;
 
     fn sh(script: &str) -> ScriptChild {
         ScriptChild::spawn_program(Path::new("/bin/sh"), &["-c", script]).unwrap()
@@ -312,5 +429,77 @@ mod tests {
                 signal: Some(libc::SIGKILL)
             }
         );
+    }
+
+    #[tokio::test]
+    async fn collect_exec_caps_and_drains() {
+        let mut child =
+            sh("head -c 1048576 /dev/zero | tr '\\0' o; head -c 102400 /dev/zero | tr '\\0' e >&2");
+        let started = Instant::now();
+        let out = child
+            .collect_exec(64 * 1024, 16 * 1024, started + Duration::from_secs(10))
+            .await;
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!(out.stdout.len(), 64 * 1024);
+        assert!(out.stdout.iter().all(|b| *b == b'o'));
+        assert_eq!(out.stderr.len(), 16 * 1024);
+        assert!(out.stderr.iter().all(|b| *b == b'e'));
+        assert!(out.truncated);
+        assert!(!out.timed_out);
+        assert_eq!(
+            out.exit,
+            ExitInfo {
+                code: Some(0),
+                signal: None
+            }
+        );
+        // Sotto il tetto: niente `truncated`.
+        let mut child = sh("printf ciao; printf male >&2; exit 4");
+        let out = child
+            .collect_exec(
+                64 * 1024,
+                16 * 1024,
+                Instant::now() + Duration::from_secs(10),
+            )
+            .await;
+        assert_eq!(
+            (out.stdout.as_slice(), out.stderr.as_slice()),
+            (&b"ciao"[..], &b"male"[..])
+        );
+        assert!(!out.truncated && !out.timed_out);
+        assert_eq!(out.exit.code, Some(4));
+    }
+
+    #[tokio::test]
+    async fn collect_exec_kills_at_deadline() {
+        let mut child = sh("printf prima; sleep 30 & sleep 30");
+        let pgid = child.pgid().unwrap();
+        let started = Instant::now();
+        let out = child
+            .collect_exec(64 * 1024, 16 * 1024, started + Duration::from_millis(300))
+            .await;
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(out.timed_out);
+        assert_eq!(out.stdout, b"prima");
+        assert_eq!(out.exit.signal, Some(libc::SIGKILL));
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(live_members(pgid), Vec::<i32>::new());
+    }
+
+    /// Il programma chiude le pipe ma resta vivo: la scadenza lo uccide.
+    #[tokio::test]
+    async fn collect_exec_kills_when_pipes_close_early() {
+        let mut child = sh("exec >&- 2>&-; sleep 30");
+        let started = Instant::now();
+        let out = child
+            .collect_exec(64 * 1024, 16 * 1024, started + Duration::from_millis(300))
+            .await;
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(out.timed_out);
+        assert_eq!(out.exit.signal, Some(libc::SIGKILL));
     }
 }

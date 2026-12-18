@@ -7,9 +7,10 @@
 //! - `muspell check`: compila lo script senza eseguirlo (§13.4);
 //! - `muspell probe [--attempt <open:PERCORSO|proc|socket|fork|exec|kill|mprotect|ptrace>]`:
 //!   sonda dell'isolamento (§10.5, §28.1);
-//! - `muspell exec`: pezzo 4b, qui «modo non disponibile».
+//! - `muspell exec`: lanciatore isolato di un programma approvato (pezzo 4b,
+//!   §16.5, P5, P11): ordine e regole in [`launch`].
 //!
-//! Ordine dell'isolamento (§10.2), uguale per i tre modi: `prctl` e chiusura
+//! Ordine dell'isolamento (§10.2), uguale per `run`, `check` e `probe`: `prctl` e chiusura
 //! dei descrittori → lettura di `init` → `setrlimit` → Landlock
 //! `restrict_self` → runtime QuickJS → filtro seccomp → `ready` → solo dopo
 //! compilazione o esecuzione del codice. Landlock, seccomp, `rlimit` e `prctl`
@@ -19,16 +20,20 @@
 //!
 //! Il processo non apre mai un file né un socket: parla con il server solo con
 //! le cornici su stdin e stdout (§9.2); stderr porta al più i messaggi di
-//! panico.
+//! panico. Nel modo `exec`, dopo `ready`, stdout e stderr sono quelli del
+//! programma lanciato.
 //!
 //! Codici d'uscita: 0 dopo il messaggio finale (`result`, `error`,
 //! `checked`), 2 argomenti sbagliati, 3 isolamento non applicato (dopo un
 //! `error` di tipo `sandbox`), 4 errore del protocollo con il server, 5
 //! tentativo della sonda riuscito (isolamento inefficace). La sonda di norma
-//! non esce: la uccide il filtro con SIGSYS.
+//! non esce: la uccide il filtro con SIGSYS. Nel modo `exec`: 3 anche dopo un
+//! `error` di tipo `exec_missing`, 127 se `execveat` fallisce dopo `ready`
+//! ([`launch::EXIT_EXEC_FAILED`]); se riesce, l'uscita è quella del programma.
 
 mod io;
 mod js;
+mod launch;
 mod lib_api;
 mod probe;
 
@@ -46,7 +51,7 @@ pub const EXIT_SANDBOX: i32 = 3;
 pub const EXIT_PROTOCOL: i32 = 4;
 pub const EXIT_ESCAPED: i32 = 5;
 
-const USAGE: &str = "uso: muspell run | muspell check | muspell probe [--attempt open:PERCORSO|proc|socket|fork|exec|kill|mprotect|ptrace]";
+const USAGE: &str = "uso: muspell run | muspell check | muspell exec | muspell probe [--attempt open:PERCORSO|proc|socket|fork|exec|kill|mprotect|ptrace]";
 
 /// Modo chiesto sulla riga di comando.
 enum Cli {
@@ -60,10 +65,7 @@ enum Cli {
 fn main() {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let code = match parse_args(&args) {
-        Some(Cli::Exec) => {
-            eprintln!("muspell: modo non disponibile");
-            EXIT_USAGE
-        }
+        Some(Cli::Exec) => launch::run(),
         Some(Cli::Run) => isolated(Mode::Run, None),
         Some(Cli::Check) => isolated(Mode::Check, None),
         Some(Cli::Probe(attempt)) => isolated(Mode::Probe, attempt),
@@ -90,7 +92,7 @@ fn parse_args(args: &[OsString]) -> Option<Cli> {
     }
 }
 
-/// Isolamento comune ai tre modi, poi il lavoro del modo.
+/// Isolamento comune a `run`, `check` e `probe`, poi il lavoro del modo.
 fn isolated(mode: Mode, attempt: Option<probe::Attempt>) -> i32 {
     if let Err(e) = apply::prepare_process() {
         return fail_sandbox(&e.to_string());
@@ -113,13 +115,16 @@ fn isolated(mode: Mode, attempt: Option<probe::Attempt>) -> i32 {
     }
 }
 
-/// Primo messaggio del server: `init` della versione e del modo attesi.
+/// Primo messaggio del server: `init` della versione e del modo attesi; `exec`
+/// presente solo nel modo `exec`, e in quel modo con `code` vuoto (P11).
 fn read_init(mode: Mode) -> Result<Init, i32> {
     match io::recv() {
         Ok(ServerMsg::Init(init))
             if init.v == PROTOCOL_VERSION
                 && init.mode == mode
-                && init.language == Language::Javascript =>
+                && init.language == Language::Javascript
+                && init.exec.is_some() == (mode == Mode::Exec)
+                && (mode != Mode::Exec || init.code.is_empty()) =>
         {
             Ok(init)
         }
@@ -183,6 +188,7 @@ mod tests {
     fn only_the_mode_is_accepted() {
         assert!(matches!(parse_args(&args(&["run"])), Some(Cli::Run)));
         assert!(matches!(parse_args(&args(&["check"])), Some(Cli::Check)));
+        assert!(matches!(parse_args(&args(&["exec"])), Some(Cli::Exec)));
         assert!(matches!(
             parse_args(&args(&["probe"])),
             Some(Cli::Probe(None))
@@ -194,6 +200,7 @@ mod tests {
         for bad in [
             &[][..],
             &["run", "x"],
+            &["exec", "x"],
             &["probe", "--attempt"],
             &["probe", "--attempt", "loop"],
             &["probe", "--attempt", "open:"],

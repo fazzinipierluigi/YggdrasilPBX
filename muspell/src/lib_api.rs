@@ -16,6 +16,12 @@
 //! `http.request` è sincrona: `muspell` scrive la cornice `http` e resta in
 //! lettura fino all'`http_reply` con lo stesso `id` (§9.3). Le credenziali sono
 //! solo nomi: il valore non entra mai nel processo (§15.2, §31.2).
+//!
+//! `exec.run(nome, args, { stdin })` è sincrona allo stesso modo (§16.4): la
+//! cornice `exec` e l'attesa dell'`exec_reply` con lo stesso `id`. Una
+//! chiamata con `nome` non testo, `args` non array di testi o `stdin` non
+//! testo lancia `ExecError` `args` senza messaggio al server; oltre
+//! `max_exec` cornici (conteggio in Rust) `limit`, sempre senza messaggio.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -33,8 +39,7 @@ pub const MAX_LOG_CHARS: usize = 500;
 
 /// Valutata come script con il nome di file `muspell`: restituisce la
 /// funzione che riceve le native e definisce i globali (non scrivibili, non
-/// configurabili, oggetti congelati). `exec.run` in 4a lancia sempre
-/// `ExecError` `not_granted` senza parlare con il server (pezzo 4b).
+/// configurabili, oggetti congelati).
 pub const PRELUDE: &str = r#"(function (natives) {
   "use strict";
   const g = globalThis;
@@ -47,6 +52,8 @@ pub const PRELUDE: &str = r#"(function (natives) {
   const toText = String;
   const nativeLog = natives.log;
   const nativeHttp = natives.http;
+  const nativeExec = natives.exec;
+  const isArray = Array.isArray;
 
   class HttpError extends Error {
     constructor(code) {
@@ -119,6 +126,35 @@ pub const PRELUDE: &str = r#"(function (natives) {
     });
   };
 
+  // Solo comodità, come `request`: la forma la ricontrolla Rust.
+  const run = (name, args, options) => {
+    const bad = () => new ExecError("args");
+    if (typeof name !== "string" || !isArray(args)) throw bad();
+    const list = [];
+    for (let i = 0; i < args.length; i++) {
+      if (typeof args[i] !== "string") throw bad();
+      list[i] = args[i];
+    }
+    let stdin = null;
+    if (isSet(options)) {
+      if (typeof options !== "object") throw bad();
+      if (isSet(options.stdin)) {
+        if (typeof options.stdin !== "string") throw bad();
+        stdin = options.stdin;
+      }
+    }
+    const reply = parse(nativeExec(stringify({ name, args: list, stdin })));
+    if (isSet(reply.err)) throw new ExecError(reply.err);
+    return freeze({
+      exit: reply.exit,
+      signal: reply.signal,
+      stdout: reply.stdout,
+      stderr: reply.stderr,
+      timed_out: reply.timed_out,
+      truncated: reply.truncated,
+    });
+  };
+
   const constant = (name, value) => defineProperty(g, name, {
     value, writable: false, enumerable: false, configurable: false,
   });
@@ -129,15 +165,15 @@ pub const PRELUDE: &str = r#"(function (natives) {
     warn: (text) => { nativeLog("warn", toText(text)); },
   }));
   constant("http", freeze({ request }));
-  constant("exec", freeze({
-    run: () => { throw new ExecError("not_granted"); },
-  }));
+  constant("exec", freeze({ run }));
 })"#;
 
 /// Stato delle native per una corsa.
 pub struct Api {
     max_http: u32,
     http_sent: u32,
+    max_exec: u32,
+    exec_sent: u32,
     next_id: u32,
     max_log_lines: u32,
     log_lines: u32,
@@ -151,6 +187,8 @@ impl Api {
         Api {
             max_http: init.limits.max_http,
             http_sent: 0,
+            max_exec: init.limits.max_exec,
+            exec_sent: 0,
             next_id: 1,
             max_log_lines: init.limits.max_log_lines,
             log_lines: 0,
@@ -255,6 +293,70 @@ impl Api {
     }
 }
 
+impl Api {
+    /// Richiesta `exec` normalizzata dal prelude → risposta per il prelude
+    /// (JSON con i sei campi del risultato oppure `err`).
+    fn exec(&mut self, request: &str) -> String {
+        match self.exec_exchange(request) {
+            Ok(reply) => reply,
+            Err(HttpFailure::Code(code)) => serde_json::json!({ "err": code }).to_string(),
+            Err(HttpFailure::Io) => std::process::exit(EXIT_PROTOCOL),
+        }
+    }
+
+    fn exec_exchange(&mut self, request: &str) -> Result<String, HttpFailure> {
+        let req: ExecRequest =
+            serde_json::from_str(request).map_err(|_| HttpFailure::Code("args"))?;
+        if self.exec_sent >= self.max_exec {
+            return Err(HttpFailure::Code("limit"));
+        }
+        let id = self.next_id;
+        self.next_id = self.next_id.wrapping_add(1);
+        self.exec_sent += 1;
+        let msg = ChildMsg::Exec {
+            id,
+            grant: req.name,
+            args: req.args,
+            stdin: req.stdin,
+        };
+        match io::send(&msg) {
+            Ok(()) => {}
+            // Oltre 1 MiB: argomenti o `stdin` oltre ogni limite del server.
+            Err(IoError::TooLarge) => return Err(HttpFailure::Code("limit")),
+            Err(_) => return Err(HttpFailure::Io),
+        }
+        match io::recv() {
+            Ok(ServerMsg::ExecReply {
+                id: reply_id,
+                ok,
+                err,
+            }) if reply_id == id => match (ok, err) {
+                (Some(r), None) => Ok(serde_json::json!({
+                    "exit": r.exit,
+                    "signal": r.signal,
+                    "stdout": r.stdout,
+                    "stderr": r.stderr,
+                    "timed_out": r.timed_out,
+                    "truncated": r.truncated,
+                })
+                .to_string()),
+                (None, Some(e)) => Ok(serde_json::json!({ "err": e.code }).to_string()),
+                _ => Err(HttpFailure::Io),
+            },
+            _ => Err(HttpFailure::Io),
+        }
+    }
+}
+
+/// Richiesta `exec` come la prepara il prelude.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExecRequest {
+    name: String,
+    args: Vec<String>,
+    stdin: Option<String>,
+}
+
 /// Richiesta come la prepara il prelude.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -267,8 +369,9 @@ struct Request {
     timeout_ms: Option<f64>,
 }
 
+/// Esito fallito di `http` o `exec`.
 enum HttpFailure {
-    /// `HttpError.code` per lo script.
+    /// `HttpError.code` o `ExecError.code` per lo script.
     Code(&'static str),
     /// Server sparito o fuori protocollo: `muspell` esce.
     Io,
@@ -290,6 +393,13 @@ pub fn install<'js>(ctx: &Ctx<'js>, api: Api) -> rquickjs::Result<()> {
         "http",
         Function::new(ctx.clone(), move |request: String| -> String {
             http_api.borrow_mut().http(&request)
+        })?,
+    )?;
+    let exec_api = Rc::clone(&api);
+    natives.set(
+        "exec",
+        Function::new(ctx.clone(), move |request: String| -> String {
+            exec_api.borrow_mut().exec(&request)
         })?,
     )?;
     let setup = crate::js::eval_raw(ctx, PRELUDE, c"muspell", 0)?;

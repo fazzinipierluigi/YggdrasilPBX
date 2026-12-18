@@ -24,7 +24,7 @@ pub enum Mode {
     Run,
     Check,
     Probe,
-    /// Lanciatore dei programmi (pezzo 4b): in 4a `muspell` lo rifiuta.
+    /// Lanciatore dei programmi (pezzo 4b, `muspell exec`).
     Exec,
 }
 

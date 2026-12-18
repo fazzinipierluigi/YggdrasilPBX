@@ -70,6 +70,13 @@ impl Child {
         Some(frame::decode(&json).expect("messaggio del figlio conforme"))
     }
 
+    /// Byte grezzi di stdout fino alla chiusura (modo `exec` dopo `ready`).
+    pub fn read_raw(&mut self) -> Vec<u8> {
+        let mut out = Vec::new();
+        std::io::Read::read_to_end(&mut self.stdout, &mut out).expect("lettura di stdout");
+        out
+    }
+
     /// Tutti i messaggi fino alla fine del flusso.
     pub fn recv_all(&mut self) -> Vec<ChildMsg> {
         std::iter::from_fn(|| self.recv()).collect()
