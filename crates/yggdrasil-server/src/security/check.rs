@@ -1400,9 +1400,10 @@ async fn gather_common(
 }
 
 /// Script in tutti i tenant e quanti ne usa almeno un passo di un attuatore
-/// o di un instradamento dinamico.
-async fn gather_scripts(mongo: &MongoContext) -> Result<(u64, u64), ()> {
-    use yggdrasil_telephony::references::Ref;
+/// o di un instradamento dinamico. Un tenant con lo slug non valido o che non
+/// si legge si salta con un `warn` (i conteggi degli altri restano); solo
+/// l'elenco dei tenant illeggibile rende ignoti i conteggi.
+pub async fn gather_scripts(mongo: &MongoContext) -> Result<(u64, u64), ()> {
     let slugs = yggdrasil_db::list_tenant_slugs(mongo)
         .await
         .map_err(|error| {
@@ -1410,35 +1411,48 @@ async fn gather_scripts(mongo: &MongoContext) -> Result<(u64, u64), ()> {
         })?;
     let (mut total, mut used) = (0u64, 0u64);
     for slug in slugs {
-        let parsed = TenantSlug::parse(&slug).map_err(|_| ())?;
-        let db = mongo.tenant(&parsed);
-        let scripts = yggdrasil_heimdall::scripts::list_scripts(&db)
-            .await
-            .map_err(|error| {
-                tracing::warn!("controllo script: script di {slug} non letti: {error}");
-            })?;
-        if scripts.is_empty() {
+        let Ok(parsed) = TenantSlug::parse(&slug) else {
+            tracing::warn!("controllo script: tenant {slug:?} saltato, slug non valido");
             continue;
+        };
+        if let Ok((tenant_total, tenant_used)) = tenant_scripts(mongo, &parsed).await {
+            total += tenant_total;
+            used += tenant_used;
         }
-        total += scripts.len() as u64;
-        let (actuators, routes) = futures::try_join!(
-            yggdrasil_telephony::actuator::list_actuators(&db),
-            yggdrasil_telephony::dynamic_route::list_dynamic_routes(&db)
-        )
-        .map_err(|error| {
-            tracing::warn!("controllo script: passi di {slug} non letti: {error}");
-        })?;
-        let references: Vec<Ref> = actuators
-            .iter()
-            .flat_map(|actuator| actuator.references())
-            .chain(routes.iter().flat_map(|route| route.references()))
-            .collect();
-        used += scripts
-            .iter()
-            .filter(|script| references.contains(&Ref::Script(script.id)))
-            .count() as u64;
     }
     Ok((total, used))
+}
+
+/// Gli script di un tenant e quanti ne usano i passi; l'errore è già nel log.
+async fn tenant_scripts(mongo: &MongoContext, slug: &TenantSlug) -> Result<(u64, u64), ()> {
+    use yggdrasil_telephony::references::Ref;
+    let db = mongo.tenant(slug);
+    let slug = slug.as_str();
+    let scripts = yggdrasil_heimdall::scripts::list_scripts(&db)
+        .await
+        .map_err(|error| {
+            tracing::warn!("controllo script: script di {slug} non letti, tenant saltato: {error}");
+        })?;
+    if scripts.is_empty() {
+        return Ok((0, 0));
+    }
+    let (actuators, routes) = futures::try_join!(
+        yggdrasil_telephony::actuator::list_actuators(&db),
+        yggdrasil_telephony::dynamic_route::list_dynamic_routes(&db)
+    )
+    .map_err(|error| {
+        tracing::warn!("controllo script: passi di {slug} non letti, tenant saltato: {error}");
+    })?;
+    let references: Vec<Ref> = actuators
+        .iter()
+        .flat_map(|actuator| actuator.references())
+        .chain(routes.iter().flat_map(|route| route.references()))
+        .collect();
+    let used = scripts
+        .iter()
+        .filter(|script| references.contains(&Ref::Script(script.id)))
+        .count() as u64;
+    Ok((scripts.len() as u64, used))
 }
 
 /// Il controllo 19 per il controllo d'avvio: nessuna sonda (la prima gira
