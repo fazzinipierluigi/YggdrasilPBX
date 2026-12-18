@@ -467,6 +467,34 @@ async fn vault_write_rules() {
     sx.update(&id, json!({"network": without_erp}), false)
         .await
         .unwrap();
+
+    // Su un host citato conta la terna (schema, host, porta): https→http,
+    // un'altra porta o una seconda regola sullo stesso host chiedono
+    // `Vault: Scrittura` (la credenziale viaggerebbe altrove o in chiaro).
+    let cited_changes = [
+        json!([{"host": "crm.example.com", "scheme": "http"}]),
+        json!([{"host": "crm.example.com", "scheme": "https", "port": 8443}]),
+        json!([{"host": "crm.example.com", "scheme": "https"},
+               {"host": "crm.example.com", "scheme": "http", "port": 80}]),
+    ];
+    for network in cited_changes {
+        assert!(
+            matches!(
+                sx.update(&id, json!({"network": network}), false).await,
+                Err(ServiceError::Forbidden)
+            ),
+            "{network}"
+        );
+    }
+    // La porta esplicita uguale a quella implicita non è un cambio.
+    let explicit = json!([{"host": "crm.example.com", "scheme": "https", "port": 443}]);
+    sx.update(&id, json!({"network": explicit}), false)
+        .await
+        .unwrap();
+    let to_http = json!([{"host": "crm.example.com", "scheme": "http"}]);
+    sx.update(&id, json!({"network": to_http}), true)
+        .await
+        .unwrap();
 }
 
 /// Ogni 422 dedicato dei Produces: quelli di serde arrivano da

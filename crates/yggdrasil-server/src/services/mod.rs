@@ -135,21 +135,18 @@ impl SecretReferences for FlowSecretReferences {
             // Gli script: una credenziale che cita il segreto (spec degli
             // script §14.2).
             found.extend(
-                yggdrasil_heimdall::scripts::list_scripts(db)
-                    .await
-                    .map_err(VaultError::Db)?
-                    .into_iter()
-                    .filter(|script| {
-                        script
-                            .credentials
-                            .iter()
-                            .any(|grant| grant.secret_id == secret_id)
-                    })
-                    .map(|script| Reference {
-                        kind: scripts::REFERENCE_KIND,
-                        id: script.id.to_hex(),
-                        name: script.name,
-                    }),
+                yggdrasil_heimdall::scripts::list_script_heads(
+                    db,
+                    mongodb::bson::doc! { "credentials.secret_id": secret_id },
+                )
+                .await
+                .map_err(VaultError::Db)?
+                .into_iter()
+                .map(|script| Reference {
+                    kind: scripts::REFERENCE_KIND,
+                    id: script.id.to_hex(),
+                    name: script.name,
+                }),
             );
             Ok(found)
         })

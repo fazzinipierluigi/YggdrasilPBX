@@ -6,6 +6,7 @@
 
 use crate::limits::MAX_SCRIPTS_PER_TENANT;
 use crate::runs::{INDEX_NOT_FOUND, NAMESPACE_NOT_FOUND};
+use futures::TryStreamExt;
 use futures::future::BoxFuture;
 use mongodb::bson::oid::ObjectId;
 use mongodb::bson::{DateTime, Document, doc};
@@ -64,6 +65,25 @@ impl fmt::Debug for Script {
             .field("exec", &self.exec.len())
             .finish()
     }
+}
+
+/// Uno script senza `code` (proiezione di [`list_script_heads`]).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ScriptHead {
+    #[serde(rename = "_id")]
+    pub id: ObjectId,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub language: Language,
+    pub revision: u32,
+    #[serde(default)]
+    pub network: Vec<NetworkGrant>,
+    #[serde(default)]
+    pub credentials: Vec<CredentialGrant>,
+    #[serde(default)]
+    pub exec: Vec<ExecGrant>,
+    pub updated_at: DateTime,
 }
 
 /// I campi di uno script scelti da chi lo scrive: `id`, `code_sha256`,
@@ -170,6 +190,22 @@ pub async fn find_script_by_name(db: &Database, name: &str) -> Result<Option<Scr
 /// Gli script del tenant per nome.
 pub async fn list_scripts(db: &Database) -> Result<Vec<Script>, DbError> {
     Ok(collect_sorted(&scripts(db), doc! {}, doc! { "name": 1 }).await?)
+}
+
+/// Le teste degli script (tutto salvo `code`) che rispondono a `filter`, per
+/// nome: elenchi e ricerche senza caricare il codice.
+pub async fn list_script_heads(
+    db: &Database,
+    filter: Document,
+) -> Result<Vec<ScriptHead>, DbError> {
+    Ok(db
+        .collection::<ScriptHead>(SCRIPTS_COLLECTION)
+        .find(filter)
+        .projection(doc! { "code": 0 })
+        .sort(doc! { "name": 1 })
+        .await?
+        .try_collect()
+        .await?)
 }
 
 /// Quanti script ha il tenant.

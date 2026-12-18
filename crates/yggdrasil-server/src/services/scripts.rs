@@ -34,7 +34,7 @@ use yggdrasil_heimdall::limits::{
     SCRIPT_STACK_KB, SCRIPT_TIMEOUT_S,
 };
 use yggdrasil_heimdall::scripts::{
-    self as store, Script, ScriptDraft, ScriptsError, update_script_from,
+    self as store, Script, ScriptDraft, ScriptHead, ScriptsError, update_script_from,
 };
 use yggdrasil_sandbox::client::ScriptChild;
 use yggdrasil_sandbox::proto::{self, ChildMsg, ErrorKind, Init, Mode, PROTOCOL_VERSION};
@@ -666,7 +666,7 @@ fn count(value: usize) -> u32 {
     u32::try_from(value).unwrap_or(u32::MAX)
 }
 
-fn summary_of(script: &Script, used_by_count: u32) -> ScriptSummary {
+fn summary_of(script: &ScriptHead, used_by_count: u32) -> ScriptSummary {
     ScriptSummary {
         id: script.id.to_hex(),
         name: script.name.clone(),
@@ -849,7 +849,7 @@ pub async fn list(
         .map(str::trim)
         .filter(|text| !text.is_empty())
         .map(str::to_lowercase);
-    let mut found: Vec<Script> = store::list_scripts(&tenant.db)
+    let mut found: Vec<ScriptHead> = store::list_script_heads(&tenant.db, doc! {})
         .await
         .map_err(db_error)?
         .into_iter()
@@ -867,7 +867,7 @@ pub async fn list(
         .collect();
     found.sort_by(|a, b| a.name.cmp(&b.name));
     found.truncate(usize::try_from(limit).unwrap_or(usize::MAX) + 1);
-    let page = Page::from_overfetch(found, limit, |script: &Script| script.name.clone());
+    let page = Page::from_overfetch(found, limit, |script: &ScriptHead| script.name.clone());
     let counts = usage_counts(tenant).await?;
     Ok(Page {
         items: page
@@ -956,25 +956,28 @@ fn changed_fields(before: &Script, after: &Script) -> Vec<String> {
 }
 
 /// La modifica chiede `Vault: Scrittura` (Ruling P8): `credentials` diverse
-/// (confronto per valore della lista intera), oppure un host di `network`
-/// tolto mentre una credenziale lo cita.
+/// (confronto per valore della lista intera), oppure un permesso di
+/// `network` cambiato, aggiunto o tolto su un host che una credenziale cita.
 fn needs_vault_write(before: &Script, after: &ScriptDraft) -> bool {
     if after.credentials != before.credentials {
         return true;
     }
-    let remaining: HashSet<&str> = after
-        .network
-        .iter()
-        .map(|grant| grant.host.as_str())
-        .collect();
-    before
+    // Sugli host citati da una credenziale conta la terna (schema, host,
+    // porta effettiva): un cambio, un'aggiunta o una rimozione sposterebbe
+    // la credenziale altrove o in chiaro (https→http).
+    let cited: HashSet<&str> = before
         .credentials
         .iter()
-        .flat_map(|grant| grant.hosts.iter())
-        .any(|host| {
-            before.network.iter().any(|grant| &grant.host == host)
-                && !remaining.contains(host.as_str())
-        })
+        .flat_map(|grant| grant.hosts.iter().map(String::as_str))
+        .collect();
+    let rules = |network: &'_ [NetworkGrant]| -> HashSet<(Scheme, String, u16)> {
+        network
+            .iter()
+            .filter(|grant| cited.contains(grant.host.as_str()))
+            .map(|grant| (grant.scheme, grant.host.clone(), effective_port(grant)))
+            .collect()
+    };
+    rules(&before.network) != rules(&after.network)
 }
 
 /// Modifica parziale: un campo assente resta com'è, le liste si

@@ -10,10 +10,10 @@ use yggdrasil_heimdall::HEIMDALL_MIGRATIONS;
 use yggdrasil_heimdall::limits::MAX_SCRIPTS_PER_TENANT;
 use yggdrasil_heimdall::scripts::{
     SCRIPTS_COLLECTION, SCRIPTS_NAME_INDEX, ScriptDraft, ScriptsError, count_scripts,
-    create_script, delete_script, find_script, find_script_by_name, list_scripts, update_script,
-    update_script_from,
+    create_script, delete_script, find_script, find_script_by_name, list_script_heads,
+    list_scripts, update_script, update_script_from,
 };
-use yggdrasil_wire::scripts::{Language, NetworkGrant, Scheme};
+use yggdrasil_wire::scripts::{CredentialGrant, CredentialMode, Language, NetworkGrant, Scheme};
 
 struct Fixture {
     db: Database,
@@ -172,6 +172,39 @@ async fn crud_revision_and_sha() {
 }
 
 /// Il nome è unico nel tenant e si può cambiare (i passi citano l'`id`).
+/// Le teste senza `code`, per nome, con il filtro dato.
+#[tokio::test]
+async fn heads_without_code_filtered() {
+    let fixture = migrated().await;
+    let db = &fixture.db;
+    let mut with_secret = draft("zeta", "codice segreto");
+    with_secret.credentials = vec![CredentialGrant {
+        name: "crm".into(),
+        secret_id: "s1".into(),
+        mode: CredentialMode::Bearer,
+        hosts: vec![],
+    }];
+    let zeta = create_script(db, &with_secret, "mario").await.unwrap();
+    create_script(db, &draft("alfa", "altro"), "mario")
+        .await
+        .unwrap();
+    let names: Vec<String> = list_script_heads(db, doc! {})
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|head| head.name)
+        .collect();
+    assert_eq!(names, ["alfa", "zeta"]);
+    let cited = list_script_heads(db, doc! { "credentials.secret_id": "s1" })
+        .await
+        .unwrap();
+    assert_eq!(cited.len(), 1);
+    assert_eq!(cited[0].id, zeta.id);
+    assert_eq!(cited[0].revision, 1);
+    assert_eq!(cited[0].credentials, with_secret.credentials);
+    assert!(!format!("{:?}", cited[0]).contains("segreto"));
+}
+
 #[tokio::test]
 async fn name_unique_and_renamable() {
     let fixture = migrated().await;
