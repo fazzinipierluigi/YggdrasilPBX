@@ -14,7 +14,7 @@
 //! l'identificatore del segreto.
 
 use crate::actuators as step_texts;
-use crate::components::ui::alert::{AlertDescription, AlertTitle};
+use crate::components::ui::alert::{Alert, AlertDescription, AlertTitle};
 use crate::components::ui::alert_dialog::AlertDialogTrigger;
 use crate::components::ui::badge::{Badge, BadgeVariant};
 use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
@@ -832,14 +832,10 @@ fn CodeTab(
     let check_result = move || {
         check.value().get().map(|result| match result {
             Ok(ScriptCheck { ok: true, .. }) => view! {
-                <WarningAlert
-                    class="border-green-600/40 text-green-700 dark:text-green-400"
-                    attr:role="status"
-                    attr:data-name="CheckOk"
-                >
+                <Alert attr:role="status" attr:data-name="CheckOk">
                     <AlertTitle>{texts::CHECK_OK_TITLE}</AlertTitle>
                     <AlertDescription>{texts::CHECK_OK}</AlertDescription>
-                </WarningAlert>
+                </Alert>
             }
             .into_any(),
             Ok(ScriptCheck { message, .. }) => view! {
@@ -1104,16 +1100,7 @@ fn CredentialsCard(
         .iter()
         .map(|(code, label)| ((*code).to_string(), (*label).to_string()))
         .collect();
-    let hosts = move || {
-        let mut hosts: Vec<String> = network.with(|rows| {
-            rows.iter()
-                .map(|row| row.host.get().trim().to_string())
-                .filter(|host| !host.is_empty())
-                .collect()
-        });
-        hosts.dedup();
-        hosts
-    };
+    let hosts = move || network.with(|rows| distinct_hosts(rows.iter().map(|row| row.host.get())));
     let list = move || {
         let snapshot = rows.get();
         if snapshot.is_empty() {
@@ -1306,9 +1293,31 @@ fn UsageTab(tenant: String, used_by: Vec<String>) -> impl IntoView {
     .into_any()
 }
 
+/// Gli host dei permessi di rete per il selettore delle credenziali: senza
+/// spazi né vuoti, ognuno una volta (anche se ripetuto non di seguito, per
+/// esempio con schemi diversi).
+fn distinct_hosts(hosts: impl Iterator<Item = String>) -> Vec<String> {
+    let mut hosts: Vec<String> = hosts
+        .map(|host| host.trim().to_string())
+        .filter(|host| !host.is_empty())
+        .collect();
+    hosts.sort();
+    hosts.dedup();
+    hosts
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn credential_hosts_listed_once() {
+        let rows = ["a.example", "b.example", " a.example ", "", "b.example"];
+        assert_eq!(
+            distinct_hosts(rows.iter().map(|h| (*h).to_string())),
+            vec!["a.example".to_string(), "b.example".to_string()]
+        );
+    }
 
     #[test]
     fn notices_and_links() {

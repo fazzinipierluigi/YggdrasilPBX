@@ -242,6 +242,25 @@ pub const FIELD_STEP_DESTINATIONS_HINT: &str =
 pub const FIELD_DESTINATION_KEY: &str = "Chiave";
 pub const ADD_DESTINATION: &str = "Aggiungi destinazione";
 pub const FIELD_STEP_ON_ERROR: &str = "Gestisci gli errori";
+pub const ON_ERROR_DROP_TITLE: &str = "Il ramo degli errori si perde al salvataggio";
+/// La domanda della TUI prima di togliere il ramo.
+pub const ON_ERROR_DROP_CONFIRM: &str = "Spegnere «Gestisci gli errori»?";
+
+/// L'avviso quando «Gestisci gli errori» è spento ma il ramo ha passi:
+/// salvando si perdono. `None` se il ramo è vuoto.
+pub fn on_error_drop_warning(steps: usize) -> Option<String> {
+    match steps {
+        0 => None,
+        1 => Some(
+            "«In caso di errore» ha 1 passo: salvando con «Gestisci gli errori» spento si perde. Riaccendilo per tenerlo."
+                .to_string(),
+        ),
+        n => Some(format!(
+            "«In caso di errore» ha {n} passi: salvando con «Gestisci gli errori» spento si perdono. Riaccendilo per tenerli."
+        )),
+    }
+}
+
 pub const FIELD_STEP_ON_ERROR_HINT: &str = "Acceso: un errore dello script esegue i passi di «In caso di errore» (anche nessuno) e la sequenza prosegue. Spento: l'errore chiude la sequenza.";
 
 /// Le righe di un campo «una per riga», senza vuote.
@@ -371,6 +390,13 @@ pub const MESSAGES: &[&str] = &[
 mod tests {
     use super::*;
     use yggdrasil_wire::destination::DestinationKind;
+
+    #[test]
+    fn on_error_drop_warned_only_with_steps() {
+        assert_eq!(on_error_drop_warning(0), None);
+        assert!(on_error_drop_warning(1).unwrap().contains("1 passo:"));
+        assert!(on_error_drop_warning(3).unwrap().contains("3 passi:"));
+    }
 
     #[test]
     fn script_step_never_sends_an_empty_handler_for_none() {

@@ -1487,6 +1487,21 @@ fn script_form(id: &str, step: ScriptStep, data: StoredValue<EditorData>) -> (An
     let outputs = RwSignal::new(script_texts::format_outputs(&step.outputs));
     let handle_errors = RwSignal::new(step.on_error.is_some());
     let on_error = step.on_error.clone();
+    let on_error_steps = on_error.as_ref().map_or(0, Vec::len);
+    // Spento con passi nel ramo: si perdono al salvataggio, lo si dice prima.
+    let on_error_drop = move || {
+        (!handle_errors.get())
+            .then(|| script_texts::on_error_drop_warning(on_error_steps))
+            .flatten()
+            .map(|text| {
+                view! {
+                    <WarningAlert attr:role="status" attr:data-name="OnErrorDrop">
+                        <AlertTitle>{script_texts::ON_ERROR_DROP_TITLE}</AlertTitle>
+                        <AlertDescription>{text}</AlertDescription>
+                    </WarningAlert>
+                }
+            })
+    };
     let choices = StoredValue::new(data.with_value(|data| data.choices.clone()));
     let scripts = data.with_value(|data| data.scripts);
     let next = StoredValue::new(0u32);
@@ -1639,6 +1654,7 @@ fn script_form(id: &str, step: ScriptStep, data: StoredValue<EditorData>) -> (An
             description=script_texts::FIELD_STEP_ON_ERROR_HINT
             value=handle_errors
         />
+        {on_error_drop}
         <p class="text-xs text-muted-foreground">{script_texts::CONSOLE_NOTE}</p>
     }
     .into_any();
