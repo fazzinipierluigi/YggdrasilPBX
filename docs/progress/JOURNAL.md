@@ -5687,3 +5687,55 @@ note. Prossima azione: **Fase 5, in attesa dell'utente**, e la prova visiva sopr
   `last_outcome`); destinazioni `external` mascherate anche nel dettaglio e nei `goto`; PATCH
   senza cambi che riscrive `updated_at`; esecuzione di prova senza chiamata; codice v1 dedicato
   per `auth` senza `Vault: Scrittura`.
+
+## 2026-12-18 — Fase 5, pezzo 4a: `muspell`, isolamento e JavaScript (Task 1-13)
+
+- **Cosa:** passo `script` negli attuatori e negli instradamenti dinamici, con script JavaScript
+  (QuickJS-NG via `rquickjs` =0.15.0, senza moduli std/os né import) salvati come entità del
+  tenant (`scripts`, revisione e SHA-256 del codice, sintassi controllata al salvataggio da
+  `muspell check`). Un processo `muspell` per passo, statico (musl) nel tarball, protocollo a
+  cornici JSON con lunghezza su stdin/stdout. Isolamento (ADR-0008): `no_new_privs`, rlimit
+  (256 MiB di spazio, CPU, file 0), Landlock senza regole (nessun file), seccomp a elenco con
+  uccisione del processo (niente socket, open, fork, exec, segnali ad altri, `PROT_EXEC`, stat
+  per percorso), heap QuickJS di 64 MiB e interruzione a scadenza. La rete passa dal server:
+  elenco esatto di schema, host e porta, guardia SSRF dei webhook, credenziali del portafoglio
+  per riferimento verso i soli host elencati, risposte mascherate prima che lo script le veda.
+  Sonda all'avvio in background (ritenti a 1, 5 e 30 minuti, poi ogni 6 ore): senza sonda
+  riuscita nessuno script parte. Limitatore 32 processi di piattaforma e 8 per tenant; controllo
+  19 «Isolamento degli script»; modulo `Scripts` (seed 18, 28 moduli, 24 concedibili); 7 rotte
+  v1; pagina «Script» nel pannello e schermata nella TUI con campo multilinea; prova f5d (22 casi,
+  226 verifiche).
+- **Decisioni dell'utente (2026-12-18, spec §31):** senza Landlock o seccomp gli script non girano
+  e nessuna opzione li forza; nessun permesso fa mai leggere a uno script il valore di un segreto;
+  l'amministratore della piattaforma vede il codice quando approva un `ExecGrant` (4b);
+  l'approvazione di un `ExecGrant` non dipende dall'impronta del file del programma (4b).
+- **Decisioni del controllore (Ruling):** `newfstatat` e `statx` tolti dall'elenco di seccomp (più
+  stretto della spec: un percorso assoluto ignora il descrittore e Landlock non media stat, quindi
+  trapelerebbero i metadati di qualunque file); `tkill` e `tgkill` solo verso sé; `muspell` con lo
+  stesso proprietario di `yggdrasil` come dice la spec (l'utente di servizio può già sostituire il
+  server; binari di sola lettura nel backlog); errore di sintassi come «riga R, colonna C: errore
+  di sintassi.» senza il testo del motore; cambiare schema, host o porta di un host citato da una
+  credenziale richiede `Vault: Scrittura`; tetto di 1 MiB al testo dei passi `script` nel registro
+  per corsa; risposte compresse rifiutate (`network`), `Accept-Encoding` e `TE` riservate.
+- **Difetti trovati dalle revisioni e corretti:** test della memoria che non provava i 64 MiB
+  (passava anche senza limite); una sonda fallita dal controllo di sicurezza spegneva gli script
+  per 6 ore; risposta arrivata all'ultimo momento persa; prima sonda che bloccava l'avvio fino a
+  5 s; maschera dell'eco aggirabile in quattro modi, chiusi uno dopo l'altro (forme JSON-escaped
+  e `\uXXXX` di caratteri ASCII come il `+` di ASP.NET, gzip, segreti annidati coperti a metà,
+  base64 delle credenziali `basic` escapato); cambio da https a http di un host di una credenziale
+  senza `Vault: Scrittura`; idratazione dell'avviso dell'isolamento nel pannello.
+- **Prove:** suite della workspace 5774 test verdi (2 saltati); giri completi verdi con tutte le
+  sezioni (7553 verifiche su debian-12, 7554 su alpine-3.22); f5d rifatto sulla versione finale
+  della maschera: 640 verifiche verdi su debian-12 e 642 su alpine-3.22.
+- **Deviazioni:** in f5d interni 692/693 al posto di 696/697, statico controllato con `PT_INTERP`,
+  soglie +1 s come in f5c, limite inferiore di 2,5 s nel caso 13 e attesa del limitatore misurata
+  sul passo più lungo nel caso 18; la cornice `init` della sonda pesa 293 byte.
+- **Fuori dal pezzo, in `develop`:** barre di scorrimento nel colore del tema (anche nel menu
+  laterale, che nel tema scuro mostrava la barra di sistema chiara).
+- **Backlog della Fase 11:** trasformazioni arbitrarie del segreto nell'eco (invertito, hash,
+  base64 del solo valore, entità HTML) non coperte; stato della sonda con ultima riuscita e ultimo
+  errore e sonda ripetibile dal pannello; posti del limitatore separati per `check` e corse,
+  equità fra tenant; `test.sh` col `muspell` musl rilasciato; vincoli sul percorso `[scripts]
+  muspell`; binari di sola lettura per l'utente di servizio; testo di QuickJS ripulito per i soli
+  errori di sintassi; 413 nell'OpenAPI delle rotte `V1Json`; campo multilinea della TUI per
+  colonne (CJK); host IDN in Unicode; porta scelta una volta a inizio sessione.

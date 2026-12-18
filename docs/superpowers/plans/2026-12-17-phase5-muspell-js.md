@@ -162,8 +162,8 @@ Scelte che la spec lascia aperte, nel formato della spec (§30). Numerate `P`.
 - [x] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-sandbox --all-features`. Atteso: FAIL.
 - [x] **Step 3: Implementare** i Produces; `apply.rs` con `CompatLevel::HardRequirement` per `AccessFs::from_all(ABI::V1)` e `BestEffort` per le ABI successive, la rete (ABI ≥ 4) e gli ambiti (ABI ≥ 6); `mmap`/`mprotect` con maschera su `PROT_EXEC`; `tgkill` con il pid costante.
 - [x] **Step 4: Eseguire e vedere passare.** Lo stesso comando. Atteso: PASS.
-- [ ] **Step 5: fmt e clippy puliti**
-- [ ] **Step 6: Commit.** `feat(sandbox): protocollo, profilo run e client dei processi isolati`
+- [x] **Step 5: fmt e clippy puliti**
+- [x] **Step 6: Commit.** `feat(sandbox): protocollo, profilo run e client dei processi isolati`
 
 ### Task 4: Passo Script nel motore e collezione (heimdall, worktree A, dopo il Task 2, parallelo al Task 3)
 
@@ -315,8 +315,8 @@ Scelte che la spec lascia aperte, nel formato della spec (§30). Numerate `P`.
 
 ### Task 13: Suite completa, documenti, merge (da solo, ultimo)
 
-- [ ] **Step 1:** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh --all` in primo piano. Atteso: tutto verde, nessun test di `muspell` o di `ServerScripts` saltato.
-- [ ] **Step 2:** tarball ricostruito (`build-site.sh`, poi `build-release.sh`, entrambi con `YGGDRASIL_SIGNING_KEY`), giri completi di `packaging/install-test.sh` su debian-12 e poi alpine-3.22 (con la 16s se il kernel lo permette). Atteso: 0 FALLITO.
-- [ ] **Step 3:** revisione finale del branch (con il Review Focus e la §29 della spec, voci 4b escluse) e ondata di correzioni.
-- [ ] **Step 4:** documenti: `docs/progress/STATE.md`, `docs/progress/JOURNAL.md` (voce «Fase 5, pezzo 4a» con prove, esiti del Task 1, Ruling P1-P10, backlog della §33 della spec), `docs/roadmap.md` (pezzo 4a chiuso, 4b aperto), `docs/mongodb.md` (`scripts`, voce `script` di `flow_runs`), documentazione d'installazione con i requisiti del kernel (Landlock fra gli LSM, seccomp).
-- [ ] **Step 5:** merge locale in `develop`, rimozione dei worktree e del branch.
+- [x] **Step 1:** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh --all` in primo piano. Atteso: tutto verde, nessun test di `muspell` o di `ServerScripts` saltato.
+- [x] **Step 2:** tarball ricostruito (`build-site.sh`, poi `build-release.sh`, entrambi con `YGGDRASIL_SIGNING_KEY`), giri completi di `packaging/install-test.sh` su debian-12 e poi alpine-3.22 (con la 16s se il kernel lo permette). Atteso: 0 FALLITO.
+- [x] **Step 3:** revisione finale del branch (con il Review Focus e la §29 della spec, voci 4b escluse) e ondata di correzioni.
+- [x] **Step 4:** documenti: `docs/progress/STATE.md`, `docs/progress/JOURNAL.md` (voce «Fase 5, pezzo 4a» con prove, esiti del Task 1, Ruling P1-P10, backlog della §33 della spec), `docs/roadmap.md` (pezzo 4a chiuso, 4b aperto), `docs/mongodb.md` (`scripts`, voce `script` di `flow_runs`), documentazione d'installazione con i requisiti del kernel (Landlock fra gli LSM, seccomp).
+- [x] **Step 5:** merge locale in `develop`, rimozione dei worktree e del branch.
