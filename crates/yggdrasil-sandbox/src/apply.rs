@@ -6,7 +6,8 @@
 //! Ogni funzione fallisce chiusa: un errore vuol dire «niente script».
 //!
 //! Il modo `exec` (pezzo 4b, il lanciatore) usa [`set_exec_rlimits`],
-//! [`open_exec_rules`] e [`landlock_exec`] (regole di
+//! [`open_pinned_rules`] (file con `PathRef`, P5), [`open_exec_rules`] (voci
+//! fisse di sistema) e [`landlock_exec`] (regole di
 //! [`crate::profile::exec_landlock_rules`]) e infine [`seccomp_exec`] (lista
 //! negata di P12), nell'ordine del piano.
 
@@ -23,9 +24,10 @@ use seccompiler::{
 };
 
 use crate::profile::{
-    ArgCond, CLONE_NEW_FLAGS, DenyCond, DenyRule, EXEC_DENIED, EXEC_ENOSYS, ExecAccess,
-    LandlockRule, RUN_SYSCALLS, SyscallRule, TCGETS,
+    ArgCond, CLONE_DENIED_FLAGS, DenyCond, DenyRule, EXEC_DENIED, EXEC_ENOSYS, ExecAccess,
+    LandlockRule, RUN_SYSCALLS, SOCK_TYPE_MASK, SOCKETPAIR_TYPES, SyscallRule, TCGETS,
 };
+use crate::proto::PathRef;
 
 const MIB: u64 = 1024 * 1024;
 /// `RLIMIT_AS` del modo `run`: 256 MiB.
@@ -54,6 +56,10 @@ pub enum ApplyError {
     LandlockNotEnforced,
     #[error("apertura di un percorso delle regole Landlock non riuscita (errno {0})")]
     LandlockPath(i32),
+    /// Un file del programma non è più quello controllato dal server (P5):
+    /// il lanciatore lo manda come `error` di tipo `exec_missing`.
+    #[error("file del programma diverso da quello controllato")]
+    ExecMissing,
     #[error("filtro seccomp non costruito: {0}")]
     SeccompBuild(String),
     #[error("filtro seccomp non caricato: {0}")]
@@ -254,14 +260,19 @@ pub fn set_exec_rlimits(cpu_s: u32) -> Result<(), ApplyError> {
     set_rlimits(&exec_rlimits(cpu_s))
 }
 
-/// Apre i percorsi delle regole con `O_PATH|O_CLOEXEC` (i collegamenti di
-/// sistema come `/lib64` o `/etc/localtime` si seguono): un percorso
-/// `optional` che manca (`ENOENT`, `ENOTDIR`) si salta, ogni altro errore è
-/// un errore. I file del programma con `dev`/`ino` del server (P5) li apre e
-/// li controlla il lanciatore, non questa funzione.
+/// Apre **solo le voci fisse di sistema** (`pinned: None`) con
+/// `O_PATH|O_CLOEXEC`: i collegamenti di sistema come `/lib64` o
+/// `/etc/localtime` si seguono. Un percorso `optional` che manca (`ENOENT`,
+/// `ENOTDIR`) si salta, ogni altro errore è un errore. Una regola con
+/// `PathRef` (programma, interprete, script, caricatore, `read_paths`) è
+/// rifiutata: va aperta con [`open_pinned_rules`] (P5, P6), perché seguire
+/// un collegamento la porterebbe fuori dal controllo del server.
 pub fn open_exec_rules(rules: &[LandlockRule]) -> Result<Vec<(OwnedFd, ExecAccess)>, ApplyError> {
     let mut opened = Vec::with_capacity(rules.len());
     for rule in rules {
+        if rule.pinned.is_some() {
+            return Err(ApplyError::LandlockPath(libc::EINVAL));
+        }
         let path = std::ffi::CString::new(rule.path.as_bytes())
             .map_err(|_| ApplyError::LandlockPath(libc::EINVAL))?;
         // SAFETY: `path` è una stringa C valida per tutta la chiamata.
@@ -275,6 +286,72 @@ pub fn open_exec_rules(rules: &[LandlockRule]) -> Result<Vec<(OwnedFd, ExecAcces
         }
         // SAFETY: `fd` è appena stato aperto e nessun altro lo possiede.
         opened.push((unsafe { OwnedFd::from_raw_fd(fd) }, rule.access));
+    }
+    Ok(opened)
+}
+
+/// Descrittori delle regole con `PathRef` e numero dei `read_paths` saltati
+/// (il lanciatore lo scrive a `debug`: questo crate non ha log).
+#[derive(Debug)]
+pub struct PinnedFds {
+    pub fds: Vec<(OwnedFd, ExecAccess)>,
+    pub skipped: usize,
+}
+
+/// `dev` e `ino` di un descrittore.
+fn fd_dev_ino(fd: &OwnedFd) -> Option<(u64, u64)> {
+    // SAFETY: `st` vive per tutta la chiamata; `fstat` su un descrittore
+    // `O_PATH` è ammessa (Linux ≥ 3.6).
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: come sopra.
+    if unsafe { libc::fstat(fd.as_raw_fd(), &mut st) } != 0 {
+        return None;
+    }
+    Some((st.st_dev, st.st_ino))
+}
+
+/// Apre il file di un `PathRef` con `O_PATH|O_NOFOLLOW|O_CLOEXEC` e
+/// controlla che `dev`/`ino` siano quelli del server. `None`: sparito,
+/// collegamento o altro file.
+fn open_pinned(file: &PathRef) -> Option<OwnedFd> {
+    let path = std::ffi::CString::new(file.path.as_bytes()).ok()?;
+    // SAFETY: `path` è una stringa C valida per tutta la chiamata.
+    let fd = unsafe {
+        libc::open(
+            path.as_ptr(),
+            libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return None;
+    }
+    // SAFETY: `fd` è appena stato aperto e nessun altro lo possiede.
+    let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+    (fd_dev_ino(&fd)? == (file.dev, file.ino)).then_some(fd)
+}
+
+/// Apre le regole con `PathRef` (P5): `O_PATH|O_NOFOLLOW|O_CLOEXEC` (con
+/// `O_PATH` un collegamento finale apre il collegamento stesso, che ha un
+/// altro `ino`) e confronto di `dev`/`ino` con `fstat`. Un file diverso,
+/// collegato o sparito: `read_path` (`optional`) saltato e contato in
+/// `skipped`; programma, interprete, script o caricatore →
+/// [`ApplyError::ExecMissing`]. Proprietario e modo dei file del programma
+/// li ricontrolla il lanciatore sugli stessi descrittori. Una regola senza
+/// `PathRef` è rifiutata (va a [`open_exec_rules`]).
+pub fn open_pinned_rules(rules: &[LandlockRule]) -> Result<PinnedFds, ApplyError> {
+    let mut opened = PinnedFds {
+        fds: Vec::with_capacity(rules.len()),
+        skipped: 0,
+    };
+    for rule in rules {
+        let Some(file) = rule.pinned.as_ref() else {
+            return Err(ApplyError::LandlockPath(libc::EINVAL));
+        };
+        match open_pinned(file) {
+            Some(fd) => opened.fds.push((fd, rule.access)),
+            None if rule.optional => opened.skipped += 1,
+            None => return Err(ApplyError::ExecMissing),
+        }
     }
     Ok(opened)
 }
@@ -417,12 +494,23 @@ fn deny_matchers(rule: &DenyRule, own_pid: u64) -> Result<Vec<SeccompRule>, Appl
     let neg_own = u64::from((own_pid as u32).wrapping_neg());
     Ok(match rule.cond {
         DenyCond::Always => Vec::new(),
-        DenyCond::DomainNot(domain) => vec![seccomp_rule(vec![cond(
-            0,
-            SeccompCmpOp::Ne,
-            u64::from(domain as u32),
-        )?])?],
-        DenyCond::CloneNewFlags => CLONE_NEW_FLAGS
+        DenyCond::NotUnixStream => {
+            let mask = SOCK_TYPE_MASK as u32;
+            let mut matchers = vec![seccomp_rule(vec![cond(
+                0,
+                SeccompCmpOp::Ne,
+                u64::from(libc::AF_UNIX as u32),
+            )?])?];
+            for kind in (0..=mask).filter(|k| !SOCKETPAIR_TYPES.contains(&(*k as i32))) {
+                matchers.push(seccomp_rule(vec![cond(
+                    1,
+                    SeccompCmpOp::MaskedEq(u64::from(mask)),
+                    u64::from(kind),
+                )?])?);
+            }
+            matchers
+        }
+        DenyCond::CloneDeniedFlags => CLONE_DENIED_FLAGS
             .iter()
             .map(|flag| {
                 let flag = u64::from(*flag as u32);
@@ -1035,7 +1123,49 @@ mod tests {
     fn exec_denies_socket_ptrace_pidfd() {
         // SAFETY (per tutti i blocchi sotto): le chiamate negate non hanno
         // effetto; quelle ammesse creano descrittori del solo figlio.
-        let cases: [Case; 9] = [
+        let cases: [Case; 12] = [
+            (
+                "socketpair(AF_UNIX, SOCK_DGRAM)",
+                || unsafe {
+                    let mut fds = [0i32; 2];
+                    libc::syscall(
+                        libc::SYS_socketpair,
+                        libc::AF_UNIX,
+                        libc::SOCK_DGRAM,
+                        0,
+                        fds.as_mut_ptr(),
+                    )
+                },
+                EPERM,
+            ),
+            (
+                "socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC)",
+                || unsafe {
+                    let mut fds = [0i32; 2];
+                    libc::syscall(
+                        libc::SYS_socketpair,
+                        libc::AF_UNIX,
+                        libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC,
+                        0,
+                        fds.as_mut_ptr(),
+                    )
+                },
+                OK,
+            ),
+            (
+                "clone(CLONE_PARENT)",
+                || unsafe {
+                    libc::syscall(
+                        libc::SYS_clone,
+                        libc::CLONE_PARENT | libc::SIGCHLD,
+                        0,
+                        0,
+                        0,
+                        0,
+                    )
+                },
+                EPERM,
+            ),
             (
                 "socket",
                 || unsafe { libc::syscall(libc::SYS_socket, libc::AF_UNIX, libc::SOCK_STREAM, 0) },
@@ -1270,12 +1400,88 @@ mod tests {
         assert_eq!(outcome, (Some(0), None));
     }
 
+    fn pinned_rule(path: &std::path::Path, dev: u64, ino: u64, optional: bool) -> LandlockRule {
+        let text = path.to_string_lossy().into_owned();
+        LandlockRule {
+            path: text.clone(),
+            access: ExecAccess::ReadDir,
+            optional,
+            pinned: Some(PathRef {
+                path: text,
+                dev,
+                ino,
+            }),
+        }
+    }
+
+    fn dev_ino(path: &std::path::Path) -> (u64, u64) {
+        use std::os::unix::fs::MetadataExt;
+        let meta = std::fs::symlink_metadata(path).unwrap();
+        (meta.dev(), meta.ino())
+    }
+
+    /// P5: i file con `PathRef` si aprono senza seguire l'ultimo
+    /// collegamento e con `dev`/`ino` uguali a quelli del server; un
+    /// `read_path` diverso si salta, un file del programma diverso è
+    /// `ExecMissing`.
+    #[test]
+    fn open_pinned_rules_checks_dev_ino_and_symlinks() {
+        let base = std::env::temp_dir().join(format!("pinned-exec-{}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+        let file = base.join("dati.conf");
+        let other = base.join("altro.conf");
+        let link = base.join("collegamento.conf");
+        std::fs::write(&file, b"x").unwrap();
+        std::fs::write(&other, b"y").unwrap();
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        let (dev, ino) = dev_ino(&file);
+        let (_, other_ino) = dev_ino(&other);
+
+        // Giusto: aperto.
+        let opened = open_pinned_rules(&[pinned_rule(&file, dev, ino, true)]).unwrap();
+        assert_eq!((opened.fds.len(), opened.skipped), (1, 0));
+        // `ino` diverso su un `read_path`: saltato.
+        let opened = open_pinned_rules(&[pinned_rule(&file, dev, other_ino, true)]).unwrap();
+        assert_eq!((opened.fds.len(), opened.skipped), (0, 1));
+        // Collegamento con `dev`/`ino` del bersaglio: non seguito, saltato.
+        let opened = open_pinned_rules(&[pinned_rule(&link, dev, ino, true)]).unwrap();
+        assert_eq!((opened.fds.len(), opened.skipped), (0, 1));
+        // Sparito: saltato.
+        let gone = base.join("sparito.conf");
+        let opened = open_pinned_rules(&[pinned_rule(&gone, dev, ino, true)]).unwrap();
+        assert_eq!((opened.fds.len(), opened.skipped), (0, 1));
+        // File del programma (non facoltativo) diverso, collegato o sparito:
+        // `ExecMissing`.
+        for rule in [
+            pinned_rule(&file, dev, other_ino, false),
+            pinned_rule(&link, dev, ino, false),
+            pinned_rule(&gone, dev, ino, false),
+        ] {
+            assert!(matches!(
+                open_pinned_rules(&[rule]),
+                Err(ApplyError::ExecMissing)
+            ));
+        }
+        // Le due funzioni non si scambiano le regole.
+        let system = LandlockRule {
+            path: "/dev/null".to_owned(),
+            access: ExecAccess::ReadFile,
+            optional: false,
+            pinned: None,
+        };
+        assert!(open_pinned_rules(std::slice::from_ref(&system)).is_err());
+        assert!(open_exec_rules(&[pinned_rule(&file, dev, ino, true)]).is_err());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     #[test]
     fn open_exec_rules_skips_only_optional_missing() {
         let rule = |path: &str, optional| LandlockRule {
             path: path.to_owned(),
             access: ExecAccess::ReadFile,
             optional,
+            pinned: None,
         };
         let opened = open_exec_rules(&[
             rule("/dev/null", false),

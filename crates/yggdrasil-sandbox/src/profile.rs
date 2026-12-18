@@ -24,7 +24,7 @@
 //! direttamente `SYS_fstat` (ammessa solo sui descrittori 0-2), e lo `strace`
 //! del Task 1 non ha mai visto né `newfstatat` né `statx`.
 
-use crate::proto::ExecSpec;
+use crate::proto::{ExecSpec, PathRef};
 
 /// Condizione sugli argomenti di una chiamata ammessa.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -245,11 +245,13 @@ pub const TCGETS: u64 = libc::TCGETS as u64;
 pub enum DenyCond {
     /// Sempre.
     Always,
-    /// Primo argomento (dominio) diverso dal valore.
-    DomainNot(i32),
-    /// Primo argomento (flag di `clone`) con uno dei [`CLONE_NEW_FLAGS`]
+    /// `socketpair`: dominio (arg 0) diverso da `AF_UNIX`, oppure tipo
+    /// (arg 1, `type & 0xf`) fuori da [`SOCKETPAIR_TYPES`] (una regola
+    /// `MaskedEq` per ogni tipo negato).
+    NotUnixStream,
+    /// Primo argomento (flag di `clone`) con uno dei [`CLONE_DENIED_FLAGS`]
     /// (una regola `MaskedEq` per flag).
-    CloneNewFlags,
+    CloneDeniedFlags,
     /// `kill`: pid diverso dal proprio, da `0` e da `-proprio`.
     PidNotSelfOrZero,
     /// `tkill`: tid diverso dal proprio.
@@ -289,11 +291,24 @@ pub const PRIO_PROCESS: u32 = 0;
 /// `IOPRIO_WHO_PROCESS` di `ioprio_set` (`which`).
 pub const IOPRIO_WHO_PROCESS: u32 = 1;
 
-/// Flag `CLONE_NEW*` che `clone` accetta. `CLONE_NEWTIME` (0x80) manca di
-/// proposito: in `clone` il byte basso è il segnale di terminazione e il
-/// kernel lo accetta solo da `clone3` (negata con `ENOSYS`) e `unshare`
-/// (negata sempre).
-pub const CLONE_NEW_FLAGS: &[i32] = &[
+/// Maschera del tipo di socket (`SOCK_TYPE_MASK` del kernel): i bit alti
+/// sono `SOCK_NONBLOCK` e `SOCK_CLOEXEC`.
+pub const SOCK_TYPE_MASK: i32 = 0xf;
+
+/// Tipi ammessi a `socketpair(AF_UNIX, …)`. `SOCK_DGRAM` no: `sendto` con un
+/// indirizzo su un socket datagramma ignora il pari e raggiunge qualunque
+/// socket nominato (`/dev/log`, il giornale di systemd), che Landlock media
+/// solo da ABI 9. `SOCK_STREAM` rifiuta l'indirizzo, `SOCK_SEQPACKET` lo
+/// ignora.
+pub const SOCKETPAIR_TYPES: &[i32] = &[libc::SOCK_STREAM, libc::SOCK_SEQPACKET];
+
+/// Flag negati a `clone`: `CLONE_PARENT` (il figlio sarebbe del server, che
+/// non lo raccoglie: zombie) e i `CLONE_NEW*` che `clone` accetta.
+/// `CLONE_NEWTIME` (0x80) manca di proposito: in `clone` il byte basso è il
+/// segnale di terminazione e il kernel lo accetta solo da `clone3` (negata
+/// con `ENOSYS`) e `unshare` (negata sempre).
+pub const CLONE_DENIED_FLAGS: &[i32] = &[
+    libc::CLONE_PARENT,
     libc::CLONE_NEWNS,
     libc::CLONE_NEWCGROUP,
     libc::CLONE_NEWUTS,
@@ -317,8 +332,8 @@ pub const EXEC_DENIED: &[DenyRule] = &[
     deny(
         "socketpair",
         libc::SYS_socketpair,
-        DenyCond::DomainNot(libc::AF_UNIX),
-        "coppie di socket solo locali e anonime (pipe bidirezionali)",
+        DenyCond::NotUnixStream,
+        "coppie di socket solo locali, a flusso o a pacchetti: un datagramma con indirizzo raggiunge /dev/log",
     ),
     deny(
         "connect",
@@ -479,8 +494,8 @@ pub const EXEC_DENIED: &[DenyRule] = &[
     deny(
         "clone",
         libc::SYS_clone,
-        DenyCond::CloneNewFlags,
-        "fork ammessa, ma senza spazi dei nomi nuovi",
+        DenyCond::CloneDeniedFlags,
+        "fork ammessa, ma senza spazi dei nomi nuovi né figli del server (CLONE_PARENT)",
     ),
     deny(
         "io_uring_setup",
@@ -654,12 +669,17 @@ pub enum ExecAccess {
 }
 
 /// Una regola Landlock del profilo `exec`. `optional`: se il percorso manca
-/// si salta, altrimenti è un errore.
+/// (o, con `pinned`, è un altro file) si salta, altrimenti è un errore.
+/// `pinned`: il `PathRef` del controllo del server per programma, interprete,
+/// script, caricatore e `read_paths` (P5); `None` per le voci fisse di
+/// sistema. Le prime si aprono con `apply::open_pinned_rules`, le seconde con
+/// `apply::open_exec_rules`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LandlockRule {
     pub path: String,
     pub access: ExecAccess,
     pub optional: bool,
+    pub pinned: Option<PathRef>,
 }
 
 /// Cartelle delle librerie, se esistono.
@@ -687,8 +707,15 @@ pub fn exec_landlock_rules(spec: &ExecSpec) -> Vec<LandlockRule> {
         path: path.to_owned(),
         access,
         optional,
+        pinned: None,
     };
-    let mut rules = vec![rule(&spec.exec.path, ExecAccess::ExecuteRead, false)];
+    let pinned = |file: &PathRef, access, optional| LandlockRule {
+        path: file.path.clone(),
+        access,
+        optional,
+        pinned: Some(file.clone()),
+    };
+    let mut rules = vec![pinned(&spec.exec, ExecAccess::ExecuteRead, false)];
     let program_files = spec
         .interpreter
         .as_ref()
@@ -697,7 +724,7 @@ pub fn exec_landlock_rules(spec: &ExecSpec) -> Vec<LandlockRule> {
         .chain(spec.script.as_ref())
         .chain(spec.loader.as_ref());
     for file in program_files {
-        rules.push(rule(&file.path, ExecAccess::ExecuteRead, false));
+        rules.push(pinned(file, ExecAccess::ExecuteRead, false));
     }
     for dir in EXEC_LIB_DIRS {
         rules.push(rule(dir, ExecAccess::ReadDir, true));
@@ -706,7 +733,7 @@ pub fn exec_landlock_rules(spec: &ExecSpec) -> Vec<LandlockRule> {
         rules.push(rule(file, ExecAccess::ReadFile, true));
     }
     for path in &spec.read_paths {
-        rules.push(rule(&path.path, ExecAccess::ReadDir, true));
+        rules.push(pinned(path, ExecAccess::ReadDir, true));
     }
     rules.push(rule("/dev/null", ExecAccess::ReadWrite, false));
     rules.push(rule("/dev/urandom", ExecAccess::ReadFile, false));
@@ -716,7 +743,7 @@ pub fn exec_landlock_rules(spec: &ExecSpec) -> Vec<LandlockRule> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::proto::{InterpreterRef, PathRef};
+    use crate::proto::InterpreterRef;
 
     #[test]
     fn run_profile_is_the_documented_one() {
@@ -863,7 +890,7 @@ mod tests {
         use DenyCond::*;
         let expected: &[(&str, i64, DenyCond)] = &[
             ("socket", libc::SYS_socket, Always),
-            ("socketpair", libc::SYS_socketpair, DomainNot(libc::AF_UNIX)),
+            ("socketpair", libc::SYS_socketpair, NotUnixStream),
             ("connect", libc::SYS_connect, Always),
             ("bind", libc::SYS_bind, Always),
             ("listen", libc::SYS_listen, Always),
@@ -890,7 +917,7 @@ mod tests {
             ("setns", libc::SYS_setns, Always),
             ("name_to_handle_at", libc::SYS_name_to_handle_at, Always),
             ("open_by_handle_at", libc::SYS_open_by_handle_at, Always),
-            ("clone", libc::SYS_clone, CloneNewFlags),
+            ("clone", libc::SYS_clone, CloneDeniedFlags),
             ("io_uring_setup", libc::SYS_io_uring_setup, Always),
             ("io_uring_enter", libc::SYS_io_uring_enter, Always),
             ("io_uring_register", libc::SYS_io_uring_register, Always),
@@ -944,10 +971,12 @@ mod tests {
         // e la libc non ripiegherebbe su `clone`.
         assert!(!EXEC_DENIED.iter().any(|r| r.nr == libc::SYS_clone3));
         // `CLONE_NEWTIME` non passa da `clone` (il byte basso è il segnale):
-        // le regole sono per i soli flag che `clone` accetta.
+        // le regole sono per i soli flag che `clone` accetta; `CLONE_PARENT`
+        // farebbe nascere figli (zombie) del server.
         assert_eq!(
-            CLONE_NEW_FLAGS,
+            CLONE_DENIED_FLAGS,
             &[
+                libc::CLONE_PARENT,
                 libc::CLONE_NEWNS,
                 libc::CLONE_NEWCGROUP,
                 libc::CLONE_NEWUTS,
@@ -980,7 +1009,10 @@ mod tests {
         }
         // `clone` senza flag `CLONE_NEW*` (fork della shell) resta ammessa.
         let clone = EXEC_DENIED.iter().find(|r| r.nr == libc::SYS_clone);
-        assert_eq!(clone.map(|r| r.cond), Some(DenyCond::CloneNewFlags));
+        assert_eq!(clone.map(|r| r.cond), Some(DenyCond::CloneDeniedFlags));
+        // `socketpair` ammessa solo `AF_UNIX` a flusso o a pacchetti in
+        // sequenza: un datagramma con indirizzo raggiunge `/dev/log`.
+        assert_eq!(SOCKETPAIR_TYPES, &[libc::SOCK_STREAM, libc::SOCK_SEQPACKET]);
     }
 
     #[test]
@@ -990,11 +1022,25 @@ mod tests {
             path: path.to_owned(),
             access,
             optional,
+            pinned: None,
+        };
+        // Programma, interprete, script, caricatore e `read_paths` portano
+        // il `PathRef` del server (P5): si aprono senza seguire collegamenti
+        // e si confrontano `dev`/`ino`.
+        let pinned = |path: &str, ino, access, optional| LandlockRule {
+            path: path.to_owned(),
+            access,
+            optional,
+            pinned: Some(PathRef {
+                path: path.to_owned(),
+                dev: 2049,
+                ino,
+            }),
         };
         let expected = vec![
-            rule("/usr/local/bin/apri-varco", ExecuteRead, false),
-            rule("/usr/bin/dash", ExecuteRead, false),
-            rule("/usr/lib/ld-linux-x86-64.so.2", ExecuteRead, false),
+            pinned("/usr/local/bin/apri-varco", 10, ExecuteRead, false),
+            pinned("/usr/bin/dash", 11, ExecuteRead, false),
+            pinned("/usr/lib/ld-linux-x86-64.so.2", 12, ExecuteRead, false),
             rule("/usr/lib", ReadDir, true),
             rule("/lib", ReadDir, true),
             rule("/lib64", ReadDir, true),
@@ -1006,8 +1052,8 @@ mod tests {
             rule("/etc/group", ReadFile, true),
             rule("/etc/nsswitch.conf", ReadFile, true),
             rule("/usr/share/zoneinfo", ReadFile, true),
-            rule("/etc/apri-varco.conf", ReadDir, true),
-            rule("/opt/apri-varco/dati", ReadDir, true),
+            pinned("/etc/apri-varco.conf", 13, ReadDir, true),
+            pinned("/opt/apri-varco/dati", 14, ReadDir, true),
             rule("/dev/null", ReadWrite, false),
             rule("/dev/urandom", ReadFile, false),
         ];
@@ -1032,7 +1078,12 @@ mod tests {
             ino: 2,
         });
         let rules = exec_landlock_rules(&spec);
-        assert_eq!(rules[2], rule("/opt/apri-varco/run.sh", ExecuteRead, false));
+        assert_eq!(rules[2].path, "/opt/apri-varco/run.sh");
+        assert_eq!(rules[2].access, ExecuteRead);
+        assert_eq!(
+            rules[2].pinned.as_ref().map(|p| (p.dev, p.ino)),
+            Some((1, 2))
+        );
         assert_eq!(rules[3], rule("/usr/lib", ReadDir, true));
     }
 }
