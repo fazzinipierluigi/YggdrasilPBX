@@ -145,6 +145,7 @@ pub fn step_kind(step: &Step) -> &'static str {
         Step::ReadDigits(_) => "read_digits",
         Step::Goto(_) => "goto",
         Step::Hangup => "hangup",
+        Step::Script(_) => "script",
     }
 }
 
@@ -350,6 +351,7 @@ pub fn step_summary(step: &Step) -> String {
             }
         }
         Step::Hangup => "Riaggancia".to_string(),
+        Step::Script(script) => format!("Script {}", script.script_id),
     }
 }
 

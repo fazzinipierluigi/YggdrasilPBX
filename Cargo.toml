@@ -28,7 +28,6 @@ license = "MIT"
 publish = false
 
 [workspace.dependencies]
-yggdrasil-shared = { path = "crates/yggdrasil-shared" }
 yggdrasil-acl = { path = "crates/yggdrasil-acl" }
 yggdrasil-auth = { path = "crates/yggdrasil-auth" }
 yggdrasil-db = { path = "crates/yggdrasil-db" }

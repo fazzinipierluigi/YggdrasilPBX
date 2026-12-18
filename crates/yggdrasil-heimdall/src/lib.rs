@@ -19,6 +19,7 @@ pub mod open_ends;
 pub mod pointer;
 pub mod ports;
 pub mod runs;
+pub mod scripts;
 pub mod template;
 pub mod vars;
 

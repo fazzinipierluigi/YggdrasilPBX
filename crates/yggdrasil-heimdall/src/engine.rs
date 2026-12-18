@@ -175,6 +175,7 @@ impl<'a> Exec<'a> {
             branch: branch.map(str::to_string),
             condition_results,
             vars,
+            script: None,
         });
     }
 

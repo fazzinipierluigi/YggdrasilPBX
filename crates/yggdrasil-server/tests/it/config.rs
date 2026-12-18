@@ -605,3 +605,40 @@ fn config_sip_tls_unknown_field_is_error() {
         "{error}"
     );
 }
+
+/// `[scripts]` è facoltativa (spec degli script, Valori): senza, nessun
+/// percorso di `muspell` (si cerca accanto all'eseguibile); con `muspell`
+/// il percorso; una chiave sconosciuta (per esempio un modo per saltare
+/// l'isolamento) è un errore.
+#[test]
+fn config_scripts_section_optional() {
+    let base = r#"
+[server]
+mode = "direct_http"
+bind_addr = "127.0.0.1"
+http_port = 8080
+tenant_routing = "segment"
+
+[logging]
+path = "/var/log/yggdrasil/yggdrasil.log"
+"#;
+    let config = load_config(&write_temp_config(base)).unwrap();
+    assert_eq!(config.scripts.muspell, None);
+
+    let with = format!("{base}\n[scripts]\nmuspell = \"/opt/yggdrasil/muspell\"\n");
+    let config = load_config(&write_temp_config(&with)).unwrap();
+    assert_eq!(
+        config.scripts.muspell.as_deref(),
+        Some(std::path::Path::new("/opt/yggdrasil/muspell"))
+    );
+
+    let empty = format!("{base}\n[scripts]\n");
+    let config = load_config(&write_temp_config(&empty)).unwrap();
+    assert_eq!(config.scripts.muspell, None);
+
+    let unknown = format!("{base}\n[scripts]\nunsandboxed = true\n");
+    assert!(matches!(
+        load_config(&write_temp_config(&unknown)),
+        Err(ServerConfigError::TomlParse { .. })
+    ));
+}

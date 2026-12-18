@@ -780,6 +780,7 @@ async fn fixture() -> Fixture {
         asterisk_release: None,
         tui_socket: dir.path().join("tui.sock"),
         sip_tls: None,
+        scripts: Default::default(),
         trusted_proxies: vec![yggdrasil_telephony::security::Cidr::parse("127.0.0.1/32").unwrap()],
     });
     state.sip_tls = Arc::new(SipTlsShared {

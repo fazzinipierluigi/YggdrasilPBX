@@ -365,6 +365,12 @@ impl Compiler {
                 CStep::Goto(goto.destination.clone())
             }
             Step::Hangup => CStep::Hangup,
+            Step::Script(_) => {
+                // Il passo nel motore arriva col Task 4 del pezzo 4a: fino ad
+                // allora una sequenza con uno script non si salva né gira.
+                self.issue(path, "il passo `script` non è ancora disponibile");
+                return None;
+            }
         })
     }
 

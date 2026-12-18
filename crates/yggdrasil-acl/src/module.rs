@@ -55,13 +55,16 @@ pub enum Module {
     /// Instradamenti dinamici: destinazioni che decidono dove va la chiamata
     /// con una sequenza di passi.
     DynamicRoutes,
+    /// Script: codice JavaScript eseguito in isolamento dai passi `script`,
+    /// con permessi di rete, credenziali e programmi.
+    Scripts,
 }
 
 impl Module {
     /// Tutti i moduli, nell'ordine delle varianti: il catalogo dei moduli
     /// (API e interfacce dei ruoli) si genera da qui, così un modulo nuovo
     /// compare da solo.
-    pub const ALL: [Module; 27] = [
+    pub const ALL: [Module; 28] = [
         Module::Extensions,
         Module::Trunks,
         Module::Queues,
@@ -89,6 +92,7 @@ impl Module {
         Module::Vault,
         Module::Actuators,
         Module::DynamicRoutes,
+        Module::Scripts,
     ];
 
     /// Nome italiano del modulo, per le interfacce dei ruoli.
@@ -121,6 +125,7 @@ impl Module {
             Module::Vault => "Credenziali",
             Module::Actuators => "Attuatori",
             Module::DynamicRoutes => "Instradamenti dinamici",
+            Module::Scripts => "Script",
         }
     }
 
@@ -163,6 +168,9 @@ impl Module {
             }
             Module::DynamicRoutes => {
                 "Destinazioni che decidono dove va la chiamata con una sequenza di passi: chiamate HTTP, condizioni, audio, cifre"
+            }
+            Module::Scripts => {
+                "Codice JavaScript eseguito in isolamento dai passi Script di attuatori e instradamenti dinamici, con permessi di rete, credenziali e programmi"
             }
         }
     }
@@ -269,7 +277,7 @@ mod tests {
     #[test]
     fn all_lists_every_module_once_in_order() {
         assert!(Module::ALL.windows(2).all(|pair| pair[0] < pair[1]));
-        assert_eq!(Module::ALL.last(), Some(&Module::DynamicRoutes));
+        assert_eq!(Module::ALL.last(), Some(&Module::Scripts));
         assert_eq!(Module::Users.label_it(), "Utenti e ruoli");
         assert_eq!(Module::Applications.label_it(), "Applicazioni");
         for module in Module::ALL {
@@ -350,12 +358,12 @@ mod tests {
         assert_eq!(value, mongodb::bson::Bson::String("Actuators".to_string()));
     }
 
-    /// `DynamicRoutes`: ultimo in `ALL` (27 moduli), con etichetta e
-    /// descrizione dei Valori; si scrive su MongoDB col nome della variante.
+    /// `DynamicRoutes`: penultimo in `ALL` (dopo di lui solo `Scripts`),
+    /// con etichetta e descrizione dei Valori; si scrive su MongoDB col nome
+    /// della variante.
     #[test]
-    fn dynamic_routes_module_is_last_of_27() {
-        assert_eq!(Module::ALL.len(), 27);
-        assert_eq!(Module::ALL.last(), Some(&Module::DynamicRoutes));
+    fn dynamic_routes_module_is_second_to_last() {
+        assert_eq!(Module::ALL[26], Module::DynamicRoutes);
         assert_eq!(Module::DynamicRoutes.label_it(), "Instradamenti dinamici");
         assert_eq!(
             Module::DynamicRoutes.description_it(),
@@ -366,6 +374,21 @@ mod tests {
             value,
             mongodb::bson::Bson::String("DynamicRoutes".to_string())
         );
+    }
+
+    /// `Scripts`: ultimo in `ALL` (28 moduli), con etichetta e descrizione
+    /// dei Valori; si scrive su MongoDB col nome della variante.
+    #[test]
+    fn scripts_module_is_last_of_28() {
+        assert_eq!(Module::ALL.len(), 28);
+        assert_eq!(Module::ALL.last(), Some(&Module::Scripts));
+        assert_eq!(Module::Scripts.label_it(), "Script");
+        assert_eq!(
+            Module::Scripts.description_it(),
+            "Codice JavaScript eseguito in isolamento dai passi Script di attuatori e instradamenti dinamici, con permessi di rete, credenziali e programmi"
+        );
+        let value = mongodb::bson::to_bson(&Module::Scripts).unwrap();
+        assert_eq!(value, mongodb::bson::Bson::String("Scripts".to_string()));
     }
 
     #[test]

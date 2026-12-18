@@ -751,6 +751,9 @@ fn step_fields(step: &Step, data: &FormData<'_>) -> Vec<Field> {
             data.choices,
         ),
         Step::Hangup => Vec::new(),
+        // Sola lettura finché l'editor del passo `script` non arriva (Task 11
+        // del pezzo 4a): nessun campo, il passo resta com'è.
+        Step::Script(_) => Vec::new(),
     }
 }
 
@@ -790,6 +793,7 @@ fn read_step(original: &Step, form: &crate::ui::form::Form) -> Result<Step, Mana
             Step::Goto(yggdrasil_wire::flow::GotoStep { destination })
         }
         Step::Hangup => Step::Hangup,
+        Step::Script(script) => Step::Script(script.clone()),
     })
 }
 

@@ -9172,6 +9172,7 @@ async fn tui_actuator_runs_masking() {
                 name: "caller.number".to_string(),
                 value: CALLER.to_string(),
             }],
+            script: None,
         }],
         fallback: false,
     };
@@ -9645,6 +9646,7 @@ async fn tui_dynamic_routes_rows() {
             branch: None,
             condition_results: Vec::new(),
             vars: Vec::new(),
+            script: None,
         }],
         fallback: true,
     };

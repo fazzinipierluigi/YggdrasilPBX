@@ -655,6 +655,7 @@ async fn check_tab_lists_levels_and_recheck_button() {
         asterisk_release: None,
         tui_socket: logs.path().join("tui.sock"),
         sip_tls: None,
+        scripts: Default::default(),
         trusted_proxies: vec![Cidr::parse("127.0.0.1/32").unwrap()],
     });
     let reply = call(&fx, "platform_security_check", "").await;

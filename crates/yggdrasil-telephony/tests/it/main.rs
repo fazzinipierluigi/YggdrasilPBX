@@ -57,6 +57,7 @@ mod recording;
 mod route;
 mod routing;
 mod schedule;
+mod scripts;
 mod secretary_filter;
 mod security;
 mod settings;

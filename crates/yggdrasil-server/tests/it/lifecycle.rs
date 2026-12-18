@@ -19,6 +19,7 @@ fn test_http_config(port: u16) -> Config {
         asterisk_release: None,
         tui_socket: PathBuf::from("/nonexistent/tui.sock"),
         sip_tls: None,
+        scripts: Default::default(),
         trusted_proxies: Vec::new(),
     }
 }

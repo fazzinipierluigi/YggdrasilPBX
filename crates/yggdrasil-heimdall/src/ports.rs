@@ -1,11 +1,15 @@
-//! Porte del motore (spec §7, §12): chiamata, rete in uscita e portafoglio.
+//! Porte del motore (spec §7, §12): chiamata, rete in uscita, portafoglio e
+//! script (spec degli script, §14.3, Ruling P5 del piano).
 //! Il motore non conosce ARI né `webhooks::net`: il server le implementa e i
 //! test le sostituiscono con porte finte. I futuri sono `BoxFuture`, come
 //! `SecretReferences`.
 
 use crate::error::StepErrorCode;
 use crate::http::{HttpReply, PreparedRequest};
+use crate::runs::ScriptRecord;
 use futures::future::BoxFuture;
+use std::collections::BTreeMap;
+use std::fmt;
 use std::time::Duration;
 use yggdrasil_vault::SecretValue;
 
@@ -59,4 +63,137 @@ pub trait HttpPort: Send + Sync {
 /// Il portafoglio: il valore si ottiene al momento del passo.
 pub trait SecretPort: Send + Sync {
     fn resolve<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<SecretValue, ()>>;
+}
+
+/// Una corsa di uno script chiesta dal motore. `Debug` scritto a mano: mai
+/// i valori né i nomi delle variabili (numeri, dati del CRM).
+#[derive(Clone, PartialEq, Eq)]
+pub struct ScriptRun {
+    pub script_id: String,
+    /// Le variabili della sequenza al momento del passo.
+    pub vars: BTreeMap<String, String>,
+    /// Variabili che lo script può assegnare.
+    pub outputs: Vec<String>,
+    /// Chiavi delle destinazioni che lo script può scegliere.
+    pub destinations: Vec<String>,
+}
+
+impl fmt::Debug for ScriptRun {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ScriptRun")
+            .field("script_id", &self.script_id)
+            .field("vars", &format_args!("<{} variabili>", self.vars.len()))
+            .field("outputs", &self.outputs)
+            .field("destinations", &self.destinations)
+            .finish()
+    }
+}
+
+/// Esito riuscito: variabili da assegnare (solo fra `outputs`) e, se lo
+/// script l'ha scelta, la chiave della destinazione. `Debug` senza le
+/// variabili.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ScriptOutcome {
+    pub vars: BTreeMap<String, String>,
+    pub destination: Option<String>,
+    pub record: ScriptRecord,
+}
+
+impl fmt::Debug for ScriptOutcome {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ScriptOutcome")
+            .field("vars", &format_args!("<{} variabili>", self.vars.len()))
+            .field("destination", &self.destination)
+            .field("script", &self.record.id)
+            .field("revision", &self.record.revision)
+            .finish()
+    }
+}
+
+/// Esito fallito: il codice del passo e il registro (scritto anche per gli
+/// errori).
+#[derive(Clone, PartialEq, Eq)]
+pub struct ScriptFailure {
+    pub code: StepErrorCode,
+    pub record: ScriptRecord,
+}
+
+impl fmt::Debug for ScriptFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ScriptFailure")
+            .field("code", &self.code)
+            .field("script", &self.record.id)
+            .field("revision", &self.record.revision)
+            .finish()
+    }
+}
+
+/// Gli script del tenant. Il server legge lo script al momento del passo,
+/// lo esegue in `muspell run` e media rete e credenziali; un futuro lasciato
+/// cadere (tempo del passo, tempo complessivo, riaggancio) deve uccidere il
+/// processo. Senza isolamento disponibile la porta fallisce subito con
+/// [`StepErrorCode::Sandbox`] (fail closed, ADR-0008).
+pub trait ScriptPort: Send + Sync {
+    fn run(
+        &self,
+        request: ScriptRun,
+        timeout: Duration,
+    ) -> BoxFuture<'_, Result<ScriptOutcome, ScriptFailure>>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runs::ScriptRecord;
+    use std::collections::BTreeMap;
+
+    fn record() -> ScriptRecord {
+        ScriptRecord {
+            id: "6761a1b2c3d4e5f607182931".into(),
+            name: "crm_moroso".into(),
+            revision: 2,
+            sha: "0123456789ab".into(),
+            http: vec![],
+            exec: vec![],
+            logs: vec![],
+            error: None,
+        }
+    }
+
+    /// `Debug` di richiesta ed esito non mostra mai i valori delle
+    /// variabili (numeri di telefono, dati del CRM): solo quante sono.
+    #[test]
+    fn script_run_debug_hides_vars() {
+        let vars = BTreeMap::from([
+            ("caller.number".to_string(), "0612000800".to_string()),
+            ("nota".to_string(), "segreto-del-crm".to_string()),
+        ]);
+        let run = ScriptRun {
+            script_id: "6761a1b2c3d4e5f607182931".into(),
+            vars: vars.clone(),
+            outputs: vec!["moroso".into()],
+            destinations: vec!["amministrazione".into()],
+        };
+        let text = format!("{run:?}");
+        assert!(text.contains("6761a1b2c3d4e5f607182931"), "{text}");
+        assert!(text.contains("moroso"), "{text}");
+        for hidden in ["0612000800", "segreto-del-crm", "caller.number"] {
+            assert!(!text.contains(hidden), "{text}");
+        }
+        let outcome = ScriptOutcome {
+            vars,
+            destination: Some("amministrazione".into()),
+            record: record(),
+        };
+        let text = format!("{outcome:?}");
+        assert!(text.contains("amministrazione"), "{text}");
+        for hidden in ["0612000800", "segreto-del-crm", "caller.number"] {
+            assert!(!text.contains(hidden), "{text}");
+        }
+        let failure = ScriptFailure {
+            code: StepErrorCode::Sandbox,
+            record: record(),
+        };
+        assert!(format!("{failure:?}").contains("Sandbox"));
+    }
 }

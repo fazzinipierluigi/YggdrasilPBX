@@ -537,6 +537,25 @@ fn revoke_dynamic_routes_from_all_roles(db: &Database) -> BoxFuture<'_, Result<(
     Box::pin(revoke_modules(db, &DYNAMIC_ROUTES_MODULES))
 }
 
+/// Grant del modulo Scripts, aggiunta dalla versione 18 del seed: solo
+/// `tenant-admin` (spec degli script, §20).
+const SCRIPTS_GRANTS: [(&str, Module, Level); 1] =
+    [("tenant-admin", Module::Scripts, Level::Scrittura)];
+
+/// Moduli introdotti dalla versione 18.
+const SCRIPTS_MODULES: [Module; 1] = [Module::Scripts];
+
+/// Aggiunge la grant di Scripts a `tenant-admin`, se non ne ha già una
+/// (idempotente).
+fn grant_scripts_to_builtin_roles(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(grant_modules(db, &SCRIPTS_GRANTS))
+}
+
+/// Toglie la grant di Scripts da TUTTI i ruoli del tenant.
+fn revoke_scripts_from_all_roles(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
+    Box::pin(revoke_modules(db, &SCRIPTS_MODULES))
+}
+
 pub const SEED_MIGRATIONS: MigrationSet = MigrationSet {
     owner: "yggdrasil-acl",
     steps: &[
@@ -641,6 +660,12 @@ pub const SEED_MIGRATIONS: MigrationSet = MigrationSet {
             description: "modulo DynamicRoutes: Scrittura a tenant-admin",
             up: grant_dynamic_routes_to_builtin_roles,
             down: revoke_dynamic_routes_from_all_roles,
+        },
+        MigrationStep {
+            version: 18,
+            description: "modulo Scripts: Scrittura a tenant-admin",
+            up: grant_scripts_to_builtin_roles,
+            down: revoke_scripts_from_all_roles,
         },
     ],
 };

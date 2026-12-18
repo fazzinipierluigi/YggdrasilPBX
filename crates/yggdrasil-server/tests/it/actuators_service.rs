@@ -427,6 +427,7 @@ fn run_doc(actuator: &actuators::ActuatorDetail, started: i64, outcome: RunOutco
                 name: "caller.number".to_string(),
                 value: "+393331234567".to_string(),
             }],
+            script: None,
         }],
         fallback: false,
     }

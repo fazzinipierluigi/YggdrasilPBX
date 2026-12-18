@@ -25,6 +25,7 @@
 pub mod ari_port;
 pub mod http_port;
 pub mod reconcile;
+pub mod script_port;
 pub mod session;
 
 use crate::call_services::ServicesAri;

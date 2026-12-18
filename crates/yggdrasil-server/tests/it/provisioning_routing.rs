@@ -169,6 +169,7 @@ async fn http_listener_serves_prov_routes() {
         asterisk_release: None,
         tui_socket: std::path::PathBuf::from("/nonexistent/tui.sock"),
         sip_tls: None,
+        scripts: Default::default(),
         trusted_proxies: Vec::new(),
     };
     let plain_app =

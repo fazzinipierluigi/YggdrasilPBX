@@ -223,6 +223,7 @@ async fn truncations() {
             name: "v".into(),
             value: "ù".repeat(1000),
         }],
+        script: None,
     };
     finish_run(
         &fx.db,

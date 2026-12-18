@@ -1,4 +1,5 @@
-//! Codici d'errore dei passi (spec §8.4, più `invalid_flow` del Ruling P4) e
+//! Codici d'errore dei passi (spec §8.4, più `invalid_flow` del Ruling P4 e
+//! `script`, `memory`, `sandbox` della spec degli script, §14.4) e
 //! riga di un errore di validazione dei passi.
 
 use serde::{Deserialize, Serialize};
@@ -32,6 +33,15 @@ pub enum StepErrorCode {
     Call,
     /// L'attuatore salvato non compila più (Ruling P4).
     InvalidFlow,
+    /// Lo script è fallito: eccezione non catturata, risultato non valido,
+    /// `main` mancante, script cancellato, protocollo violato, uscita per un
+    /// segnale diverso da SIGSYS (spec degli script, §14.4).
+    Script,
+    /// Limite di memoria dello script.
+    Memory,
+    /// Isolamento non disponibile o violato (SIGSYS), `ready` mancante,
+    /// `muspell` mancante.
+    Sandbox,
 }
 
 impl StepErrorCode {
@@ -50,6 +60,9 @@ impl StepErrorCode {
             StepErrorCode::SoundMissing => "sound_missing",
             StepErrorCode::Call => "call",
             StepErrorCode::InvalidFlow => "invalid_flow",
+            StepErrorCode::Script => "script",
+            StepErrorCode::Memory => "memory",
+            StepErrorCode::Sandbox => "sandbox",
         }
     }
 }
@@ -81,6 +94,9 @@ mod tests {
             (StepErrorCode::SoundMissing, "sound_missing"),
             (StepErrorCode::Call, "call"),
             (StepErrorCode::InvalidFlow, "invalid_flow"),
+            (StepErrorCode::Script, "script"),
+            (StepErrorCode::Memory, "memory"),
+            (StepErrorCode::Sandbox, "sandbox"),
         ];
         for (code, name) in all {
             assert_eq!(code.as_str(), name);

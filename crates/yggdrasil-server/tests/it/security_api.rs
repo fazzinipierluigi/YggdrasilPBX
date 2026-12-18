@@ -142,6 +142,7 @@ fn test_config(logs: &std::path::Path) -> yggdrasil_server::Config {
         asterisk_release: None,
         tui_socket: logs.join("tui.sock"),
         sip_tls: None,
+        scripts: Default::default(),
         trusted_proxies: vec![Cidr::parse("127.0.0.1/32").unwrap()],
     }
 }

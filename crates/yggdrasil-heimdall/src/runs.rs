@@ -151,6 +151,82 @@ pub struct StepRecord {
     pub condition_results: Vec<bool>,
     #[serde(default)]
     pub vars: Vec<VarRecord>,
+    /// Solo per un passo `script` (spec degli script, §19): campo nuovo
+    /// facoltativo, nessuna migrazione.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script: Option<ScriptRecord>,
+}
+
+/// Una richiesta HTTP di uno script. `url` senza query né frammento.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScriptHttpRecord {
+    pub method: String,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub status: Option<u16>,
+    /// Codice di `HttpError` se la richiesta è fallita.
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub bytes: Option<u32>,
+    pub duration_ms: i64,
+    /// Nome del permesso di credenziale usato.
+    #[serde(default)]
+    pub credential: Option<String>,
+}
+
+/// Un programma lanciato da uno script (pezzo 4b): mai stdout né stderr,
+/// solo i byte.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScriptExecRecord {
+    pub name: String,
+    #[serde(default)]
+    pub exit: Option<i32>,
+    #[serde(default)]
+    pub signal: Option<i32>,
+    #[serde(default)]
+    pub timed_out: bool,
+    #[serde(default)]
+    pub stdout_bytes: u32,
+    pub duration_ms: i64,
+}
+
+/// Una riga di `log` dello script, già mascherata.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScriptLogRecord {
+    pub level: String,
+    pub text: String,
+}
+
+/// L'errore dello script: `kind` (`exception`, `memory`, `interrupted`,
+/// `invalid_result`, `sandbox`, …), messaggio mascherato, riga.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScriptErrorRecord {
+    pub kind: String,
+    #[serde(default)]
+    pub message: Option<String>,
+    #[serde(default)]
+    pub line: Option<u32>,
+}
+
+/// La voce `script` di un passo (§19): nome e revisione al momento della
+/// corsa, impronta corta del codice, richieste, programmi, log ed errore.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScriptRecord {
+    pub id: String,
+    pub name: String,
+    pub revision: u32,
+    /// Primi 12 caratteri esadecimali di `code_sha256`.
+    pub sha: String,
+    #[serde(default)]
+    pub http: Vec<ScriptHttpRecord>,
+    #[serde(default)]
+    pub exec: Vec<ScriptExecRecord>,
+    #[serde(default)]
+    pub logs: Vec<ScriptLogRecord>,
+    #[serde(default)]
+    pub error: Option<ScriptErrorRecord>,
 }
 
 /// Il documento di `flow_runs`.
@@ -427,8 +503,8 @@ pub async fn get_run(
         .await?)
 }
 
-const NAMESPACE_NOT_FOUND: i32 = 26;
-const INDEX_NOT_FOUND: i32 = 27;
+pub(crate) const NAMESPACE_NOT_FOUND: i32 = 26;
+pub(crate) const INDEX_NOT_FOUND: i32 = 27;
 
 fn indexes_up(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
     Box::pin(async move {
@@ -480,12 +556,20 @@ fn indexes_down(db: &Database) -> BoxFuture<'_, Result<(), DbError>> {
 
 pub const HEIMDALL_MIGRATIONS: MigrationSet = MigrationSet {
     owner: "yggdrasil-heimdall",
-    steps: &[MigrationStep {
-        version: 1,
-        description: "registro delle esecuzioni: indici e TTL di flow_runs",
-        up: indexes_up,
-        down: indexes_down,
-    }],
+    steps: &[
+        MigrationStep {
+            version: 1,
+            description: "registro delle esecuzioni: indici e TTL di flow_runs",
+            up: indexes_up,
+            down: indexes_down,
+        },
+        MigrationStep {
+            version: 2,
+            description: "script: indice unico di scripts",
+            up: crate::scripts::scripts_index_up,
+            down: crate::scripts::scripts_index_down,
+        },
+    ],
 };
 
 #[cfg(test)]
@@ -573,6 +657,7 @@ mod tests {
                     name: "stato".into(),
                     value: "open".into(),
                 }],
+                script: None,
             }],
         };
         let document = bson::to_document(&run).unwrap();
@@ -640,7 +725,76 @@ mod tests {
     #[test]
     fn migration_set_shape() {
         assert_eq!(HEIMDALL_MIGRATIONS.owner, "yggdrasil-heimdall");
-        assert_eq!(HEIMDALL_MIGRATIONS.steps.len(), 1);
+        assert_eq!(HEIMDALL_MIGRATIONS.steps.len(), 2);
         assert_eq!(HEIMDALL_MIGRATIONS.steps[0].version, 1);
+        assert_eq!(HEIMDALL_MIGRATIONS.steps[1].version, 2);
+        assert_eq!(
+            HEIMDALL_MIGRATIONS.steps[1].description,
+            "script: indice unico di scripts"
+        );
+    }
+
+    fn step(script: Option<ScriptRecord>) -> StepRecord {
+        StepRecord {
+            path: "0".into(),
+            kind: "script".into(),
+            started_ms: 0,
+            duration_ms: 12,
+            result: StepResult::Ok,
+            error: None,
+            http: None,
+            branch: None,
+            condition_results: vec![],
+            vars: vec![],
+            script,
+        }
+    }
+
+    /// Un passo scritto prima del pezzo 4 (senza `script`) si legge con
+    /// `None`; la voce `script` del §19 va su BSON e torna uguale.
+    #[test]
+    fn step_record_script_defaults_none() {
+        let mut document = bson::to_document(&step(None)).unwrap();
+        document.remove("script");
+        let back: StepRecord = bson::from_document(document).unwrap();
+        assert_eq!(back.script, None);
+
+        let record = ScriptRecord {
+            id: "6761a1b2c3d4e5f607182931".into(),
+            name: "crm_moroso".into(),
+            revision: 4,
+            sha: "0123456789ab".into(),
+            http: vec![ScriptHttpRecord {
+                method: "GET".into(),
+                url: Some("https://crm.example.com/clienti".into()),
+                status: Some(200),
+                error: None,
+                bytes: Some(321),
+                duration_ms: 40,
+                credential: Some("crm".into()),
+            }],
+            exec: vec![ScriptExecRecord {
+                name: "cancello".into(),
+                exit: Some(0),
+                signal: None,
+                timed_out: false,
+                stdout_bytes: 3,
+                duration_ms: 8,
+            }],
+            logs: vec![ScriptLogRecord {
+                level: "info".into(),
+                text: "trovato".into(),
+            }],
+            error: Some(ScriptErrorRecord {
+                kind: "exception".into(),
+                message: Some("x is not defined".into()),
+                line: Some(3),
+            }),
+        };
+        let document = bson::to_document(&step(Some(record.clone()))).unwrap();
+        let script = document.get_document("script").unwrap();
+        assert_eq!(script.get_str("sha").unwrap(), "0123456789ab");
+        let back: StepRecord = bson::from_document(document).unwrap();
+        assert_eq!(back.script, Some(record));
     }
 }

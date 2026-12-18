@@ -827,6 +827,18 @@ fn StepForm(
                 Arc::new(|| Ok(Step::Hangup)),
             )
         }
+        // Sola lettura finché l'editor del passo `script` non arriva (Task 10
+        // del pezzo 4a): il passo si salva com'è.
+        Step::Script(step) => {
+            let text = format!(
+                "Esegue lo script {} (tempo massimo {} s). La modifica di questo passo arriva con la pagina degli script.",
+                step.script_id, step.timeout_s
+            );
+            (
+                view! { <p class="text-sm text-muted-foreground">{text}</p> }.into_any(),
+                Arc::new(move || Ok(Step::Script(step.clone()))),
+            )
+        }
     };
     view! {
         <div class="flex flex-col gap-4" data-name="StepForm" data-kind=kind>

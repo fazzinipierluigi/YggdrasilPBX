@@ -62,6 +62,7 @@ mod tests {
             tui_socket: "/nonexistent/tui.sock".into(),
             trusted_proxies: Vec::new(),
             sip_tls,
+            scripts: Default::default(),
         }
     }
 

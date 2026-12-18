@@ -674,6 +674,7 @@ fn run_doc(id: &str, started: i64) -> FlowRun {
                 name: "caller.number".to_string(),
                 value: CALLER.to_string(),
             }],
+            script: None,
         }],
         fallback: true,
     }
