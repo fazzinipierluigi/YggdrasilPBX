@@ -1286,10 +1286,13 @@ async fn exec_message_answered_not_granted() {
     let out = bin_out.path().join("stdin.bin");
     let exec = printf_frame(&json!({ "t": "exec", "id": 7, "grant": "cancello", "args": [] }));
     let result = printf_frame(&json!({ "t": "result", "vars": {}, "destination": null }));
+    // Il finto `muspell` manda `result` solo quando la risposta a `exec` è
+    // nel file: con un'attesa fissa, su una macchina carica (CI) il processo
+    // finiva e il gruppo veniva ucciso prima che `cat` la scrivesse.
     let body = format!(
-        "/usr/bin/cat > '{}' <&0 2>/dev/null &\n{}\n{exec}\n/usr/bin/sleep 0.5\n{result}",
-        out.display(),
-        ready_frame()
+        "/usr/bin/cat > '{out}' <&0 2>/dev/null &\n{}\n{exec}\ni=0\nuntil /usr/bin/grep -qa exec_reply '{out}' || [ $i -ge 160 ]; do /usr/bin/sleep 0.05; i=$((i+1)); done\n{result}",
+        ready_frame(),
+        out = out.display(),
     );
     let (_data, _bin, shared) = fake_shared(&body).await;
     let s = script("function main(vars) {}", Vec::new(), Vec::new());
