@@ -184,6 +184,11 @@ pub fn validate_requests(exec: &[ExecGrant]) -> Vec<RuleIssue> {
                 format!("{base}.reason"),
                 "il motivo è lungo da 1 a 500 caratteri",
             ));
+        } else if grant.reason.chars().any(char::is_control) {
+            rows.push(issue(
+                format!("{base}.reason"),
+                "il motivo non può contenere a capo, tabulazioni o altri caratteri di controllo",
+            ));
         }
         if !normal_abs_path(&grant.path) {
             rows.push(issue(
@@ -427,6 +432,28 @@ mod tests {
             compile_rules(&[ArgRule::Pattern("(\\pL{20}){10}".to_string())]).err(),
             Some(CompileError::Rule(0))
         );
+    }
+
+    #[test]
+    fn reason_rejects_control_characters() {
+        for bad in [
+            "due\nrighe",
+            "tab\tqui",
+            "cr\rqui",
+            "nul\u{0}",
+            "esc\u{1b}x",
+        ] {
+            let mut other = grant();
+            other.reason = bad.to_string();
+            assert_eq!(
+                paths(&validate_requests(&[other])),
+                ["exec.0.reason"],
+                "{bad:?}"
+            );
+        }
+        let mut fine = grant();
+        fine.reason = "Apre il varco, è utile.".to_string();
+        assert!(validate_requests(&[fine]).is_empty());
     }
 
     #[test]

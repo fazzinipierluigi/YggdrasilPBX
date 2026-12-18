@@ -3419,8 +3419,8 @@ mod tests {
 
     /// Nomi di filo degli script, gemello del test degli instradamenti:
     /// nessuna operazione della piattaforma (le approvazioni del pezzo 4b
-    /// hanno il prefisso `platform_`), la modifica parziale viaggia come la v1 e la verifica
-    /// porta solo il codice.
+    /// hanno il prefisso `platform_`), la modifica parziale viaggia come la
+    /// v1 e la verifica porta solo il codice.
     #[test]
     fn script_ops_wire_shape() {
         let names: Vec<&str> = all_ops()

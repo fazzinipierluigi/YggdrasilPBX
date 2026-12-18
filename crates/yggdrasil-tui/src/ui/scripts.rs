@@ -224,9 +224,30 @@ pub fn parse_credentials(
 /// `argomento testo|regola` per argomento, un `lettura` per percorso e il
 /// `motivo`; i blocchi si separano con una riga vuota.
 pub fn format_programs(programs: &[ExecGrant]) -> String {
+    // Una richiesta salvata prima del divieto può avere a capo nei valori:
+    // ogni carattere di controllo diventa uno spazio, così il modulo si apre.
+    let flat = |text: &str| -> String {
+        text.chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect()
+    };
     programs
         .iter()
         .map(|program| {
+            let program = &ExecGrant {
+                name: flat(&program.name),
+                path: flat(&program.path),
+                args: program
+                    .args
+                    .iter()
+                    .map(|rule| match rule {
+                        ArgRule::Literal(text) => ArgRule::Literal(flat(text)),
+                        ArgRule::Pattern(text) => ArgRule::Pattern(flat(text)),
+                    })
+                    .collect(),
+                read_paths: program.read_paths.iter().map(|p| flat(p)).collect(),
+                reason: flat(&program.reason),
+            };
             let mut lines = vec![
                 format!("nome {}", program.name),
                 format!("percorso {}", program.path),
@@ -303,7 +324,10 @@ fn parse_program(number: usize, lines: &[&str]) -> Result<ExecGrant, String> {
                 *target = value.to_string();
             }
             "argomento" => {
-                let (kind, argument) = rest.split_once(' ').unwrap_or((rest, ""));
+                let (kind, argument) = rest
+                    .trim_start()
+                    .split_once(' ')
+                    .unwrap_or((rest.trim_start(), ""));
                 program.args.push(match kind {
                     "testo" => ArgRule::Literal(argument.to_string()),
                     "regola" => ArgRule::Pattern(argument.to_string()),
@@ -323,6 +347,12 @@ fn parse_program(number: usize, lines: &[&str]) -> Result<ExecGrant, String> {
         }
     }
     Ok(program)
+}
+
+/// Le richieste come tornano dal modulo non toccato (spazi ai bordi tolti,
+/// controlli sostituiti): il confronto con quelle riscritte è fra strutture.
+fn normalized(programs: &[ExecGrant]) -> Vec<ExecGrant> {
+    parse_programs(&format_programs(programs)).unwrap_or_else(|_| programs.to_vec())
 }
 
 /// Le richieste di programmi di una scheda, senza stato né nota.
@@ -504,7 +534,9 @@ fn editor_overlay(view: &ScriptEditorView) -> FormOverlay {
             can_use_secrets: view.can_use_secrets,
             secrets: view.secrets.clone(),
             cited: detail.map(cited_hosts).unwrap_or_default(),
-            programs: detail.map(|d| requests(&d.exec)).unwrap_or_default(),
+            programs: detail
+                .map(|d| normalized(&requests(&d.exec)))
+                .unwrap_or_default(),
         }),
     )
 }
@@ -989,6 +1021,28 @@ mod tests {
         let error = parse_programs("nome a\n\nnome b\nargomento x y").unwrap_err();
         assert!(error.starts_with("Programma 2, riga 2"), "{error}");
         assert!(parse_programs("cartella /tmp").is_err());
+    }
+
+    #[test]
+    fn program_blocks_survive_control_characters_and_spaces() {
+        let program = ExecGrant {
+            name: "a".to_string(),
+            path: "/usr/bin/x".to_string(),
+            args: Vec::new(),
+            read_paths: Vec::new(),
+            reason: "prima\n\nseconda\triga ".to_string(),
+        };
+        let text = format_programs(std::slice::from_ref(&program));
+        assert!(!text.contains("\n\n"), "{text:?}");
+        let parsed = parse_programs(&text).unwrap();
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].reason, "prima  seconda riga");
+        // Il confronto è fra strutture normalizzate: un modulo non toccato
+        // è uguale all'originale normalizzato.
+        assert_eq!(normalized(std::slice::from_ref(&program)), parsed);
+        // Due spazi fra «argomento» e il tipo si tollerano.
+        let parsed = parse_programs("nome a\nargomento   regola x y").unwrap();
+        assert_eq!(parsed[0].args, vec![ArgRule::Pattern("x y".to_string())]);
     }
 
     #[test]
