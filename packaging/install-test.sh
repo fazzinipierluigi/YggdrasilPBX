@@ -668,6 +668,9 @@ print("tenant-beta-creato");
 # - f5c-dump (f5c, instradamenti dinamici): le collezioni dynamic_routes e
 #   flow_runs e l audit di acme, un documento EJSON per riga ("instradamento ",
 #   "esecuzione ", "voce "), dopo una riga di conteggi;
+# - f5d-dump (f5d, script isolati): le collezioni scripts e flow_runs e l audit
+#   di acme, un documento EJSON per riga ("script ", "esecuzione ", "voce "),
+#   dopo una riga di conteggi;
 # - fm-copia <numero> (16i): la copia dello stato «attivo» del follow-me
 #   (follow_me.active_copy) dell'interno di acme, "copia=true" o
 #   "copia=false" ("copia=assente" senza follow-me): la v1 dà lo stato di
@@ -988,6 +991,18 @@ if (op === "utenti") {
     instradamenti.forEach(e => print("instradamento " + EJSON.stringify(e)));
     esecuzioni.forEach(e => print("esecuzione " + EJSON.stringify(e)));
     audit.forEach(e => print("voce " + EJSON.stringify(e)));
+} else if (op === "f5d-dump") {
+    // Script isolati (f5d): quello che un mongoexport di scripts e di
+    // flow_runs di acme e l audit di acme mostrerebbero, una riga EJSON per
+    // documento (il test cerca il marcatore del segreto).
+    const script = acme.scripts.find().sort({_id: 1}).toArray();
+    const esecuzioni = acme.flow_runs.find().sort({_id: 1}).toArray();
+    const audit = acme.audit_log.find().sort({at: 1, _id: 1}).toArray();
+    print("script=" + script.length + " esecuzioni=" + esecuzioni.length + " audit=" + audit.length +
+        " audit-script=" + audit.filter(e => /^script\./.test(e.action)).length);
+    script.forEach(e => print("script " + EJSON.stringify(e)));
+    esecuzioni.forEach(e => print("esecuzione " + EJSON.stringify(e)));
+    audit.forEach(e => print("voce " + EJSON.stringify(e)));
 } else if (op === "elimina") {
     // Backup (16n): cancella tutte le collezioni del database <arg>, indici
     // compresi (il ruolo dell applicazione non ha dropDatabase, ma può
@@ -1176,6 +1191,11 @@ check_muspell() {
         return 1
     fi
     json='{"t":"init","v":1,"mode":"probe","language":"javascript","code":"/var/lib/yggdrasil/vault/master.key\n/etc/passwd","vars":{},"deadline_ms":2000,"limits":{"heap_mb":64,"stack_kb":512,"max_http":0,"max_exec":0,"max_log_lines":50},"outputs":[],"destinations":[],"http_grants":[],"exec_grants":[]}'
+    # Cornice: lunghezza u32 big-endian, poi il JSON. Il JSON è fisso (293
+    # byte oggi, ben sotto 1 MiB): i primi due byte dell'intestazione sono NUL
+    # e il printf di bash li scrive (\x00); i quattro byte si calcolano
+    # comunque dalla lunghezza, che vale per ogni valore. ${#json} conta
+    # caratteri, non byte: il JSON è tutto ASCII.
     frame_len=${#json}
     out="$work/muspell-probe.out"
     err="$work/muspell-probe.err"

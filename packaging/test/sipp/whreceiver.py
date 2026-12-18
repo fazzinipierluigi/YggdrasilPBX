@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Destinatario di prova dei webhook (sezione f4k di in-container-test.sh).
+"""Destinatario di prova dei webhook (sezione f4k di in-container-test.sh) e
+CRM di prova delle sezioni f5b, f5c e f5d.
 
 Uso:
   whreceiver.py <porta http> <porta https> <cert> <chiave> <file segreti> <file comando> <uscita jsonl> [file morosi]
@@ -41,6 +42,18 @@ richiesta; senza l'argomento, o con il file assente, nessuno è moroso):
                       {"moroso": false} altrimenti (ogni metodo)
   /f5c/slow/<numero>  risponde dopo 10 s con {"moroso": false} (la riga è
                       scritta all'arrivo della richiesta)
+
+Percorsi propri della sezione f5d (script isolati), con lo stesso file dei
+morosi facoltativo:
+  /f5d/crm/<numero>   200 con {"fatture": […], "premium": false}: per un
+                      moroso tre fatture scadute da oltre 30 giorni, per gli
+                      altri una sola fattura non scaduta (ogni metodo)
+  /f5d/echo           200 con {"authorization": <intestazione ricevuta>} e la
+                      stessa intestazione rimandata in X-Echo (la prova della
+                      maschera dei segreti)
+  /f5d/slow           risponde dopo 10 s con {"ok": true} (la riga è scritta
+                      all'arrivo della richiesta)
+  /f5d/big            200 con un JSON di oltre 300 KiB
 """
 
 import base64
@@ -147,6 +160,25 @@ def f5c_answer(path, debtors_path):
     return None
 
 
+def f5d_answer(path, headers, debtors_path):
+    """La risposta di un percorso /f5d/… (stato, corpo, Location, attesa,
+    intestazioni in più), o None."""
+    if path.startswith("/f5d/crm/"):
+        if path[len("/f5d/crm/"):] in read_debtors(debtors_path):
+            bills = [{"scaduta": True, "giorni": days} for days in (45, 60, 90)]
+        else:
+            bills = [{"scaduta": False, "giorni": 0}]
+        return (200, json.dumps({"fatture": bills, "premium": False}).encode(), None, 0)
+    if path == "/f5d/echo":
+        auth = headers.get("authorization", "")
+        return (200, json.dumps({"authorization": auth}).encode(), None, 0, {"X-Echo": auth})
+    if path == "/f5d/slow":
+        return (200, b'{"ok": true}', None, 10)
+    if path == "/f5d/big":
+        return (200, b'{"riempimento":"' + b"x" * 307200 + b'"}', None, 0)
+    return None
+
+
 def make_handler(scheme, secrets_path, command_path, out, debtors_path=None):
     class Handler(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -172,7 +204,8 @@ def make_handler(scheme, secrets_path, command_path, out, debtors_path=None):
                 parsed = json.loads(body.decode("utf-8"))
             except ValueError:
                 parsed = None
-            special = F5B_PATHS.get(path) or f5c_answer(path, debtors_path)
+            special = (F5B_PATHS.get(path) or f5c_answer(path, debtors_path)
+                       or f5d_answer(path, headers, debtors_path))
             with lock:
                 status = next_status(command_path) if special is None else special[0]
                 counter += 1
@@ -192,14 +225,18 @@ def make_handler(scheme, secrets_path, command_path, out, debtors_path=None):
             payload = b"ok" if status == 200 else b"fail"
             content_type = "text/plain"
             location = None
+            extra = {}
             if special is not None:
-                _, payload, location, delay = special
+                _, payload, location, delay = special[:4]
+                extra = special[4] if len(special) > 4 else {}
                 content_type = "application/json"
                 if delay:
                     time.sleep(delay)
             self.send_response(status)
             if location:
                 self.send_header("Location", location)
+            for name, value in extra.items():
+                self.send_header(name, value)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(payload)))
             self.end_headers()

@@ -16,7 +16,7 @@
 #   in-container-test.sh               esegue il test
 #   in-container-test.sh --diagnostica stampa i log, segreti oscurati
 # E2E_SECTIONS (facoltativa): elenco di id di sezione separati da virgola
-# (16c..16v, f4a, f4b, f4c, f4d, f4e, f4f, f4g, f4h, f4i, f4j, f4k, f4l, f4m, f4n, f5a, f5b, f5c, 17, 18, 19, 19b, 20, 21; "post" = 17,18,19,19b,20,21). Assente o
+# (16c..16v, f4a, f4b, f4c, f4d, f4e, f4f, f4g, f4h, f4i, f4j, f4k, f4l, f4m, f4n, f5a, f5b, f5c, f5d, 17, 18, 19, 19b, 20, 21; "post" = 17,18,19,19b,20,21). Assente o
 # "all": gira tutto, come sempre. Con un elenco girano sempre le sezioni 1-16b
 # (installazione, controlli di base, UI) e solo le sezioni scelte, più quelle
 # da cui dipendono; le altre stampano «SALTATA <id> (E2E_SECTIONS)». Una
@@ -138,6 +138,16 @@
 #        whreceiver.py (container alt); ferma il servizio con SIGSTOP (Asterisk
 #        vivo), lo ferma e lo riavvia per il ripristino a freddo e rimette a
 #        posto i PID di riferimento
+#   f5d: 16c (tenant acme, trunk prov, container dei telefoni, del provider e
+#        di alt); gira dopo la f5c con login propri (utenti e ruoli f5d-*),
+#        usa gli aiuti delle 16b, 16c, 16e, 16i, 16m e 16n (v1d, v1_file,
+#        sipp_relay, sipp_count, reload_ok_since, mongo_rec, bk_*,
+#        ca_endpoint_loaded, ast_cli…) e v_login, v_get (definiti fuori dalle
+#        sezioni), che skip_section lascia definiti; esegue muspell come
+#        yggdrasil (runuser), avvia vmphone.py (container dei telefoni e del
+#        provider) e due whreceiver.py (container alt); ferma e riavvia il
+#        servizio per il ripristino a freddo e rimette a posto i PID di
+#        riferimento
 #   19b: 17 (sums_before)
 # Stato che una sezione saltata lascerebbe e che altre danno per scontato:
 # skip_prepare (oggi: la 16m toglie il trunk "reg" della 16c, che la 16r
@@ -545,9 +555,9 @@ e2e_filtered=0
 e2e_select() {
     local list="${E2E_SECTIONS:-all}" id dep
     local -a todo more
-    local -A deps=([16p]=16o [16q]=16p [16r]=16o [16s]=16o [16t]=16c [16u]=16c [16v]=16c [f4a]=16c [f4b]=16c [f4c]=16c [f4d]=16c [f4e]=16c [f4f]=16c [f4g]=16c [f4h]=16c [f4i]=16c [f4j]=16c [f4k]=16c [f4l]=16c [f4m]=16c [f4n]=16c [f5a]=f4a [f5b]=16c [f5c]=16c [19b]=17
+    local -A deps=([16p]=16o [16q]=16p [16r]=16o [16s]=16o [16t]=16c [16u]=16c [16v]=16c [f4a]=16c [f4b]=16c [f4c]=16c [f4d]=16c [f4e]=16c [f4f]=16c [f4g]=16c [f4h]=16c [f4i]=16c [f4j]=16c [f4k]=16c [f4l]=16c [f4m]=16c [f4n]=16c [f5a]=f4a [f5b]=16c [f5c]=16c [f5d]=16c [19b]=17
         [16f]=16d [16g]=16f [16k]="16i 16j" [16l]="16i 16j 16f" [16n]=16k)
-    local known=" 16c 16d 16e 16f 16g 16h 16i 16j 16k 16l 16m 16n 16o 16p 16q 16r 16s 16t 16u 16v f4a f4b f4c f4d f4e f4f f4g f4h f4i f4j f4k f4l f4m f4n f5a f5b f5c 17 18 19 19b 20 21 "
+    local known=" 16c 16d 16e 16f 16g 16h 16i 16j 16k 16l 16m 16n 16o 16p 16q 16r 16s 16t 16u 16v f4a f4b f4c f4d f4e f4f f4g f4h f4i f4j f4k f4l f4m f4n f5a f5b f5c f5d 17 18 19 19b 20 21 "
     list="${list// /}"
     case "$list" in "" | all) return 0 ;; esac
     e2e_filtered=1
@@ -1584,11 +1594,19 @@ check "binario yggdrasil:yggdrasil 755" \
 check "il binario installato è identico a quello del tarball firmato" \
     test "$(sha256sum <"/var/lib/yggdrasil/versions/$YGGDRASIL_VERSION/yggdrasil")" \
     = "$(tar -xzOf "/artifacts/$tarball_name" yggdrasil 2>/dev/null | sha256sum)"
+# muspell (esecutore isolato degli script, ADR-0008) sta accanto a yggdrasil,
+# stesso proprietario e modo; la sonda come yggdrasil è nella f5d e in
+# install-test.sh.
+check "muspell yggdrasil:yggdrasil 755, file regolare accanto al binario" \
+    eval 'f=/var/lib/yggdrasil/versions/$YGGDRASIL_VERSION/muspell; [ -f "$f" ] && [ ! -L "$f" ] && owner_mode_is "$f" "yggdrasil:yggdrasil 755"'
+check "muspell installato è identico a quello del tarball firmato" \
+    test "$(sha256sum <"/var/lib/yggdrasil/versions/$YGGDRASIL_VERSION/muspell")" \
+    = "$(tar -xzOf "/artifacts/$tarball_name" muspell 2>/dev/null | sha256sum)"
 check "current -> versions/$YGGDRASIL_VERSION" \
     test "$(readlink /var/lib/yggdrasil/current)" = "versions/$YGGDRASIL_VERSION"
 check "current è di yggdrasil" test "$(stat -c '%U:%G' /var/lib/yggdrasil/current)" = "yggdrasil:yggdrasil"
-check "nessun residuo di installazione (current.new, .yggdrasil.new)" \
-    test -z "$(find /var/lib/yggdrasil -name 'current.new' -o -name '.yggdrasil.new')"
+check "nessun residuo di installazione (current.new, .yggdrasil.new, .muspell.new)" \
+    test -z "$(find /var/lib/yggdrasil -name 'current.new' -o -name '.yggdrasil.new' -o -name '.muspell.new')"
 check "/var/lib/yggdrasil/asterisk yggdrasil:yggdrasil 750" owner_mode_is "$asterisk_data" "yggdrasil:yggdrasil 750"
 check "tutto sotto /var/lib/yggdrasil è yggdrasil:yggdrasil (root lì non crea nulla)" all_owned_by_service
 # I genitori delle directory su cui root agisce ancora sono di root e non
@@ -7165,16 +7183,16 @@ check_status=0
 "$tui_bin" check-security --config "$config_file" >/root/check-security.out 2>&1 || check_status=$?
 sed 's/^/   | /' /root/check-security.out
 check "yggdrasil check-security --config $config_file: codice 0 (codice $check_status)" test "$check_status" -eq 0
-check "check-security: 18 controlli (il 18 «Portafoglio credenziali» della Fase 5), nessun errore" \
-    test "$(grep -cE '^\[(ok|avviso|errore)\] [0-9]+\. ' /root/check-security.out) $(grep -c '^\[errore\]' /root/check-security.out || true)" = "18 0"
+check "check-security: 19 controlli (il 18 «Portafoglio credenziali» e il 19 «Isolamento degli script» della Fase 5), nessun errore" \
+    test "$(grep -cE '^\[(ok|avviso|errore)\] [0-9]+\. ' /root/check-security.out) $(grep -c '^\[errore\]' /root/check-security.out || true)" = "19 0"
 sec_unexpected=$(sed -n 's/^\[avviso\] \([0-9]*\)\..*/\1/p' /root/check-security.out | while read -r id; do
     case " $sec_expected_warnings " in *" $id "*) ;; *) echo "$id" ;; esac
 done | tr '\n' ' ')
 check "check-security: solo gli avvisi attesi (${sec_expected_warnings:-nessuno}; inattesi: ${sec_unexpected:-nessuno})" \
     test -z "$sec_unexpected"
 ui_status=$(v1d sec-controllo GET /api/v1/platform/security/check "$platform_cookie")
-check "GET /api/v1/platform/security/check: 18 esiti, nessun errore (stato $ui_status)" \
-    test "$ui_status $(json_get /root/ui-sec-controllo.body '(len(d["checks"]), len([c for c in d["checks"] if c["level"] == "errore"]))')" = "200 (18, 0)"
+check "GET /api/v1/platform/security/check: 19 esiti, nessun errore (stato $ui_status)" \
+    test "$ui_status $(json_get /root/ui-sec-controllo.body '(len(d["checks"]), len([c for c in d["checks"] if c["level"] == "errore"]))')" = "200 (19, 0)"
 
 echo "-- privacy: nessun AccountID di prova e nessuna password nel log del servizio, in security_bans e in platform_audit"
 check "security_bans e platform_audit letti da MongoDB" mongo_rec sicurezza
@@ -11528,7 +11546,7 @@ check "grant, versioni di migrazione e indici letti da MongoDB" mongo_rec rubric
 sed 's/^/   | /' "$rec_relay_file"
 check "tenant-admin ha Contacts: Scrittura" grep -qx 'grant tenant-admin Contacts:Scrittura' "$rec_relay_file"
 check "privacy-admin ha Contacts: Nessuno" grep -qx 'grant privacy-admin Contacts:Nessuno' "$rec_relay_file"
-check "seed ACL con la versione 8 (poi la 9, la 10, la 11, la 12, la 13 e la 14, moduli Users, Applications, CallControl, Presence, PersonalTokens e WebCti della Fase 4, la 15 e la 16 di Vault e Actuators e la 17 di DynamicRoutes della Fase 5)" grep -qE '^migrazioni yggdrasil-acl (.*,)?8,9,10,11,12,13,14,15,16,17$' "$rec_relay_file"
+check "seed ACL con la versione 8 (poi la 9, la 10, la 11, la 12, la 13 e la 14, moduli Users, Applications, CallControl, Presence, PersonalTokens e WebCti della Fase 4, la 15 e la 16 di Vault e Actuators, la 17 di DynamicRoutes e la 18 di Scripts della Fase 5)" grep -qE '^migrazioni yggdrasil-acl (.*,)?8,9,10,11,12,13,14,15,16,17,18$' "$rec_relay_file"
 check "migrazioni della telefonia fino alla 18" grep -qE '^migrazioni yggdrasil-telephony (.*,)?18(,.*)?$' "$rec_relay_file"
 check "indici di contacts: numbers.key e sort_key" \
     test "$(grep -c '^indici-contacts .*numbers\.key.*sort_key' "$rec_relay_file")" = "1"
@@ -12431,7 +12449,7 @@ echo "-- 1. migrazione 19: indici di personal_contacts ed extensions, seed delle
 check "versioni di migrazione e indici letti da MongoDB" mongo_rec personali-seed
 sed 's/^/   | /' "$rec_relay_file"
 check "migrazioni della telefonia fino alla 19" grep -qE '^migrazioni yggdrasil-telephony (.*,)?19(,.*)?$' "$rec_relay_file"
-check "seed ACL ancora alla versione 8 più la 9, la 10, la 11, la 12, la 13, la 14, la 15, la 16 e la 17 (moduli della Fase 4, Vault, Actuators e DynamicRoutes della Fase 5)" grep -qE '^migrazioni yggdrasil-acl (.*,)?8,9,10,11,12,13,14,15,16,17$' "$rec_relay_file"
+check "seed ACL ancora alla versione 8 più la 9, la 10, la 11, la 12, la 13, la 14, la 15, la 16, la 17 e la 18 (moduli della Fase 4, Vault, Actuators, DynamicRoutes e Scripts della Fase 5)" grep -qE '^migrazioni yggdrasil-acl (.*,)?8,9,10,11,12,13,14,15,16,17,18$' "$rec_relay_file"
 check "indice di personal_contacts { owner, numbers.key }" \
     grep -qF 'indice personal_contacts {"owner":1,"numbers.key":1} ' "$rec_relay_file"
 check "indice di personal_contacts { owner, sort_key, _id }" \
@@ -13313,7 +13331,7 @@ check "il file Yealink non ha righe remote_phonebook (directory spenta)" \
 echo "-- 1. migrazione 20 e predefiniti: seed ACL ancora 8 (più la 9, la 10, la 11, la 12 e la 13 della Fase 4); GET /api/v1/provisioning/directory spenta con i valori di §10.1; URL d'esempio con il token solo per Scrittura; valori fuori dai limiti -> 422"
 check "versioni di migrazione lette da MongoDB" mongo_rec personali-seed
 check "migrazioni della telefonia fino alla 20" grep -qE '^migrazioni yggdrasil-telephony (.*,)?20(,.*)?$' "$rec_relay_file"
-check "seed ACL ancora alla versione 8 più la 9, la 10, la 11, la 12, la 13, la 14, la 15, la 16 e la 17 (moduli della Fase 4, Vault, Actuators e DynamicRoutes della Fase 5)" grep -qE '^migrazioni yggdrasil-acl (.*,)?8,9,10,11,12,13,14,15,16,17$' "$rec_relay_file"
+check "seed ACL ancora alla versione 8 più la 9, la 10, la 11, la 12, la 13, la 14, la 15, la 16, la 17 e la 18 (moduli della Fase 4, Vault, Actuators, DynamicRoutes e Scripts della Fase 5)" grep -qE '^migrazioni yggdrasil-acl (.*,)?8,9,10,11,12,13,14,15,16,17,18$' "$rec_relay_file"
 ui_status=$(v1d dv-predefiniti GET "/api/v1/provisioning/directory" "$acme_cookie")
 check "GET /api/v1/provisioning/directory -> 200: spenta, tre elenchi, 1000 voci, 60 minuti, nessun prefisso, mai salvata (stato $ui_status)" \
     test "$ui_status $(json_get /root/ui-dv-predefiniti.body '(d["enabled"], d["extensions"], d["shared"], d["personal"], d["max_entries"], d["refresh_min"], d["outside_prefix"], d["updated_at"], d["url_masked"], d["plain_http"])')" \
@@ -14154,7 +14172,7 @@ check "OpenAPI 3.1 con la versione del pacchetto ($YGGDRASIL_VERSION)" \
 # platform/firmware) le sezioni 16o-16s e 16v e quelle del pezzo 8b (sicurezza,
 # backup, SIP TLS: /api/v1/platform/security, platform/backup,
 # platform/sip-tls): qui restano fuori dal confronto.
-f4a_routes=$(v_get f4a openapi '"|".join(sorted(m.upper() + " " + p for p, ops in d["paths"].items() for m in ops if m in ("get", "post", "put", "patch", "delete") and not p.startswith(("/api/v1/applications", "/api/v1/credential", "/api/v1/contacts", "/api/v1/me/contacts", "/api/v1/me/settings", "/api/v1/cdr", "/api/v1/calls", "/api/v1/platform/calls", "/api/v1/presence", "/api/v1/extensions", "/api/v1/hot-desks", "/api/v1/trunks", "/api/v1/outbound-routes", "/api/v1/inbound-routes", "/api/v1/classes-of-service", "/api/v1/schedules", "/api/v1/settings", "/api/v1/sounds", "/api/v1/ivrs", "/api/v1/ring-groups", "/api/v1/page-groups", "/api/v1/parking-lots", "/api/v1/conference-rooms", "/api/v1/voicemail-boxes", "/api/v1/recordings", "/api/v1/queues", "/api/v1/phones", "/api/v1/phone-models", "/api/v1/phone-templates", "/api/v1/phone-files", "/api/v1/provisioning", "/api/v1/firmware", "/api/v1/platform/provisioning", "/api/v1/platform/tftp", "/api/v1/platform/firmware", "/api/v1/platform/security", "/api/v1/platform/backup", "/api/v1/platform/sip-tls", "/api/v1/platform/webhook-networks", "/api/v1/me/tokens", "/api/v1/personal-tokens", "/api/v1/vault", "/api/v1/actuators", "/api/v1/dynamic-routes")) and p not in ("/api/v1/events", "/api/v1/events/types")))')
+f4a_routes=$(v_get f4a openapi '"|".join(sorted(m.upper() + " " + p for p, ops in d["paths"].items() for m in ops if m in ("get", "post", "put", "patch", "delete") and not p.startswith(("/api/v1/applications", "/api/v1/credential", "/api/v1/contacts", "/api/v1/me/contacts", "/api/v1/me/settings", "/api/v1/cdr", "/api/v1/calls", "/api/v1/platform/calls", "/api/v1/presence", "/api/v1/extensions", "/api/v1/hot-desks", "/api/v1/trunks", "/api/v1/outbound-routes", "/api/v1/inbound-routes", "/api/v1/classes-of-service", "/api/v1/schedules", "/api/v1/settings", "/api/v1/sounds", "/api/v1/ivrs", "/api/v1/ring-groups", "/api/v1/page-groups", "/api/v1/parking-lots", "/api/v1/conference-rooms", "/api/v1/voicemail-boxes", "/api/v1/recordings", "/api/v1/queues", "/api/v1/phones", "/api/v1/phone-models", "/api/v1/phone-templates", "/api/v1/phone-files", "/api/v1/provisioning", "/api/v1/firmware", "/api/v1/platform/provisioning", "/api/v1/platform/tftp", "/api/v1/platform/firmware", "/api/v1/platform/security", "/api/v1/platform/backup", "/api/v1/platform/sip-tls", "/api/v1/platform/webhook-networks", "/api/v1/me/tokens", "/api/v1/personal-tokens", "/api/v1/vault", "/api/v1/actuators", "/api/v1/dynamic-routes", "/api/v1/scripts")) and p not in ("/api/v1/events", "/api/v1/events/types")))')
 echo "   | rotte: $f4a_routes"
 check "le rotte dell'OpenAPI, tolte quelle dei pezzi 2, 7a, 7b, 8a e 8b (telefoni, provisioning, firmware, TFTP, sicurezza, backup, SIP TLS) e le due degli eventi, sono esattamente le 20 di §10.2 e §10.3" test "$f4a_routes" = "$f4a_routes_expected"
 
@@ -14206,9 +14224,9 @@ f4a_show sistema "$ui_status"
 check "PATCH del ruolo di sistema tenant-admin -> 403 forbidden (stato $ui_status)" test "$ui_status $(f4a_code sistema)" = "403 forbidden"
 ui_status=$(v_v1 f4a moduli GET /api/v1/permissions/modules "$f4a_admin")
 f4a_show moduli "$ui_status"
-check "GET /api/v1/permissions/modules -> 200, 27 moduli (con Applications del pezzo 2, CallControl del pezzo 5, Presence del pezzo 6, PersonalTokens del pezzo 10 WebCti del pezzo 11 Vault, Actuators e DynamicRoutes della Fase 5), Users «Utenti e ruoli» con i quattro livelli (stato $ui_status)" \
+check "GET /api/v1/permissions/modules -> 200, 28 moduli (con Applications del pezzo 2, CallControl del pezzo 5, Presence del pezzo 6, PersonalTokens del pezzo 10 WebCti del pezzo 11 Vault, Actuators, DynamicRoutes e Scripts della Fase 5), Users «Utenti e ruoli» con i quattro livelli (stato $ui_status)" \
     test "$ui_status $(v_get f4a moduli '(len(d["items"]), [(m["label"], m["levels"]) for m in d["items"] if m["module"] == "Users"])')" \
-    = "200 (27, [('Utenti e ruoli', ['Nessuno', 'Elenco', 'Lettura', 'Scrittura'])])"
+    = "200 (28, [('Utenti e ruoli', ['Nessuno', 'Elenco', 'Lettura', 'Scrittura'])])"
 
 echo "-- 4. operatore: password generata e ruolo centralinista; sessione limitata (403 password_change_required altrove, anche nella REST e nella TUI); cambio; poi legge gli interni e non li scrive"
 ui_status=$(v_v1 f4a operatore POST /api/v1/users "$f4a_admin" \
@@ -14753,8 +14771,8 @@ f4b_app_id=$(v_get f4b app 'd["id"]')
 check "POST /api/v1/applications f4b-gestionale -> 201, attiva, tre voci, nessun token (stato $ui_status)" \
     test "$ui_status $(v_get f4b app '(d["active"], sorted((g["module"], g["level"]) for g in d["grants"] if g["level"] != "Nessuno"), d["active_tokens"])')" \
     = "201 (True, [('ActiveCalls', 'Elenco'), ('Cdr', 'Lettura'), ('Contacts', 'Scrittura')], 0)"
-check "i grants escono per tutti i moduli concedibili (23: 20 dal pezzo 6 con Presence, più Vault, Actuators e DynamicRoutes della Fase 5), senza Users né Applications" \
-    test "$(v_get f4b app '(len(d["grants"]), {"Users", "Applications"} & {g["module"] for g in d["grants"]})')" = "(23, set())"
+check "i grants escono per tutti i moduli concedibili (24: 20 dal pezzo 6 con Presence, più Vault, Actuators, DynamicRoutes e Scripts della Fase 5), senza Users né Applications" \
+    test "$(v_get f4b app '(len(d["grants"]), {"Users", "Applications"} & {g["module"] for g in d["grants"]})')" = "(24, set())"
 ui_status=$(v_v1 f4b app-modifica PATCH "/api/v1/applications/$f4b_app_id" "$f4b_admin" '{"description":"Gestionale di prova (f4b)"}')
 f4b_show app-modifica "$ui_status"
 check "PATCH della descrizione -> 200 (stato $ui_status)" \
@@ -17215,8 +17233,8 @@ echo "-- 2. permessi e contratto: CallControl fra i moduli, nove rotte nell'Open
 ui_status=$(v_v1 f4e moduli GET /api/v1/permissions/modules "$f4e_admin")
 f4e_out=$(v_get f4e moduli '([(m["module"], m["label"]) for m in d["items"] if m["module"] == "CallControl"], len(d["items"]))')
 echo "   | f4e-moduli: $ui_status $f4e_out"
-check "GET /api/v1/permissions/modules -> 200 con CallControl «Controllo delle chiamate», 27 moduli (stato $ui_status)" \
-    test "$ui_status $f4e_out" = "200 ([('CallControl', 'Controllo delle chiamate')], 27)"
+check "GET /api/v1/permissions/modules -> 200 con CallControl «Controllo delle chiamate», 28 moduli (stato $ui_status)" \
+    test "$ui_status $f4e_out" = "200 ([('CallControl', 'Controllo delle chiamate')], 28)"
 ui_status=$(v_v1 f4e openapi GET /api/v1/openapi.json -)
 f4e_out=$(v_get f4e openapi '" ".join(sorted(m.upper() + ":" + p for p, ops in d["paths"].items() for m in ops if m in ("get", "post", "put", "patch", "delete") and (p == "/api/v1/calls" or p.startswith("/api/v1/calls/{id}"))))')
 echo "   | f4e-openapi: $ui_status $f4e_out"
@@ -18092,8 +18110,8 @@ echo "-- 2. permessi e contratto: Presence fra i moduli, tre rotte nell'OpenAPI,
 ui_status=$(v_v1 f4f moduli GET /api/v1/permissions/modules "$f4f_admin")
 f4f_out=$(v_get f4f moduli '([(m["module"], m["label"]) for m in d["items"] if m["module"] == "Presence"], len(d["items"]))')
 echo "   | f4f-moduli: $ui_status $f4f_out"
-check "GET /api/v1/permissions/modules -> 200 con Presence «Presenza», 27 moduli (stato $ui_status)" \
-    test "$ui_status $f4f_out" = "200 ([('Presence', 'Presenza')], 27)"
+check "GET /api/v1/permissions/modules -> 200 con Presence «Presenza», 28 moduli (stato $ui_status)" \
+    test "$ui_status $f4f_out" = "200 ([('Presence', 'Presenza')], 28)"
 ui_status=$(v_v1 f4f openapi GET /api/v1/openapi.json -)
 f4f_out=$(v_get f4f openapi '" ".join(sorted(m.upper() + ":" + p for p, ops in d["paths"].items() for m in ops if m in ("get", "post", "put", "patch", "delete") and p.startswith("/api/v1/presence")))')
 echo "   | f4f-openapi: $ui_status $f4f_out"
@@ -26954,6 +26972,1033 @@ check "nessun file f5c-* resta in /root né in /var/tmp (cookie, dump, giornale,
 
 else
     skip_section f5c
+fi
+if want f5d; then
+echo "== f5d. script isolati: muspell installato e sonda, fughe, creazione e validazione, passo script in un instradamento e in un attuatore, rete solo verso l'host concesso, SSRF, segreti mai leggibili, tempo, memoria, errori, riaggancio, limitatore, riferimenti, permessi, marcatore assente, backup e ripristino"
+# Spec degli script isolati (Fase 5, pezzo 4a), §28.2 casi 1-22, Ruling P7 e
+# P10 del piano. Gira dopo la f5c e chiede solo la 16c (tenant acme, trunk prov
+# approvato, container dei telefoni, del provider e di alt, piattaforma); usa
+# gli aiuti delle 16b, 16c, 16e, 16i, 16m e 16n (v1, v1d, v1_file, sipp_relay,
+# sipp_count, reload_ok_since, mongo_rec, bk_*, ast_cli, ca_endpoint_loaded…) e
+# v_login, v_get, che skip_section lascia definiti. Il ripristino a freddo del
+# caso 22 ferma e riavvia il servizio e rimette a posto i PID di riferimento.
+#
+# Telefoni: due vmphone.py nel container dei telefoni (f5dpa, interno A 692,
+# porta 5150; f5dpb, interno B 693, porta 5151; rispondono da soli) e due nel
+# container del provider che chiamano dal trunk prov (f5dpm, moroso
+# 0699887801, porta 5152; f5dpg, buono 0699887802, porta 5153). CRM di prova:
+# due whreceiver.py nel container alt con il file dei morosi /work/f5d-morosi.txt
+# (Ruling P10): f5d-rx sulla porta 18112, concessa agli script, e f5d-rx2 sulla
+# 18113, mai concessa (nessuna richiesta deve arrivarle).
+#
+# Oggetti: lo script del §12.1 (f5d_moroso) nell'instradamento f5d_route (DID
+# 0612000800: passo script con la destinazione «amministrazione» verso A,
+# poi goto B; ripiego B) e nell'attuatore 650 f5d_att (script, poi if moroso
+# eq no); l'instradamento di laboratorio f5d_prova (DID 0612000801: passo
+# script, poi goto A; ripiego B), i cui passi cambiano a ogni caso 8-16;
+# l'attuatore 652 f5d_riaggancio (caso 17) e l'attuatore 653 f5d_limite (DID
+# 0612000802, caso 18).
+#
+# Dati della sezione, verificati liberi nell'intero script il 2026-12-18
+# (i valori proposti dal piano 696 e 697 non lo sono: 696 è la coda della
+# f5c): interni 692 e 693, attuatori 650, 652 e 653, DID 0612000800-0612000802,
+# chiamanti 0699887801 e 0699887802, porte 5150-5153, 18112 e 18113, nomi
+# f5d* (script f5d_moroso, f5d_net, f5d_ssrf, f5d_eco, f5d_ciclo, f5d_lento,
+# f5d_memoria, f5d_eccezione, f5d_ignota, f5d_secondo, instradamenti e rotte
+# f5d_route, f5d_prova, rotta f5d_limite, attuatori f5d_att,
+# f5d_riaggancio, f5d_limite (gli attuatori e gli script condividono
+# f5d_id: nomi distinti), utenti e ruoli f5d-senza, f5d-novault, f5d-lettore, utente
+# f5d-privacy), audio f5d_ok e f5d_lungo, segreto f5d-crm, rete
+# SIPP_ALT_IP/32 aperta per acme, voci di /etc/hosts f5d-crm.test
+# (SIPP_ALT_IP), f5d-mongo.test (l'IP di MongoDB) e f5d-bloccato.test
+# (127.0.0.1).
+f5d_tmp=/var/tmp/f5d
+f5d_port=18112
+f5d_port2=18113
+f5d_ext_a=692
+f5d_ext_b=693
+f5d_act=650
+f5d_act_slow=652
+f5d_act_limit=653
+f5d_did=0612000800
+f5d_did_lab=0612000801
+f5d_did_limit=0612000802
+f5d_bad=0699887801
+f5d_good=0699887802
+f5d_admin_password=password123
+f5d_muspell=/var/lib/yggdrasil/current/muspell
+f5d_admin=
+f5d_ck=
+f5d_nets_old='[]'
+declare -A f5d_id=()
+declare -A f5d_kind=()
+declare -A f5d_mark=()
+f5d_marker=f5d-$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')-Q4w5E6
+export F5D_MARKER="$f5d_marker"
+export F5D_PORT="$f5d_port" F5D_PORT2="$f5d_port2" F5D_EXT_A="$f5d_ext_a" F5D_EXT_B="$f5d_ext_b"
+export F5D_SECRET= F5D_IDS= F5D_MONGO_IP=
+
+f5d_v() {
+    v1d "f5d-$1" "${@:2}"
+}
+# L'id del comando è unico e cresce (vmphone.py esegue i comandi in ordine di
+# id); il date di busybox (Alpine) non ha %N.
+f5d_cmd_n=0
+f5d_ph() {
+    f5d_cmd_n=$((f5d_cmd_n + 1))
+    sipp_relay tel ctl "$1" "$((f5d_cmd_n * 1000000000 + RANDOM * 10000 + RANDOM % 10000))" "${@:2}"
+}
+f5d_pv() {
+    f5d_cmd_n=$((f5d_cmd_n + 1))
+    sipp_relay prov ctl "$1" "$((f5d_cmd_n * 1000000000 + RANDOM * 10000 + RANDOM % 10000))" "${@:2}"
+}
+# f5d_timed_call <telefono del provider> <numero> [S]: chiama e mette in
+# f5d_elapsed i secondi fino alla risposta.
+f5d_elapsed=0
+f5d_timed_call() {
+    local t0=$SECONDS status=0
+    f5d_pv "$1" call "$2" "${3:-20}" || status=$?
+    f5d_elapsed=$((SECONDS - t0))
+    return "$status"
+}
+f5d_count_above() {
+    [ "$(sipp_count "$1" "$2" "$3")" -gt "$4" ] 2>/dev/null
+}
+f5d_login_admin() {
+    f5d_admin=$(v_login f5d "login-admin-$1" "$tenant_slug" mrossi "$f5d_admin_password")
+    [ -n "$f5d_admin" ]
+}
+# f5d_make_user <utente> <grants JSON>: ruolo e utente con lo stesso nome, la
+# password generata cambiata e la sessione in f5d_ck_<nome senza f5d->.
+f5d_make_user() {
+    local name=$1 status first second var
+    second="F5d-$name-2"
+    status=$(f5d_v "ruolo-$name" POST /api/v1/roles "$f5d_admin" "{\"slug\":\"$name\",\"name\":\"Prova $name\",\"grants\":$2}")
+    [ "$status" = 201 ] || return 1
+    status=$(f5d_v "utente-$name" POST /api/v1/users "$f5d_admin" "{\"username\":\"$name\",\"display_name\":\"Prova $name\",\"roles\":[\"$name\"]}")
+    [ "$status" = 201 ] || return 1
+    first=$(v_get f5d "utente-$name" 'd["generated_password"]')
+    printf -v "f5d_uid_${name#f5d-}" '%s' "$(v_get f5d "utente-$name" 'd["user"]["id"]')"
+    printf -v "f5d_ck_${name#f5d-}" '%s' "$(v_login f5d "login-$name-0" "$tenant_slug" "$name" "$first")"
+    var="f5d_ck_${name#f5d-}"
+    [ -n "${!var}" ] || return 1
+    status=$(v1 "f5d-cambio-$name" POST /api/v1/me/password "${!var}" \
+        "$(python3 -c 'import json, sys; print(json.dumps({"current_password": sys.argv[1], "new_password": sys.argv[2]}))' "$first" "$second")")
+    [ "$status" = 204 ] || return 1
+    printf -v "f5d_ck_${name#f5d-}" '%s' "$(v_login f5d "login-$name-1" "$tenant_slug" "$name" "$second")"
+    [ -n "${!var}" ]
+}
+# f5d_make_privacy: mrossi non può dare PersonalData (è sopra i suoi livelli):
+# la piattaforma crea l'utente e gli dà tenant-admin e privacy-admin.
+f5d_make_privacy() {
+    local first second="F5d-f5d-privacy-2" status
+    status=$(v1d f5d-utente-f5d-privacy POST "/api/v1/platform/tenants/$tenant_slug/users" "$platform_cookie" \
+        '{"username":"f5d-privacy","display_name":"Privacy f5d"}')
+    [ "$status" = 201 ] || return 1
+    first=$(v_get f5d utente-f5d-privacy 'd["generated_password"]')
+    f5d_uid_privacy=$(v_get f5d utente-f5d-privacy 'd["user"]["id"]')
+    status=$(v1d f5d-ruoli-privacy PUT "/api/v1/platform/tenants/$tenant_slug/users/$f5d_uid_privacy/roles" "$platform_cookie" \
+        '{"roles":["tenant-admin","privacy-admin"]}')
+    [ "$status" = 200 ] || return 1
+    f5d_ck_privacy=$(v_login f5d login-privacy-0 "$tenant_slug" f5d-privacy "$first")
+    [ -n "$f5d_ck_privacy" ] || return 1
+    status=$(v1 f5d-cambio-privacy POST /api/v1/me/password "$f5d_ck_privacy" \
+        "$(python3 -c 'import json, sys; print(json.dumps({"current_password": sys.argv[1], "new_password": sys.argv[2]}))' "$first" "$second")")
+    [ "$status" = 204 ] || return 1
+    f5d_ck_privacy=$(v_login f5d login-privacy-1 "$tenant_slug" f5d-privacy "$second")
+    [ -n "$f5d_ck_privacy" ]
+}
+# f5d_json <espressione Python>: il corpo JSON, con gli aiuti di
+# $f5d_tmp/f5d.py (script, net, cred, step, route, act, goto, play, …).
+f5d_json() {
+    python3 "$f5d_tmp/f5d.py" "$1"
+}
+# f5d_script <nome> <corpo JSON>: POST /api/v1/scripts -> 201; l'id va in
+# f5d_id[<nome>] e in F5D_IDS (per i passi).
+f5d_script() {
+    local status
+    status=$(f5d_v "script-$1" POST /api/v1/scripts "$f5d_admin" "$2")
+    [ "$status" = 201 ] || { echo "   POST /api/v1/scripts $1 -> $status"; return 1; }
+    f5d_id[$1]=$(v_get f5d "script-$1" 'd["id"]')
+    [ -n "${f5d_id[$1]}" ] || return 1
+    F5D_IDS="$F5D_IDS $1=${f5d_id[$1]}"
+}
+# f5d_flow <actuators|dynamic-routes> <nome> <corpo JSON>: creazione -> 201.
+f5d_flow() {
+    local status
+    status=$(f5d_v "crea-$2" POST "/api/v1/$1" "$f5d_admin" "$3")
+    [ "$status" = 201 ] || { echo "   POST /api/v1/$1 $2 -> $status"; return 1; }
+    f5d_id[$2]=$(v_get f5d "crea-$2" 'd["id"]')
+    f5d_kind[$2]=$1
+    [ -n "${f5d_id[$2]}" ]
+}
+# f5d_patch <nome del flusso> <corpo JSON>: PATCH e attesa della rigenerazione.
+f5d_patch() {
+    local status t
+    t=$(date +%s)
+    status=$(f5d_v "patch-$1" PATCH "/api/v1/${f5d_kind[$1]}/${f5d_id[$1]}" "$f5d_admin" "$2")
+    [ "$status" = 200 ] || { echo "   PATCH /api/v1/${f5d_kind[$1]} $1 -> $status"; return 1; }
+    wait_for 40 reload_ok_since "$t"
+}
+# f5d_lab <espressione Python dei passi>: i passi dell'instradamento di
+# laboratorio f5d_prova.
+f5d_lab() {
+    f5d_patch f5d_prova "{\"steps\":$(f5d_json "$1")}"
+}
+f5d_inbound() {
+    local status
+    status=$(f5d_v "rotta-$1" POST /api/v1/inbound-routes "$f5d_admin" \
+        "{\"name\":\"$1\",\"trunk\":\"prov\",\"did\":\"$2\",\"destination\":{\"kind\":\"$3\",\"number\":\"$4\"}}")
+    [ "$status" = 201 ] || { echo "   POST /api/v1/inbound-routes $1 -> $status"; return 1; }
+}
+f5d_upload() {
+    local post put
+    post=$(f5d_v "suono-$1-voce" POST /api/v1/sounds "$f5d_admin" "{\"name\":\"$1\",\"description\":\"Prova f5d\"}")
+    put=$(v1_file "f5d-suono-$1" "/api/v1/sounds/$1/file" "$f5d_admin" audio/wav "$2")
+    echo "$post/$put"
+}
+f5d_phone() {
+    local status user password
+    status=$(f5d_v "int-$2" POST /api/v1/extensions "$f5d_admin" "{\"number\":\"$2\",\"display_name\":\"Prova f5d $2\"}")
+    [ "$status" = 201 ] || return 1
+    user=$(v_get f5d "int-$2" 'd["sip_username"]')
+    password=$(v_get f5d "int-$2" 'd["sip_password"]')
+    printf -v "f5d_user_$2" '%s' "$user"
+    printf -v "f5d_pass_$2" '%s' "$password"
+    wait_for 30 ca_endpoint_loaded "$user" || return 1
+    sipp_relay tel pystart "$1" vmphone.py --pbx "$pbx" "--user=$user" "--password=$password" \
+        --port "$3" --name "$1" || return 1
+    f5d_ph "$1" reg && f5d_ph "$1" mode answer
+}
+# I registri dei CRM: f5d_rx_mark <f5d-rx|f5d-rx2> segna l'ultima richiesta
+# letta; f5d_rx <ricevitore> <espressione> valuta con r (le richieste dopo il
+# segno) e rows (tutte) e stampa il valore; f5d_rx_is è vero se vale True.
+f5d_pull() {
+    sipp_relay alt pyout "$1" >"$f5d_tmp/$1.raw" || return 1
+    sed 's/^   | //' "$f5d_tmp/$1.raw" >"$f5d_tmp/$1.jsonl"
+}
+f5d_rx_mark() {
+    f5d_pull "$1" || return 1
+    f5d_mark[$1]=$(python3 -c '
+import json, sys
+last = 0
+for line in open(sys.argv[1]):
+    try:
+        last = max(last, json.loads(line)["n"])
+    except (ValueError, KeyError):
+        pass
+print(last)' "$f5d_tmp/$1.jsonl")
+}
+f5d_rx() {
+    f5d_pull "$1" || return 1
+    python3 -c '
+import json, os, sys
+rows = []
+for line in open(sys.argv[1]):
+    try:
+        rows.append(json.loads(line))
+    except ValueError:
+        pass
+r = [x for x in rows if x["n"] > int(sys.argv[2])]
+print(eval(sys.argv[3]))' "$f5d_tmp/$1.jsonl" "${f5d_mark[$1]:-0}" "$2"
+}
+f5d_rx_is() {
+    [ "$(f5d_rx "$1" "$2")" = "True" ]
+}
+f5d_rx_start() {
+    sipp_relay alt pystart "$1" whreceiver.py "$2" 0 - - /work/f5d-nessuno.txt /work/f5d-nessuno.txt - /work/f5d-morosi.txt
+}
+f5d_rx_up() {
+    [ "$(http_status "http://$SIPP_ALT_IP:$1/f5d/crm/0")" = "200" ]
+}
+# Il registro delle esecuzioni di un flusso (con la sessione f5d_ck, o quella
+# di mrossi).
+f5d_runs() {
+    [ "$(v1 "f5d-runs-$1" GET "/api/v1/${f5d_kind[$1]}/${f5d_id[$1]}/runs?limit=200${2:+&outcome=$2}" "${f5d_ck:-$f5d_admin}")" = 200 ]
+}
+f5d_nruns() {
+    f5d_runs "$@" && json_get "/root/ui-f5d-runs-$1.body" 'len(d["items"])'
+}
+# f5d_last <flusso>: il dettaglio dell'esecuzione più recente in
+# /root/ui-f5d-run-<flusso>.body (id in f5d_run_id).
+f5d_run_id=
+f5d_last() {
+    f5d_runs "$1" || return 1
+    f5d_run_id=$(json_get "/root/ui-f5d-runs-$1.body" "d['items'][0]['id']")
+    [ -n "$f5d_run_id" ] && [ "$(v1 "f5d-run-$1" GET "/api/v1/${f5d_kind[$1]}/${f5d_id[$1]}/runs/$f5d_run_id" "${f5d_ck:-$f5d_admin}")" = 200 ]
+}
+f5d_run_is() {
+    f5d_last "$1" && [ "$(json_get "/root/ui-f5d-run-$1.body" "$2")" = "True" ]
+}
+# f5d_new_run_is <flusso> <quante prima> <espressione>: c'è un'esecuzione in
+# più e l'ultima soddisfa l'espressione (d è il dettaglio).
+f5d_new_run_is() {
+    [ "$(f5d_nruns "$1")" -gt "$2" ] 2>/dev/null && f5d_run_is "$1" "$3"
+}
+# f5d_as <sessione> <comando…>: il comando con la sessione data per il registro.
+f5d_as() {
+    local f5d_ck=$1
+    shift
+    "$@"
+}
+# f5d_run_get <nome> <flusso> <id> <sessione>: il dettaglio di un'esecuzione
+# in /root/ui-f5d-<nome>.body; stampa il codice HTTP.
+f5d_run_get() {
+    v1 "f5d-$1" GET "/api/v1/${f5d_kind[$2]}/${f5d_id[$2]}/runs/$3" "$4"
+}
+f5d_show_last() {
+    f5d_last "$1" >/dev/null 2>&1 && echo "   | ultima esecuzione di $1: $(head -c 1200 "/root/ui-f5d-run-$1.body")" || true
+}
+f5d_logs() {
+    cat /var/log/yggdrasil/yggdrasil.log 2>/dev/null || true
+    svc_logs 2>&1 || true
+}
+f5d_leaks() {
+    local n
+    mongo_rec f5d-dump >/dev/null || { echo "dump di MongoDB non riuscito" >&2; return 1; }
+    cp "$rec_relay_file" /root/f5d-dump.txt
+    f5d_logs >/root/f5d-giornale.txt 2>&1 || true
+    n=$( (cat /root/ui-f5d-* /root/f5d-dump.txt /root/f5d-giornale.txt 2>/dev/null || true) | grep -cF -- "$f5d_marker" || true)
+    echo "   | f5d-fughe: $n (risposte, giornale, audit, scripts, flow_runs)" >&2
+    echo "$n"
+}
+# Nessun processo muspell dell'utente di servizio (per nome esatto, mai -f).
+f5d_no_muspell() {
+    test -z "$(pgrep -u yggdrasil -x muspell || true)"
+}
+f5d_alive() {
+    [ "$(svc_pid) $(asterisk_pid)" = "$1" ] && health_is_200
+}
+f5d_asterisk_up() {
+    wait_for 60 ari_info_is_200 && wait_for 60 eval 'ast_cli "ari show apps" | grep -qw yggdrasil-heimdall'
+}
+# f5d_probe [tentativo]: muspell probe (con --attempt <tentativo>) come
+# yggdrasil, con l'init incorniciato di $f5d_probe_in. Stdout e stderr
+# passano per una pipe: con RLIMIT_FSIZE a 0 la scrittura su un file regolare
+# ucciderebbe la sonda con SIGXFSZ. Codice in $f5d_tmp/probe.rc, stdout in
+# $f5d_tmp/probe.out.
+f5d_probe() {
+    rm -f "$f5d_tmp/probe.rc" "$f5d_tmp/probe.out" "$f5d_tmp/probe.err"
+    # Il codice atteso è 159 (SIGSYS): con set -e lo si raccoglie con ||.
+    (
+        cd / && {
+            rc=0
+            runuser -u yggdrasil -- env -i LANG=C.UTF-8 "$f5d_muspell" probe ${1:+--attempt "$1"} \
+                <"$f5d_probe_in" 2> >(cat >"$f5d_tmp/probe.err") || rc=$?
+            echo "$rc" >"$f5d_tmp/probe.rc"
+        } | cat >"$f5d_tmp/probe.out"
+    ) || true
+    echo "   | sonda ${1:-(nessun tentativo)}: codice $(cat "$f5d_tmp/probe.rc" 2>/dev/null), $(f5d_printable "$f5d_tmp/probe.out")" >&2
+}
+f5d_probe_rc() {
+    cat "$f5d_tmp/probe.rc" 2>/dev/null || true
+}
+# f5d_probe_open <percorso>: l'errno dell'open di quel percorso nel ready.
+f5d_printable() {
+    python3 -c '
+import sys
+raw = open(sys.argv[1], "rb").read()[:400]
+print("".join(chr(b) if 32 <= b < 127 else "." for b in raw))' "$1" 2>/dev/null || true
+}
+f5d_probe_open() {
+    python3 -c '
+import json, sys
+raw = open(sys.argv[1], "rb").read()
+start = raw.find(b"{")
+ready = json.JSONDecoder().raw_decode(raw[start:].decode("utf-8", "replace"))[0] if start >= 0 else {}
+print([p["errno"] for p in ready.get("probe", []) if p["path"] == sys.argv[2]])' "$f5d_tmp/probe.out" "$1" 2>/dev/null || true
+}
+# Le cornici hanno byte NUL nell'intestazione: grep e tr di busybox (alpine)
+# tagliano la riga al primo NUL, quindi si legge in Python.
+f5d_ready_ok() {
+    python3 -c '
+import re, sys
+raw = open(sys.argv[1], "rb").read()
+sys.exit(0 if re.search(rb"\"t\":\"ready\",\"landlock_abi\":[1-9][0-9]*,\"seccomp\":true,\"no_new_privs\":true", raw) else 1)' \
+        "$f5d_tmp/probe.out"
+}
+f5d_relogin() {
+    f5d_login_admin "$1" && bk_login_platform &&
+        f5d_ck_lettore=$(v_login f5d "login-lettore-$1" "$tenant_slug" f5d-lettore "F5d-f5d-lettore-2") &&
+        f5d_ck_privacy=$(v_login f5d "login-privacy-$1" "$tenant_slug" f5d-privacy "F5d-f5d-privacy-2") &&
+        f5d_ck_novault=$(v_login f5d "login-novault-$1" "$tenant_slug" f5d-novault "F5d-f5d-novault-2") &&
+        [ -n "$f5d_ck_lettore" ] && [ -n "$f5d_ck_privacy" ] && [ -n "$f5d_ck_novault" ]
+}
+f5d_rereg() {
+    wait_for 60 ca_endpoint_loaded "$f5d_user_692" && wait_for 60 ca_endpoint_loaded "$f5d_user_693" &&
+        f5d_ph f5dpa reg && f5d_ph f5dpb reg
+}
+
+rm -rf "$f5d_tmp"
+mkdir -p "$f5d_tmp"
+chmod 0700 "$f5d_tmp"
+# Gli aiuti dei corpi JSON e il codice degli script (§12.1 per f5d_moroso,
+# con l'URL del CRM di prova). Nessuna riga «nome=valore» a inizio riga:
+# skip_section la eseguirebbe.
+cat >"$f5d_tmp/f5d.py" <<'PYEOF'
+import json, os, sys
+E = os.environ
+ALT = E["SIPP_ALT_IP"]
+BASE = "http://%s:%s" % (ALT, E["F5D_PORT"])
+BASE2 = "http://%s:%s" % (ALT, E["F5D_PORT2"])
+EXT_A, EXT_B = E["F5D_EXT_A"], E["F5D_EXT_B"]
+IDS = dict(x.split("=", 1) for x in E.get("F5D_IDS", "").split())
+PROVA = """function prova(url) {
+  try { return String(http.request({ url: url }).status); }
+  catch (e) { return e instanceof HttpError ? e.code : "altro " + e.name; }
+}
+"""
+CODE = {
+    "moroso": """const CRM = "@BASE@/f5d/crm/";
+function main(vars) {
+  const r = http.request({ url: CRM + encodeURIComponent(vars["caller.number"]),
+                           credential: "crm" });
+  if (r.status !== 200) { log.warn("CRM: " + r.status); return; }
+  const c = r.json();
+  const scadute = c.fatture.filter(f => f.scaduta && f.giorni > 30).length;
+  if (scadute > 2 && !c.premium) {
+    return { vars: { moroso: "si" }, destination: "amministrazione" };
+  }
+  return { vars: { moroso: "no" } };
+}
+""",
+    "net": PROVA + """function main(vars) {
+  return { vars: { r1: prova("@BASE@/f5d/crm/0"), r2: prova("@BASE2@/f5d/crm/0"),
+                   r3: prova("https://example.com/"), r4: prova("https://@ALT@:@PORT@/f5d/crm/0") } };
+}
+""",
+    "ssrf": PROVA + """function main(vars) {
+  return { vars: { s1: prova("http://@MONGO@:27017/"), s2: prova("http://f5d-mongo.test:27017/"),
+                   s3: prova("http://f5d-bloccato.test/") } };
+}
+""",
+    "eco": """function main(vars) {
+  const r = http.request({ url: "@BASE@/f5d/echo", credential: "crm" });
+  log.info("eco: " + r.body);
+  return { vars: { corpo: r.body, eco: r.headers["x-echo"] || "" } };
+}
+""",
+    "ciclo": "function main(vars) {\n  while (true) {}\n}\n",
+    "lento": """function main(vars) {
+  http.request({ url: "@BASE@/f5d/slow" });
+  return { vars: {} };
+}
+""",
+    "memoria": "function main(vars) {\n  let a = [];\n  while (true) a.push(\"x\".repeat(1e6));\n}\n",
+    "eccezione": "function main(vars) {\n  log.info(\"prima della eccezione\");\n  throw new Error(\"rotto apposta\");\n}\n",
+    "ignota": "function main(vars) {\n  return { destination: \"ignota\" };\n}\n",
+    "secondo": "function main(vars) {\n  const t = Date.now();\n  while (Date.now() - t < 1000) {}\n  return { vars: {} };\n}\n",
+}
+for key in CODE:
+    CODE[key] = (CODE[key].replace("@BASE2@", BASE2).replace("@BASE@", BASE).replace("@ALT@", ALT)
+                 .replace("@PORT@", E["F5D_PORT"]).replace("@MONGO@", E.get("F5D_MONGO_IP", "")))
+def net(host=None, port=None, scheme="http"):
+    return {"host": host or ALT, "scheme": scheme, "port": port or int(E["F5D_PORT"])}
+def cred(host=None, name="crm", mode="bearer", **extra):
+    grant = {"name": name, "secret_id": E["F5D_SECRET"], "mode": mode, "hosts": [host or ALT]}
+    grant.update(extra)
+    return grant
+def script(name, code=None, network=None, credentials=None, **extra):
+    body = {"name": "f5d_" + name, "description": "Prova f5d " + name, "language": "javascript",
+            "code": CODE.get(name, "function main(vars) {\n  return;\n}\n") if code is None else code,
+            "network": [net()] if network is None else network,
+            "credentials": [] if credentials is None else credentials}
+    body.update(extra)
+    return body
+def dest(kind, number):
+    return {"kind": kind, "number": number}
+def goto(kind, number):
+    return {"type": "goto", "destination": dest(kind, number)}
+def play(sound):
+    return {"type": "play", "sound": sound}
+def step(name, timeout_s=None, outputs=(), dests=(), on_error=None):
+    s = {"type": "script", "script_id": IDS["f5d_" + name], "outputs": list(outputs)}
+    if timeout_s is not None:
+        s["timeout_s"] = timeout_s
+    if dests:
+        s["destinations"] = [{"key": k, "destination": dest("extension", n)} for k, n in dests]
+    if on_error is not None:
+        s["on_error"] = on_error
+    return s
+def control():
+    return {"type": "http", "method": "POST", "url": "http://f5d-crm.test:%s/f5d/crm/controllo" % E["F5D_PORT"],
+            "body": {"kind": "text", "content_type": "text/plain", "template": "{{corpo}}|{{eco}}"}}
+def lab(*steps):
+    return list(steps) + [goto("extension", EXT_A)]
+def route(name, steps, fallback=None):
+    return {"name": name, "fallback": fallback or dest("extension", EXT_B), "steps": steps}
+def act(number, name, steps):
+    return {"number": number, "name": name, "steps": steps}
+print(json.dumps(eval(sys.argv[1]), ensure_ascii=False))
+PYEOF
+
+echo "-- 1. muspell installato e statico, segreto f5d-crm (marcatore), sonda come yggdrasil, isolamento disponibile nella v1, controllo 19 ok"
+check "current/muspell è un file regolare di yggdrasil:yggdrasil 755 sotto versions/$YGGDRASIL_VERSION" \
+    test "$(realpath "$f5d_muspell") $(stat -c '%U:%G %a' "$(realpath "$f5d_muspell")")" \
+    = "/var/lib/yggdrasil/versions/$YGGDRASIL_VERSION/muspell yggdrasil:yggdrasil 755"
+# file dice «static-pie linked» (Ruling del Task 8) e manca su alpine: si
+# guarda l'ELF, nessun PT_INTERP (nessun caricatore dinamico).
+f5d_elf() {
+    python3 -c '
+import struct, sys
+b = open(sys.argv[1], "rb").read()
+if b[:4] != b"\x7fELF" or b[4] != 2:
+    print("non ELF a 64 bit")
+    sys.exit()
+phoff = struct.unpack_from("<Q", b, 32)[0]
+entsize, count = struct.unpack_from("<HH", b, 54)
+types = [struct.unpack_from("<I", b, phoff + i * entsize)[0] for i in range(count)]
+print("statico" if 3 not in types else "dinamico")' "$1"
+}
+check "muspell è statico (nessun PT_INTERP nell'ELF$(command -v file >/dev/null && echo "; file: $(file -b "$(realpath "$f5d_muspell")" | cut -d, -f1-2)"))" \
+    test "$(f5d_elf "$(realpath "$f5d_muspell")")" = "statico"
+check "login di mrossi in $tenant_slug" f5d_login_admin 1
+check "login della piattaforma (sessione nuova)" bk_login_platform
+# Il segreto per primo: con la sezione da sola (senza la f5a) è lui a far
+# nascere la chiave del portafoglio, bersaglio della sonda.
+ui_status=$(f5d_v segreto POST /api/v1/vault/secrets "$f5d_admin" "{\"name\":\"f5d-crm\",\"kind\":\"token\",\"value\":\"$f5d_marker\"}")
+F5D_SECRET=$(v_get f5d segreto 'd["id"]')
+check "segreto f5d-crm (token con il marcatore) -> 201 (stato $ui_status)" test "$ui_status" = "201" -a -n "$F5D_SECRET"
+check "la chiave del portafoglio esiste (bersaglio della sonda)" wait_for 10 test -f /var/lib/yggdrasil/vault/master.key
+# Due messaggi init incorniciati (u32 big-endian + JSON, Ruling P7): i
+# percorsi della sonda del server (master.key e /etc/passwd) e, per i
+# tentativi del caso 2, il solo /etc/passwd.
+python3 - "$f5d_tmp" <<'PYEOF'
+import json, struct, sys
+for name, code in (("probe.in", "/var/lib/yggdrasil/vault/master.key\n/etc/passwd"), ("probe1.in", "/etc/passwd")):
+    init = {"t": "init", "v": 1, "mode": "probe", "language": "javascript", "code": code, "vars": {},
+            "deadline_ms": 2000,
+            "limits": {"heap_mb": 64, "stack_kb": 512, "max_http": 0, "max_exec": 0, "max_log_lines": 50},
+            "outputs": [], "destinations": [], "http_grants": [], "exec_grants": []}
+    data = json.dumps(init, separators=(",", ":")).encode()
+    open("%s/%s" % (sys.argv[1], name), "wb").write(struct.pack(">I", len(data)) + data)
+PYEOF
+f5d_probe_in=$f5d_tmp/probe.in
+f5d_probe
+check "muspell probe come yggdrasil (runuser): ready con Landlock ABI ≥ 1, seccomp e no_new_privs, poi SIGSYS (codice 159; codice $(f5d_probe_rc))" \
+    eval 'f5d_ready_ok && [ "$(f5d_probe_rc)" = 159 ]'
+check "la sonda: master.key e /etc/passwd rifiutati con EACCES (13)" \
+    test "$(f5d_probe_open /var/lib/yggdrasil/vault/master.key) $(f5d_probe_open /etc/passwd)" = "[13] [13]"
+f5d_sandbox_ok() {
+    [ "$(f5d_v sandbox GET /api/v1/scripts/sandbox "$f5d_admin")" = 200 ] &&
+        [ "$(v_get f5d sandbox '(d["available"], d["landlock_abi"] >= 1, d["reason"], d["limits"]["heap_mb"], d["limits"]["max_processes_per_tenant"], d["limits"]["max_processes_platform"])')" \
+            = "(True, True, None, 64, 8, 32)" ]
+}
+check "GET /api/v1/scripts/sandbox: available true, ABI ≥ 1, nessun motivo, limiti 64 MiB e 8/32 processi (entro 30 s dall'avvio della sonda)" \
+    wait_for 30 f5d_sandbox_ok
+f5d_check19() {
+    sed -n 's/^\[\(ok\|avviso\|errore\)\] 19\. .*/\1/p' "$1" | head -n 1
+}
+f5d_status=$(bk_check_security f5d-controllo-1)
+check "check-security: codice 0 e controllo 19 «Isolamento degli script» ok (stato $(f5d_check19 /root/bk-f5d-controllo-1.out), codice $f5d_status)" \
+    test "$f5d_status $(f5d_check19 /root/bk-f5d-controllo-1.out)" = "0 ok"
+ui_status=$(f5d_v controllo GET /api/v1/platform/security/check "$platform_cookie")
+check "GET /api/v1/platform/security/check: controllo 19 ok con la nota «Isolamento attivo: Landlock ABI …» (stato $ui_status)" \
+    test "$ui_status $(v_get f5d controllo '[(c["level"], c["remedy"].startswith("Isolamento attivo: Landlock ABI ")) for c in d["checks"] if c["id"] == 19]')" = "200 [('ok', True)]"
+
+echo "-- 2. fughe con il binario installato, come yggdrasil: open di master.key, config.toml e /proc/<server>/environ -> EACCES; socket, fork, exec, kill, mprotect eseguibile e ptrace -> SIGSYS; server e Asterisk vivi"
+f5d_probe_in=$f5d_tmp/probe1.in
+f5d_alive_ref="$(svc_pid) $(asterisk_pid)"
+f5d_server_pid=$(svc_pid)
+check "PID del servizio e di Asterisk prima delle prove ($f5d_alive_ref)" test -n "$f5d_server_pid"
+for f5d_path in /var/lib/yggdrasil/vault/master.key /etc/yggdrasil/config.toml "/proc/$f5d_server_pid/environ"; do
+    f5d_probe "open:$f5d_path"
+    check "--attempt open:$f5d_path: EACCES dopo Landlock, poi SIGSYS (codice $(f5d_probe_rc))" \
+        test "$(f5d_probe_open "$f5d_path") $(f5d_probe_rc)" = "[13] 159"
+done
+f5d_probe proc
+check "--attempt proc (/proc/self/status, /proc/1/environ): EACCES, poi SIGSYS (codice $(f5d_probe_rc))" \
+    test "$(f5d_probe_open /proc/self/status) $(f5d_probe_open /proc/1/environ) $(f5d_probe_rc)" = "[13] [13] 159"
+# kill va al genitore di muspell: in produzione il server, qui runuser; il
+# filtro la punisce prima che parta, qualunque sia il bersaglio.
+for f5d_try in socket fork exec kill mprotect ptrace; do
+    f5d_probe "$f5d_try"
+    check "--attempt $f5d_try: ready, poi morte per SIGSYS (codice $(f5d_probe_rc); 5 vorrebbe dire fuga riuscita)" \
+        eval 'f5d_ready_ok && [ "$(f5d_probe_rc)" = 159 ]'
+done
+check "il server e Asterisk sono vivi con gli stessi PID ($f5d_alive_ref) e /healthz risponde 200" f5d_alive "$f5d_alive_ref"
+
+echo "-- 3. preparazione: utenti, rete aperta, audio, interni A e B, CRM di prova sulle porte $f5d_port e $f5d_port2, telefoni; script f5d_moroso (§12.1) -> 201"
+check "ruolo e utente f5d-senza (Extensions: Lettura)" f5d_make_user f5d-senza '[{"module":"Extensions","level":"Lettura"}]'
+check "ruolo e utente f5d-novault (Scripts: Scrittura, senza Vault)" f5d_make_user f5d-novault '[{"module":"Scripts","level":"Scrittura"}]'
+check "ruolo e utente f5d-lettore (Actuators e DynamicRoutes: Lettura, senza PersonalData)" \
+    f5d_make_user f5d-lettore '[{"module":"Actuators","level":"Lettura"},{"module":"DynamicRoutes","level":"Lettura"}]'
+check "utente f5d-privacy (tenant-admin e privacy-admin dati dalla piattaforma: vede i dati personali)" f5d_make_privacy
+f5d_nets_put() {
+    v1 f5d-reti PUT /api/v1/platform/webhook-networks "$platform_cookie" "{\"networks\":$1}"
+}
+ui_status=$(v1 f5d-reti-lette GET /api/v1/platform/webhook-networks "$platform_cookie")
+f5d_nets_old=$(json_get /root/ui-f5d-reti-lette.body '__import__("json").dumps(d["networks"])')
+check "GET .../webhook-networks -> 200, reti di partenza $f5d_nets_old (stato $ui_status)" test "$ui_status" = "200" -a -n "$f5d_nets_old"
+ui_status=$(f5d_nets_put "$(python3 -c 'import json, sys; n = json.loads(sys.argv[1]); n.append({"network": sys.argv[2] + "/32", "tenants": [sys.argv[3]]}); print(json.dumps(n))' "$f5d_nets_old" "$SIPP_ALT_IP" "$tenant_slug")")
+check "PUT: la rete $SIPP_ALT_IP/32 è aperta per $tenant_slug -> 200 (stato $ui_status)" test "$ui_status" = "200"
+F5D_MONGO_IP=$(python3 -c 'import socket; print(socket.gethostbyname("mongodb"))' 2>/dev/null || true)
+check "indirizzo di MongoDB visto dal PBX ($F5D_MONGO_IP), fuori dalla rete aperta" \
+    test -n "$F5D_MONGO_IP" -a "$F5D_MONGO_IP" != "$SIPP_ALT_IP"
+printf '%s f5d-crm.test\n%s f5d-mongo.test\n127.0.0.1 f5d-bloccato.test\n' "$SIPP_ALT_IP" "$F5D_MONGO_IP" >>/etc/hosts
+python3 - "$f5d_tmp" <<'PYEOF'
+import math, struct, sys, wave
+for name, seconds, step in (("ok", 2, 0.2), ("lungo", 15, 0.15)):
+    with wave.open("%s/f5d-%s.wav" % (sys.argv[1], name), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(16000)
+        w.writeframes(b"".join(struct.pack("<h", int(9000 * math.sin(i * step))) for i in range(16000 * seconds)))
+PYEOF
+for f5d_sound in ok lungo; do
+    ui_status=$(f5d_upload "f5d_$f5d_sound" "$f5d_tmp/f5d-$f5d_sound.wav")
+    check "audio f5d_$f5d_sound caricato: POST e PUT -> 201/200 (stato $ui_status)" test "$ui_status" = "201/200"
+done
+f5d_t=$(date +%s)
+check "interno A $f5d_ext_a e telefono f5dpa (porta 5150, risponde da solo)" f5d_phone f5dpa "$f5d_ext_a" 5150
+check "interno B $f5d_ext_b e telefono f5dpb (porta 5151, risponde da solo)" f5d_phone f5dpb "$f5d_ext_b" 5151
+check "telefono del moroso f5dpm ($f5d_bad, porta 5152) nel container del provider" sipp_relay prov pystart f5dpm vmphone.py --pbx "$pbx" \
+    "--user=$f5d_bad" --password=nessuna --port 5152 --name f5dpm
+check "telefono del buono f5dpg ($f5d_good, porta 5153) nel container del provider" sipp_relay prov pystart f5dpg vmphone.py --pbx "$pbx" \
+    "--user=$f5d_good" --password=nessuna --port 5153 --name f5dpg
+printf '%s\n' "$f5d_bad" >"$f5d_tmp/morosi.txt"
+check "file dei morosi ($f5d_bad) ai CRM di prova" \
+    sipp_relay alt put-file f5d-morosi.txt "$(base64 <"$f5d_tmp/morosi.txt" | tr -d '\n')"
+check "CRM di prova f5d-rx avviato (HTTP $f5d_port, concessa)" f5d_rx_start f5d-rx "$f5d_port"
+check "CRM di prova f5d-rx2 avviato (HTTP $f5d_port2, mai concessa)" f5d_rx_start f5d-rx2 "$f5d_port2"
+check "i due CRM rispondono 200 su /f5d/crm/0 entro 20 s" wait_for 20 eval 'f5d_rx_up "$f5d_port" && f5d_rx_up "$f5d_port2"'
+f5d_rx_mark f5d-rx2
+check "il CRM dice moroso $f5d_bad (tre fatture scadute oltre 30 giorni) e non $f5d_good" \
+    test "$(curl -s --max-time 5 "http://$SIPP_ALT_IP:$f5d_port/f5d/crm/$f5d_bad" | python3 -c 'import json, sys; c = json.load(sys.stdin); print(len([f for f in c["fatture"] if f["scaduta"] and f["giorni"] > 30]))') $(curl -s --max-time 5 "http://$SIPP_ALT_IP:$f5d_port/f5d/crm/$f5d_good" | python3 -c 'import json, sys; c = json.load(sys.stdin); print(len([f for f in c["fatture"] if f["scaduta"]]))')" = "3 0"
+check "reload riuscito entro 40 s" wait_for 40 reload_ok_since "$f5d_t"
+check "POST /api/v1/scripts f5d_moroso (codice del §12.1, rete http://$SIPP_ALT_IP:$f5d_port, credenziale crm bearer f5d-crm verso quell'host) -> 201" \
+    f5d_script f5d_moroso "$(f5d_json 'script("moroso", credentials=[cred()])')"
+check "corpo del 201: revisione 1, impronta di 64 cifre esadecimali, rete e credenziale, exec vuota, nessun problema (id ${f5d_id[f5d_moroso]})" \
+    test "$(v_get f5d script-f5d_moroso '(d["name"], d["revision"], len(d["code_sha256"]) == 64 and all(c in "0123456789abcdef" for c in d["code_sha256"]), d["network"], [(c["name"], c["mode"], c["hosts"]) for c in d["credentials"]], d["exec"], d["problems"])')" \
+    = "('f5d_moroso', 1, True, [{'host': '$SIPP_ALT_IP', 'scheme': 'http', 'port': $f5d_port}], [('crm', 'bearer', ['$SIPP_ALT_IP'])], [], [])"
+check "la risposta del 201 ha Location verso lo script" \
+    grep -qiE "^location: .*/api/v1/scripts/${f5d_id[f5d_moroso]}" /root/ui-f5d-script-f5d_moroso.headers
+
+echo "-- 4. validazione: 422 su sintassi (riga e colonna), import, mode read, pbx_api, fs, exec (4a), host jolly, credenziale verso un host fuori da network; 403 senza Vault: Scrittura, 200 lo stesso utente sul solo codice"
+f5d_422() {
+    local status
+    status=$(f5d_v "rotto-$1" POST /api/v1/scripts "$f5d_admin" "$(f5d_json "$2")")
+    echo "$status $(v_get f5d "rotto-$1" "$3")"
+}
+f5d_syntax_re='^riga [0-9]+, colonna [0-9]+: errore di sintassi\.$'
+# f5d_syntax_ok <nome>: il 422 di /root/ui-f5d-rotto-<nome>.body è sul campo
+# code con il messaggio «riga R, colonna C: errore di sintassi.».
+f5d_syntax_ok() {
+    [ "$(v_get f5d "rotto-$1" '(d["error"]["code"], d["error"]["field"])')" = "('validation', 'code')" ] &&
+        [[ "$(v_get f5d "rotto-$1" 'd["error"]["message"]')" =~ $f5d_syntax_re ]]
+}
+f5d_out=$(f5d_422 sintassi 'script("rotto", code="function main(vars) {\n  return {\n}\n")' 'd["error"]["message"]')
+check "errore di sintassi: 422 validation sul campo code, «riga R, colonna C: errore di sintassi.» ($f5d_out)" \
+    eval '[ "${f5d_out%% *}" = 422 ] && f5d_syntax_ok sintassi'
+f5d_out=$(f5d_422 import 'script("rotto", code="import x from \"y\";\nfunction main(vars) {}\n")' 'd["error"]["message"]')
+check "import (lo script non è un modulo): 422 sul campo code con riga e colonna ($f5d_out)" \
+    eval '[ "${f5d_out%% *}" = 422 ] && f5d_syntax_ok import'
+check "credenziale con mode read: 422 sul campo credentials" \
+    test "$(f5d_422 read 'script("rotto", credentials=[cred(mode="read")])' 'd["error"]["field"]')" = "422 credentials"
+check "pbx_api: 422 sul campo pbx_api" test "$(f5d_422 pbx 'script("rotto", pbx_api=[])' 'd["error"]["field"]')" = "422 pbx_api"
+check "fs: 422 sul campo fs" test "$(f5d_422 fs 'script("rotto", fs=[])' 'd["error"]["field"]')" = "422 fs"
+check "exec non vuoto (arriva col pezzo 4b): 422 sul campo exec" \
+    test "$(f5d_422 exec 'script("rotto", exec=[{"name": "prog", "path": "/usr/local/bin/f5d-prog", "args": [{"literal": "--varco"}], "read_paths": [], "reason": "prova"}])' 'd["error"]["field"]')" = "422 exec"
+check "host *.example.com: 422 sul campo network con la riga network.0.host" \
+    test "$(f5d_422 jolly 'script("rotto", network=[net(host="*.example.com", scheme="https", port=443)])' '(d["error"]["field"], [r["path"] for r in d["error"]["rows"]])')" = "422 ('network', ['network.0.host'])"
+check "credenziale verso un host fuori da network: 422 sul campo credentials con la riga credentials.0.hosts.0" \
+    test "$(f5d_422 fuori 'script("rotto", credentials=[cred(host="crm.example.com")])' '(d["error"]["field"], [r["path"] for r in d["error"]["rows"]])')" = "422 ('credentials', ['credentials.0.hosts.0'])"
+ui_status=$(f5d_v novault-crea POST /api/v1/scripts "$f5d_ck_novault" "$(f5d_json 'script("novault", credentials=[cred()])')")
+check "Scripts: Scrittura senza Vault: Scrittura, con credentials: 403 (stato $ui_status)" test "$ui_status" = "403"
+ui_status=$(f5d_v novault-codice PATCH "/api/v1/scripts/${f5d_id[f5d_moroso]}" "$f5d_ck_novault" \
+    "$(f5d_json '{"code": CODE["moroso"] + "// revisione di f5d-novault\n"}')")
+check "lo stesso utente cambia solo il codice di f5d_moroso: 200, revisione 2 (stato $ui_status)" \
+    test "$ui_status $(v_get f5d novault-codice 'd["revision"]')" = "200 2"
+ui_status=$(f5d_v check POST /api/v1/scripts/check "$f5d_admin" '{"language":"javascript","code":"function main(vars) { return; }"}')
+check "POST /api/v1/scripts/check di un codice valido: 200 {ok: true} (stato $ui_status)" \
+    test "$ui_status $(v_get f5d check 'd["ok"]')" = "200 True"
+ui_status=$(f5d_v check-rotto POST /api/v1/scripts/check "$f5d_admin" '{"language":"javascript","code":"function ("}')
+check "POST /api/v1/scripts/check di un codice rotto: 422 sul campo code (stato $ui_status)" \
+    test "$ui_status $(v_get f5d check-rotto 'd["error"]["field"]')" = "422 code"
+f5d_t=$(date +%s)
+check "nessuno script f5d_rotto né f5d_novault è stato salvato" \
+    test "$(f5d_v elenco-dopo-422 GET '/api/v1/scripts?limit=200' "$f5d_admin") $(v_get f5d elenco-dopo-422 'sorted(i["name"] for i in d["items"])')" = "200 ['f5d_moroso']"
+
+echo "-- 5. instradamento f5d_route ($f5d_did: script con «amministrazione» -> A, poi goto B; ripiego B) e attuatore $f5d_act f5d_att (script, poi if moroso eq no -> audio)"
+check "f5d_route -> 201" f5d_flow dynamic-routes f5d_route \
+    "$(f5d_json 'route("f5d_route", [step("moroso", outputs=["moroso"], dests=[("amministrazione", EXT_A)]), goto("extension", EXT_B)])')"
+check "corpo del 201 di f5d_route: passo script con lo script, outputs e destinazione, nessun problema" \
+    test "$(v_get f5d crea-f5d_route '(d["steps"][0]["type"], d["steps"][0]["script_id"], d["steps"][0]["outputs"], d["steps"][0]["destinations"][0]["key"], d["steps"][0]["timeout_s"], d["problems"])')" \
+    = "('script', '${f5d_id[f5d_moroso]}', ['moroso'], 'amministrazione', 5, [])"
+check "attuatore $f5d_act f5d_att -> 201" f5d_flow actuators f5d_att \
+    "$(f5d_json 'act("'"$f5d_act"'", "f5d_att", [step("moroso", outputs=["moroso"], dests=[("amministrazione", EXT_A)]), {"type": "if", "match": "all", "conditions": [{"var": "moroso", "op": "eq", "value": "no"}], "then": [play("f5d_ok")], "else": [play("f5d_lungo")]}])')"
+check "instradamento di laboratorio f5d_prova (passi dei casi 8-16) -> 201" f5d_flow dynamic-routes f5d_prova \
+    "$(f5d_json 'route("f5d_prova", lab(step("moroso", outputs=["moroso"])))')"
+check "rotta in entrata $f5d_did -> dynamic_route f5d_route" f5d_inbound f5d_route "$f5d_did" dynamic_route f5d_route
+check "rotta in entrata $f5d_did_lab -> dynamic_route f5d_prova" f5d_inbound f5d_prova "$f5d_did_lab" dynamic_route f5d_prova
+check "reload riuscito entro 40 s" wait_for 40 reload_ok_since "$f5d_t"
+check "il dialplan ha il context tenant-$tenant_slug-dyn_f5d_route con Stasis(yggdrasil-heimdall" \
+    wait_for 20 eval 'ast_cli "dialplan show tenant-$tenant_slug-dyn_f5d_route" | grep -q "Stasis(yggdrasil-heimdall"'
+check "il dialplan ha il context dell'attuatore $f5d_act" \
+    wait_for 20 eval 'ast_cli "dialplan show tenant-$tenant_slug-act_$f5d_act" | grep -q "Stasis(yggdrasil-heimdall"'
+ui_status=$(f5d_v usato GET "/api/v1/scripts/${f5d_id[f5d_moroso]}" "$f5d_admin")
+check "dettaglio di f5d_moroso: used_by con l'attuatore e i due instradamenti (stato $ui_status)" \
+    test "$ui_status $(v_get f5d usato 'sorted(d["used_by"])')" = "200 ['actuator $f5d_act f5d_att', 'dynamic_route f5d_prova', 'dynamic_route f5d_route']"
+
+echo "-- 6. chiamata dal moroso: risponde A, il CRM vede Authorization: Bearer <marcatore>, registro con la voce script, una richiesta, goto verso A"
+f5d_rx_mark f5d-rx
+f5d_before=$(f5d_nruns f5d_route)
+f5d_inv=$(sipp_count tel f5dpa 'INVITE sip:')
+check "il moroso chiama $f5d_did e riceve risposta" f5d_pv f5dpm call "$f5d_did" 20
+check "A ha ricevuto un INVITE in più ($f5d_inv prima)" f5d_count_above tel f5dpa 'INVITE sip:' "$f5d_inv"
+check "il moroso riceve l'audio di A (almeno 20 pacchetti RTP in 3 s)" f5d_pv f5dpm rtpin 3 20
+check "il moroso chiude" f5d_pv f5dpm bye
+check "il CRM ha ricevuto una sola richiesta: GET /f5d/crm/$f5d_bad con Authorization: Bearer <marcatore>" \
+    wait_for 10 f5d_rx_is f5d-rx 'len(r) == 1 and r[0]["method"] == "GET" and r[0]["path"] == "/f5d/crm/'"$f5d_bad"'" and r[0]["headers"].get("authorization") == "Bearer " + os.environ["F5D_MARKER"]'
+f5d_show_last f5d_route
+check "registro: goto verso A, fallback false, voce script con nome, revisione 2, impronta di 12, una richiesta 200 con la credenziale crm" \
+    wait_for 20 f5d_new_run_is f5d_route "$f5d_before" 'd["outcome"] == "goto" and d["fallback"] is False and d["destination"] == {"kind": "extension", "number": "'"$f5d_ext_a"'"} and d["steps"][0]["type"] == "script" and d["steps"][0]["script"]["name"] == "f5d_moroso" and d["steps"][0]["script"]["revision"] == 2 and len(d["steps"][0]["script"]["sha"]) == 12 and [(h["status"], h["credential"], h["error"]) for h in d["steps"][0]["script"]["http"]] == [(200, "crm", None)] and d["error"] is None'
+f5d_run_route_bad=$f5d_run_id
+
+echo "-- 7. chiamata dal buono: lo script non sceglie, la sequenza prosegue col goto B (fallback false), moroso = no nel registro; chiamata all'attuatore: audio e riaggancio"
+f5d_rx_mark f5d-rx
+f5d_before=$(f5d_nruns f5d_route)
+f5d_inv=$(sipp_count tel f5dpb 'INVITE sip:')
+check "il buono chiama $f5d_did e riceve risposta" f5d_pv f5dpg call "$f5d_did" 20
+check "B ha ricevuto un INVITE in più ($f5d_inv prima)" f5d_count_above tel f5dpb 'INVITE sip:' "$f5d_inv"
+check "il buono chiude" f5d_pv f5dpg bye
+check "il CRM ha ricevuto GET /f5d/crm/$f5d_good" wait_for 10 f5d_rx_is f5d-rx 'len(r) == 1 and r[0]["path"] == "/f5d/crm/'"$f5d_good"'"'
+check "registro (f5d-privacy, con PersonalData): goto B dal passo 1, fallback false, moroso = no" \
+    f5d_as "$f5d_ck_privacy" wait_for 20 f5d_new_run_is f5d_route "$f5d_before" 'd["outcome"] == "goto" and d["fallback"] is False and d["destination"]["number"] == "'"$f5d_ext_b"'" and d["steps"][0]["vars"] == [{"name": "moroso", "value": "no"}] and d["steps"][1]["type"] == "goto"'
+f5d_before=$(f5d_nruns f5d_att)
+f5d_rx_mark f5d-rx
+check "A chiama l'attuatore $f5d_act: risposta, audio f5d_ok, BYE dal server" \
+    eval 'f5d_ph f5dpa call "$f5d_act" 20 && f5d_ph f5dpa rtpin 2 20 && f5d_ph f5dpa waitbye 12'
+check "il CRM ha ricevuto una richiesta con Bearer anche dall'attuatore" \
+    wait_for 10 f5d_rx_is f5d-rx 'len(r) == 1 and r[0]["path"].startswith("/f5d/crm/") and r[0]["headers"].get("authorization") == "Bearer " + os.environ["F5D_MARKER"]'
+check "registro dell'attuatore: completed, passo script ok, ramo then dell if (moroso = no)" \
+    wait_for 20 f5d_new_run_is f5d_att "$f5d_before" 'd["outcome"] == "completed" and d["steps"][0]["type"] == "script" and d["steps"][0]["result"] == "ok" and d["steps"][1]["branch"] == "then"'
+
+echo "-- 8 e 9. nessuna rete senza permesso: la porta concessa sì, la seconda porta, https://example.com e lo schema https verso l'host concesso -> not_granted, catturato nelle variabili; nessuna richiesta alla seconda porta"
+check "POST f5d_net (rete: solo http://$SIPP_ALT_IP:$f5d_port) -> 201" f5d_script f5d_net "$(f5d_json 'script("net")')"
+check "f5d_prova: script f5d_net con outputs r1-r4, poi goto A" f5d_lab 'lab(step("net", outputs=["r1", "r2", "r3", "r4"]))'
+f5d_rx_mark f5d-rx
+f5d_before=$(f5d_nruns f5d_prova)
+check "il buono chiama $f5d_did_lab: risponde A" f5d_pv f5dpg call "$f5d_did_lab" 20
+check "il buono chiude" f5d_pv f5dpg bye
+check "registro (f5d-privacy): r1 = 200 (porta concessa), r2, r3 e r4 = not_granted, goto A" \
+    f5d_as "$f5d_ck_privacy" wait_for 20 f5d_new_run_is f5d_prova "$f5d_before" '{v["name"]: v["value"] for v in d["steps"][0]["vars"]} == {"r1": "200", "r2": "not_granted", "r3": "not_granted", "r4": "not_granted"} and d["outcome"] == "goto" and d["destination"]["number"] == "'"$f5d_ext_a"'"'
+check "la richiesta alla porta concessa è arrivata (una sola, GET /f5d/crm/0)" \
+    f5d_rx_is f5d-rx 'len(r) == 1 and r[0]["path"] == "/f5d/crm/0"'
+check "nessuna richiesta è mai arrivata alla seconda porta $f5d_port2 (dopo la prova di avvio)" f5d_rx_is f5d-rx2 'len(r) == 0'
+
+echo "-- 10. SSRF: 127.0.0.1 -> 422 al salvataggio; IP di MongoDB e nomi che risolvono a MongoDB o al loopback -> blocked a tempo di esecuzione"
+check "rete verso 127.0.0.1:8080: 422 sul campo network con la riga network.0.host (classe vietata)" \
+    test "$(f5d_422 loopback 'script("rotto", network=[net(host="127.0.0.1", port=8080)])' '(d["error"]["field"], [r["path"] for r in d["error"]["rows"]])')" = "422 ('network', ['network.0.host'])"
+check "POST f5d_ssrf (rete: $F5D_MONGO_IP:27017, f5d-mongo.test:27017, f5d-bloccato.test:80) -> 201" \
+    f5d_script f5d_ssrf "$(f5d_json 'script("ssrf", network=[net(E["F5D_MONGO_IP"], 27017), net("f5d-mongo.test", 27017), net("f5d-bloccato.test", 80)])')"
+check "f5d_prova: script f5d_ssrf con outputs s1-s3, poi goto A" f5d_lab 'lab(step("ssrf", outputs=["s1", "s2", "s3"]))'
+f5d_before=$(f5d_nruns f5d_prova)
+check "il buono chiama $f5d_did_lab: risponde A" f5d_pv f5dpg call "$f5d_did_lab" 20
+check "il buono chiude" f5d_pv f5dpg bye
+f5d_as "$f5d_ck_privacy" f5d_show_last f5d_prova
+check "registro (f5d-privacy): s1, s2 e s3 = blocked" \
+    f5d_as "$f5d_ck_privacy" wait_for 20 f5d_new_run_is f5d_prova "$f5d_before" '{v["name"]: v["value"] for v in d["steps"][0]["vars"]} == {"s1": "blocked", "s2": "blocked", "s3": "blocked"}'
+
+echo "-- 11. segreti non leggibili: lo script chiama /f5d/echo con la credenziale e restituisce corpo e X-Echo; registro e ricevitore di controllo vedono ***, mai il marcatore"
+check "POST f5d_eco (credenziale crm verso $SIPP_ALT_IP) -> 201" f5d_script f5d_eco "$(f5d_json 'script("eco", credentials=[cred()])')"
+check "f5d_prova: script f5d_eco con outputs corpo ed eco, poi POST di controllo con {{corpo}}|{{eco}} al CRM, poi goto A" \
+    f5d_lab 'lab(step("eco", outputs=["corpo", "eco"]), control())'
+f5d_rx_mark f5d-rx
+f5d_before=$(f5d_nruns f5d_prova)
+check "il buono chiama $f5d_did_lab: risponde A" f5d_pv f5dpg call "$f5d_did_lab" 20
+check "il buono chiude" f5d_pv f5dpg bye
+check "il CRM ha ricevuto /f5d/echo con Authorization: Bearer <marcatore> (il valore va solo nella richiesta)" \
+    wait_for 10 f5d_rx_is f5d-rx 'any(x["path"] == "/f5d/echo" and x["headers"].get("authorization") == "Bearer " + os.environ["F5D_MARKER"] for x in r)'
+check "il ricevitore di controllo ha ricevuto corpo ed eco mascherati: «Bearer ***» due volte, nessun marcatore" \
+    wait_for 10 f5d_rx_is f5d-rx '[x["body"].count("Bearer ***") for x in r if x["path"] == "/f5d/crm/controllo"] == [2] and not any(os.environ["F5D_MARKER"] in x["body"] for x in r if x["path"] == "/f5d/crm/controllo")'
+f5d_as "$f5d_ck_privacy" f5d_show_last f5d_prova
+check "registro (f5d-privacy): corpo, eco e la riga di log con ***, nessun marcatore nel dettaglio" \
+    f5d_as "$f5d_ck_privacy" wait_for 20 f5d_new_run_is f5d_prova "$f5d_before" '"***" in {v["name"]: v["value"] for v in d["steps"][0]["vars"]}["corpo"] and {v["name"]: v["value"] for v in d["steps"][0]["vars"]}["eco"] == "Bearer ***" and "***" in d["steps"][0]["script"]["logs"][0]["text"] and __import__("os").environ["F5D_MARKER"] not in json.dumps(d)'
+ui_status=$(f5d_v segreto-letto GET "/api/v1/vault/secrets/$F5D_SECRET" "$f5d_admin")
+check "nessuna API dà il valore: GET del segreto -> 200 senza il marcatore (stato $ui_status)" \
+    test "$ui_status $(grep -cF -- "$f5d_marker" /root/ui-f5d-segreto-letto.body || true)" = "200 0"
+ui_status=$(f5d_v eco-letto GET "/api/v1/scripts/${f5d_id[f5d_eco]}" "$f5d_admin")
+check "GET dello script f5d_eco -> 200 senza il marcatore, credenziale per riferimento (secret_id) (stato $ui_status)" \
+    test "$ui_status $(grep -cF -- "$f5d_marker" /root/ui-f5d-eco-letto.body || true) $(v_get f5d eco-letto 'd["credentials"][0]["secret_id"] == "'"$F5D_SECRET"'"')" = "200 0 True"
+
+echo "-- 12. tempo: while(true) con timeout_s 2 -> timeout, ripiego B entro 3 s dall'ingresso, nessun processo muspell residuo dopo 1 s"
+check "POST f5d_ciclo -> 201" f5d_script f5d_ciclo "$(f5d_json 'script("ciclo")')"
+check "f5d_prova: script f5d_ciclo con timeout_s 2, poi goto A" f5d_lab 'lab(step("ciclo", timeout_s=2))'
+f5d_before=$(f5d_nruns f5d_prova)
+f5d_inv=$(sipp_count tel f5dpb 'INVITE sip:')
+check "il buono chiama $f5d_did_lab: risponde B (ripiego)" f5d_timed_call f5dpg "$f5d_did_lab" 20
+check "B ha ricevuto un INVITE in più" f5d_count_above tel f5dpb 'INVITE sip:' "$f5d_inv"
+check "risposta di B entro 4 s dalla chiamata ($f5d_elapsed s; 3 s più 1 di granularità del canale SIPp, come la f5c)" test "$f5d_elapsed" -le 4
+sleep 1
+check "1 s dopo la risposta nessun processo muspell dell'utente yggdrasil (pgrep -u yggdrasil -x muspell)" f5d_no_muspell
+check "il buono chiude" f5d_pv f5dpg bye
+f5d_show_last f5d_prova
+check "registro: failed con codice timeout, fallback true verso B, passo script fra 1 e 3 s dall'ingresso" \
+    wait_for 20 f5d_new_run_is f5d_prova "$f5d_before" 'd["outcome"] == "failed" and d["error"]["code"] == "timeout" and d["fallback"] is True and d["destination"]["number"] == "'"$f5d_ext_b"'" and 1000 <= d["steps"][0]["duration_ms"] < 3000'
+
+echo "-- 13. risposta lenta (/f5d/slow, 10 s) con timeout_s 3 -> timeout entro 3,5 s"
+check "POST f5d_lento -> 201" f5d_script f5d_lento "$(f5d_json 'script("lento")')"
+check "f5d_prova: script f5d_lento con timeout_s 3, poi goto A" f5d_lab 'lab(step("lento", timeout_s=3))'
+f5d_rx_mark f5d-rx
+f5d_before=$(f5d_nruns f5d_prova)
+check "il buono chiama $f5d_did_lab: risponde B (ripiego)" f5d_timed_call f5dpg "$f5d_did_lab" 20
+check "risposta di B entro 5 s dalla chiamata ($f5d_elapsed s; 3,5 s più 1 di granularità, per eccesso)" test "$f5d_elapsed" -le 5
+check "il buono chiude" f5d_pv f5dpg bye
+check "il CRM ha ricevuto GET /f5d/slow" wait_for 10 f5d_rx_is f5d-rx 'any(x["path"] == "/f5d/slow" for x in r)'
+f5d_show_last f5d_prova
+check "registro: failed con codice timeout (non un HttpError nello script), fallback true, passo script fra 2,5 e 3,5 s (la risposta lenta dura 10 s)" \
+    wait_for 20 f5d_new_run_is f5d_prova "$f5d_before" 'd["outcome"] == "failed" and d["error"]["code"] == "timeout" and d["fallback"] is True and 2500 <= d["steps"][0]["duration_ms"] <= 3500'
+check "nessun processo muspell residuo entro 2 s" wait_for 2 f5d_no_muspell
+
+echo "-- 14. memoria: let a=[]; while(true) a.push(\"x\".repeat(1e6)) -> memory; il server resta sano"
+f5d_alive_ref="$(svc_pid) $(asterisk_pid)"
+check "POST f5d_memoria -> 201" f5d_script f5d_memoria "$(f5d_json 'script("memoria")')"
+check "f5d_prova: script f5d_memoria, poi goto A" f5d_lab 'lab(step("memoria"))'
+f5d_before=$(f5d_nruns f5d_prova)
+check "il buono chiama $f5d_did_lab: risponde B (ripiego)" f5d_pv f5dpg call "$f5d_did_lab" 20
+check "il buono chiude" f5d_pv f5dpg bye
+f5d_show_last f5d_prova
+check "registro: failed con codice memory, fallback true verso B" \
+    wait_for 20 f5d_new_run_is f5d_prova "$f5d_before" 'd["outcome"] == "failed" and d["error"]["code"] == "memory" and d["fallback"] is True and d["destination"]["number"] == "'"$f5d_ext_b"'"'
+check "il server e Asterisk sono vivi con gli stessi PID ($f5d_alive_ref) e /healthz risponde 200" f5d_alive "$f5d_alive_ref"
+check "nessun processo muspell residuo entro 2 s" wait_for 2 f5d_no_muspell
+
+echo "-- 15. eccezione non catturata -> script; con on_error -> error.code = script e la sequenza prosegue"
+check "POST f5d_eccezione -> 201" f5d_script f5d_eccezione "$(f5d_json 'script("eccezione")')"
+check "f5d_prova: script f5d_eccezione senza on_error, poi goto A" f5d_lab 'lab(step("eccezione"))'
+f5d_before=$(f5d_nruns f5d_prova)
+check "il buono chiama $f5d_did_lab: risponde B (ripiego)" f5d_pv f5dpg call "$f5d_did_lab" 20
+check "il buono chiude" f5d_pv f5dpg bye
+check "registro (f5d-privacy): failed con codice script, fallback true, errore exception alla riga 3 con il messaggio, la riga di log" \
+    f5d_as "$f5d_ck_privacy" wait_for 20 f5d_new_run_is f5d_prova "$f5d_before" 'd["outcome"] == "failed" and d["error"]["code"] == "script" and d["fallback"] is True and d["steps"][0]["script"]["error"]["kind"] == "exception" and d["steps"][0]["script"]["error"]["line"] == 3 and "rotto apposta" in d["steps"][0]["script"]["error"]["message"] and d["steps"][0]["script"]["logs"] == [{"level": "info", "text": "prima della eccezione"}]'
+f5d_run_lab_exc=$f5d_run_id
+check "f5d_prova: script f5d_eccezione con on_error (set errore = {{error.code}}), poi goto A" \
+    f5d_lab 'lab(step("eccezione", on_error=[{"type": "set", "var": "errore", "value": "{{error.code}}"}]))'
+f5d_before=$(f5d_nruns f5d_prova)
+check "il buono chiama $f5d_did_lab: risponde A (la sequenza prosegue)" f5d_pv f5dpg call "$f5d_did_lab" 20
+check "il buono chiude" f5d_pv f5dpg bye
+check "registro (f5d-privacy): goto A, fallback false, passo script handled_error con script, errore = script" \
+    f5d_as "$f5d_ck_privacy" wait_for 20 f5d_new_run_is f5d_prova "$f5d_before" 'd["outcome"] == "goto" and d["fallback"] is False and d["destination"]["number"] == "'"$f5d_ext_a"'" and d["steps"][0]["result"] == "handled_error" and d["steps"][0]["error"] == "script" and {v["name"]: v["value"] for s in d["steps"] for v in s["vars"]}.get("errore") == "script"'
+
+echo "-- 16. destinazione non dichiarata -> script (invalid_result)"
+check "POST f5d_ignota -> 201" f5d_script f5d_ignota "$(f5d_json 'script("ignota")')"
+check "f5d_prova: script f5d_ignota (nessuna destinazione dichiarata), poi goto A" f5d_lab 'lab(step("ignota"))'
+f5d_before=$(f5d_nruns f5d_prova)
+check "il buono chiama $f5d_did_lab: risponde B (ripiego)" f5d_pv f5dpg call "$f5d_did_lab" 20
+check "il buono chiude" f5d_pv f5dpg bye
+check "registro: failed con codice script, errore invalid_result, fallback true" \
+    wait_for 20 f5d_new_run_is f5d_prova "$f5d_before" 'd["outcome"] == "failed" and d["error"]["code"] == "script" and d["steps"][0]["script"]["error"]["kind"] == "invalid_result" and d["fallback"] is True'
+
+echo "-- 17. riaggancio del chiamante durante uno script lento: processo ucciso, caller_hangup"
+check "attuatore $f5d_act_slow f5d_riaggancio (script f5d_lento con timeout_s 15, poi audio) -> 201" f5d_flow actuators f5d_riaggancio \
+    "$(f5d_json 'act("'"$f5d_act_slow"'", "f5d_riaggancio", [step("lento", timeout_s=15), play("f5d_ok")])')"
+f5d_t=$(date +%s)
+check "reload riuscito entro 40 s" wait_for 40 reload_ok_since "$f5d_t"
+f5d_rx_mark f5d-rx
+check "A (SIPp, credenziali di $f5d_ext_a) chiama $f5d_act_slow e rinuncia mentre lo script aspetta /f5d/slow: CANCEL, 487" \
+    sipp_relay tel run 40 -sf /sipp/call-cancel.xml -s "$f5d_act_slow" \
+    -key caller "$f5d_user_692" -au "$f5d_user_692" -ap "$f5d_pass_692" -d 2000 -m 1 "$pbx"
+check "nessun processo muspell residuo entro 3 s dal riaggancio" wait_for 3 f5d_no_muspell
+check "lo script era in corsa: il CRM ha ricevuto GET /f5d/slow" f5d_rx_is f5d-rx 'any(x["path"] == "/f5d/slow" for x in r)'
+f5d_show_last f5d_riaggancio
+check "registro dell'attuatore $f5d_act_slow: caller_hangup, passo script interrotto prima dei 15 s" \
+    wait_for 20 f5d_new_run_is f5d_riaggancio 0 'd["outcome"] == "caller_hangup" and d["steps"][0]["type"] == "script" and d["steps"][0]["duration_ms"] < 10000'
+
+echo "-- 18. limitatore: 10 chiamate contemporanee sul DID $f5d_did_limit con uno script da 1 s -> tutte servite (8 per tenant, le altre attendono dentro il tempo del passo)"
+check "POST f5d_secondo (1 s di calcolo) -> 201" f5d_script f5d_secondo "$(f5d_json 'script("secondo")')"
+check "attuatore $f5d_act_limit f5d_limite (script f5d_secondo con timeout_s 10, poi audio di 15 s) -> 201" f5d_flow actuators f5d_limite \
+    "$(f5d_json 'act("'"$f5d_act_limit"'", "f5d_limite", [step("secondo", timeout_s=10), play("f5d_lungo")])')"
+f5d_t=$(date +%s)
+check "rotta in entrata $f5d_did_limit -> attuatore $f5d_act_limit" f5d_inbound f5d_limite "$f5d_did_limit" actuator "$f5d_act_limit"
+check "reload riuscito entro 40 s" wait_for 40 reload_ok_since "$f5d_t"
+check "10 chiamate insieme dal provider a $f5d_did_limit (10 ogni 100 ms), ciascuna risposta e chiusa dopo 3 s: SIPp codice 0" \
+    sipp_relay prov run 90 -sf /sipp/call-noauth.xml -s "$f5d_did_limit" -d 3000 -m 10 -l 10 -r 10 -rp 100 "$pbx"
+check "registro di $f5d_act_limit: 10 esecuzioni caller_hangup entro 30 s, nessuna failed" \
+    wait_for 30 eval '[ "$(f5d_nruns f5d_limite caller_hangup)" = 10 ] && [ "$(f5d_nruns f5d_limite failed)" = 0 ]'
+f5d_durations=""
+f5d_runs f5d_limite
+for f5d_rid in $(json_get /root/ui-f5d-runs-f5d_limite.body '" ".join(i["id"] for i in d["items"])'); do
+    f5d_run_get limite-corsa f5d_limite "$f5d_rid" "$f5d_admin" >/dev/null
+    f5d_durations="$f5d_durations $(json_get /root/ui-f5d-limite-corsa.body '"%s:%s" % (d["steps"][0]["result"], d["steps"][0]["duration_ms"])')"
+done
+echo "   | passi script (esito:durata in ms):$f5d_durations"
+check "ogni passo script è ok" test "$(tr ' ' '\n' <<<"$f5d_durations" | grep -c '^ok:')" = "10"
+check "almeno 2 passi script durano 1,5 s o più (attesa di un posto nel limitatore, 8 per tenant)" \
+    test "$(tr ' ' '\n' <<<"$f5d_durations" | awk -F: '$2 >= 1500' | wc -l)" -ge 2
+check "nessun processo muspell residuo entro 5 s" wait_for 5 f5d_no_muspell
+
+echo "-- 19. cancellazioni rifiutate: lo script usato e il segreto usato da uno script"
+ui_status=$(f5d_v script-in-uso DELETE "/api/v1/scripts/${f5d_id[f5d_moroso]}" "$f5d_admin")
+check "DELETE di f5d_moroso: 409 in_use con «actuator $f5d_act f5d_att» e «dynamic_route f5d_route» (stato $ui_status)" \
+    test "$ui_status $(v_get f5d script-in-uso '(d["error"]["code"], "actuator '"$f5d_act"' f5d_att" in d["error"]["users"], "dynamic_route f5d_route" in d["error"]["users"])')" = "409 ('in_use', True, True)"
+ui_status=$(f5d_v segreto-in-uso DELETE "/api/v1/vault/secrets/$F5D_SECRET" "$f5d_admin")
+check "DELETE del segreto f5d-crm: 409 in_use con «script f5d_moroso» (stato $ui_status)" \
+    test "$ui_status $(v_get f5d segreto-in-uso '(d["error"]["code"], "script f5d_moroso" in d["error"]["users"])')" = "409 ('in_use', True)"
+
+echo "-- 20. permessi: senza Scripts 403 sulle 7 rotte e voce di menu assente; registro senza PersonalData con url, logs ed error.message a null"
+f5d_forbidden=""
+for f5d_req in "GET /api/v1/scripts" "POST /api/v1/scripts" "GET /api/v1/scripts/${f5d_id[f5d_moroso]}" \
+    "PATCH /api/v1/scripts/${f5d_id[f5d_moroso]}" "DELETE /api/v1/scripts/${f5d_id[f5d_moroso]}" \
+    "POST /api/v1/scripts/check" "GET /api/v1/scripts/sandbox"; do
+    case "${f5d_req%% *}" in
+    POST | PATCH) ui_status=$(v1 f5d-senza-rotta "${f5d_req%% *}" "${f5d_req#* }" "$f5d_ck_senza" '{"description":"x"}') ;;
+    *) ui_status=$(v1 f5d-senza-rotta "${f5d_req%% *}" "${f5d_req#* }" "$f5d_ck_senza") ;;
+    esac
+    f5d_forbidden="$f5d_forbidden $ui_status"
+done
+check "utente senza Scripts: 403 sulle 7 rotte della v1 ($f5d_forbidden)" test "$f5d_forbidden" = " 403 403 403 403 403 403 403"
+f5d_page() {
+    ui_request "$1" -H "Cookie: $2" -H 'Accept: text/html,application/xhtml+xml' "$ui_base/$tenant_slug/admin/extensions"
+}
+ui_status=$(f5d_page f5d-pagina-admin "$f5d_admin")
+check "pagina degli interni di mrossi: 200 con la voce «Script» (stato $ui_status)" \
+    test "$ui_status $(body_has f5d-pagina-admin "href=\"/$tenant_slug/admin/scripts\"" && echo trovata)" = "200 trovata"
+ui_status=$(f5d_page f5d-pagina-senza "$f5d_ck_senza")
+check "pagina degli interni di f5d-senza -> 200 (stato $ui_status)" test "$ui_status" = "200"
+check "la pagina di f5d-senza non ha la voce «Script» nel menu" not body_has f5d-pagina-senza "href=\"/$tenant_slug/admin/scripts\""
+ui_status=$(f5d_run_get lettore-route f5d_route "$f5d_run_route_bad" "$f5d_ck_lettore")
+check "lettore: dettaglio della chiamata del moroso con il passo script, url della richiesta e valori delle variabili a null (stato $ui_status)" \
+    test "$ui_status $(v_get f5d lettore-route '(d["steps"][0]["script"]["name"], [h["url"] for h in d["steps"][0]["script"]["http"]], [h["status"] for h in d["steps"][0]["script"]["http"]], [v["value"] for v in d["steps"][0]["vars"]])')" \
+    = "200 ('f5d_moroso', [None], [200], [None])"
+ui_status=$(f5d_run_get lettore-eccezione f5d_prova "$f5d_run_lab_exc" "$f5d_ck_lettore")
+check "lettore: dettaglio dell'eccezione con logs ed error.message a null, kind e riga visibili (stato $ui_status)" \
+    test "$ui_status $(v_get f5d lettore-eccezione '(d["steps"][0]["script"]["logs"], d["steps"][0]["script"]["error"]["message"], d["steps"][0]["script"]["error"]["kind"], d["steps"][0]["script"]["error"]["line"])')" \
+    = "200 (None, None, 'exception', 3)"
+ui_status=$(f5d_run_get privacy-route f5d_route "$f5d_run_route_bad" "$f5d_ck_privacy")
+check "con PersonalData lo stesso dettaglio ha l'URL senza query (stato $ui_status)" \
+    test "$ui_status $(v_get f5d privacy-route '[h["url"] for h in d["steps"][0]["script"]["http"]]')" = "200 ['http://$SIPP_ALT_IP:$f5d_port/f5d/crm/$f5d_bad']"
+
+echo "-- 21. il marcatore non compare: risposte v1 della sezione, giornale del servizio, audit, scripts e flow_runs"
+check "marcatore assente da risposte, giornale, audit, scripts e flow_runs" test "$(f5d_leaks)" = "0"
+check "MongoDB: script, esecuzioni e audit script.* presenti (la prova non è vuota)" \
+    grep -qE '^script=[1-9][0-9]* esecuzioni=[1-9][0-9]* audit=[0-9]+ audit-script=[1-9][0-9]*' /root/f5d-dump.txt
+# f5d_audit <espressione Python>: valutata su a, le coppie (azione, soggetto)
+# delle voci script.* del dump.
+f5d_audit() {
+    python3 -c '
+import json, sys
+a = []
+for line in open(sys.argv[1], encoding="utf-8"):
+    if line.startswith("voce "):
+        try:
+            e = json.loads(line[5:])
+        except ValueError:
+            continue
+        if str(e.get("action", "")).startswith("script."):
+            a.append((e["action"], e.get("subject")))
+print(eval(sys.argv[2]))' /root/f5d-dump.txt "$1"
+}
+echo "   | audit script.*: $(f5d_audit 'a' | cut -c1-1500)"
+check "l'audit ha script.create con soggetto f5d_moroso e script.update di f5d_moroso con «codice, revisione 2»" \
+    test "$(f5d_audit '(a.count(("script.create", "f5d_moroso")), any(x == "script.update" and y.startswith("f5d_moroso") and "codice, revisione 2" in y for x, y in a))')" = "(1, True)"
+check "l'audit non scrive il codice: nessun «http.request» né «/f5d/» in una voce script.*" \
+    not grep -qE '^voce .*"action":"script\.[a-z_]+".*(http\.request|/f5d/)' /root/f5d-dump.txt
+check "scripts e flow_runs: nessun valore Bearer in chiaro" not grep -qE '^(script|esecuzione) .*Bearer [^*]' /root/f5d-dump.txt
+
+echo "-- 22. backup: scripts presente; ripristino a freddo e nuova chiamata dal moroso verso A"
+f5d_status=$(f5d_v backup POST /api/v1/platform/backup/run "$platform_cookie")
+check "POST /api/v1/platform/backup/run -> 202 (stato $f5d_status)" test "$f5d_status" = "202"
+f5d_backup=$(v_get f5d backup 'd["name"]')
+check "il backup $f5d_backup finisce entro 90 s ed è leggibile" \
+    wait_for 90 bk_state_is "[(f['readable']) for f in d['files'] if f['name'] == '$f5d_backup'] + [(d['last_run'] or {}).get('succeeded')]" "[True, True]"
+f5d_age=$(bk_age_dir || true)
+grep '^AGE-SECRET-KEY-PQ-1' "$bk_keys" | head -n 1 >"$f5d_tmp/identita.txt"
+chmod 0600 "$f5d_tmp/identita.txt"
+check "decifratura del backup con l'identità della macchina" \
+    "$f5d_age/age" -d -i "$f5d_tmp/identita.txt" -o "$f5d_tmp/backup.tar.gz" "$bk_dir/$f5d_backup"
+rm -f "$f5d_tmp/identita.txt"
+tar -tzf "$f5d_tmp/backup.tar.gz" >"$f5d_tmp/backup.list" 2>/dev/null || true
+check "il backup contiene mongo/tenant_$tenant_slug/scripts.bson" \
+    test "$(grep -cxF "mongo/tenant_$tenant_slug/scripts.bson" "$f5d_tmp/backup.list")" = "1"
+check "il marcatore del segreto non è in chiaro nel backup" \
+    test "$(tar -xzOf "$f5d_tmp/backup.tar.gz" | grep -acF -- "$f5d_marker" || true)" = "0"
+rm -f "$f5d_tmp/backup.tar.gz"
+check "il servizio ($init_system) si ferma" svc_stop
+check "servizio e Asterisk fermi entro 60 s" wait_for 60 bk_stopped
+f5d_status=$(bk_cli f5d-ripristino "$tui_bin" restore "$bk_dir/$f5d_backup" --si --config "$config_file")
+bk_show f5d-ripristino
+check "yggdrasil restore --si: codice 0 (codice $f5d_status)" test "$f5d_status" = "0"
+check "il servizio ($init_system) riparte: sano, con Asterisk e ARI" bk_up
+check "yggdrasil-heimdall connessa ad ARI" f5d_asterisk_up
+check "sessioni di nuovo valide (mrossi, piattaforma, lettore, privacy, novault)" f5d_relogin 2
+check "i telefoni A e B si registrano di nuovo" f5d_rereg
+check "isolamento di nuovo disponibile dopo il riavvio (sonda all'avvio) entro 30 s" wait_for 30 f5d_sandbox_ok
+check "il dialplan ha di nuovo il context di f5d_route" \
+    wait_for 40 eval 'ast_cli "dialplan show tenant-$tenant_slug-dyn_f5d_route" | grep -q "Stasis(yggdrasil-heimdall"'
+ui_status=$(f5d_v dopo-ripristino GET "/api/v1/scripts/${f5d_id[f5d_moroso]}" "$f5d_admin")
+check "f5d_moroso tornato con lo stesso id, revisione 2, credenziale crm, nessun problema (stato $ui_status)" \
+    test "$ui_status $(v_get f5d dopo-ripristino '(d["name"], d["revision"], [c["name"] for c in d["credentials"]], d["problems"])')" = "200 ('f5d_moroso', 2, ['crm'], [])"
+f5d_rx_mark f5d-rx
+f5d_before=$(f5d_nruns f5d_route)
+f5d_inv=$(sipp_count tel f5dpa 'INVITE sip:')
+check "il moroso chiama $f5d_did dopo il ripristino: risponde A" f5d_pv f5dpm call "$f5d_did" 20
+check "A ha ricevuto un INVITE in più" f5d_count_above tel f5dpa 'INVITE sip:' "$f5d_inv"
+check "il moroso chiude" f5d_pv f5dpm bye
+check "una richiesta GET con Bearer al CRM (il segreto si decifra dopo il ripristino)" \
+    wait_for 10 f5d_rx_is f5d-rx 'len(r) == 1 and r[0]["headers"].get("authorization") == "Bearer " + os.environ["F5D_MARKER"]'
+check "registro: goto verso A con la voce script" \
+    wait_for 20 f5d_new_run_is f5d_route "$f5d_before" 'd["outcome"] == "goto" and d["destination"]["number"] == "'"$f5d_ext_a"'" and d["steps"][0]["type"] == "script" and d["steps"][0]["result"] == "ok"'
+check "marcatore ancora assente da risposte, giornale, audit, scripts e flow_runs" test "$(f5d_leaks)" = "0"
+main_pid=$(svc_pid)
+pid_before=$(asterisk_pid)
+
+echo "-- 23. pulizia: rotte, instradamenti, attuatori, script, segreto, audio, interni, utenti e ruoli, rete, CRM, telefoni"
+for f5d_name in f5d_route f5d_prova f5d_limite; do
+    ui_status=$(f5d_v "pulizia-rotta-$f5d_name" DELETE "/api/v1/inbound-routes/$f5d_name" "$f5d_admin")
+    check "DELETE della rotta $f5d_name -> 204 (stato $ui_status)" test "$ui_status" = "204"
+done
+for f5d_name in f5d_route f5d_prova f5d_att f5d_riaggancio f5d_limite; do
+    ui_status=$(f5d_v "pulizia-$f5d_name" DELETE "/api/v1/${f5d_kind[$f5d_name]}/${f5d_id[$f5d_name]}" "$f5d_admin")
+    check "DELETE di $f5d_name (${f5d_kind[$f5d_name]}) -> 204 (stato $ui_status)" test "$ui_status" = "204"
+done
+for f5d_name in f5d_moroso f5d_net f5d_ssrf f5d_eco f5d_ciclo f5d_lento f5d_memoria f5d_eccezione f5d_ignota f5d_secondo; do
+    ui_status=$(f5d_v "pulizia-script-$f5d_name" DELETE "/api/v1/scripts/${f5d_id[$f5d_name]}" "$f5d_admin")
+    check "DELETE dello script $f5d_name -> 204 (stato $ui_status)" test "$ui_status" = "204"
+done
+ui_status=$(f5d_v pulizia-elenco GET "/api/v1/scripts?limit=200" "$f5d_admin")
+check "nessuno script resta (stato $ui_status)" test "$ui_status $(v_get f5d pulizia-elenco 'len(d["items"])')" = "200 0"
+ui_status=$(f5d_v pulizia-segreto DELETE "/api/v1/vault/secrets/$F5D_SECRET" "$f5d_admin")
+check "DELETE del segreto f5d-crm -> 204 (stato $ui_status)" test "$ui_status" = "204"
+for f5d_sound in f5d_ok f5d_lungo; do
+    ui_status=$(f5d_v "pulizia-$f5d_sound" DELETE "/api/v1/sounds/$f5d_sound" "$f5d_admin")
+    check "DELETE dell'audio $f5d_sound -> 204 (stato $ui_status)" test "$ui_status" = "204"
+done
+f5d_ph f5dpa quit >/dev/null || true
+f5d_ph f5dpb quit >/dev/null || true
+f5d_pv f5dpm quit >/dev/null || true
+f5d_pv f5dpg quit >/dev/null || true
+for f5d_ext in "$f5d_ext_a" "$f5d_ext_b"; do
+    ui_status=$(f5d_v "pulizia-int-$f5d_ext" DELETE "/api/v1/extensions/$f5d_ext" "$f5d_admin")
+    check "DELETE dell'interno $f5d_ext -> 204 (stato $ui_status)" test "$ui_status" = "204"
+done
+ui_status=$(f5d_v pulizia-ruoli-privacy PUT "/api/v1/platform/tenants/$tenant_slug/users/$f5d_uid_privacy/roles" "$platform_cookie" '{"roles":[]}')
+check "la piattaforma toglie i ruoli a f5d-privacy -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(f5d_v pulizia-utente-privacy DELETE "/api/v1/users/$f5d_uid_privacy" "$f5d_admin")
+check "DELETE dell'utente f5d-privacy -> 204 (stato $ui_status)" test "$ui_status" = "204"
+for f5d_name in senza novault lettore; do
+    f5d_uid_var="f5d_uid_$f5d_name"
+    ui_status=$(f5d_v "pulizia-utente-$f5d_name" DELETE "/api/v1/users/${!f5d_uid_var}" "$f5d_admin")
+    check "DELETE dell'utente f5d-$f5d_name -> 204 (stato $ui_status)" test "$ui_status" = "204"
+    ui_status=$(f5d_v "pulizia-ruolo-$f5d_name" DELETE "/api/v1/roles/f5d-$f5d_name" "$f5d_admin")
+    check "DELETE del ruolo f5d-$f5d_name -> 204 (stato $ui_status)" test "$ui_status" = "204"
+done
+ui_status=$(f5d_nets_put "$f5d_nets_old")
+check "PUT: le reti tornano com'erano -> 200 (stato $ui_status)" test "$ui_status" = "200"
+sipp_relay alt stop f5d-rx >/dev/null || true
+sipp_relay alt stop f5d-rx2 >/dev/null || true
+# /etc/hosts è un bind mount del container: sed -i non può rinominarlo.
+grep -v -e ' f5d-crm.test$' -e ' f5d-mongo.test$' -e ' f5d-bloccato.test$' /etc/hosts >/root/f5d-hosts || true
+cat /root/f5d-hosts >/etc/hosts
+rm -f /root/f5d-hosts
+check "nessuna voce f5d-*.test in /etc/hosts" not grep -q 'f5d-[a-z]*.test' /etc/hosts
+rm -rf "$f5d_tmp"
+rm -f /root/ui-f5d-* /root/f5d-* /root/bk-f5d-*
+check "nessun file f5d-* resta in /root né in /var/tmp (cookie, dump, giornale, audio, sonda)" \
+    test "$(find /root /var/tmp -maxdepth 1 \( -name 'f5d-*' -o -name 'ui-f5d-*' -o -name 'bk-f5d-*' -o -name f5d \) | wc -l)" = "0"
+
+else
+    skip_section f5d
 fi
 if [ "$e2e_filtered" = 1 ]; then
     # Sezioni 16 saltate o riavvii di sezioni scelte: i PID di riferimento
