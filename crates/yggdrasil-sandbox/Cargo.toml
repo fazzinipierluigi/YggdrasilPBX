@@ -4,3 +4,24 @@ version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
+
+# Protocollo e profili senza dipendenze pesanti (serde, libc per i numeri delle
+# chiamate); `apply` per `muspell` (Landlock, seccomp, `rlimit`, `prctl`),
+# `client` per il server (tokio: processo figlio, cornici asincrone, gruppo).
+# Versioni di `landlock` e `seccompiler` uguali a quelle fissate dal Task 1 in
+# `muspell/Cargo.toml` (docs/progress/tasks/2026-12-17-prova-muspell.md).
+[features]
+apply = ["dep:landlock", "dep:seccompiler"]
+client = ["dep:tokio"]
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+libc = "0.2.189"
+landlock = { version = "=0.4.8", optional = true }
+seccompiler = { version = "=0.5.0", optional = true }
+tokio = { workspace = true, optional = true, features = ["process", "io-util", "time"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt", "process", "io-util", "time"] }
