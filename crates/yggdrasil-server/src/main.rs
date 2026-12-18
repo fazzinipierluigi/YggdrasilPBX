@@ -662,13 +662,23 @@ async fn service_main() {
     // fermare l'avvio. Gira dopo la generazione dei file di Asterisk, così vede quelli
     // veri (http.conf, manager.conf, ari.conf, pjsip.conf). Il rilevatore e Asterisk non sono ancora partiti, quindi si
     // ignora lo stato osservato (i controlli che ne dipendono diventano avvisi).
+    // Sonda dell'isolamento degli script in background (spec degli script,
+    // §10.5): la prima subito, senza fermare l'avvio, poi ogni 6 ore (prima,
+    // dopo un fallimento). Gli script restano fermi fino a una sonda riuscita.
+    let sandbox_probe = tokio::spawn(
+        state
+            .scripts
+            .sandbox
+            .clone()
+            .run_periodic(shutdown_token.clone()),
+    );
     yggdrasil_server::security::check::set_config_path(config_path.clone());
     yggdrasil_server::security::check::set_config(config.clone());
     {
         use yggdrasil_server::security::check::{
-            CheckLevel, gather_in_process, run_checks, startup_findings,
+            CheckLevel, gather_at_startup, run_checks, startup_findings,
         };
-        let mut input = gather_in_process(&state, &config).await;
+        let mut input = gather_at_startup(&state, &config).await;
         input.runtime = None;
         let results = run_checks(&input);
         for check in startup_findings(&results) {
@@ -689,15 +699,6 @@ async fn service_main() {
             }
         }
     }
-    // Sonda dell'isolamento degli script ogni 6 ore (la prima l'ha fatta il
-    // controllo qui sopra), in background, fino allo spegnimento.
-    let sandbox_probe = tokio::spawn(
-        state
-            .scripts
-            .sandbox
-            .clone()
-            .run_periodic(shutdown_token.clone()),
-    );
     // Stato osservato per `yggdrasil check-security`: subito e ogni minuto.
     let runtime_writer = tokio::spawn(yggdrasil_server::security::run_runtime_writer(
         state.clone(),

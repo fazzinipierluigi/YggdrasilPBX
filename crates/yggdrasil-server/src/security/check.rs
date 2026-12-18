@@ -252,6 +252,8 @@ pub struct ScriptsCheckInput {
     /// Script usati da almeno un passo di un attuatore o di un
     /// instradamento dinamico.
     pub scripts_used: u64,
+    /// La lettura degli script da MongoDB non è riuscita: conteggi ignoti.
+    pub scripts_unreadable: bool,
 }
 
 /// Stato su disco del file della chiave maestra.
@@ -934,14 +936,35 @@ pub fn check_scripts(input: &CheckInput) -> CheckResult {
         done.remedy = note;
         return done;
     }
-    if scripts.scripts_total == 0 {
-        return result(19, CheckLevel::Ok, None);
-    }
     let reason = scripts
         .probe
         .as_ref()
         .and_then(|probe| probe.reason.clone())
         .unwrap_or_else(|| "sonda dell'isolamento non eseguita".to_string());
+    // Senza i conteggi: una sonda fallita resta un errore (fail closed),
+    // senza sonda il controllo non è verificabile.
+    if scripts.scripts_unreadable {
+        return if scripts.probe.is_some() {
+            result(
+                19,
+                CheckLevel::Error,
+                Some(format!(
+                    "Gli script non possono girare ({reason}); uso degli script non verificabile: lettura da MongoDB non riuscita"
+                )),
+            )
+        } else {
+            result(
+                19,
+                CheckLevel::Warning,
+                Some(format!(
+                    "non verificabile: {reason}; lettura da MongoDB non riuscita"
+                )),
+            )
+        };
+    }
+    if scripts.scripts_total == 0 {
+        return result(19, CheckLevel::Ok, None);
+    }
     if scripts.scripts_used > 0 {
         result(
             19,
@@ -1309,10 +1332,12 @@ async fn gather_common(
             scripts_used,
             ..ScriptsCheckInput::default()
         },
-        Err(()) => {
-            unverifiable.push((19, READ_FAILED.to_string()));
-            ScriptsCheckInput::default()
-        }
+        // Non va fra i «non verificabili»: un errore di `muspell` o della
+        // sonda resta un errore (`check_scripts`).
+        Err(()) => ScriptsCheckInput {
+            scripts_unreadable: true,
+            ..ScriptsCheckInput::default()
+        },
     };
     let (weak, weak_failed) = weak_passwords(mongo).await;
     if weak_failed {
@@ -1414,6 +1439,27 @@ async fn gather_scripts(mongo: &MongoContext) -> Result<(u64, u64), ()> {
             .count() as u64;
     }
     Ok((total, used))
+}
+
+/// Il controllo 19 per il controllo d'avvio: nessuna sonda (la prima gira
+/// in background, spec degli script §10.5), solo lo stato attuale. Una
+/// sonda non ancora conclusa rende il controllo «non verificabile», tranne
+/// con `muspell` assente (errore). Gli script restano fermi fino a una
+/// sonda riuscita.
+pub fn startup_scripts(input: &mut CheckInput, sandbox: &crate::scripts::sandbox::SandboxState) {
+    let scripts = &mut input.scripts;
+    scripts.muspell_present = crate::scripts::sandbox::muspell_present(sandbox.muspell());
+    let status = sandbox.status();
+    if status.checked_at.is_some() {
+        scripts.probe = Some(status);
+    } else {
+        scripts.probe = None;
+        if scripts.muspell_present {
+            input
+                .unverifiable
+                .push((19, "sonda dell'isolamento in corso".to_string()));
+        }
+    }
 }
 
 /// Sonda dell'isolamento e presenza di `muspell` per il controllo 19.
@@ -1797,6 +1843,21 @@ pub async fn gather_vault(
 
 /// Istantanea per la pagina e la TUI: usa lo stato in memoria.
 pub async fn gather_in_process(state: &AppState, config: &Config) -> CheckInput {
+    let mut input = gather_state(state, config).await;
+    // Ogni `check-security` ripete la sonda (spec degli script, §10.5).
+    probe_scripts(&mut input.scripts, &state.scripts.sandbox).await;
+    input
+}
+
+/// Istantanea per il controllo d'avvio: come [`gather_in_process`] ma senza
+/// sonda dell'isolamento, che non deve fermare l'avvio ([`startup_scripts`]).
+pub async fn gather_at_startup(state: &AppState, config: &Config) -> CheckInput {
+    let mut input = gather_state(state, config).await;
+    startup_scripts(&mut input, &state.scripts.sandbox);
+    input
+}
+
+async fn gather_state(state: &AppState, config: &Config) -> CheckInput {
     let mut input = gather_common(
         config,
         &state.mongo,
@@ -1823,8 +1884,6 @@ pub async fn gather_in_process(state: &AppState, config: &Config) -> CheckInput 
     }
     input.no_new_privs = no_new_privs;
     input.uid = uid;
-    // Ogni `check-security` ripete la sonda (spec degli script, §10.5).
-    probe_scripts(&mut input.scripts, &state.scripts.sandbox).await;
     input
 }
 

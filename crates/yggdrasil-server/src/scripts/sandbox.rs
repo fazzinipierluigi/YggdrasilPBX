@@ -193,20 +193,37 @@ impl SandboxState {
         status
     }
 
-    /// La sonda subito (se nessuna è ancora girata: il controllo di avvio
-    /// ne fa una) e poi ogni [`PROBE_INTERVAL`], fino a `shutdown`.
+    /// La sonda subito, in background (non ferma l'avvio, spec degli
+    /// script §10.5), poi a [`next_probe_delay`], fino a `shutdown`. Fino a
+    /// una sonda riuscita gli script non girano.
     pub async fn run_periodic(self, shutdown: CancellationToken) {
+        let mut failures = 0u32;
         loop {
-            if self.status().checked_at.is_none() {
-                self.probe_now().await;
-            }
+            let status = tokio::select! {
+                () = shutdown.cancelled() => return,
+                status = self.probe_now() => status,
+            };
+            failures = if status.available {
+                0
+            } else {
+                failures.saturating_add(1)
+            };
             tokio::select! {
                 () = shutdown.cancelled() => return,
-                () = tokio::time::sleep(PROBE_INTERVAL) => {
-                    self.probe_now().await;
-                }
+                () = tokio::time::sleep(next_probe_delay(failures)) => {}
             }
         }
+    }
+}
+
+/// Attesa prima della prossima sonda dopo `failures` fallimenti di fila:
+/// 1, 5 e 30 minuti, poi la cadenza normale di [`PROBE_INTERVAL`].
+pub fn next_probe_delay(failures: u32) -> Duration {
+    match failures {
+        1 => Duration::from_secs(60),
+        2 => Duration::from_secs(5 * 60),
+        3 => Duration::from_secs(30 * 60),
+        _ => PROBE_INTERVAL,
     }
 }
 
@@ -330,6 +347,37 @@ mod tests {
         assert!(!status.available);
         assert_eq!(status.reason.as_deref(), Some(MISSING));
         assert!(status.checked_at.is_some());
+    }
+
+    #[test]
+    fn failed_probe_retries_sooner_then_settles() {
+        let minutes = |m: u64| Duration::from_secs(m * 60);
+        assert_eq!(next_probe_delay(0), PROBE_INTERVAL);
+        assert_eq!(next_probe_delay(1), minutes(1));
+        assert_eq!(next_probe_delay(2), minutes(5));
+        assert_eq!(next_probe_delay(3), minutes(30));
+        assert_eq!(next_probe_delay(4), PROBE_INTERVAL);
+        assert_eq!(next_probe_delay(u32::MAX), PROBE_INTERVAL);
+    }
+
+    #[tokio::test]
+    async fn periodic_probes_first_and_stays_closed() {
+        let state = SandboxState::new(PathBuf::from("/nonexistent/muspell"), PathBuf::new());
+        let shutdown = CancellationToken::new();
+        let task = tokio::spawn(state.clone().run_periodic(shutdown.clone()));
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while state.status().checked_at.is_none() && std::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let status = state.status();
+        assert!(status.checked_at.is_some(), "nessuna sonda in background");
+        assert!(!status.available);
+        shutdown.cancel();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(5), task)
+                .await
+                .is_ok()
+        );
     }
 
     #[test]

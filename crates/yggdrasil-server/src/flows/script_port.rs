@@ -158,6 +158,8 @@ impl ServerScripts {
             outcome,
             duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
             requests,
+            // Nessun `exec` concesso nella 4a.
+            exec = record.exec.len(),
             "script: passo eseguito"
         );
         match result {
@@ -221,16 +223,27 @@ impl ServerScripts {
         )
         .await;
         *requests = mediator.sent();
-        let grace = Duration::from_millis(SCRIPT_EXIT_GRACE_MS);
+        // Ogni attesa dopo l'ultimo messaggio resta entro `stop_at`: il motore
+        // lascia cadere il futuro allo scadere del passo, e il risultato con
+        // lui. Oltre, `wait_exit` uccide il gruppo e raccoglie il processo.
+        let grace = || {
+            Duration::from_millis(SCRIPT_EXIT_GRACE_MS)
+                .min(stop_at.saturating_duration_since(Instant::now()))
+        };
         let result = match end {
             Err(_) => {
+                if let Some(entry) = mediator.interrupted()
+                    && record.http.len() < MAX_SCRIPT_HTTP_REQUESTS
+                {
+                    record.http.push(entry);
+                }
                 child.kill_group();
-                child.wait_exit(grace).await;
+                child.wait_exit(Duration::ZERO).await;
                 Err(fail(record, StepErrorCode::Timeout, "timeout", None, None))
             }
             Ok(End::TooLarge) => {
                 child.kill_group();
-                child.wait_exit(grace).await;
+                child.wait_exit(grace()).await;
                 let message = Some("messaggio troppo grande".to_string());
                 Err(fail(
                     record,
@@ -242,16 +255,16 @@ impl ServerScripts {
             }
             Ok(End::Protocol(what)) => {
                 child.kill_group();
-                child.wait_exit(grace).await;
+                child.wait_exit(grace()).await;
                 self.warn(&request.script_id, what);
                 Err(fail(record, StepErrorCode::Sandbox, "sandbox", None, None))
             }
             Ok(End::Broken) => {
-                let exit = child.wait_exit(grace).await;
+                let exit = child.wait_exit(grace()).await;
                 Err(self.exit_failure(&request.script_id, exit, record))
             }
             Ok(End::Failed(code)) => {
-                let exit = child.wait_exit(grace).await;
+                let exit = child.wait_exit(grace()).await;
                 if exit.signal == Some(libc::SIGSYS) {
                     Err(self.exit_failure(&request.script_id, exit, record))
                 } else {
@@ -259,7 +272,7 @@ impl ServerScripts {
                 }
             }
             Ok(End::Result { vars, destination }) => {
-                let exit = child.wait_exit(grace).await;
+                let exit = child.wait_exit(grace()).await;
                 if exit.signal == Some(libc::SIGSYS) {
                     Err(self.exit_failure(&request.script_id, exit, record))
                 } else {
@@ -267,8 +280,11 @@ impl ServerScripts {
                 }
             }
         };
-        if let Ok(stderr) =
-            tokio::time::timeout(STDERR_WAIT, child.read_stderr_capped(STDERR_CAP)).await
+        // Lo stderr serve solo a capire un fallimento, e mai oltre `stop_at`.
+        let wait = STDERR_WAIT.min(stop_at.saturating_duration_since(Instant::now()));
+        if result.is_err()
+            && let Ok(stderr) =
+                tokio::time::timeout(wait, child.read_stderr_capped(STDERR_CAP)).await
             && !stderr.trim().is_empty()
         {
             tracing::debug!(

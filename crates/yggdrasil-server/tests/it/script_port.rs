@@ -829,6 +829,38 @@ async fn slow_response_times_out_step() {
     assert_eq!(failure.record.name, "prova");
     assert_eq!(failure.record.revision, 3);
     assert_eq!(failure.record.sha, s.code_sha256[..12]);
+    // La richiesta ancora in volo resta nel registro, scaduta.
+    assert_eq!(failure.record.http.len(), 1, "{:?}", failure.record.http);
+    let entry = &failure.record.http[0];
+    assert_eq!(entry.method, "GET");
+    assert_eq!(
+        entry.url.as_deref(),
+        Some(format!("http://svc.test:{port_no}/slow").as_str())
+    );
+    assert_eq!(entry.error.as_deref(), Some("timeout"));
+    assert_eq!(entry.status, None);
+    assert!(entry.duration_ms > 0);
+    assert!(wait_for(|| muspell_groups().is_empty(), Duration::from_secs(1)).await);
+}
+
+/// Un risultato che arriva poco prima della scadenza non si perde: le attese
+/// dopo l'ultimo messaggio restano dentro il tempo del passo, che il motore
+/// applica con `tokio::time::timeout`.
+#[tokio::test]
+async fn result_just_before_deadline_is_kept() {
+    let result =
+        printf_frame(&json!({ "t": "result", "vars": { "esito": "x" }, "destination": null }));
+    let body = format!(
+        "/usr/bin/head -c 4 >/dev/null\n{}\n/usr/bin/sleep 1.84\n{result}\n/usr/bin/sleep 30",
+        ready_frame()
+    );
+    let (_data, _bin, shared) = fake_shared(&body).await;
+    let s = script("function main(vars) {}", Vec::new(), Vec::new());
+    let step = Duration::from_secs(2);
+    let outcome = tokio::time::timeout(step, run(&port(&shared, &s), &s, &["esito"], step))
+        .await
+        .expect("il passo ha superato il suo tempo");
+    assert_eq!(esito(&outcome), "x");
     assert!(wait_for(|| muspell_groups().is_empty(), Duration::from_secs(1)).await);
 }
 

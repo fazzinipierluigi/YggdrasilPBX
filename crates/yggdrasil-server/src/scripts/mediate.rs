@@ -80,6 +80,9 @@ pub(crate) struct Mediator<'a> {
     /// `secret_id` → valore, per ogni credenziale usata nella corsa.
     resolved: Vec<(String, SecretValue)>,
     sent: usize,
+    /// La richiesta in attesa (secret o rete) con il suo inizio: se il
+    /// passo scade, va nel registro come `timeout` ([`Mediator::interrupted`]).
+    pending: Option<(Instant, ScriptHttpRecord)>,
 }
 
 /// Esito di una richiesta per lo script: risposta mascherata o codice.
@@ -99,12 +102,30 @@ impl<'a> Mediator<'a> {
             secrets,
             resolved: Vec::new(),
             sent: 0,
+            pending: None,
         }
     }
 
     /// Richieste arrivate al server in questa corsa.
     pub(crate) fn sent(&self) -> usize {
         self.sent
+    }
+
+    /// La voce del registro della richiesta interrotta dallo scadere del
+    /// passo (il futuro di [`Mediator::request`] è caduto): metodo, URL
+    /// mascherato senza query e credenziale, con errore `timeout`.
+    pub(crate) fn interrupted(&mut self) -> Option<ScriptHttpRecord> {
+        let (started, mut record) = self.pending.take()?;
+        record.status = None;
+        record.bytes = None;
+        record.error = Some("timeout".to_string());
+        record.duration_ms = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
+        Some(record)
+    }
+
+    /// Segna `record` come la richiesta in attesa, prima di ogni `await`.
+    fn arm(&mut self, started: Instant, record: &ScriptHttpRecord) {
+        self.pending = Some((started, record.clone()));
     }
 
     /// `text` con ogni credenziale risolta nella corsa sostituita da `***`
@@ -135,7 +156,10 @@ impl<'a> Mediator<'a> {
             duration_ms: 0,
             credential: None,
         };
-        let reply = self.exchange(&ask, method, remaining, &mut record).await;
+        let reply = self
+            .exchange(&ask, method, remaining, started, &mut record)
+            .await;
+        self.pending = None;
         record.duration_ms = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
         match &reply {
             Ok(response) => {
@@ -152,6 +176,7 @@ impl<'a> Mediator<'a> {
         ask: &HttpAsk,
         method: Option<HttpMethod>,
         remaining: Duration,
+        started: Instant,
         record: &mut ScriptHttpRecord,
     ) -> Reply {
         let script = self.script;
@@ -211,6 +236,7 @@ impl<'a> Mediator<'a> {
             content_type: None,
         };
         if let Some(grant) = credential {
+            self.arm(started, record);
             let secret = self.resolve(grant).await?;
             apply_credential(&mut request, &grant.mode, secret);
         }
@@ -226,6 +252,7 @@ impl<'a> Mediator<'a> {
         } else {
             remaining + STEP_DEADLINE_SLACK
         };
+        self.arm(started, record);
         let reply = send_script(self.shared, self.tenant, &request, timeout).await;
         drop(request);
         let reply = reply.map_err(http_code)?;
