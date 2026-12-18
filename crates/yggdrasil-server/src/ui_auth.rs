@@ -463,6 +463,11 @@ pub const UI_PAGES: &[UiPage] = &[
         operation: "ui.platform_trunks",
     },
     UiPage {
+        path: "/platform/admin/script-approvals",
+        access: UiAccess::PlatformSession,
+        operation: "ui.platform_script_approvals",
+    },
+    UiPage {
         path: "/platform/admin/calls",
         access: UiAccess::PlatformSession,
         operation: "ui.platform_active_calls",
@@ -1480,6 +1485,37 @@ ui_server_fns! {
             access: PlatformSession,
             op: "ui.platform.trunk_revoke",
             probe: "tenant=acme&name=sonda&host=203.0.113.1&port=5060&reason=",
+        },
+        // Approvazioni degli script (Fase 5, pezzo 4b).
+        {
+            path: "/api/platform_script_approvals",
+            access: PlatformSession,
+            op: "ui.platform.script_approvals",
+            probe: "tab=pending&after=",
+        },
+        {
+            path: "/api/platform_script_approval",
+            access: PlatformSession,
+            op: "ui.platform.script_approval",
+            probe: "id=000000000000000000000000",
+        },
+        {
+            path: "/api/platform_script_approve",
+            access: PlatformSession,
+            op: "ui.platform.script_approve",
+            probe: "id=000000000000000000000000&note=",
+        },
+        {
+            path: "/api/platform_script_refuse",
+            access: PlatformSession,
+            op: "ui.platform.script_refuse",
+            probe: "id=000000000000000000000000&note=no",
+        },
+        {
+            path: "/api/platform_script_revoke",
+            access: PlatformSession,
+            op: "ui.platform.script_revoke",
+            probe: "id=000000000000000000000000&note=",
         },
         {
             path: "/api/platform_security_networks",

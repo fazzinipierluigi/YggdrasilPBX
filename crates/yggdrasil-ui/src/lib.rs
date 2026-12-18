@@ -42,6 +42,9 @@ pub mod personal_tokens;
 /// Testi, etichette e validazioni dei telefoni e del provisioning,
 /// condivisi con la TUI e con il server.
 pub mod phones;
+/// Testi e regole pure delle approvazioni degli script della piattaforma
+/// (Fase 5, pezzo 4b), condivisi con la TUI.
+pub mod platform_scripts;
 /// Testi e validazioni delle registrazioni, condivisi con la TUI.
 pub mod recordings;
 #[cfg(feature = "ssr")]

@@ -67,7 +67,6 @@ pub(crate) fn script_error(error: ServiceError) -> ManageError {
             "description" => ManageError::at("description", texts::INVALID_DESCRIPTION),
             "network" => ManageError::at("network", texts::INVALID_GRANTS),
             "credentials" => ManageError::at("credentials", texts::INVALID_GRANTS),
-            "exec" => ManageError::at("exec", texts::EXEC_NOT_AVAILABLE),
             _ => ManageError::at("payload", step_texts::INVALID_PAYLOAD),
         },
         ServiceError::FieldRows { field, .. } => ManageError::at(field, texts::INVALID_GRANTS),

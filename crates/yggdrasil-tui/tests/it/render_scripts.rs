@@ -346,7 +346,7 @@ fn script_editor_shows_sandbox_notice() {
     );
     assert!(out.contains("crm_token"), "{out}");
     assert!(out.contains("function main(vars) {"), "{out}");
-    assert!(out.contains(texts::PROGRAMS_4A), "{out}");
+    assert!(out.contains(texts::PROGRAMS_IN_PANEL), "{out}");
 
     // Nuovo script: l'avviso sta sopra i campi.
     press(&mut app, KeyCode::Esc);

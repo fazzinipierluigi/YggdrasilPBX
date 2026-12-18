@@ -40,6 +40,7 @@ pub mod phone_directory;
 pub mod phone_files;
 pub mod phone_keys;
 pub mod phones;
+pub mod platform_scripts;
 pub mod platform_tenants;
 pub mod platform_trunks;
 pub mod presence;

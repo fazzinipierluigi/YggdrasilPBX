@@ -93,6 +93,7 @@ pub mod ui_personal_contacts;
 pub mod ui_personal_tokens;
 pub mod ui_phones;
 pub mod ui_platform;
+pub mod ui_platform_scripts;
 pub mod ui_presence;
 pub mod ui_queues;
 pub mod ui_recordings;

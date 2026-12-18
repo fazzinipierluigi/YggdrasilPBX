@@ -7,7 +7,8 @@
 //! l'avviso non chiudibile [`SandboxAlert`] (lo stesso dell'editor dei
 //! passi). Le credenziali e gli host che citano si cambiano solo con
 //! `Vault: Scrittura`: senza, si vedono in sola lettura con una nota. La
-//! «Card» «Programmi» del pezzo 4a non ha controlli.
+//! «Card» «Programmi» (pezzo 4b) ha una riga per richiesta, con lo stato e
+//! la nota della piattaforma.
 //!
 //! Nessuna pagina esegue uno script («Verifica» compila soltanto) né
 //! mostra il valore di una credenziale: un permesso porta solo
@@ -22,7 +23,7 @@ use crate::components::ui::checkbox::Checkbox;
 use crate::components::ui::field::{Field, FieldDescription, FieldError, FieldLabel};
 use crate::components::ui::tabs::{Tabs, TabsContent, TabsList, TabsTrigger, TabsVariant};
 use crate::components::ui::textarea::Textarea;
-use crate::pages::flow_steps::{ChoiceRow, TextRow};
+use crate::pages::flow_steps::{AreaRow, ChoiceRow, TextRow};
 use crate::pages::manage::{
     DestructiveAlert, EmptyState, ErrorAlert, GridColumn, ListGrid, Loading, NoScriptNotice,
     SectionCard, SuccessNotice, WarningAlert, encode_query, field_error, general_error,
@@ -32,10 +33,10 @@ use crate::pages::users::{RowDialogButton, RowDialogKey};
 use crate::pages::{ConfirmActionDialog, PageHeader, TenantShell, go, path_param};
 use crate::scripts as texts;
 use crate::server::{
-    CredentialGrant, CredentialMode, NetworkGrant, SandboxView, Scheme, ScriptCheck,
-    ScriptEditorView, ScriptInput, ScriptPatchInput, ScriptRow, ScriptSaved, ScriptsPage,
-    SecretChoice, StepIssueRow, ui_script_check, ui_script_create, ui_script_delete, ui_script_get,
-    ui_script_update, ui_scripts_list,
+    ArgRule, CredentialGrant, CredentialMode, ExecGrant, ExecGrantView, GrantStatus, NetworkGrant,
+    SandboxView, Scheme, ScriptCheck, ScriptEditorView, ScriptInput, ScriptPatchInput, ScriptRow,
+    ScriptSaved, ScriptsPage, SecretChoice, StepIssueRow, ui_script_check, ui_script_create,
+    ui_script_delete, ui_script_get, ui_script_update, ui_scripts_list,
 };
 use icons::{Plus, Trash2};
 use leptos::prelude::*;
@@ -373,6 +374,126 @@ impl NetRow {
     }
 }
 
+/// Una regola di argomento di un programma.
+#[derive(Clone, Copy)]
+struct ArgRow {
+    key: u32,
+    kind: RwSignal<String>,
+    value: RwSignal<String>,
+}
+
+impl ArgRow {
+    fn new(key: u32, rule: &ArgRule) -> Self {
+        let (kind, value) = match rule {
+            ArgRule::Literal(text) => ("literal", text.clone()),
+            ArgRule::Pattern(pattern) => ("pattern", pattern.clone()),
+        };
+        Self {
+            key,
+            kind: RwSignal::new(kind.to_string()),
+            value: RwSignal::new(value),
+        }
+    }
+
+    fn rule(&self) -> ArgRule {
+        // Il valore si manda com'è: uno spazio ai bordi è parte dell'argomento.
+        let value = self.value.get_untracked();
+        if self.kind.get_untracked() == "pattern" {
+            ArgRule::Pattern(value)
+        } else {
+            ArgRule::Literal(value)
+        }
+    }
+}
+
+/// Un percorso in lettura di un programma.
+#[derive(Clone, Copy)]
+struct PathRow {
+    key: u32,
+    value: RwSignal<String>,
+}
+
+/// Una richiesta di programma: i campi della riga e, per una già salvata,
+/// lo stato e la nota della piattaforma.
+#[derive(Clone, Copy)]
+struct ExecRow {
+    key: u32,
+    name: RwSignal<String>,
+    path: RwSignal<String>,
+    reason: RwSignal<String>,
+    args: RwSignal<Vec<ArgRow>>,
+    read_paths: RwSignal<Vec<PathRow>>,
+    /// Stato letto dal server (`None`: riga nuova, non ancora salvata).
+    status: Option<GrantStatus>,
+    note: StoredValue<Option<String>>,
+}
+
+impl ExecRow {
+    fn new(take_key: &impl Fn() -> u32, view: &ExecGrantView) -> Self {
+        let grant = &view.request;
+        Self {
+            key: take_key(),
+            name: RwSignal::new(grant.name.clone()),
+            path: RwSignal::new(grant.path.clone()),
+            reason: RwSignal::new(grant.reason.clone()),
+            args: RwSignal::new(
+                grant
+                    .args
+                    .iter()
+                    .map(|rule| ArgRow::new(take_key(), rule))
+                    .collect(),
+            ),
+            read_paths: RwSignal::new(
+                grant
+                    .read_paths
+                    .iter()
+                    .map(|path| PathRow {
+                        key: take_key(),
+                        value: RwSignal::new(path.clone()),
+                    })
+                    .collect(),
+            ),
+            status: Some(view.status),
+            note: StoredValue::new(view.note.clone()),
+        }
+    }
+
+    fn blank(key: u32) -> Self {
+        Self {
+            key,
+            name: RwSignal::new(String::new()),
+            path: RwSignal::new(String::new()),
+            reason: RwSignal::new(String::new()),
+            args: RwSignal::new(Vec::new()),
+            read_paths: RwSignal::new(Vec::new()),
+            status: None,
+            note: StoredValue::new(None),
+        }
+    }
+
+    fn grant(&self) -> ExecGrant {
+        ExecGrant {
+            name: self.name.get_untracked().trim().to_string(),
+            path: self.path.get_untracked().trim().to_string(),
+            args: self
+                .args
+                .with_untracked(|rows| rows.iter().map(ArgRow::rule).collect()),
+            read_paths: self.read_paths.with_untracked(|rows| {
+                rows.iter()
+                    .map(|row| row.value.get_untracked().trim().to_string())
+                    .filter(|path| !path.is_empty())
+                    .collect()
+            }),
+            reason: self.reason.get_untracked().trim().to_string(),
+        }
+    }
+}
+
+/// Le richieste di programmi dai campi.
+fn exec_of(rows: &[ExecRow]) -> Vec<ExecGrant> {
+    rows.iter().map(ExecRow::grant).collect()
+}
+
 /// Una riga dei permessi di credenziale.
 #[derive(Clone, Copy)]
 struct CredRow {
@@ -556,6 +677,16 @@ fn ScriptEditor(
             .collect::<Vec<_>>(),
     );
 
+    let exec_rows = RwSignal::new(
+        detail
+            .as_ref()
+            .map(|d| d.exec.clone())
+            .unwrap_or_default()
+            .iter()
+            .map(|view| ExecRow::new(&take_key, view))
+            .collect::<Vec<_>>(),
+    );
+
     // Salvataggio: creazione o modifica, con i permessi di rete e, solo a
     // chi ha `Vault: Scrittura`, le credenziali.
     let save = {
@@ -565,6 +696,7 @@ fn ScriptEditor(
             let network = net_rows.with_untracked(|rows| network_of(rows));
             let credentials: Vec<CredentialGrant> =
                 cred_rows.with_untracked(|rows| rows.iter().map(CredRow::grant).collect());
+            let exec = exec_rows.with_untracked(|rows| exec_of(rows));
             let (name, description, code) = (
                 name.get_untracked().trim().to_string(),
                 description.get_untracked(),
@@ -594,7 +726,7 @@ fn ScriptEditor(
                             } else {
                                 Vec::new()
                             },
-                            exec: Vec::new(),
+                            exec,
                         };
                         // Uno `ScriptInput` si scrive sempre in JSON.
                         let payload = serde_json::to_string(&input).unwrap_or_default();
@@ -607,7 +739,7 @@ fn ScriptEditor(
                             code: Some(code),
                             network: Some(network),
                             credentials: can_use_secrets.then_some(credentials),
-                            exec: None,
+                            exec: Some(exec),
                         };
                         // Uno `ScriptPatchInput` si scrive sempre in JSON.
                         let payload = serde_json::to_string(&patch).unwrap_or_default();
@@ -785,12 +917,7 @@ fn ScriptEditor(
                             secrets=secrets
                             take_key=Arc::new(take_key)
                         />
-                        <SectionCard title=texts::PROGRAMS_TITLE>
-                            <div class="flex flex-col gap-2 text-sm" data-name="ProgramsCard">
-                                <p>{texts::PROGRAMS_4A}</p>
-                                <p class="text-xs text-muted-foreground">{texts::OTHER_GRANTS}</p>
-                            </div>
-                        </SectionCard>
+                        <ProgramsCard rows=exec_rows can_write=can_write take_key=Arc::new(take_key) />
                     </div>
                 </TabsContent>
                 <TabsContent value="uso" class="w-full">
@@ -871,6 +998,7 @@ fn CodeTab(
     };
     let library = texts::LIBRARY
         .iter()
+        .chain(texts::EXEC_LIBRARY.iter())
         .map(|line| view! { <li>{*line}</li> })
         .collect_view();
     view! {
@@ -1033,6 +1161,293 @@ fn NetworkCard(
                 {add}
             </div>
         </SectionCard>
+    }
+    .into_any()
+}
+
+/// La `Card` «Programmi»: una riga per richiesta, con nome, percorso,
+/// regole degli argomenti, percorsi in lettura e motivo; per una già
+/// salvata anche lo stato e la nota della piattaforma. Senza `Scripts:
+/// Scrittura` le righe sono in sola lettura.
+#[component]
+fn ProgramsCard(
+    rows: RwSignal<Vec<ExecRow>>,
+    can_write: bool,
+    take_key: Arc<dyn Fn() -> u32 + Send + Sync>,
+) -> impl IntoView {
+    let take_row = take_key.clone();
+    let list = move || {
+        let snapshot = rows.get();
+        if snapshot.is_empty() {
+            return view! { <p class="text-sm text-muted-foreground">{texts::NO_PROGRAMS}</p> }
+                .into_any();
+        }
+        snapshot
+            .into_iter()
+            .map(|row| {
+                let take_key = take_key.clone();
+                view! { <ProgramRow row=row rows=rows can_write=can_write take_key=take_key /> }
+            })
+            .collect_view()
+            .into_any()
+    };
+    let add = can_write.then(|| {
+        view! {
+            <div>
+                <Button
+                    variant=ButtonVariant::Outline
+                    size=ButtonSize::Sm
+                    attr:r#type="button"
+                    attr:data-name="AddProgram"
+                    on:click=move |_| {
+                        let key = take_row();
+                        rows.update(|rows| rows.push(ExecRow::blank(key)))
+                    }
+                >
+                    <Plus />
+                    {texts::ADD_PROGRAM}
+                </Button>
+            </div>
+        }
+    });
+    view! {
+        <SectionCard title=texts::PROGRAMS_TITLE description=texts::PROGRAMS_DESCRIPTION>
+            <div class="flex flex-col gap-3" data-name="ProgramsCard">
+                {list}
+                <p class="text-xs text-muted-foreground">{texts::OTHER_GRANTS}</p>
+                {add}
+            </div>
+        </SectionCard>
+    }
+    .into_any()
+}
+
+/// Il `Badge` dello stato di una richiesta e la nota della piattaforma.
+#[component]
+fn ProgramStatus(row: ExecRow) -> impl IntoView {
+    let status = row.status.map(|status| {
+        let variant = match status {
+            GrantStatus::Approved => BadgeVariant::Default,
+            GrantStatus::Pending => BadgeVariant::Secondary,
+            GrantStatus::Refused | GrantStatus::Revoked => BadgeVariant::Destructive,
+        };
+        view! {
+            <Badge variant=variant attr:data-name="ProgramStatus">
+                {texts::grant_status_label(status)}
+            </Badge>
+        }
+    });
+    let note = row.note.get_value().map(|note| {
+        view! {
+            <p class="text-xs text-muted-foreground" data-name="ProgramNote">
+                {format!("{}: {note}", texts::PLATFORM_NOTE)}
+            </p>
+        }
+    });
+    view! {
+        <div class="flex flex-wrap items-center gap-2">{status}</div>
+        {note}
+    }
+    .into_any()
+}
+
+/// Una richiesta di programma, modificabile o in sola lettura.
+#[component]
+fn ProgramRow(
+    row: ExecRow,
+    rows: RwSignal<Vec<ExecRow>>,
+    can_write: bool,
+    take_key: Arc<dyn Fn() -> u32 + Send + Sync>,
+) -> impl IntoView {
+    let id = format!("script-exec-{}", row.key);
+    if !can_write {
+        let grant = row.grant();
+        let args = grant
+            .args
+            .iter()
+            .map(|rule| match rule {
+                ArgRule::Literal(text) => format!("«{text}»"),
+                ArgRule::Pattern(pattern) => format!("/{pattern}/"),
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        let args = if args.is_empty() {
+            texts::NO_ARGS.to_string()
+        } else {
+            args
+        };
+        return view! {
+            <div class="flex flex-col gap-1 rounded-md border p-3 text-sm" data-name="ProgramRowReadOnly">
+                <p class="font-medium">{grant.name}</p>
+                <p class="font-mono text-xs">{grant.path}</p>
+                <p class="font-mono text-xs">{args}</p>
+                <p class="text-xs text-muted-foreground">{grant.reason}</p>
+                <ProgramStatus row=row />
+            </div>
+        }
+        .into_any();
+    }
+    let key = row.key;
+    let (add_arg_key, add_path_key) = (take_key.clone(), take_key);
+    let kinds: Vec<(String, String)> = texts::ARG_KINDS
+        .iter()
+        .map(|(code, label)| ((*code).to_string(), (*label).to_string()))
+        .collect();
+    let args = move || {
+        let snapshot = row.args.get();
+        if snapshot.is_empty() {
+            return view! { <p class="text-xs text-muted-foreground">{texts::NO_ARGS}</p> }
+                .into_any();
+        }
+        snapshot
+            .into_iter()
+            .map(|arg| {
+                let arg_id = format!("script-exec-{key}-arg-{}", arg.key);
+                let arg_key = arg.key;
+                view! {
+                    <div class="grid items-end gap-2 sm:grid-cols-[9rem_minmax(0,1fr)_auto]" data-name="ArgRow">
+                        <ChoiceRow
+                            id=format!("{arg_id}-kind")
+                            label=texts::FIELD_ARG_KIND
+                            options=kinds.clone()
+                            value=arg.kind
+                        />
+                        <TextRow
+                            id=format!("{arg_id}-value")
+                            label=texts::FIELD_ARG_VALUE
+                            value=arg.value
+                        />
+                        <Button
+                            variant=ButtonVariant::Outline
+                            size=ButtonSize::Icon
+                            attr:r#type="button"
+                            attr:title=texts::REMOVE_ROW
+                            on:click=move |_| {
+                                row.args.update(|args| args.retain(|arg| arg.key != arg_key))
+                            }
+                        >
+                            <Trash2 />
+                            <span class="sr-only">{texts::REMOVE_ROW}</span>
+                        </Button>
+                    </div>
+                }
+            })
+            .collect_view()
+            .into_any()
+    };
+    let paths = move || {
+        row.read_paths
+            .get()
+            .into_iter()
+            .map(|path| {
+                let path_key = path.key;
+                view! {
+                    <div class="grid items-end gap-2 sm:grid-cols-[minmax(0,1fr)_auto]" data-name="ReadPathRow">
+                        <TextRow
+                            id=format!("script-exec-{key}-read-{path_key}")
+                            label=texts::FIELD_READ_PATH
+                            value=path.value
+                        />
+                        <Button
+                            variant=ButtonVariant::Outline
+                            size=ButtonSize::Icon
+                            attr:r#type="button"
+                            attr:title=texts::REMOVE_ROW
+                            on:click=move |_| {
+                                row.read_paths
+                                    .update(|paths| paths.retain(|path| path.key != path_key))
+                            }
+                        >
+                            <Trash2 />
+                            <span class="sr-only">{texts::REMOVE_ROW}</span>
+                        </Button>
+                    </div>
+                }
+            })
+            .collect_view()
+    };
+    view! {
+        <div class="flex flex-col gap-3 rounded-md border p-3" data-name="ProgramRow">
+            <div class="flex flex-wrap items-start justify-between gap-2">
+                <ProgramStatus row=row />
+                <Button
+                    variant=ButtonVariant::Outline
+                    size=ButtonSize::Sm
+                    attr:r#type="button"
+                    attr:title=texts::REMOVE_ROW
+                    on:click=move |_| rows.update(|rows| rows.retain(|row| row.key != key))
+                >
+                    <Trash2 />
+                    {texts::REMOVE_ROW}
+                </Button>
+            </div>
+            <div class="grid gap-3 sm:grid-cols-2">
+                <TextRow
+                    id=format!("{id}-name")
+                    label=texts::FIELD_PROGRAM_NAME
+                    hint=texts::FIELD_PROGRAM_NAME_HINT
+                    value=row.name
+                />
+                <TextRow
+                    id=format!("{id}-path")
+                    label=texts::FIELD_PROGRAM_PATH
+                    hint=texts::FIELD_PROGRAM_PATH_HINT
+                    value=row.path
+                />
+            </div>
+            <div class="flex flex-col gap-2">
+                <p class="text-sm font-medium">{texts::FIELD_PROGRAM_ARGS}</p>
+                <p class="text-xs text-muted-foreground">{texts::FIELD_PROGRAM_ARGS_HINT}</p>
+                {args}
+                <div>
+                    <Button
+                        variant=ButtonVariant::Outline
+                        size=ButtonSize::Sm
+                        attr:r#type="button"
+                        on:click=move |_| {
+                            let arg_key = add_arg_key();
+                            row.args.update(|args| {
+                                args.push(ArgRow::new(arg_key, &ArgRule::Literal(String::new())))
+                            })
+                        }
+                    >
+                        <Plus />
+                        {texts::ADD_ARG}
+                    </Button>
+                </div>
+            </div>
+            <div class="flex flex-col gap-2">
+                <p class="text-sm font-medium">{texts::FIELD_READ_PATHS}</p>
+                <p class="text-xs text-muted-foreground">{texts::FIELD_READ_PATHS_HINT}</p>
+                {paths}
+                <div>
+                    <Button
+                        variant=ButtonVariant::Outline
+                        size=ButtonSize::Sm
+                        attr:r#type="button"
+                        on:click=move |_| {
+                            let path_key = add_path_key();
+                            row.read_paths.update(|paths| {
+                                paths.push(PathRow {
+                                    key: path_key,
+                                    value: RwSignal::new(String::new()),
+                                })
+                            })
+                        }
+                    >
+                        <Plus />
+                        {texts::ADD_READ_PATH}
+                    </Button>
+                </div>
+            </div>
+            <AreaRow
+                id=format!("{id}-reason")
+                label=texts::FIELD_PROGRAM_REASON
+                hint=texts::FIELD_PROGRAM_REASON_HINT
+                rows=3u32
+                value=row.reason
+            />
+        </div>
     }
     .into_any()
 }

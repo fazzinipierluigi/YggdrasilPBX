@@ -66,6 +66,7 @@ pub const MANAGE_BACKEND: ManageBackend = ManageBackend {
     actuators: crate::ui_actuators::BACKEND,
     dynamic_routes: crate::ui_dynamic_routes::BACKEND,
     scripts: crate::ui_scripts::BACKEND,
+    platform_scripts: crate::ui_platform_scripts::BACKEND,
     firmware: crate::ui_firmware::BACKEND,
     sip_tls: crate::ui_sip_tls::BACKEND,
     call_apps: crate::ui_call_apps::BACKEND,

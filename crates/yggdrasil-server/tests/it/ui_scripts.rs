@@ -103,6 +103,12 @@ async fn fixture_with(isolated: bool) -> Fixture {
         })
         .await
         .unwrap();
+    yggdrasil_db::apply_pending(
+        &state.mongo.control(),
+        &yggdrasil_heimdall::exec_approvals::SANDBOX_MIGRATIONS,
+    )
+    .await
+    .unwrap();
     let db = db(&state);
     for migrations in [
         &yggdrasil_telephony::TELEPHONY_MIGRATIONS,
@@ -507,7 +513,7 @@ async fn ui_scripts_crud_and_check() {
     assert_eq!(new.json()["detail"], Value::Null);
     let html = page(&fx, "/acme/admin/scripts/new", &admin).await;
     assert_eq!(html.status, StatusCode::OK, "{}", html.body);
-    for needle in ["ScriptEditor", texts::LIBRARY_TITLE, texts::PROGRAMS_4A] {
+    for needle in ["ScriptEditor", texts::LIBRARY_TITLE, texts::PROGRAMS_TITLE] {
         assert!(html.body.contains(needle), "{needle}: {}", html.body);
     }
 
@@ -1031,4 +1037,102 @@ async fn vault_used_by_label_script() {
         yggdrasil_ui::vault::usage_label("script", "crm_moroso"),
         "Script crm_moroso"
     );
+}
+
+/// Le richieste di programmi del tenant: salvate dalla pagina, riviste con
+/// lo stato e la nota della piattaforma (P19), righe non valide come dati e
+/// la pagina senza più il testo del pezzo 4a.
+#[tokio::test]
+async fn tenant_program_rows_roundtrip() {
+    use yggdrasil_server::platform_auth::PlatformAdminId;
+    use yggdrasil_server::services::page::PageRequest;
+    use yggdrasil_server::services::script_approvals as approvals;
+    use yggdrasil_server::services::security::PlatformCtx;
+    use yggdrasil_wire::scripts::ApprovalStatus;
+
+    let fx = fixture().await;
+    let admin = person(&fx.state, "admin", &["tenant-admin"]).await;
+    let exec = json!([{
+        "name": "cancello", "path": "/usr/bin/echo",
+        "args": [{"literal": "--varco"}, {"pattern": "[0-9]+"}],
+        "read_paths": ["/usr/share"], "reason": "apre il varco"
+    }]);
+    let id = create(
+        &fx,
+        &admin,
+        json!({"name": "apri", "code": CODE, "exec": exec}),
+    )
+    .await;
+    // La riga torna com'è stata scritta, in attesa e senza nota.
+    let got = call(&fx, "ui_script_get", &form(&[("id", &id)]), &admin).await;
+    assert_eq!(got.status, StatusCode::OK, "{}", got.body);
+    let row = &got.json()["detail"]["exec"][0];
+    assert_eq!(row["name"], json!("cancello"));
+    assert_eq!(row["path"], json!("/usr/bin/echo"));
+    assert_eq!(row["args"], exec[0]["args"]);
+    assert_eq!(row["read_paths"], json!(["/usr/share"]));
+    assert_eq!(row["reason"], json!("apre il varco"));
+    assert_eq!(row["status"], json!("pending"));
+    assert_eq!(row["note"], Value::Null);
+    let list = call(&fx, "ui_scripts_list", &form(&[("after", "")]), &admin).await;
+    assert_eq!(list.json()["items"][0]["exec_count"], json!(1));
+    let html = page(&fx, &format!("/acme/admin/scripts/{id}"), &admin).await;
+    assert_eq!(html.status, StatusCode::OK, "{}", html.body);
+    for needle in [
+        "ProgramsCard",
+        texts::PROGRAMS_TITLE,
+        "cancello",
+        "/usr/bin/echo",
+    ] {
+        assert!(html.body.contains(needle), "{needle}: {}", html.body);
+    }
+    let gone = "Disponibile con l'approvazione della piattaforma";
+    assert!(!html.body.contains(gone), "{gone}: {}", html.body);
+    // La libreria spiega `exec.run` e la nota sulle cifre.
+    assert!(html.body.contains("exec.run"), "{}", html.body);
+    assert!(html.body.contains("\\d"), "{}", html.body);
+
+    // La piattaforma approva con una nota: il tenant la legge.
+    let ctx = PlatformCtx {
+        admin: PlatformAdminId("root-1".to_string()),
+        ip: None,
+    };
+    let pending = approvals::list(
+        &fx.state,
+        ApprovalStatus::Pending,
+        PageRequest {
+            limit: 10,
+            after: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(pending.items.len(), 1);
+    approvals::approve(
+        &fx.state,
+        &ctx,
+        &pending.items[0].id,
+        Some("va bene così".to_string()),
+    )
+    .await
+    .unwrap();
+    let got = call(&fx, "ui_script_get", &form(&[("id", &id)]), &admin).await;
+    let row = &got.json()["detail"]["exec"][0];
+    assert_eq!(row["status"], json!("approved"));
+    assert_eq!(row["note"], json!("va bene così"));
+    let html = page(&fx, &format!("/acme/admin/scripts/{id}"), &admin).await;
+    assert!(html.body.contains("va bene così"), "{}", html.body);
+
+    // Una riga non valida torna come dato al suo percorso.
+    let bad = json!([{"name": "fuori", "path": "/tmp/x", "args": [], "reason": "no"}]);
+    let reply = call(
+        &fx,
+        "ui_script_update",
+        &update_body(&id, &json!({"exec": bad})),
+        &admin,
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(reply.json()["id"], Value::Null, "{}", reply.body);
+    assert_eq!(reply.json()["rows"][0]["path"], json!("exec.0.path"));
 }

@@ -557,7 +557,7 @@ fn detail_lines(view: &ScriptEditorView) -> Vec<Line<'static>> {
     );
     lines.push(heading(texts::PROGRAMS_TITLE));
     lines.push(Line::styled(
-        format!("  {}", texts::PROGRAMS_4A),
+        format!("  {}", texts::PROGRAMS_IN_PANEL),
         muted_style(),
     ));
     lines.push(Line::styled(

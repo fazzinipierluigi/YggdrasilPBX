@@ -103,6 +103,7 @@ pub fn App() -> impl IntoView {
                 <Route path=path!("/platform/login") view=PlatformLoginPage />
                 <Route path=path!("/platform/") view=PlatformDashboard />
                 <Route path=path!("/platform/admin/trunks") view=PlatformTrunksPage ssr=SsrMode::Async />
+                <Route path=path!("/platform/admin/script-approvals") view=crate::pages::platform_scripts::PlatformScriptApprovalsPage ssr=SsrMode::Async />
                 <Route path=path!("/platform/admin/tenants") view=crate::pages::platform_tenants::PlatformTenantsPage ssr=SsrMode::Async />
                 <Route path=path!("/platform/admin/calls") view=PlatformCallsPage ssr=SsrMode::Async />
                 <Route path=path!("/platform/admin/security") view=SecurityPage ssr=SsrMode::Async />
