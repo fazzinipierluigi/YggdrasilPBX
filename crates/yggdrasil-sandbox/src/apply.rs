@@ -4,19 +4,28 @@
 //! [`prepare_process`] → lettura di `init` → [`set_run_rlimits`] →
 //! [`landlock_deny_all`] → runtime QuickJS → [`seccomp_run`] → `ready`.
 //! Ogni funzione fallisce chiusa: un errore vuol dire «niente script».
+//!
+//! Il modo `exec` (pezzo 4b, il lanciatore) usa [`set_exec_rlimits`],
+//! [`open_exec_rules`] e [`landlock_exec`] (regole di
+//! [`crate::profile::exec_landlock_rules`]) e infine [`seccomp_exec`] (lista
+//! negata di P12), nell'ordine del piano.
 
 use std::collections::BTreeMap;
+use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 
 use landlock::{
-    ABI, Access, AccessFs, AccessNet, CompatLevel, Compatible, LandlockStatus, Ruleset,
-    RulesetAttr, RulesetStatus, Scope,
+    ABI, Access, AccessFs, AccessNet, BitFlags, CompatLevel, Compatible, LandlockStatus,
+    PathBeneath, Ruleset, RulesetAttr, RulesetCreated, RulesetCreatedAttr, RulesetStatus, Scope,
 };
 use seccompiler::{
     BpfProgram, SeccompAction, SeccompCmpArgLen, SeccompCmpOp, SeccompCondition, SeccompFilter,
-    SeccompRule, TargetArch,
+    SeccompRule, TargetArch, sock_filter,
 };
 
-use crate::profile::{ArgCond, RUN_SYSCALLS, SyscallRule, TCGETS};
+use crate::profile::{
+    ArgCond, CLONE_NEW_FLAGS, DenyCond, DenyRule, EXEC_DENIED, EXEC_ENOSYS, ExecAccess,
+    LandlockRule, RUN_SYSCALLS, SyscallRule, TCGETS,
+};
 
 const MIB: u64 = 1024 * 1024;
 /// `RLIMIT_AS` del modo `run`: 256 MiB.
@@ -43,6 +52,8 @@ pub enum ApplyError {
     Landlock(String),
     #[error("Landlock non applicato")]
     LandlockNotEnforced,
+    #[error("apertura di un percorso delle regole Landlock non riuscita (errno {0})")]
+    LandlockPath(i32),
     #[error("filtro seccomp non costruito: {0}")]
     SeccompBuild(String),
     #[error("filtro seccomp non caricato: {0}")]
@@ -146,19 +157,7 @@ pub fn run_rlimits(timeout_s: u32) -> [Rlimit; 6] {
 
 /// Applica [`run_rlimits`].
 pub fn set_run_rlimits(timeout_s: u32) -> Result<(), ApplyError> {
-    for limit in run_rlimits(timeout_s) {
-        let value = libc::rlimit {
-            rlim_cur: limit.soft,
-            rlim_max: limit.hard,
-        };
-        // SAFETY: `value` vive per tutta la chiamata; il cast della risorsa
-        // copre la differenza di tipo fra glibc e musl.
-        let rc = unsafe { libc::setrlimit(limit.resource as _, &value) };
-        if rc != 0 {
-            return Err(ApplyError::Rlimit(limit.name, errno()));
-        }
-    }
-    Ok(())
+    set_rlimits(&run_rlimits(timeout_s))
 }
 
 /// Landlock con tutti i diritti sul file system gestiti e **nessuna regola**
@@ -179,6 +178,12 @@ pub fn landlock_deny_all() -> Result<u8, ApplyError> {
         .and_then(|r| r.create())
         .and_then(|r| r.restrict_self())
         .map_err(|e| ApplyError::Landlock(e.to_string()))?;
+    enforced_abi(status)
+}
+
+/// ABI di Landlock da un `restrict_self` riuscito; errore se le regole non
+/// sono applicate.
+fn enforced_abi(status: landlock::RestrictionStatus) -> Result<u8, ApplyError> {
     if status.ruleset == RulesetStatus::NotEnforced {
         return Err(ApplyError::LandlockNotEnforced);
     }
@@ -195,6 +200,141 @@ pub fn landlock_deny_all() -> Result<u8, ApplyError> {
         Err(_) if abi > 0 => Ok(u8::MAX),
         Err(_) => Err(ApplyError::LandlockNotEnforced),
     }
+}
+
+/// `RLIMIT_AS` del modo `exec`: 1 GiB.
+pub const EXEC_AS_BYTES: u64 = 1024 * MIB;
+/// `RLIMIT_NOFILE` del modo `exec`.
+pub const EXEC_NOFILE: u64 = 64;
+
+/// `rlimit` del modo `exec` (Valori del piano): `AS` 1 GiB, `CPU` `cpu_s`
+/// + 1 s morbido e + 2 s rigido, `NOFILE` 64, `FSIZE` 0, `CORE` 0.
+pub fn exec_rlimits(cpu_s: u32) -> [Rlimit; 5] {
+    let row = |name, resource: i32, soft, hard| Rlimit {
+        name,
+        resource,
+        soft,
+        hard,
+    };
+    let cpu = u64::from(cpu_s);
+    // Il tipo della risorsa è `u32` in glibc e `i32` in musl.
+    #[allow(clippy::unnecessary_cast)]
+    [
+        row("AS", libc::RLIMIT_AS as i32, EXEC_AS_BYTES, EXEC_AS_BYTES),
+        row("CPU", libc::RLIMIT_CPU as i32, cpu + 1, cpu + 2),
+        row(
+            "NOFILE",
+            libc::RLIMIT_NOFILE as i32,
+            EXEC_NOFILE,
+            EXEC_NOFILE,
+        ),
+        row("FSIZE", libc::RLIMIT_FSIZE as i32, 0, 0),
+        row("CORE", libc::RLIMIT_CORE as i32, 0, 0),
+    ]
+}
+
+fn set_rlimits(limits: &[Rlimit]) -> Result<(), ApplyError> {
+    for limit in limits {
+        let value = libc::rlimit {
+            rlim_cur: limit.soft,
+            rlim_max: limit.hard,
+        };
+        // SAFETY: `value` vive per tutta la chiamata; il cast della risorsa
+        // copre la differenza di tipo fra glibc e musl.
+        let rc = unsafe { libc::setrlimit(limit.resource as _, &value) };
+        if rc != 0 {
+            return Err(ApplyError::Rlimit(limit.name, errno()));
+        }
+    }
+    Ok(())
+}
+
+/// Applica [`exec_rlimits`].
+pub fn set_exec_rlimits(cpu_s: u32) -> Result<(), ApplyError> {
+    set_rlimits(&exec_rlimits(cpu_s))
+}
+
+/// Apre i percorsi delle regole con `O_PATH|O_CLOEXEC` (i collegamenti di
+/// sistema come `/lib64` o `/etc/localtime` si seguono): un percorso
+/// `optional` che manca (`ENOENT`, `ENOTDIR`) si salta, ogni altro errore è
+/// un errore. I file del programma con `dev`/`ino` del server (P5) li apre e
+/// li controlla il lanciatore, non questa funzione.
+pub fn open_exec_rules(rules: &[LandlockRule]) -> Result<Vec<(OwnedFd, ExecAccess)>, ApplyError> {
+    let mut opened = Vec::with_capacity(rules.len());
+    for rule in rules {
+        let path = std::ffi::CString::new(rule.path.as_bytes())
+            .map_err(|_| ApplyError::LandlockPath(libc::EINVAL))?;
+        // SAFETY: `path` è una stringa C valida per tutta la chiamata.
+        let fd = unsafe { libc::open(path.as_ptr(), libc::O_PATH | libc::O_CLOEXEC) };
+        if fd < 0 {
+            let err = errno();
+            if rule.optional && (err == libc::ENOENT || err == libc::ENOTDIR) {
+                continue;
+            }
+            return Err(ApplyError::LandlockPath(err));
+        }
+        // SAFETY: `fd` è appena stato aperto e nessun altro lo possiede.
+        opened.push((unsafe { OwnedFd::from_raw_fd(fd) }, rule.access));
+    }
+    Ok(opened)
+}
+
+fn is_dir(fd: &OwnedFd) -> Result<bool, ApplyError> {
+    // SAFETY: `st` vive per tutta la chiamata; `fstat` su un descrittore
+    // `O_PATH` è ammessa (Linux ≥ 3.6).
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: come sopra.
+    if unsafe { libc::fstat(fd.as_raw_fd(), &mut st) } != 0 {
+        return Err(ApplyError::LandlockPath(errno()));
+    }
+    Ok(st.st_mode & libc::S_IFMT == libc::S_IFDIR)
+}
+
+/// Diritti Landlock di una regola `exec`; su un file solo quelli dei file
+/// (P13).
+fn exec_access(access: ExecAccess, dir: bool) -> BitFlags<AccessFs> {
+    let wanted = match access {
+        ExecAccess::ExecuteRead => AccessFs::Execute | AccessFs::ReadFile,
+        ExecAccess::ReadFile => AccessFs::ReadFile.into(),
+        ExecAccess::ReadDir => AccessFs::ReadFile | AccessFs::ReadDir,
+        ExecAccess::ReadWrite => AccessFs::ReadFile | AccessFs::WriteFile,
+    };
+    if dir {
+        wanted
+    } else {
+        wanted & AccessFs::from_file(ABI::V1)
+    }
+}
+
+/// Landlock del modo `exec`: tutti i diritti sul file system gestiti come
+/// in [`landlock_deny_all`] (ABI 1 come requisito, il resto `BestEffort`,
+/// rete negata con ABI ≥ 4, ambiti con ABI ≥ 6) e una regola per ogni
+/// descrittore. Restituisce l'ABI del kernel.
+pub fn landlock_exec(fds: &[(OwnedFd, ExecAccess)]) -> Result<u8, ApplyError> {
+    let mut accesses = Vec::with_capacity(fds.len());
+    for (fd, access) in fds {
+        accesses.push(exec_access(*access, is_dir(fd)?));
+    }
+    let created: RulesetCreated = Ruleset::default()
+        .set_compatibility(CompatLevel::HardRequirement)
+        .handle_access(AccessFs::from_all(ABI::V1))
+        .and_then(|r| {
+            r.set_compatibility(CompatLevel::BestEffort)
+                .handle_access(AccessFs::from_all(LANDLOCK_LATEST))
+        })
+        .and_then(|r| r.handle_access(AccessNet::from_all(LANDLOCK_LATEST)))
+        .and_then(|r| r.scope(Scope::from_all(LANDLOCK_LATEST)))
+        .and_then(|r| r.create())
+        .map_err(|e| ApplyError::Landlock(e.to_string()))?;
+    let status = fds
+        .iter()
+        .zip(accesses)
+        .try_fold(created, |ruleset, ((fd, _), access)| {
+            ruleset.add_rule(PathBeneath::new(fd.as_fd(), access))
+        })
+        .and_then(|r| r.restrict_self())
+        .map_err(|e| ApplyError::Landlock(e.to_string()))?;
+    enforced_abi(status)
 }
 
 fn cond(arg: u8, op: SeccompCmpOp, value: u64) -> Result<SeccompCondition, ApplyError> {
@@ -219,10 +359,7 @@ fn conditions(rule: &SyscallRule, own_pid: u64) -> Result<Vec<SeccompCondition>,
 /// di [`RUN_SYSCALLS`], azione predefinita `KillProcess`, architettura
 /// x86_64 controllata.
 pub fn run_filter(own_pid: i32) -> Result<BpfProgram, ApplyError> {
-    let own_pid = u64::try_from(own_pid)
-        .ok()
-        .filter(|pid| *pid > 0)
-        .ok_or_else(|| ApplyError::SeccompBuild("pid non valido".to_owned()))?;
+    let own_pid = own_pid_u64(own_pid)?;
     let mut rules: BTreeMap<i64, Vec<SeccompRule>> = BTreeMap::new();
     for rule in RUN_SYSCALLS {
         let conds = conditions(rule, own_pid)?;
@@ -251,6 +388,142 @@ pub fn run_filter(own_pid: i32) -> Result<BpfProgram, ApplyError> {
 pub fn seccomp_run(own_pid: i32) -> Result<(), ApplyError> {
     let program = run_filter(own_pid)?;
     seccompiler::apply_filter(&program).map_err(|e| ApplyError::SeccompLoad(e.to_string()))
+}
+
+/// Bit delle chiamate x32 (`__X32_SYSCALL_BIT`): hanno la stessa
+/// architettura `AUDIT_ARCH_X86_64` e numeri diversi, quindi sfuggirebbero
+/// a una lista negata per numero.
+pub const X32_SYSCALL_BIT: i64 = 0x4000_0000;
+/// `AUDIT_ARCH_X86_64` (`EM_X86_64 | __AUDIT_ARCH_64BIT | __AUDIT_ARCH_LE`).
+const AUDIT_ARCH_X86_64: u32 = 62 | 0x8000_0000 | 0x4000_0000;
+
+fn own_pid_u64(own_pid: i32) -> Result<u64, ApplyError> {
+    u64::try_from(own_pid)
+        .ok()
+        .filter(|pid| *pid > 0)
+        .ok_or_else(|| ApplyError::SeccompBuild("pid non valido".to_owned()))
+}
+
+fn seccomp_rule(conds: Vec<SeccompCondition>) -> Result<SeccompRule, ApplyError> {
+    SeccompRule::new(conds).map_err(|e| ApplyError::SeccompBuild(e.to_string()))
+}
+
+/// Regole BPF di una voce negata: la chiamata riceve `EPERM` se una delle
+/// regole corrisponde (condizioni di una regola in «e»). Vettore vuoto:
+/// sempre. Argomenti confrontati sui 32 bit bassi (pid, tid, dominio e
+/// `who` sono `int` nel kernel; i flag `CLONE_NEW*` stanno nei 32 bit bassi).
+fn deny_matchers(rule: &DenyRule, own_pid: u64) -> Result<Vec<SeccompRule>, ApplyError> {
+    // `-pid` come `int` del kernel, sui 32 bit bassi.
+    let neg_own = u64::from((own_pid as u32).wrapping_neg());
+    Ok(match rule.cond {
+        DenyCond::Always => Vec::new(),
+        DenyCond::DomainNot(domain) => vec![seccomp_rule(vec![cond(
+            0,
+            SeccompCmpOp::Ne,
+            u64::from(domain as u32),
+        )?])?],
+        DenyCond::CloneNewFlags => CLONE_NEW_FLAGS
+            .iter()
+            .map(|flag| {
+                let flag = u64::from(*flag as u32);
+                seccomp_rule(vec![cond(0, SeccompCmpOp::MaskedEq(flag), flag)?])
+            })
+            .collect::<Result<_, _>>()?,
+        DenyCond::PidNotSelfOrZero => vec![seccomp_rule(vec![
+            cond(0, SeccompCmpOp::Ne, own_pid)?,
+            cond(0, SeccompCmpOp::Ne, 0)?,
+            cond(0, SeccompCmpOp::Ne, neg_own)?,
+        ])?],
+        DenyCond::TidNotSelf | DenyCond::TgidNotSelf => {
+            vec![seccomp_rule(vec![cond(0, SeccompCmpOp::Ne, own_pid)?])?]
+        }
+        DenyCond::PidNotZero(arg) => vec![seccomp_rule(vec![cond(arg, SeccompCmpOp::Ne, 0)?])?],
+    })
+}
+
+/// Primo filtro del profilo `exec` per il processo `own_pid`: azione
+/// predefinita `Allow`, `Errno(EPERM)` sulle voci di [`EXEC_DENIED`],
+/// architettura x86_64 controllata (un'altra uccide).
+pub fn exec_deny_filter(own_pid: i32) -> Result<BpfProgram, ApplyError> {
+    let own_pid = own_pid_u64(own_pid)?;
+    let mut rules: BTreeMap<i64, Vec<SeccompRule>> = BTreeMap::new();
+    for rule in EXEC_DENIED {
+        rules.insert(rule.nr, deny_matchers(rule, own_pid)?);
+    }
+    let filter = SeccompFilter::new(
+        rules,
+        SeccompAction::Allow,
+        SeccompAction::Errno(libc::EPERM as u32),
+        TargetArch::x86_64,
+    )
+    .map_err(|e| ApplyError::SeccompBuild(e.to_string()))?;
+    filter
+        .try_into()
+        .map_err(|e: seccompiler::BackendError| ApplyError::SeccompBuild(e.to_string()))
+}
+
+fn bpf_stmt(code: u16, k: u32) -> sock_filter {
+    sock_filter {
+        code,
+        jt: 0,
+        jf: 0,
+        k,
+    }
+}
+
+fn bpf_jeq(k: u32, jt: u8, jf: u8) -> sock_filter {
+    sock_filter {
+        code: (libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K) as u16,
+        jt,
+        jf,
+        k,
+    }
+}
+
+/// Secondo filtro del profilo `exec`, scritto a mano (`seccompiler` non
+/// confronta intervalli di numeri): architettura x86_64 (un'altra uccide),
+/// chiamate x32 → `EPERM`, voci di [`EXEC_ENOSYS`] → `ENOSYS`, il resto
+/// ammesso.
+pub fn exec_enosys_filter() -> BpfProgram {
+    let ld_abs = (libc::BPF_LD | libc::BPF_W | libc::BPF_ABS) as u16;
+    let ret = (libc::BPF_RET | libc::BPF_K) as u16;
+    let errno_ret = |e: i32| {
+        bpf_stmt(
+            ret,
+            libc::SECCOMP_RET_ERRNO | (e as u32 & libc::SECCOMP_RET_DATA),
+        )
+    };
+    let mut program = vec![
+        // Architettura (offset 4 di `seccomp_data`).
+        bpf_stmt(ld_abs, 4),
+        bpf_jeq(AUDIT_ARCH_X86_64, 1, 0),
+        bpf_stmt(ret, libc::SECCOMP_RET_KILL_PROCESS),
+        // Numero della chiamata (offset 0).
+        bpf_stmt(ld_abs, 0),
+        sock_filter {
+            code: (libc::BPF_JMP | libc::BPF_JGE | libc::BPF_K) as u16,
+            jt: 0,
+            jf: 1,
+            k: X32_SYSCALL_BIT as u32,
+        },
+        errno_ret(libc::EPERM),
+    ];
+    for (_, nr) in EXEC_ENOSYS {
+        program.push(bpf_jeq(*nr as u32, 0, 1));
+        program.push(errno_ret(libc::ENOSYS));
+    }
+    program.push(bpf_stmt(ret, libc::SECCOMP_RET_ALLOW));
+    program
+}
+
+/// Carica i due filtri del profilo `exec` sul thread corrente (il
+/// lanciatore ha un solo thread). Da qui le voci di P12 ricevono `EPERM` e
+/// `clone3` `ENOSYS`; tutto il resto, `execve` compresa, è ammesso.
+pub fn seccomp_exec(own_pid: i32) -> Result<(), ApplyError> {
+    let deny = exec_deny_filter(own_pid)?;
+    let enosys = exec_enosys_filter();
+    seccompiler::apply_filter(&deny).map_err(|e| ApplyError::SeccompLoad(e.to_string()))?;
+    seccompiler::apply_filter(&enosys).map_err(|e| ApplyError::SeccompLoad(e.to_string()))
 }
 
 #[cfg(test)]
@@ -618,5 +891,337 @@ mod tests {
         for (name, call) in attempts {
             assert_eq!(under_filter(call).1, sigsys, "{name}");
         }
+    }
+
+    #[test]
+    fn exec_rlimits_are_the_documented_ones() {
+        let rows: Vec<(&str, i32, u64, u64)> = exec_rlimits(5)
+            .iter()
+            .map(|l| (l.name, l.resource, l.soft, l.hard))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("AS", libc::RLIMIT_AS as i32, 1024 * MIB, 1024 * MIB),
+                ("CPU", libc::RLIMIT_CPU as i32, 6, 7),
+                ("NOFILE", libc::RLIMIT_NOFILE as i32, 64, 64),
+                ("FSIZE", libc::RLIMIT_FSIZE as i32, 0, 0),
+                ("CORE", libc::RLIMIT_CORE as i32, 0, 0),
+            ]
+        );
+        let cpu = exec_rlimits(30)[1];
+        assert_eq!((cpu.soft, cpu.hard), (31, 32));
+    }
+
+    #[test]
+    fn set_exec_rlimits_applies_in_child() {
+        let outcome = in_child(|| {
+            if set_exec_rlimits(5).is_err() {
+                return 10;
+            }
+            let mut limit = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            // SAFETY: `limit` vive per tutta la chiamata.
+            if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } != 0 {
+                return 11;
+            }
+            if (limit.rlim_cur, limit.rlim_max) != (64, 64) {
+                return 12;
+            }
+            0
+        });
+        assert_eq!(outcome, (Some(0), None));
+    }
+
+    /// Esito (`rc`, `errno`) di `call` sotto il profilo `exec`, nel figlio,
+    /// codificato come uscita: 0 se coincide con `expected`, altrimenti 1.
+    /// `prepare` gira prima del filtro (per esempio `setpgid`).
+    fn exec_outcome(
+        prepare: fn(),
+        call: impl FnOnce() -> (i64, i32),
+        expected: (i64, i32),
+    ) -> bool {
+        in_child(|| {
+            prepare();
+            // SAFETY: getpid non fallisce.
+            let pid = unsafe { libc::getpid() };
+            if seccomp_exec(pid).is_err() {
+                return 10;
+            }
+            let (rc, err) = call();
+            let got = (rc, if rc == -1 { err } else { 0 });
+            if got == expected { 0 } else { 1 }
+        }) == (Some(0), None)
+    }
+
+    fn sys(f: impl FnOnce() -> i64) -> impl FnOnce() -> (i64, i32) {
+        move || {
+            let rc = f();
+            (rc, errno())
+        }
+    }
+
+    fn own_group() {
+        // SAFETY: il figlio diventa capo del proprio gruppo, prima del filtro.
+        unsafe { libc::setpgid(0, 0) };
+    }
+
+    fn nothing() {}
+
+    /// Chiamata con nome, per gli elenchi dei test.
+    type Named = (&'static str, fn() -> i64);
+    /// Chiamata con nome ed esito atteso (`rc`, `errno`).
+    type Case = (&'static str, fn() -> i64, (i64, i32));
+
+    const OK: (i64, i32) = (0, 0);
+    const EPERM: (i64, i32) = (-1, libc::EPERM);
+
+    #[test]
+    fn exec_kill_rules() {
+        // SAFETY (per tutti i blocchi sotto): segnale 0, nessun effetto oltre
+        // al controllo dei permessi.
+        let denied: [Named; 3] = [
+            ("kill(getppid)", || unsafe {
+                libc::syscall(libc::SYS_kill, libc::getppid(), 0)
+            }),
+            ("kill(-1)", || unsafe {
+                libc::syscall(libc::SYS_kill, -1, 0)
+            }),
+            ("kill(-getppid)", || unsafe {
+                libc::syscall(libc::SYS_kill, -libc::getppid(), 0)
+            }),
+        ];
+        for (name, call) in denied {
+            assert!(exec_outcome(own_group, sys(call), EPERM), "{name}");
+        }
+        let allowed: [Named; 3] = [
+            ("kill(0)", || unsafe { libc::syscall(libc::SYS_kill, 0, 0) }),
+            ("kill(getpid)", || unsafe {
+                libc::syscall(libc::SYS_kill, libc::getpid(), 0)
+            }),
+            ("kill(-getpid)", || unsafe {
+                libc::syscall(libc::SYS_kill, -libc::getpid(), 0)
+            }),
+        ];
+        for (name, call) in allowed {
+            assert!(exec_outcome(own_group, sys(call), OK), "{name}");
+        }
+        // Segnali a thread: solo verso il proprio tid/tgid.
+        let tgkill_other: fn() -> i64 =
+            || unsafe { libc::syscall(libc::SYS_tgkill, libc::getppid(), libc::getppid(), 0) };
+        assert!(
+            exec_outcome(nothing, sys(tgkill_other), EPERM),
+            "tgkill altrui"
+        );
+        let tkill_other: fn() -> i64 =
+            || unsafe { libc::syscall(libc::SYS_tkill, libc::getppid(), 0) };
+        assert!(
+            exec_outcome(nothing, sys(tkill_other), EPERM),
+            "tkill altrui"
+        );
+        let tgkill_own: fn() -> i64 =
+            || unsafe { libc::syscall(libc::SYS_tgkill, libc::getpid(), libc::getpid(), 0) };
+        assert!(exec_outcome(nothing, sys(tgkill_own), OK), "tgkill proprio");
+    }
+
+    #[test]
+    fn exec_denies_socket_ptrace_pidfd() {
+        // SAFETY (per tutti i blocchi sotto): le chiamate negate non hanno
+        // effetto; quelle ammesse creano descrittori del solo figlio.
+        let cases: [Case; 9] = [
+            (
+                "socket",
+                || unsafe { libc::syscall(libc::SYS_socket, libc::AF_UNIX, libc::SOCK_STREAM, 0) },
+                EPERM,
+            ),
+            (
+                "socketpair(AF_INET)",
+                || unsafe {
+                    let mut fds = [0i32; 2];
+                    libc::syscall(
+                        libc::SYS_socketpair,
+                        libc::AF_INET,
+                        libc::SOCK_STREAM,
+                        0,
+                        fds.as_mut_ptr(),
+                    )
+                },
+                EPERM,
+            ),
+            (
+                "socketpair(AF_UNIX)",
+                || unsafe {
+                    let mut fds = [0i32; 2];
+                    libc::syscall(
+                        libc::SYS_socketpair,
+                        libc::AF_UNIX,
+                        libc::SOCK_STREAM,
+                        0,
+                        fds.as_mut_ptr(),
+                    )
+                },
+                OK,
+            ),
+            (
+                "ptrace",
+                || unsafe { libc::syscall(libc::SYS_ptrace, libc::PTRACE_TRACEME, 0, 0, 0) },
+                EPERM,
+            ),
+            (
+                "pidfd_open(getppid)",
+                || unsafe { libc::syscall(libc::SYS_pidfd_open, libc::getppid(), 0) },
+                EPERM,
+            ),
+            (
+                "unshare(CLONE_NEWUSER)",
+                || unsafe { libc::syscall(libc::SYS_unshare, libc::CLONE_NEWUSER) },
+                EPERM,
+            ),
+            (
+                "clone(CLONE_NEWNET)",
+                || unsafe {
+                    libc::syscall(
+                        libc::SYS_clone,
+                        libc::CLONE_NEWNET | libc::SIGCHLD,
+                        0,
+                        0,
+                        0,
+                        0,
+                    )
+                },
+                EPERM,
+            ),
+            (
+                "clone3",
+                || unsafe { libc::syscall(libc::SYS_clone3, std::ptr::null::<u8>(), 0) },
+                (-1, libc::ENOSYS),
+            ),
+            (
+                "socket x32",
+                || unsafe {
+                    libc::syscall(
+                        libc::SYS_socket | X32_SYSCALL_BIT,
+                        libc::AF_INET,
+                        libc::SOCK_STREAM,
+                        0,
+                    )
+                },
+                EPERM,
+            ),
+        ];
+        for (name, call, expected) in cases {
+            assert!(exec_outcome(nothing, sys(call), expected), "{name}");
+        }
+    }
+
+    /// `fork` e `wait4` (una shell che lancia un comando) restano ammesse.
+    #[test]
+    fn exec_allows_fork_and_wait() {
+        let fork_and_wait: fn() -> i64 = || {
+            // SAFETY: il nipote esce subito con `_exit`; il figlio lo raccoglie.
+            unsafe {
+                let pid = libc::fork();
+                if pid == 0 {
+                    libc::_exit(7);
+                }
+                if pid < 0 {
+                    return -1;
+                }
+                let mut status = 0;
+                if libc::waitpid(pid, &mut status, 0) != pid {
+                    return -1;
+                }
+                if libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 7 {
+                    0
+                } else {
+                    -2
+                }
+            }
+        };
+        assert!(exec_outcome(nothing, sys(fork_and_wait), OK));
+    }
+
+    fn open_path(path: &std::path::Path) -> OwnedFd {
+        use std::os::unix::fs::OpenOptionsExt;
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_PATH)
+            .open(path)
+            .unwrap();
+        OwnedFd::from(file)
+    }
+
+    fn read_ok(path: &std::path::Path) -> Result<(), i32> {
+        std::fs::read(path)
+            .map(|_| ())
+            .map_err(|e| e.raw_os_error().unwrap_or(0))
+    }
+
+    #[test]
+    fn landlock_exec_reads_only_the_rules() {
+        let base = std::env::temp_dir().join(format!("landlock-exec-{}", std::process::id()));
+        let sub = base.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        let inside = base.join("dentro.txt");
+        let outside = base.join("fuori.txt");
+        let in_sub = sub.join("elenco.txt");
+        for path in [&inside, &outside, &in_sub] {
+            std::fs::write(path, b"x").unwrap();
+        }
+        // `ReadDir` su un file si riduce ai diritti dei file (P13).
+        let rules = vec![
+            (open_path(&inside), ExecAccess::ReadDir),
+            (open_path(&sub), ExecAccess::ReadDir),
+        ];
+        let outcome = in_child(|| {
+            match landlock_exec(&rules) {
+                Ok(abi) if abi >= 1 => {}
+                _ => return 10,
+            }
+            if read_ok(&inside).is_err() {
+                return 11;
+            }
+            if read_ok(&in_sub).is_err() {
+                return 12;
+            }
+            if std::fs::read_dir(&sub).is_err() {
+                return 13;
+            }
+            if read_ok(&outside) != Err(libc::EACCES) {
+                return 14;
+            }
+            // SAFETY: argv e envp vuoti terminati da NULL.
+            let rc = unsafe {
+                let argv = [std::ptr::null::<libc::c_char>()];
+                libc::execve(c"/usr/bin/true".as_ptr(), argv.as_ptr(), argv.as_ptr())
+            };
+            if rc != -1 || errno() != libc::EACCES {
+                return 15;
+            }
+            0
+        });
+        let _ = std::fs::remove_dir_all(&base);
+        assert_eq!(outcome, (Some(0), None));
+    }
+
+    #[test]
+    fn open_exec_rules_skips_only_optional_missing() {
+        let rule = |path: &str, optional| LandlockRule {
+            path: path.to_owned(),
+            access: ExecAccess::ReadFile,
+            optional,
+        };
+        let opened = open_exec_rules(&[
+            rule("/dev/null", false),
+            rule("/percorso/che/non/esiste", true),
+        ])
+        .unwrap();
+        assert_eq!(opened.len(), 1);
+        assert!(matches!(
+            open_exec_rules(&[rule("/percorso/che/non/esiste", false)]),
+            Err(ApplyError::LandlockPath(libc::ENOENT))
+        ));
     }
 }

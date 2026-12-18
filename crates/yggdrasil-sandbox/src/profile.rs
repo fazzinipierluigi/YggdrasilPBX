@@ -1,5 +1,9 @@
 //! Profili seccomp come dati (§10.3 della spec, Ruling P4 e 5).
 //!
+//! Il profilo `exec` del pezzo 4b ([`EXEC_DENIED`], [`EXEC_ENOSYS`],
+//! [`exec_landlock_rules`]) è in fondo al file: lista **negata** con azione
+//! predefinita ammessa (P12), per il programma lanciato da `muspell exec`.
+//!
 //! [`RUN_SYSCALLS`] è la lista ammessa dei modi `run`, `check` e `probe`:
 //! ogni chiamata assente uccide il processo (`SECCOMP_RET_KILL_PROCESS`), e
 //! `apply::seccomp_run` controlla anche l'architettura (`AUDIT_ARCH_X86_64`;
@@ -19,6 +23,8 @@
 //! file (per esempio `master.key`). Su x86_64 `fstat` di musl usa
 //! direttamente `SYS_fstat` (ammessa solo sui descrittori 0-2), e lo `strace`
 //! del Task 1 non ha mai visto né `newfstatat` né `statx`.
+
+use crate::proto::ExecSpec;
 
 /// Condizione sugli argomenti di una chiamata ammessa.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -231,9 +237,476 @@ pub const RUN_SYSCALLS: &[SyscallRule] = &[
 #[allow(clippy::unnecessary_cast)]
 pub const TCGETS: u64 = libc::TCGETS as u64;
 
+// --- Profilo `exec` (pezzo 4b, P12 e P13) ---------------------------------
+
+/// Condizione di una chiamata **negata** dal profilo `exec` (P12): la
+/// chiamata riceve `EPERM` solo se la condizione è vera.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DenyCond {
+    /// Sempre.
+    Always,
+    /// Primo argomento (dominio) diverso dal valore.
+    DomainNot(i32),
+    /// Primo argomento (flag di `clone`) con uno dei [`CLONE_NEW_FLAGS`]
+    /// (una regola `MaskedEq` per flag).
+    CloneNewFlags,
+    /// `kill`: pid diverso dal proprio, da `0` e da `-proprio`.
+    PidNotSelfOrZero,
+    /// `tkill`: tid diverso dal proprio.
+    TidNotSelf,
+    /// `tgkill`, `rt_sigqueueinfo`, `rt_tgsigqueueinfo`: tgid diverso dal
+    /// proprio.
+    TgidNotSelf,
+    /// L'argomento indicato (pid o `who`) diverso da `0` (cioè sé stesso).
+    PidNotZero(u8),
+}
+
+/// Una chiamata negata dal profilo `exec`, con il motivo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DenyRule {
+    pub name: &'static str,
+    pub nr: i64,
+    pub cond: DenyCond,
+    pub why: &'static str,
+}
+
+const fn deny(name: &'static str, nr: i64, cond: DenyCond, why: &'static str) -> DenyRule {
+    DenyRule {
+        name,
+        nr,
+        cond,
+        why,
+    }
+}
+
+/// Flag `CLONE_NEW*` che `clone` accetta. `CLONE_NEWTIME` (0x80) manca di
+/// proposito: in `clone` il byte basso è il segnale di terminazione e il
+/// kernel lo accetta solo da `clone3` (negata con `ENOSYS`) e `unshare`
+/// (negata sempre).
+pub const CLONE_NEW_FLAGS: &[i32] = &[
+    libc::CLONE_NEWNS,
+    libc::CLONE_NEWCGROUP,
+    libc::CLONE_NEWUTS,
+    libc::CLONE_NEWIPC,
+    libc::CLONE_NEWUSER,
+    libc::CLONE_NEWPID,
+    libc::CLONE_NEWNET,
+];
+
+/// Lista negata del profilo `exec` (primo filtro: azione predefinita
+/// `Allow`, `Errno(EPERM)` sulle voci). `sendto`, `sendmsg`, `recvfrom` e
+/// `recvmsg` restano ammesse: senza `socket` i soli socket possibili sono
+/// quelli di `socketpair(AF_UNIX)`.
+pub const EXEC_DENIED: &[DenyRule] = &[
+    deny(
+        "socket",
+        libc::SYS_socket,
+        DenyCond::Always,
+        "niente rete né socket locali verso altri servizi",
+    ),
+    deny(
+        "socketpair",
+        libc::SYS_socketpair,
+        DenyCond::DomainNot(libc::AF_UNIX),
+        "coppie di socket solo locali e anonime (pipe bidirezionali)",
+    ),
+    deny(
+        "connect",
+        libc::SYS_connect,
+        DenyCond::Always,
+        "niente connessioni, nemmeno da un socket ereditato",
+    ),
+    deny(
+        "bind",
+        libc::SYS_bind,
+        DenyCond::Always,
+        "niente indirizzi in ascolto",
+    ),
+    deny(
+        "listen",
+        libc::SYS_listen,
+        DenyCond::Always,
+        "niente servizi in ascolto",
+    ),
+    deny(
+        "accept",
+        libc::SYS_accept,
+        DenyCond::Always,
+        "niente connessioni in ingresso",
+    ),
+    deny(
+        "accept4",
+        libc::SYS_accept4,
+        DenyCond::Always,
+        "niente connessioni in ingresso (variante con flag)",
+    ),
+    deny(
+        "ptrace",
+        libc::SYS_ptrace,
+        DenyCond::Always,
+        "nessun controllo di altri processi dello stesso utente (il server)",
+    ),
+    deny(
+        "process_vm_readv",
+        libc::SYS_process_vm_readv,
+        DenyCond::Always,
+        "nessuna lettura della memoria del server",
+    ),
+    deny(
+        "process_vm_writev",
+        libc::SYS_process_vm_writev,
+        DenyCond::Always,
+        "nessuna scrittura nella memoria del server",
+    ),
+    deny(
+        "process_madvise",
+        libc::SYS_process_madvise,
+        DenyCond::Always,
+        "nessun effetto sulla memoria di altri processi",
+    ),
+    deny(
+        "kcmp",
+        libc::SYS_kcmp,
+        DenyCond::Always,
+        "nessuna ispezione dei descrittori di altri processi",
+    ),
+    deny(
+        "pidfd_open",
+        libc::SYS_pidfd_open,
+        DenyCond::Always,
+        "nessun riferimento al processo del server",
+    ),
+    deny(
+        "pidfd_getfd",
+        libc::SYS_pidfd_getfd,
+        DenyCond::Always,
+        "nessun furto dei descrittori del server (MongoDB, master.key)",
+    ),
+    deny(
+        "pidfd_send_signal",
+        libc::SYS_pidfd_send_signal,
+        DenyCond::Always,
+        "segnali solo con le regole di kill, mai per pidfd",
+    ),
+    deny(
+        "bpf",
+        libc::SYS_bpf,
+        DenyCond::Always,
+        "niente programmi BPF nel kernel",
+    ),
+    deny(
+        "perf_event_open",
+        libc::SYS_perf_event_open,
+        DenyCond::Always,
+        "niente contatori sugli altri processi né canali laterali",
+    ),
+    deny(
+        "keyctl",
+        libc::SYS_keyctl,
+        DenyCond::Always,
+        "nessun accesso ai portachiavi del kernel dell'utente",
+    ),
+    deny(
+        "add_key",
+        libc::SYS_add_key,
+        DenyCond::Always,
+        "nessuna chiave nei portachiavi del kernel",
+    ),
+    deny(
+        "request_key",
+        libc::SYS_request_key,
+        DenyCond::Always,
+        "nessuna richiesta di chiavi del kernel",
+    ),
+    deny(
+        "mount",
+        libc::SYS_mount,
+        DenyCond::Always,
+        "niente montaggi (anche in uno spazio utente nuovo)",
+    ),
+    deny(
+        "umount2",
+        libc::SYS_umount2,
+        DenyCond::Always,
+        "niente smontaggi",
+    ),
+    deny(
+        "pivot_root",
+        libc::SYS_pivot_root,
+        DenyCond::Always,
+        "nessun cambio della radice",
+    ),
+    deny(
+        "chroot",
+        libc::SYS_chroot,
+        DenyCond::Always,
+        "nessun cambio della radice",
+    ),
+    deny(
+        "unshare",
+        libc::SYS_unshare,
+        DenyCond::Always,
+        "nessuno spazio dei nomi nuovo (utente, rete, montaggi)",
+    ),
+    deny(
+        "setns",
+        libc::SYS_setns,
+        DenyCond::Always,
+        "nessun ingresso in spazi dei nomi altrui",
+    ),
+    deny(
+        "name_to_handle_at",
+        libc::SYS_name_to_handle_at,
+        DenyCond::Always,
+        "niente maniglie di file che aggirano i percorsi",
+    ),
+    deny(
+        "open_by_handle_at",
+        libc::SYS_open_by_handle_at,
+        DenyCond::Always,
+        "niente aperture per maniglia, fuori da Landlock",
+    ),
+    deny(
+        "clone",
+        libc::SYS_clone,
+        DenyCond::CloneNewFlags,
+        "fork ammessa, ma senza spazi dei nomi nuovi",
+    ),
+    deny(
+        "io_uring_setup",
+        libc::SYS_io_uring_setup,
+        DenyCond::Always,
+        "io_uring aggira seccomp sulle operazioni",
+    ),
+    deny(
+        "io_uring_enter",
+        libc::SYS_io_uring_enter,
+        DenyCond::Always,
+        "io_uring aggira seccomp sulle operazioni",
+    ),
+    deny(
+        "io_uring_register",
+        libc::SYS_io_uring_register,
+        DenyCond::Always,
+        "io_uring aggira seccomp sulle operazioni",
+    ),
+    deny(
+        "userfaultfd",
+        libc::SYS_userfaultfd,
+        DenyCond::Always,
+        "strumento classico per vincere le corse nel kernel",
+    ),
+    deny(
+        "kexec_load",
+        libc::SYS_kexec_load,
+        DenyCond::Always,
+        "nessun caricamento di un kernel",
+    ),
+    deny(
+        "kexec_file_load",
+        libc::SYS_kexec_file_load,
+        DenyCond::Always,
+        "nessun caricamento di un kernel",
+    ),
+    deny(
+        "init_module",
+        libc::SYS_init_module,
+        DenyCond::Always,
+        "nessun modulo del kernel",
+    ),
+    deny(
+        "finit_module",
+        libc::SYS_finit_module,
+        DenyCond::Always,
+        "nessun modulo del kernel",
+    ),
+    deny(
+        "delete_module",
+        libc::SYS_delete_module,
+        DenyCond::Always,
+        "nessuna rimozione di moduli del kernel",
+    ),
+    deny(
+        "setsid",
+        libc::SYS_setsid,
+        DenyCond::Always,
+        "il programma resta nel gruppo che il server uccide",
+    ),
+    deny(
+        "setpgid",
+        libc::SYS_setpgid,
+        DenyCond::Always,
+        "il programma resta nel gruppo che il server uccide",
+    ),
+    deny(
+        "migrate_pages",
+        libc::SYS_migrate_pages,
+        DenyCond::Always,
+        "nessun effetto sulla memoria di altri processi",
+    ),
+    deny(
+        "move_pages",
+        libc::SYS_move_pages,
+        DenyCond::Always,
+        "nessun effetto sulla memoria di altri processi",
+    ),
+    deny(
+        "kill",
+        libc::SYS_kill,
+        DenyCond::PidNotSelfOrZero,
+        "segnali solo a sé stesso e al proprio gruppo, mai al server (Ruling 15)",
+    ),
+    deny(
+        "tkill",
+        libc::SYS_tkill,
+        DenyCond::TidNotSelf,
+        "segnali a thread solo verso sé stesso (abort)",
+    ),
+    deny(
+        "tgkill",
+        libc::SYS_tgkill,
+        DenyCond::TgidNotSelf,
+        "segnali a thread solo dentro il proprio processo",
+    ),
+    deny(
+        "rt_sigqueueinfo",
+        libc::SYS_rt_sigqueueinfo,
+        DenyCond::TgidNotSelf,
+        "segnali con dati solo verso sé stesso",
+    ),
+    deny(
+        "rt_tgsigqueueinfo",
+        libc::SYS_rt_tgsigqueueinfo,
+        DenyCond::TgidNotSelf,
+        "segnali con dati solo dentro il proprio processo",
+    ),
+    deny(
+        "prlimit64",
+        libc::SYS_prlimit64,
+        DenyCond::PidNotZero(0),
+        "limiti solo propri, mai quelli del server",
+    ),
+    deny(
+        "sched_setaffinity",
+        libc::SYS_sched_setaffinity,
+        DenyCond::PidNotZero(0),
+        "pianificazione solo propria",
+    ),
+    deny(
+        "sched_setparam",
+        libc::SYS_sched_setparam,
+        DenyCond::PidNotZero(0),
+        "pianificazione solo propria",
+    ),
+    deny(
+        "sched_setscheduler",
+        libc::SYS_sched_setscheduler,
+        DenyCond::PidNotZero(0),
+        "pianificazione solo propria",
+    ),
+    deny(
+        "sched_setattr",
+        libc::SYS_sched_setattr,
+        DenyCond::PidNotZero(0),
+        "pianificazione solo propria",
+    ),
+    deny(
+        "setpriority",
+        libc::SYS_setpriority,
+        DenyCond::PidNotZero(1),
+        "priorità solo propria (`who` 0)",
+    ),
+    deny(
+        "ioprio_set",
+        libc::SYS_ioprio_set,
+        DenyCond::PidNotZero(1),
+        "priorità dell'I/O solo propria (`who` 0)",
+    ),
+];
+
+/// Secondo filtro del profilo `exec`: chiamate che ricevono `ENOSYS`, così
+/// la libc ripiega sulla variante controllata (`clone3` → `clone`, i cui
+/// flag il filtro sa leggere; quelli di `clone3` stanno in memoria).
+pub const EXEC_ENOSYS: &[(&str, i64)] = &[("clone3", libc::SYS_clone3)];
+
+/// Diritti di una regola Landlock del profilo `exec`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExecAccess {
+    /// `Execute` + `ReadFile`.
+    ExecuteRead,
+    /// `ReadFile` (su una cartella: i file sotto).
+    ReadFile,
+    /// `ReadFile` + `ReadDir`; su un file chi applica lo riduce ai diritti
+    /// dei file (P13).
+    ReadDir,
+    /// `ReadFile` + `WriteFile`.
+    ReadWrite,
+}
+
+/// Una regola Landlock del profilo `exec`. `optional`: se il percorso manca
+/// si salta, altrimenti è un errore.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LandlockRule {
+    pub path: String,
+    pub access: ExecAccess,
+    pub optional: bool,
+}
+
+/// Cartelle delle librerie, se esistono.
+const EXEC_LIB_DIRS: &[&str] = &["/usr/lib", "/lib", "/lib64", "/usr/lib64"];
+
+/// File di sistema letti dal caricatore e dalla libc, se esistono.
+const EXEC_SYSTEM_FILES: &[&str] = &[
+    "/etc/ld.so.cache",
+    "/etc/ld-musl-x86_64.path",
+    "/etc/localtime",
+    "/etc/passwd",
+    "/etc/group",
+    "/etc/nsswitch.conf",
+    "/usr/share/zoneinfo",
+];
+
+/// Regole Landlock del profilo `exec` per `spec` (P13, Valori del piano):
+/// esecuzione e lettura di programma, interprete, script e caricatore;
+/// lettura delle librerie e dei file di sistema che esistono; lettura dei
+/// `read_paths` (che mancano: saltati, P5); `/dev/null` in lettura e
+/// scrittura, `/dev/urandom` in lettura. Nient'altro: niente `/proc`,
+/// `/var/lib/yggdrasil`, `/etc/yggdrasil`. Funzione pura.
+pub fn exec_landlock_rules(spec: &ExecSpec) -> Vec<LandlockRule> {
+    let rule = |path: &str, access, optional| LandlockRule {
+        path: path.to_owned(),
+        access,
+        optional,
+    };
+    let mut rules = vec![rule(&spec.exec.path, ExecAccess::ExecuteRead, false)];
+    let program_files = spec
+        .interpreter
+        .as_ref()
+        .map(|i| &i.file)
+        .into_iter()
+        .chain(spec.script.as_ref())
+        .chain(spec.loader.as_ref());
+    for file in program_files {
+        rules.push(rule(&file.path, ExecAccess::ExecuteRead, false));
+    }
+    for dir in EXEC_LIB_DIRS {
+        rules.push(rule(dir, ExecAccess::ReadDir, true));
+    }
+    for file in EXEC_SYSTEM_FILES {
+        rules.push(rule(file, ExecAccess::ReadFile, true));
+    }
+    for path in &spec.read_paths {
+        rules.push(rule(&path.path, ExecAccess::ReadDir, true));
+    }
+    rules.push(rule("/dev/null", ExecAccess::ReadWrite, false));
+    rules.push(rule("/dev/urandom", ExecAccess::ReadFile, false));
+    rules
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::proto::{InterpreterRef, PathRef};
 
     #[test]
     fn run_profile_is_the_documented_one() {
@@ -348,5 +821,208 @@ mod tests {
             let rule = RUN_SYSCALLS.iter().find(|r| r.name == name);
             assert_eq!(rule.map(|r| r.cond), Some(ArgCond::OwnPid), "{name}");
         }
+    }
+
+    fn exec_spec() -> ExecSpec {
+        let file = |path: &str, ino| PathRef {
+            path: path.to_owned(),
+            dev: 2049,
+            ino,
+        };
+        ExecSpec {
+            argv0: "/usr/local/bin/apri-varco".to_owned(),
+            exec: file("/usr/local/bin/apri-varco", 10),
+            interpreter: Some(InterpreterRef {
+                file: file("/usr/bin/dash", 11),
+                arg: None,
+            }),
+            script: None,
+            loader: Some(file("/usr/lib/ld-linux-x86-64.so.2", 12)),
+            args: Vec::new(),
+            env: Vec::new(),
+            stdin: String::new(),
+            read_paths: vec![
+                file("/etc/apri-varco.conf", 13),
+                file("/opt/apri-varco/dati", 14),
+            ],
+        }
+    }
+
+    #[test]
+    fn exec_profile_denies_the_documented_calls() {
+        use DenyCond::*;
+        let expected: &[(&str, i64, DenyCond)] = &[
+            ("socket", libc::SYS_socket, Always),
+            ("socketpair", libc::SYS_socketpair, DomainNot(libc::AF_UNIX)),
+            ("connect", libc::SYS_connect, Always),
+            ("bind", libc::SYS_bind, Always),
+            ("listen", libc::SYS_listen, Always),
+            ("accept", libc::SYS_accept, Always),
+            ("accept4", libc::SYS_accept4, Always),
+            ("ptrace", libc::SYS_ptrace, Always),
+            ("process_vm_readv", libc::SYS_process_vm_readv, Always),
+            ("process_vm_writev", libc::SYS_process_vm_writev, Always),
+            ("process_madvise", libc::SYS_process_madvise, Always),
+            ("kcmp", libc::SYS_kcmp, Always),
+            ("pidfd_open", libc::SYS_pidfd_open, Always),
+            ("pidfd_getfd", libc::SYS_pidfd_getfd, Always),
+            ("pidfd_send_signal", libc::SYS_pidfd_send_signal, Always),
+            ("bpf", libc::SYS_bpf, Always),
+            ("perf_event_open", libc::SYS_perf_event_open, Always),
+            ("keyctl", libc::SYS_keyctl, Always),
+            ("add_key", libc::SYS_add_key, Always),
+            ("request_key", libc::SYS_request_key, Always),
+            ("mount", libc::SYS_mount, Always),
+            ("umount2", libc::SYS_umount2, Always),
+            ("pivot_root", libc::SYS_pivot_root, Always),
+            ("chroot", libc::SYS_chroot, Always),
+            ("unshare", libc::SYS_unshare, Always),
+            ("setns", libc::SYS_setns, Always),
+            ("name_to_handle_at", libc::SYS_name_to_handle_at, Always),
+            ("open_by_handle_at", libc::SYS_open_by_handle_at, Always),
+            ("clone", libc::SYS_clone, CloneNewFlags),
+            ("io_uring_setup", libc::SYS_io_uring_setup, Always),
+            ("io_uring_enter", libc::SYS_io_uring_enter, Always),
+            ("io_uring_register", libc::SYS_io_uring_register, Always),
+            ("userfaultfd", libc::SYS_userfaultfd, Always),
+            ("kexec_load", libc::SYS_kexec_load, Always),
+            ("kexec_file_load", libc::SYS_kexec_file_load, Always),
+            ("init_module", libc::SYS_init_module, Always),
+            ("finit_module", libc::SYS_finit_module, Always),
+            ("delete_module", libc::SYS_delete_module, Always),
+            ("setsid", libc::SYS_setsid, Always),
+            ("setpgid", libc::SYS_setpgid, Always),
+            ("migrate_pages", libc::SYS_migrate_pages, Always),
+            ("move_pages", libc::SYS_move_pages, Always),
+            ("kill", libc::SYS_kill, PidNotSelfOrZero),
+            ("tkill", libc::SYS_tkill, TidNotSelf),
+            ("tgkill", libc::SYS_tgkill, TgidNotSelf),
+            ("rt_sigqueueinfo", libc::SYS_rt_sigqueueinfo, TgidNotSelf),
+            (
+                "rt_tgsigqueueinfo",
+                libc::SYS_rt_tgsigqueueinfo,
+                TgidNotSelf,
+            ),
+            ("prlimit64", libc::SYS_prlimit64, PidNotZero(0)),
+            (
+                "sched_setaffinity",
+                libc::SYS_sched_setaffinity,
+                PidNotZero(0),
+            ),
+            ("sched_setparam", libc::SYS_sched_setparam, PidNotZero(0)),
+            (
+                "sched_setscheduler",
+                libc::SYS_sched_setscheduler,
+                PidNotZero(0),
+            ),
+            ("sched_setattr", libc::SYS_sched_setattr, PidNotZero(0)),
+            ("setpriority", libc::SYS_setpriority, PidNotZero(1)),
+            ("ioprio_set", libc::SYS_ioprio_set, PidNotZero(1)),
+        ];
+        let actual: Vec<(&str, i64, DenyCond)> =
+            EXEC_DENIED.iter().map(|r| (r.name, r.nr, r.cond)).collect();
+        assert_eq!(actual, expected);
+        for r in EXEC_DENIED {
+            assert!(r.why.len() > 10, "{} senza motivo", r.name);
+        }
+        let mut nrs: Vec<i64> = EXEC_DENIED.iter().map(|r| r.nr).collect();
+        nrs.sort_unstable();
+        nrs.dedup();
+        assert_eq!(nrs.len(), EXEC_DENIED.len(), "chiamata ripetuta");
+        assert_eq!(EXEC_ENOSYS, &[("clone3", libc::SYS_clone3)]);
+        // `clone3` non è nel primo filtro: lì `EPERM` vincerebbe su `ENOSYS`
+        // e la libc non ripiegherebbe su `clone`.
+        assert!(!EXEC_DENIED.iter().any(|r| r.nr == libc::SYS_clone3));
+        // `CLONE_NEWTIME` non passa da `clone` (il byte basso è il segnale):
+        // le regole sono per i soli flag che `clone` accetta.
+        assert_eq!(
+            CLONE_NEW_FLAGS,
+            &[
+                libc::CLONE_NEWNS,
+                libc::CLONE_NEWCGROUP,
+                libc::CLONE_NEWUTS,
+                libc::CLONE_NEWIPC,
+                libc::CLONE_NEWUSER,
+                libc::CLONE_NEWPID,
+                libc::CLONE_NEWNET,
+            ]
+        );
+    }
+
+    #[test]
+    fn exec_profile_never_denies_execve_or_basic_io() {
+        let allowed = [
+            ("execve", libc::SYS_execve),
+            ("execveat", libc::SYS_execveat),
+            ("read", libc::SYS_read),
+            ("write", libc::SYS_write),
+            ("openat", libc::SYS_openat),
+            ("wait4", libc::SYS_wait4),
+            ("sendto", libc::SYS_sendto),
+            ("recvfrom", libc::SYS_recvfrom),
+        ];
+        for (name, nr) in allowed {
+            assert!(
+                !EXEC_DENIED.iter().any(|r| r.nr == nr || r.name == name),
+                "{name} negata"
+            );
+            assert!(!EXEC_ENOSYS.iter().any(|(_, n)| *n == nr), "{name} ENOSYS");
+        }
+        // `clone` senza flag `CLONE_NEW*` (fork della shell) resta ammessa.
+        let clone = EXEC_DENIED.iter().find(|r| r.nr == libc::SYS_clone);
+        assert_eq!(clone.map(|r| r.cond), Some(DenyCond::CloneNewFlags));
+    }
+
+    #[test]
+    fn exec_landlock_paths_are_the_documented_ones() {
+        use ExecAccess::*;
+        let rule = |path: &str, access, optional| LandlockRule {
+            path: path.to_owned(),
+            access,
+            optional,
+        };
+        let expected = vec![
+            rule("/usr/local/bin/apri-varco", ExecuteRead, false),
+            rule("/usr/bin/dash", ExecuteRead, false),
+            rule("/usr/lib/ld-linux-x86-64.so.2", ExecuteRead, false),
+            rule("/usr/lib", ReadDir, true),
+            rule("/lib", ReadDir, true),
+            rule("/lib64", ReadDir, true),
+            rule("/usr/lib64", ReadDir, true),
+            rule("/etc/ld.so.cache", ReadFile, true),
+            rule("/etc/ld-musl-x86_64.path", ReadFile, true),
+            rule("/etc/localtime", ReadFile, true),
+            rule("/etc/passwd", ReadFile, true),
+            rule("/etc/group", ReadFile, true),
+            rule("/etc/nsswitch.conf", ReadFile, true),
+            rule("/usr/share/zoneinfo", ReadFile, true),
+            rule("/etc/apri-varco.conf", ReadDir, true),
+            rule("/opt/apri-varco/dati", ReadDir, true),
+            rule("/dev/null", ReadWrite, false),
+            rule("/dev/urandom", ReadFile, false),
+        ];
+        let rules = exec_landlock_rules(&exec_spec());
+        assert_eq!(rules, expected);
+        for forbidden in ["/proc", "/var/lib/yggdrasil", "/etc/yggdrasil"] {
+            let below = format!("{forbidden}/");
+            assert!(
+                !rules
+                    .iter()
+                    .any(|r| r.path == forbidden || r.path.starts_with(&below)),
+                "{forbidden}"
+            );
+        }
+        assert!(!rules.iter().any(|r| r.path == "/"), "radice");
+        // Lo script di un interprete si legge e si esegue come il programma.
+        let mut spec = exec_spec();
+        spec.loader = None;
+        spec.script = Some(PathRef {
+            path: "/opt/apri-varco/run.sh".to_owned(),
+            dev: 1,
+            ino: 2,
+        });
+        let rules = exec_landlock_rules(&spec);
+        assert_eq!(rules[2], rule("/opt/apri-varco/run.sh", ExecuteRead, false));
+        assert_eq!(rules[3], rule("/usr/lib", ReadDir, true));
     }
 }
