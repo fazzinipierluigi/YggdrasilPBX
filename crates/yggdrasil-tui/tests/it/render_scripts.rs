@@ -26,8 +26,8 @@ use yggdrasil_wire::actuators::FlowLimits;
 use yggdrasil_wire::destination::{Destination, DestinationKind};
 use yggdrasil_wire::flow::{ScriptDestination, ScriptStep, Step};
 use yggdrasil_wire::scripts::{
-    CredentialGrant, CredentialMode, NetworkGrant, SandboxView, Scheme, ScriptDetail,
-    ScriptLimitsView,
+    ArgRule, CredentialGrant, CredentialMode, ExecGrant, ExecGrantView, GrantStatus, NetworkGrant,
+    SandboxView, Scheme, ScriptDetail, ScriptLimitsView,
 };
 
 const CODE: &str = "function main(vars) {\n  return { vars: { moroso: \"no\" } };\n}";
@@ -346,7 +346,7 @@ fn script_editor_shows_sandbox_notice() {
     );
     assert!(out.contains("crm_token"), "{out}");
     assert!(out.contains("function main(vars) {"), "{out}");
-    assert!(out.contains(texts::PROGRAMS_IN_PANEL), "{out}");
+    assert!(out.contains(texts::NO_PROGRAMS), "{out}");
 
     // Nuovo script: l'avviso sta sopra i campi.
     press(&mut app, KeyCode::Esc);
@@ -532,6 +532,140 @@ fn credentials_read_only_without_vault_write() {
         panic!("{actions:?}");
     };
     assert_eq!(patch.credentials, Some(detail().credentials));
+}
+
+fn programs() -> Vec<ExecGrantView> {
+    vec![
+        ExecGrantView {
+            request: ExecGrant {
+                name: "cancello".to_string(),
+                path: "/usr/local/bin/apri-varco".to_string(),
+                args: vec![
+                    ArgRule::Literal("--varco".to_string()),
+                    ArgRule::Pattern("[0-9]+ x".to_string()),
+                ],
+                read_paths: vec!["/etc/varco.conf".to_string()],
+                reason: "apre il varco del cortile".to_string(),
+            },
+            status: GrantStatus::Pending,
+            note: None,
+        },
+        ExecGrantView {
+            request: ExecGrant {
+                name: "luce".to_string(),
+                path: "/usr/bin/luce".to_string(),
+                args: Vec::new(),
+                read_paths: Vec::new(),
+                reason: "accende la luce".to_string(),
+            },
+            status: GrantStatus::Refused,
+            note: Some("serve un programma firmato".to_string()),
+        },
+    ]
+}
+
+fn view_with_programs() -> ScriptEditorView {
+    let mut view = view(true, true);
+    if let Some(detail) = view.detail.as_mut() {
+        detail.exec = programs();
+    }
+    view
+}
+
+const PROGRAM_ROWS: &str = "nome cancello\npercorso /usr/local/bin/apri-varco\nargomento testo --varco\nargomento regola [0-9]+ x\nlettura /etc/varco.conf\nmotivo apre il varco del cortile\n\nnome luce\npercorso /usr/bin/luce\nmotivo accende la luce";
+
+/// Le richieste di programmi sono righe modificabili: la scheda le mostra con
+/// stato e nota della piattaforma, il modulo le scrive a blocchi e le rimanda
+/// solo se cambiano.
+#[test]
+fn program_rows_edit() {
+    let mut app = detail_open(level(AccessLevel::Scrittura), true);
+    reply(&mut app, Fetch::Detail(0), to_json(&view_with_programs()));
+    let out = draw(&app, 140, 90);
+    assert!(out.contains("cancello"), "{out}");
+    assert!(
+        out.contains("/usr/local/bin/apri-varco «--varco» /[0-9]+ x/"),
+        "{out}"
+    );
+    assert!(
+        out.contains(texts::grant_status_label(GrantStatus::Pending)),
+        "{out}"
+    );
+    assert!(
+        out.contains(texts::grant_status_label(GrantStatus::Refused)),
+        "{out}"
+    );
+    assert!(out.contains("serve un programma firmato"), "{out}");
+    assert!(out.contains("apre il varco del cortile"), "{out}");
+
+    press(&mut app, KeyCode::Char('e'));
+    reply(&mut app, Fetch::EditForm, to_json(&view_with_programs()));
+    assert_eq!(form_of(&app).value("exec"), PROGRAM_ROWS);
+    // Invariate: la modifica non le manda.
+    let actions = app.handle_key(ctrl(KeyCode::Char('s')));
+    let [
+        Action::Call {
+            op: Op::ScriptUpdate { patch, .. },
+            ..
+        },
+    ] = actions.as_slice()
+    else {
+        panic!("{actions:?}");
+    };
+    assert_eq!(patch.exec, None);
+    // Cambiate: la lista intera.
+    app.on_reply(
+        Purpose::Submit,
+        Ok(to_json(&ScriptSaved {
+            id: None,
+            rows: Vec::new(),
+            code_error: Some("riga 1, colonna 1: errore di sintassi.".to_string()),
+        })),
+    );
+    set_value(
+        &mut app,
+        "exec",
+        "nome cancello\npercorso /usr/bin/true\nargomento testo\nlettura /etc/a\nlettura /etc/b\nmotivo prova",
+    );
+    let actions = app.handle_key(ctrl(KeyCode::Char('s')));
+    let [
+        Action::Call {
+            op: Op::ScriptUpdate { patch, .. },
+            ..
+        },
+    ] = actions.as_slice()
+    else {
+        panic!("{actions:?}");
+    };
+    assert_eq!(
+        patch.exec,
+        Some(vec![ExecGrant {
+            name: "cancello".to_string(),
+            path: "/usr/bin/true".to_string(),
+            args: vec![ArgRule::Literal(String::new())],
+            read_paths: vec!["/etc/a".to_string(), "/etc/b".to_string()],
+            reason: "prova".to_string(),
+        }])
+    );
+    // Una riga che non si legge: errore sul campo, niente invio.
+    app.on_reply(
+        Purpose::Submit,
+        Ok(to_json(&ScriptSaved {
+            id: None,
+            rows: Vec::new(),
+            code_error: Some("riga 1, colonna 1: errore di sintassi.".to_string()),
+        })),
+    );
+    set_value(&mut app, "exec", "nome cancello\nargomento forse x");
+    let actions = app.handle_key(ctrl(KeyCode::Char('s')));
+    assert!(ops(&actions).is_empty(), "{actions:?}");
+    let error = form_of(&app).field("exec").unwrap().error.clone();
+    assert!(
+        error
+            .as_deref()
+            .is_some_and(|text| text.starts_with("Programma 1, riga 2")),
+        "{error:?}"
+    );
 }
 
 /// `v` verifica il codice salvato: esito in un avviso.

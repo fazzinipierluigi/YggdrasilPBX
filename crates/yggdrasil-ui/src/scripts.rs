@@ -138,8 +138,6 @@ pub const MODES: [(&str, &str); 4] = [
 
 pub const PROGRAMS_TITLE: &str = "Programmi";
 pub const PROGRAMS_DESCRIPTION: &str = "Programmi che lo script può lanciare con exec.run. Ogni richiesta aspetta l'approvazione della piattaforma e vale solo con questo codice e questi argomenti: se li cambi, torna in attesa.";
-/// Una riga per la TUI finché non ha le righe dei programmi.
-pub const PROGRAMS_IN_PANEL: &str = "Le richieste di programmi si scrivono nel pannello web.";
 pub const FIELD_PROGRAM_NAME: &str = "Nome nello script";
 pub const FIELD_PROGRAM_NAME_HINT: &str =
     "Il nome che exec.run riceve: lettere ASCII, cifre e _, unico nello script.";

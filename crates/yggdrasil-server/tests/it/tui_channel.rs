@@ -10086,3 +10086,223 @@ async fn tui_scripts_rows() {
     assert!(writer.call(Op::ScriptGet { id }).await.is_err());
     service.shutdown().await;
 }
+
+/// Servizio degli script con la collezione delle approvazioni e
+/// l'amministratore di piattaforma `root`.
+async fn seeded_with_approvals() -> (common::TestMongo, Service) {
+    let (mongo, service) = seeded_with_scripts(false).await;
+    let control = service.state.mongo.control();
+    yggdrasil_db::apply_pending(
+        &control,
+        &yggdrasil_heimdall::exec_approvals::SANDBOX_MIGRATIONS,
+    )
+    .await
+    .unwrap();
+    yggdrasil_auth::platform_admin::create_platform_admin(
+        &control,
+        "Root",
+        "root",
+        None,
+        "password123",
+    )
+    .await
+    .unwrap();
+    (mongo, service)
+}
+
+/// Le cinque operazioni delle approvazioni degli script.
+fn approval_ops() -> Vec<Op> {
+    vec![
+        Op::PlatformScriptApprovals {
+            tab: "pending".into(),
+            after: String::new(),
+        },
+        Op::PlatformScriptApproval { id: "a1".into() },
+        Op::PlatformScriptApprove {
+            id: "a1".into(),
+            note: String::new(),
+        },
+        Op::PlatformScriptRefuse {
+            id: "a1".into(),
+            note: "no".into(),
+        },
+        Op::PlatformScriptRevoke {
+            id: "a1".into(),
+            note: String::new(),
+        },
+    ]
+}
+
+/// Uno script di `acme` con la richiesta `prog` su `path` (creata dal
+/// tenant con il suo servizio, come dal pannello).
+async fn script_with_program(writer: &mut Client, name: &str, path: &str) -> String {
+    use yggdrasil_wire::scripts::{ArgRule, ExecGrant};
+    let mut input = script_input(name, SCRIPT_CODE);
+    input.exec = vec![ExecGrant {
+        name: "prog".into(),
+        path: path.into(),
+        args: vec![ArgRule::Literal("--varco".into())],
+        read_paths: Vec::new(),
+        reason: "apre il varco".into(),
+    }];
+    let saved = writer.call(Op::ScriptCreate { input }).await.unwrap();
+    saved["id"].as_str().unwrap().to_string()
+}
+
+/// Le cinque operazioni sono solo della piattaforma: una sessione del
+/// tenant, anche con tutti i permessi, è rifiutata senza toccare nulla.
+#[tokio::test]
+async fn tui_approvals_platform_only() {
+    let (_mongo, service) = seeded_with_approvals().await;
+    let names: Vec<&str> = approval_ops().iter().map(Op::name).collect();
+    assert_eq!(
+        names,
+        [
+            "platform_script_approvals",
+            "platform_script_approval",
+            "platform_script_approve",
+            "platform_script_refuse",
+            "platform_script_revoke",
+        ]
+    );
+    let mut writer = login_as(&service, "acme", "writer").await;
+    let id = script_with_program(&mut writer, "apri", "/usr/bin/echo").await;
+    for op in approval_ops() {
+        assert!(op.is_platform(), "{op:?}");
+        assert_eq!(writer.call(op.clone()).await, denied(), "{op:?}");
+    }
+    // Nessuna decisione è passata: la richiesta del tenant è ancora in attesa.
+    let view = writer.call(Op::ScriptGet { id }).await.unwrap();
+    assert_eq!(view["detail"]["exec"][0]["status"], "pending", "{view}");
+    service.shutdown().await;
+}
+
+/// Elenco per scheda, dettaglio col codice e i controlli, approvazione,
+/// revoca e rifiuto con nota obbligatoria; il programma non valido non si
+/// approva (lo rifiuta anche il server).
+#[tokio::test]
+async fn tui_approvals_rows() {
+    let (_mongo, service) = seeded_with_approvals().await;
+    let mut writer = login_as(&service, "acme", "writer").await;
+    let good = script_with_program(&mut writer, "apri", "/usr/bin/echo").await;
+    script_with_program(&mut writer, "rotto", "/usr/bin/yggdrasil-non-esiste").await;
+    let mut root = root_client(&service).await;
+    let list = |tab: &str| Op::PlatformScriptApprovals {
+        tab: tab.into(),
+        after: String::new(),
+    };
+
+    let pending = root.call(list("pending")).await.unwrap();
+    assert_eq!(pending["pending"], 2, "{pending}");
+    let items = pending["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2, "{pending}");
+    let row = |name: &str| {
+        items
+            .iter()
+            .find(|row| row["script_name"] == name)
+            .unwrap_or_else(|| panic!("{name} assente: {pending}"))
+    };
+    assert_eq!(row("apri")["tenant"], "acme", "{pending}");
+    assert_eq!(row("apri")["path"], "/usr/bin/echo", "{pending}");
+    assert_eq!(row("apri")["status"], "pending", "{pending}");
+    let good_id = row("apri")["id"].as_str().unwrap().to_string();
+    let bad_id = row("rotto")["id"].as_str().unwrap().to_string();
+    for tab in ["approved", "refused"] {
+        let page = root.call(list(tab)).await.unwrap();
+        assert_eq!(page["items"], serde_json::json!([]), "{page}");
+    }
+
+    // Dettaglio: codice completo, controlli, impronta attuale.
+    let detail = root
+        .call(Op::PlatformScriptApproval {
+            id: good_id.clone(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(detail["code"], SCRIPT_CODE, "{detail}");
+    assert_eq!(detail["code_current"], true, "{detail}");
+    assert!(
+        detail["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|c| c["ok"] == true),
+        "{detail}"
+    );
+    assert!(detail["current"]["sha256"].is_string(), "{detail}");
+    let bad = root
+        .call(Op::PlatformScriptApproval { id: bad_id.clone() })
+        .await
+        .unwrap();
+    assert!(
+        bad["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["ok"] == false),
+        "{bad}"
+    );
+
+    // Il programma non valido non si approva; il rifiuto vuole la nota.
+    let error = root
+        .call(Op::PlatformScriptApprove {
+            id: bad_id.clone(),
+            note: String::new(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.message,
+        yggdrasil_ui::platform_scripts::PROGRAM_INVALID
+    );
+    let error = root
+        .call(Op::PlatformScriptRefuse {
+            id: bad_id.clone(),
+            note: String::new(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(error.message, yggdrasil_ui::platform_scripts::NOTE_REQUIRED);
+    assert_eq!(
+        root.call(Op::PlatformScriptRefuse {
+            id: bad_id,
+            note: "il file non c'è".into(),
+        })
+        .await,
+        Ok(Value::Null)
+    );
+
+    // Approva, controlla le schede e il tenant, poi revoca.
+    assert_eq!(
+        root.call(Op::PlatformScriptApprove {
+            id: good_id.clone(),
+            note: "ok".into(),
+        })
+        .await,
+        Ok(Value::Null)
+    );
+    let approved = root.call(list("approved")).await.unwrap();
+    assert_eq!(approved["items"][0]["id"], good_id.as_str(), "{approved}");
+    assert_eq!(approved["pending"], 0, "{approved}");
+    let refused = root.call(list("refused")).await.unwrap();
+    assert_eq!(refused["items"][0]["status"], "refused", "{refused}");
+    let view = writer
+        .call(Op::ScriptGet { id: good.clone() })
+        .await
+        .unwrap();
+    assert_eq!(view["detail"]["exec"][0]["status"], "approved", "{view}");
+    assert_eq!(view["detail"]["exec"][0]["note"], "ok", "{view}");
+    assert_eq!(
+        root.call(Op::PlatformScriptRevoke {
+            id: good_id,
+            note: "non serve più".into(),
+        })
+        .await,
+        Ok(Value::Null)
+    );
+    let view = writer.call(Op::ScriptGet { id: good }).await.unwrap();
+    assert_eq!(view["detail"]["exec"][0]["status"], "revoked", "{view}");
+    let refused = root.call(list("refused")).await.unwrap();
+    assert_eq!(refused["items"].as_array().unwrap().len(), 2, "{refused}");
+    service.shutdown().await;
+}

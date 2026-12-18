@@ -38,6 +38,7 @@ use yggdrasil_tui::ui::recordings::Recordings;
 use yggdrasil_tui::ui::ring_groups::RingGroups;
 use yggdrasil_tui::ui::roles::Roles;
 use yggdrasil_tui::ui::schedules::Schedules;
+use yggdrasil_tui::ui::script_approvals::ScriptApprovals;
 use yggdrasil_tui::ui::scripts::Scripts;
 use yggdrasil_tui::ui::sounds::Sounds;
 use yggdrasil_tui::ui::trunks::Trunks;
@@ -431,6 +432,13 @@ fn tui_reply(op: &Op) -> Reply {
         Op::WebhookDeliveries { .. } => Decode(decodes::<DeliveriesPage>),
         Op::PlatformWebhookNetworksGet => Decode(decodes::<Vec<WebhookNetworkRow>>),
         Op::PlatformWebhookNetworksSet { .. } => NoPayload,
+        // Approvazioni degli script: elenco e scheda della sezione, le tre
+        // decisioni solo con l'esito.
+        Op::PlatformScriptApprovals { .. } => Decode(decodes::<List<ScriptApprovals>>),
+        Op::PlatformScriptApproval { .. } => Decode(decodes::<Detail<ScriptApprovals>>),
+        Op::PlatformScriptApprove { .. }
+        | Op::PlatformScriptRefuse { .. }
+        | Op::PlatformScriptRevoke { .. } => NoPayload,
     }
 }
 
@@ -3256,6 +3264,120 @@ async fn platform(c: &mut Contract, admin: &mut Client, root: &mut Client, f: &F
         root,
         Op::PlatformTenantUsersList {
             slug: "beta".into(),
+        },
+    )
+    .await;
+
+    // Approvazioni degli script: due richieste di programmi del tenant,
+    // una approvata e poi revocata, l'altra rifiutata.
+    yggdrasil_db::apply_pending(
+        &f.service.state.mongo.control(),
+        &yggdrasil_heimdall::exec_approvals::SANDBOX_MIGRATIONS,
+    )
+    .await
+    .unwrap();
+    let with_program = |name: &str| yggdrasil_wire::scripts::ScriptInput {
+        name: name.to_string(),
+        description: String::new(),
+        language: Default::default(),
+        code: "function main(vars) { return { vars: {} }; }".to_string(),
+        network: Vec::new(),
+        credentials: Vec::new(),
+        exec: vec![yggdrasil_wire::scripts::ExecGrant {
+            name: "prog".to_string(),
+            path: "/usr/bin/echo".to_string(),
+            args: vec![yggdrasil_wire::scripts::ArgRule::Literal(
+                "ciao".to_string(),
+            )],
+            read_paths: Vec::new(),
+            reason: "prova del contratto".to_string(),
+        }],
+    };
+    let first = c
+        .run(
+            admin,
+            Op::ScriptCreate {
+                input: with_program("approvato"),
+            },
+        )
+        .await;
+    let second = c
+        .run(
+            admin,
+            Op::ScriptCreate {
+                input: with_program("rifiutato"),
+            },
+        )
+        .await;
+    let pending = c
+        .run(
+            root,
+            Op::PlatformScriptApprovals {
+                tab: "pending".into(),
+                after: String::new(),
+            },
+        )
+        .await;
+    let request_of = |name: &str| {
+        pending["items"]
+            .as_array()
+            .and_then(|rows| rows.iter().find(|row| row["script_name"] == name))
+            .map(|row| text(row, "/id"))
+            .unwrap_or_else(|| panic!("richiesta di {name} assente: {pending}"))
+    };
+    let (approve_id, refuse_id) = (request_of("approvato"), request_of("rifiutato"));
+    c.run(
+        root,
+        Op::PlatformScriptApproval {
+            id: approve_id.clone(),
+        },
+    )
+    .await;
+    c.run(
+        root,
+        Op::PlatformScriptApprove {
+            id: approve_id.clone(),
+            note: "ok".into(),
+        },
+    )
+    .await;
+    c.run(
+        root,
+        Op::PlatformScriptRevoke {
+            id: approve_id,
+            note: String::new(),
+        },
+    )
+    .await;
+    c.run(
+        root,
+        Op::PlatformScriptRefuse {
+            id: refuse_id,
+            note: "non serve".into(),
+        },
+    )
+    .await;
+    for tab in ["approved", "refused"] {
+        c.run(
+            root,
+            Op::PlatformScriptApprovals {
+                tab: tab.into(),
+                after: String::new(),
+            },
+        )
+        .await;
+    }
+    c.run(
+        admin,
+        Op::ScriptDelete {
+            id: text(&first, "/id"),
+        },
+    )
+    .await;
+    c.run(
+        admin,
+        Op::ScriptDelete {
+            id: text(&second, "/id"),
         },
     )
     .await;

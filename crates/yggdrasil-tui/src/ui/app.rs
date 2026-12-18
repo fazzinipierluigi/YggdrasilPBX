@@ -47,8 +47,9 @@ use crate::ui::trunk_pricing::PricingSave;
 use crate::ui::{
     actuator_steps, actuators, applications, backup, classes, dynamic_routes, extensions,
     follow_me, inbound_routes, ivrs, outbound_routes, paging, parking, password, personal_tokens,
-    phone_keys, phones, provisioning, queues, ring_groups, roles, route_rules, schedules, scripts,
-    secretary_filter, security, settings, sounds, trunk_pricing, trunks, users, vault, webhooks,
+    phone_keys, phones, provisioning, queues, ring_groups, roles, route_rules, schedules,
+    script_approvals, scripts, secretary_filter, security, settings, sounds, trunk_pricing, trunks,
+    users, vault, webhooks,
 };
 
 pub use crate::ui::poll::Poll;
@@ -318,6 +319,8 @@ pub enum Submit {
     /// Script nuovo o modificato: un errore di sintassi o una riga dei
     /// permessi tornano come dati e il modulo resta aperto.
     Script(scripts::ScriptSave),
+    /// Decisione sulla richiesta di un programma (nota, poi conferma).
+    ScriptDecision(script_approvals::DecisionSave),
     /// Modulo di un passo nella finestra dei passi (attuatore o
     /// instradamento): si applica alla lista aperta e non parte come
     /// chiamata.
@@ -417,6 +420,7 @@ impl Submit {
             Self::Actuator(save) => actuators::op(save, form),
             Self::DynamicRoute(save) => dynamic_routes::op(save, form),
             Self::Script(save) => scripts::op(save, form),
+            Self::ScriptDecision(save) => script_approvals::op(save, form),
             Self::ActuatorStep => Err(ManageError::general(
                 yggdrasil_ui::server::SERVICE_UNAVAILABLE,
             )),
@@ -474,6 +478,7 @@ impl Submit {
             (Self::SecurityAccess(before), Op::PlatformSecurityAccessSet { access }) => {
                 security::access_confirm(before, access, op)
             }
+            (Self::ScriptDecision(save), _) => Some(script_approvals::confirm(save, op)),
             _ => None,
         }
     }
@@ -508,6 +513,7 @@ impl Submit {
             Self::Actuator(save) => actuators::done(save),
             Self::DynamicRoute(save) => dynamic_routes::done(save),
             Self::Script(save) => scripts::done(save),
+            Self::ScriptDecision(save) => script_approvals::done(save),
             Self::ActuatorStep => String::new(),
             Self::PasswordChange => password::done(),
             Self::PlatformUser(save) => users::platform_done(save),

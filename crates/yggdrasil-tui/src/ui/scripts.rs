@@ -13,8 +13,10 @@
 //! script e il valore di un segreto non c'è mai: un permesso di credenziale
 //! porta solo l'identificatore, mostrato col nome del portafoglio.
 //! Senza `Vault: Scrittura` le credenziali, e lo schema, l'host e la porta
-//! degli host che citano, si guardano soltanto (§13.3). Niente richieste di
-//! programmi (pezzo 4b).
+//! degli host che citano, si guardano soltanto (§13.3). Le richieste di
+//! programmi (pezzo 4b, §16.1) sono righe a blocchi del campo «Programmi»:
+//! la scheda le mostra con lo stato e la nota della piattaforma; se cambiano,
+//! tornano in attesa di una nuova approvazione.
 
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::style::{Modifier, Style};
@@ -28,8 +30,8 @@ use yggdrasil_ui::server::{
     ScriptsPage, SecretChoice,
 };
 use yggdrasil_wire::scripts::{
-    CredentialGrant, CredentialMode, NetworkGrant, SandboxView, Scheme, ScriptDetail, ScriptInput,
-    ScriptPatchInput,
+    ArgRule, CredentialGrant, CredentialMode, ExecGrant, ExecGrantView, NetworkGrant, SandboxView,
+    Scheme, ScriptDetail, ScriptInput, ScriptPatchInput,
 };
 
 use crate::protocol::Op;
@@ -49,6 +51,7 @@ const MAX_DESCRIPTION_CHARS: usize = 500;
 /// Righe della finestra del codice nel modulo.
 const CODE_ROWS: u16 = 12;
 const NETWORK_ROWS: u16 = 4;
+const PROGRAM_ROWS: u16 = 8;
 const CREDENTIAL_ROWS: u16 = 3;
 /// L'identificatore che chiede i soli dati dell'editor (script nuovo).
 const NEW: &str = "new";
@@ -62,6 +65,7 @@ const DELETED_DONE: &str = "Script eliminato";
 const REVISION: &str = "Revisione";
 const NETWORK_HINT: &str = "Una riga per host: schema (https o http), host e porta facoltativa, per esempio «https crm.example.com 443».";
 const CREDENTIALS_HINT: &str = "Una riga per credenziale: nome nello script, credenziale del portafoglio, modalità (bearer, basic, header:Nome-Intestazione, query:parametro) e host separati da virgole, per esempio «crm crm_token bearer crm.example.com».";
+const PROGRAMS_HINT: &str = "Un programma per blocco, blocchi separati da una riga vuota. Righe del blocco: «nome …», «percorso …», «argomento testo …» o «argomento regola …» (uno per argomento, in ordine), «lettura …» (facoltativa, una per percorso) e «motivo …». Una richiesta cambiata torna in attesa.";
 const CODE_KEYS_HINT: &str = "Invio va a capo, Tab passa al campo dopo, Ctrl+S salva.";
 const PARTIAL_LIST: &str = "Elenco parziale: m apre gli altri script.";
 
@@ -216,6 +220,152 @@ pub fn parse_credentials(
     Ok(grants)
 }
 
+/// Le richieste di programmi a blocchi: `nome`, `percorso`, un
+/// `argomento testo|regola` per argomento, un `lettura` per percorso e il
+/// `motivo`; i blocchi si separano con una riga vuota.
+pub fn format_programs(programs: &[ExecGrant]) -> String {
+    programs
+        .iter()
+        .map(|program| {
+            let mut lines = vec![
+                format!("nome {}", program.name),
+                format!("percorso {}", program.path),
+            ];
+            lines.extend(program.args.iter().map(|rule| match rule {
+                ArgRule::Literal(text) if text.is_empty() => "argomento testo".to_string(),
+                ArgRule::Literal(text) => format!("argomento testo {text}"),
+                ArgRule::Pattern(pattern) => format!("argomento regola {pattern}"),
+            }));
+            lines.extend(
+                program
+                    .read_paths
+                    .iter()
+                    .map(|path| format!("lettura {path}")),
+            );
+            if !program.reason.is_empty() {
+                lines.push(format!("motivo {}", program.reason));
+            }
+            lines.join("\n")
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+/// Le richieste di programmi dai blocchi del modulo; l'errore dice il
+/// programma e la riga (dentro il blocco). Le regole sono del servizio.
+pub fn parse_programs(text: &str) -> Result<Vec<ExecGrant>, String> {
+    let mut programs = Vec::new();
+    let mut block: Vec<&str> = Vec::new();
+    let mut blocks: Vec<Vec<&str>> = Vec::new();
+    for line in text.lines().map(|line| line.trim_end_matches('\r')) {
+        if line.trim().is_empty() {
+            if !block.is_empty() {
+                blocks.push(std::mem::take(&mut block));
+            }
+        } else {
+            block.push(line);
+        }
+    }
+    if !block.is_empty() {
+        blocks.push(block);
+    }
+    for (index, lines) in blocks.iter().enumerate() {
+        programs.push(parse_program(index + 1, lines)?);
+    }
+    Ok(programs)
+}
+
+fn parse_program(number: usize, lines: &[&str]) -> Result<ExecGrant, String> {
+    let mut program = ExecGrant {
+        name: String::new(),
+        path: String::new(),
+        args: Vec::new(),
+        read_paths: Vec::new(),
+        reason: String::new(),
+    };
+    let mut seen: Vec<&str> = Vec::new();
+    for (offset, line) in lines.iter().enumerate() {
+        let at = format!("Programma {number}, riga {}", offset + 1);
+        let line = line.trim_start();
+        let (key, rest) = line.split_once(' ').unwrap_or((line, ""));
+        let value = rest.trim();
+        match key {
+            "nome" | "percorso" | "motivo" => {
+                if seen.contains(&key) {
+                    return Err(format!("{at}: «{key}» è già scritto in questo programma"));
+                }
+                seen.push(key);
+                let target = match key {
+                    "nome" => &mut program.name,
+                    "percorso" => &mut program.path,
+                    _ => &mut program.reason,
+                };
+                *target = value.to_string();
+            }
+            "argomento" => {
+                let (kind, argument) = rest.split_once(' ').unwrap_or((rest, ""));
+                program.args.push(match kind {
+                    "testo" => ArgRule::Literal(argument.to_string()),
+                    "regola" => ArgRule::Pattern(argument.to_string()),
+                    _ => {
+                        return Err(format!(
+                            "{at}: l'argomento è «testo» o «regola», poi il valore"
+                        ));
+                    }
+                });
+            }
+            "lettura" => program.read_paths.push(value.to_string()),
+            _ => {
+                return Err(format!(
+                    "{at}: scrivi nome, percorso, argomento, lettura o motivo"
+                ));
+            }
+        }
+    }
+    Ok(program)
+}
+
+/// Le richieste di programmi di una scheda, senza stato né nota.
+fn requests(programs: &[ExecGrantView]) -> Vec<ExecGrant> {
+    programs.iter().map(|view| view.request.clone()).collect()
+}
+
+/// Le righe di un programma nella scheda: nome e stato, richiesta, motivo e
+/// nota della piattaforma.
+fn program_lines(view: &ExecGrantView) -> Vec<Line<'static>> {
+    let request = &view.request;
+    let mut lines = vec![Line::raw(format!(
+        "  {} · {}",
+        request.name,
+        texts::grant_status_label(view.status)
+    ))];
+    lines.push(Line::raw(format!(
+        "    {}",
+        yggdrasil_ui::platform_scripts::request_line(request)
+    )));
+    if !request.read_paths.is_empty() {
+        lines.push(Line::raw(format!(
+            "    {}: {}",
+            texts::FIELD_READ_PATHS,
+            request.read_paths.join(", ")
+        )));
+    }
+    if !request.reason.is_empty() {
+        lines.push(Line::raw(format!(
+            "    {}: {}",
+            texts::FIELD_PROGRAM_REASON,
+            request.reason
+        )));
+    }
+    if let Some(note) = view.note.as_deref().filter(|note| !note.is_empty()) {
+        lines.push(Line::styled(
+            format!("    {}: {note}", texts::PLATFORM_NOTE),
+            muted_style(),
+        ));
+    }
+    lines
+}
+
 /// Le righe non vuote, numerate da 1.
 fn numbered_lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
     text.lines()
@@ -267,6 +417,9 @@ pub struct ScriptSave {
     /// Host citati da una credenziale, da lasciare come sono senza `Vault:
     /// Scrittura`.
     cited: Vec<NetworkGrant>,
+    /// Le richieste di programmi com'erano: la modifica le manda solo se
+    /// cambiano (una richiesta mandata torna a cercare l'approvazione).
+    programs: Vec<ExecGrant>,
 }
 
 /// Le righe dell'avviso dell'isolamento non disponibile (vuote se c'è).
@@ -312,6 +465,9 @@ fn editor_overlay(view: &ScriptEditorView) -> FormOverlay {
         Field::multiline("network", texts::NETWORK_TITLE, NETWORK_ROWS)
             .with_value(value(|d| format_network(&d.network)))
             .hint(format!("{} {NETWORK_HINT}", texts::NETWORK_DESCRIPTION)),
+        Field::multiline("exec", texts::PROGRAMS_TITLE, PROGRAM_ROWS)
+            .with_value(detail.map_or_else(String::new, |d| format_programs(&requests(&d.exec))))
+            .hint(format!("{} {PROGRAMS_HINT}", texts::PROGRAMS_DESCRIPTION)),
     ];
     let credentials = detail.map(|d| d.credentials.clone()).unwrap_or_default();
     if view.can_use_secrets {
@@ -348,6 +504,7 @@ fn editor_overlay(view: &ScriptEditorView) -> FormOverlay {
             can_use_secrets: view.can_use_secrets,
             secrets: view.secrets.clone(),
             cited: detail.map(cited_hosts).unwrap_or_default(),
+            programs: detail.map(|d| requests(&d.exec)).unwrap_or_default(),
         }),
     )
 }
@@ -373,6 +530,8 @@ pub fn op(save: &ScriptSave, form: &Form) -> Result<Op, ManageError> {
         }
         None
     };
+    let programs =
+        parse_programs(form.value("exec")).map_err(|message| ManageError::at("exec", &message))?;
     let name = form.value("name").trim().to_string();
     let description = form.value("description").trim().to_string();
     let code = form.value("code").to_string();
@@ -385,7 +544,7 @@ pub fn op(save: &ScriptSave, form: &Form) -> Result<Op, ManageError> {
                 code,
                 network,
                 credentials: credentials.unwrap_or_default(),
-                exec: Vec::new(),
+                exec: programs,
             },
         },
         Some(id) => Op::ScriptUpdate {
@@ -396,7 +555,7 @@ pub fn op(save: &ScriptSave, form: &Form) -> Result<Op, ManageError> {
                 code: Some(code),
                 network: Some(network),
                 credentials,
-                exec: None,
+                exec: (programs != save.programs).then_some(programs),
             },
         },
     })
@@ -425,6 +584,7 @@ pub fn rejected(reply: &Value) -> Option<ManageError> {
     let field = match first.path.split('.').next() {
         Some("credentials") => "credentials",
         Some("network") => "network",
+        Some("exec") => "exec",
         _ => "payload",
     };
     let labels: Vec<String> = saved
@@ -479,7 +639,7 @@ fn row_line(row: &ScriptRow) -> Line<'static> {
 }
 
 /// Il codice con i numeri di riga, in sola lettura.
-fn code_lines(code: &str) -> Vec<Line<'static>> {
+pub(crate) fn code_lines(code: &str) -> Vec<Line<'static>> {
     let lines: Vec<&str> = code.split('\n').collect();
     let width = lines.len().to_string().len().max(3);
     lines
@@ -556,10 +716,13 @@ fn detail_lines(view: &ScriptEditorView) -> Vec<Line<'static>> {
             .map(|grant| Line::raw(format!("  {}", credential_line(grant, secrets)))),
     );
     lines.push(heading(texts::PROGRAMS_TITLE));
-    lines.push(Line::styled(
-        format!("  {}", texts::PROGRAMS_IN_PANEL),
-        muted_style(),
-    ));
+    if detail.exec.is_empty() {
+        lines.push(Line::styled(
+            format!("  {}", texts::NO_PROGRAMS),
+            muted_style(),
+        ));
+    }
+    lines.extend(detail.exec.iter().flat_map(program_lines));
     lines.push(Line::styled(
         format!("  {}", texts::OTHER_GRANTS),
         muted_style(),
@@ -790,6 +953,42 @@ mod tests {
         assert!(parse_network("ftp x").unwrap_err().starts_with("Riga 1"));
         assert!(parse_network("https x 99999").is_err());
         assert!(parse_network("https").is_err());
+    }
+
+    #[test]
+    fn program_blocks_roundtrip() {
+        let programs = vec![
+            ExecGrant {
+                name: "cancello".to_string(),
+                path: "/usr/local/bin/apri-varco".to_string(),
+                args: vec![
+                    ArgRule::Literal("--varco".to_string()),
+                    ArgRule::Literal(String::new()),
+                    ArgRule::Pattern("[0-9]+ (a|b)".to_string()),
+                ],
+                read_paths: vec!["/etc/varco.conf".to_string()],
+                reason: "apre il varco".to_string(),
+            },
+            ExecGrant {
+                name: "luce".to_string(),
+                path: "/usr/bin/luce".to_string(),
+                args: Vec::new(),
+                read_paths: Vec::new(),
+                reason: String::new(),
+            },
+        ];
+        let text = format_programs(&programs);
+        assert!(
+            text.contains("\n\nnome luce\npercorso /usr/bin/luce"),
+            "{text}"
+        );
+        assert_eq!(parse_programs(&format!("\n{text}\n\n")).unwrap(), programs);
+        assert_eq!(parse_programs("").unwrap(), Vec::new());
+        let error = parse_programs("nome a\nnome b").unwrap_err();
+        assert!(error.starts_with("Programma 1, riga 2"), "{error}");
+        let error = parse_programs("nome a\n\nnome b\nargomento x y").unwrap_err();
+        assert!(error.starts_with("Programma 2, riga 2"), "{error}");
+        assert!(parse_programs("cartella /tmp").is_err());
     }
 
     #[test]

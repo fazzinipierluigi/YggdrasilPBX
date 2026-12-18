@@ -46,6 +46,7 @@ use crate::ui::recordings::Recordings;
 use crate::ui::ring_groups::RingGroups;
 use crate::ui::roles::Roles;
 use crate::ui::schedules::Schedules;
+use crate::ui::script_approvals::ScriptApprovals;
 use crate::ui::scripts::Scripts;
 use crate::ui::shell::Section;
 use crate::ui::sounds::Sounds;
@@ -1507,6 +1508,8 @@ pub enum ManageView {
     DynamicRoutes(Box<Manage<DynamicRoutes>>),
     /// In una scatola: la scheda porta il codice e le scelte dell'editor.
     Scripts(Box<Manage<Scripts>>),
+    /// In una scatola: la scheda porta il codice dello script.
+    ScriptApprovals(Box<Manage<ScriptApprovals>>),
     MyTokens(Manage<MyTokens>),
     PersonalTokens(Manage<PersonalTokens>),
 }
@@ -1537,6 +1540,7 @@ macro_rules! each {
             ManageView::Actuators($inner) => $body,
             ManageView::DynamicRoutes($inner) => $body,
             ManageView::Scripts($inner) => $body,
+            ManageView::ScriptApprovals($inner) => $body,
             ManageView::MyTokens($inner) => $body,
             ManageView::PersonalTokens($inner) => $body,
         }
@@ -1569,6 +1573,7 @@ impl ManageView {
             Section::Actuators => Self::Actuators(Manage::new()),
             Section::DynamicRoutes => Self::DynamicRoutes(Box::default()),
             Section::Scripts => Self::Scripts(Box::default()),
+            Section::ScriptApprovals => Self::ScriptApprovals(Box::default()),
             Section::MyTokens => Self::MyTokens(Manage::new()),
             Section::PersonalTokens => Self::PersonalTokens(Manage::new()),
             _ => return None,
@@ -1599,6 +1604,7 @@ impl ManageView {
             Self::Actuators(_) => Actuators::SECTION,
             Self::DynamicRoutes(_) => DynamicRoutes::SECTION,
             Self::Scripts(_) => Scripts::SECTION,
+            Self::ScriptApprovals(_) => ScriptApprovals::SECTION,
             Self::MyTokens(_) => MyTokens::SECTION,
             Self::PersonalTokens(_) => PersonalTokens::SECTION,
         }
