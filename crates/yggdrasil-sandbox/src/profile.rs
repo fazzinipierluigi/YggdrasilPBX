@@ -257,8 +257,13 @@ pub enum DenyCond {
     /// `tgkill`, `rt_sigqueueinfo`, `rt_tgsigqueueinfo`: tgid diverso dal
     /// proprio.
     TgidNotSelf,
-    /// L'argomento indicato (pid o `who`) diverso da `0` (cioè sé stesso).
+    /// L'argomento indicato (pid) diverso da `0` (cioè sé stesso).
     PidNotZero(u8),
+    /// `setpriority`, `ioprio_set`: primo argomento (`which`) diverso dal
+    /// valore «processo» indicato, oppure secondo (`who`) diverso da `0`.
+    /// Con `which` utente o gruppo, `who` 0 vuol dire «il mio utente» o «il
+    /// mio gruppo», server compreso: si ammette solo il proprio processo.
+    NotOwnProcess(u32),
 }
 
 /// Una chiamata negata dal profilo `exec`, con il motivo.
@@ -278,6 +283,11 @@ const fn deny(name: &'static str, nr: i64, cond: DenyCond, why: &'static str) ->
         why,
     }
 }
+
+/// `PRIO_PROCESS` di `setpriority` (`which`).
+pub const PRIO_PROCESS: u32 = 0;
+/// `IOPRIO_WHO_PROCESS` di `ioprio_set` (`which`).
+pub const IOPRIO_WHO_PROCESS: u32 = 1;
 
 /// Flag `CLONE_NEW*` che `clone` accetta. `CLONE_NEWTIME` (0x80) manca di
 /// proposito: in `clone` il byte basso è il segnale di terminazione e il
@@ -613,14 +623,14 @@ pub const EXEC_DENIED: &[DenyRule] = &[
     deny(
         "setpriority",
         libc::SYS_setpriority,
-        DenyCond::PidNotZero(1),
-        "priorità solo propria (`who` 0)",
+        DenyCond::NotOwnProcess(PRIO_PROCESS),
+        "priorità solo del proprio processo (`PRIO_PROCESS`, `who` 0), mai dell'utente o del gruppo",
     ),
     deny(
         "ioprio_set",
         libc::SYS_ioprio_set,
-        DenyCond::PidNotZero(1),
-        "priorità dell'I/O solo propria (`who` 0)",
+        DenyCond::NotOwnProcess(IOPRIO_WHO_PROCESS),
+        "priorità dell'I/O solo del proprio processo (`IOPRIO_WHO_PROCESS`, `who` 0)",
     ),
 ];
 
@@ -916,8 +926,8 @@ mod tests {
                 PidNotZero(0),
             ),
             ("sched_setattr", libc::SYS_sched_setattr, PidNotZero(0)),
-            ("setpriority", libc::SYS_setpriority, PidNotZero(1)),
-            ("ioprio_set", libc::SYS_ioprio_set, PidNotZero(1)),
+            ("setpriority", libc::SYS_setpriority, NotOwnProcess(0)),
+            ("ioprio_set", libc::SYS_ioprio_set, NotOwnProcess(1)),
         ];
         let actual: Vec<(&str, i64, DenyCond)> =
             EXEC_DENIED.iter().map(|r| (r.name, r.nr, r.cond)).collect();

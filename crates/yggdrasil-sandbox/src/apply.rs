@@ -438,6 +438,11 @@ fn deny_matchers(rule: &DenyRule, own_pid: u64) -> Result<Vec<SeccompRule>, Appl
             vec![seccomp_rule(vec![cond(0, SeccompCmpOp::Ne, own_pid)?])?]
         }
         DenyCond::PidNotZero(arg) => vec![seccomp_rule(vec![cond(arg, SeccompCmpOp::Ne, 0)?])?],
+        // Due regole in «o»: `which` diverso dal processo, oppure `who` ≠ 0.
+        DenyCond::NotOwnProcess(which) => vec![
+            seccomp_rule(vec![cond(0, SeccompCmpOp::Ne, u64::from(which))?])?,
+            seccomp_rule(vec![cond(1, SeccompCmpOp::Ne, 0)?])?,
+        ],
     })
 }
 
@@ -1115,6 +1120,65 @@ mod tests {
             assert!(exec_outcome(nothing, sys(call), expected), "{name}");
         }
     }
+
+    /// Priorità solo del proprio processo: con `PRIO_USER`/`PRIO_PGRP` (o
+    /// `IOPRIO_WHO_USER`/`IOPRIO_WHO_PGRP`) `who` 0 vuol dire «il mio utente»
+    /// o «il mio gruppo», server compreso.
+    #[test]
+    fn exec_priority_only_own_process() {
+        // Il caso ammesso usa nice 19: un valore più basso di quello corrente
+        // (i test possono girare già a 19) chiederebbe privilegi (EACCES) e
+        // non proverebbe nulla sul filtro.
+        // SAFETY (per tutti i blocchi sotto): le chiamate negate non hanno
+        // effetto; quelle ammesse abbassano la priorità del solo figlio.
+        let cases: [Case; 6] = [
+            (
+                "setpriority(PRIO_USER)",
+                || unsafe { libc::syscall(libc::SYS_setpriority, PRIO_USER, 0, 19) },
+                EPERM,
+            ),
+            (
+                "setpriority(PRIO_PGRP)",
+                || unsafe { libc::syscall(libc::SYS_setpriority, PRIO_PGRP, 0, 19) },
+                EPERM,
+            ),
+            (
+                "setpriority(PRIO_PROCESS)",
+                || unsafe { libc::syscall(libc::SYS_setpriority, PRIO_PROCESS, 0, 19) },
+                OK,
+            ),
+            (
+                "ioprio_set(IOPRIO_WHO_USER)",
+                || unsafe { libc::syscall(libc::SYS_ioprio_set, IOPRIO_WHO_USER, 0, IOPRIO_BE_7) },
+                EPERM,
+            ),
+            (
+                "ioprio_set(IOPRIO_WHO_PGRP)",
+                || unsafe { libc::syscall(libc::SYS_ioprio_set, IOPRIO_WHO_PGRP, 0, IOPRIO_BE_7) },
+                EPERM,
+            ),
+            (
+                "ioprio_set(IOPRIO_WHO_PROCESS)",
+                || unsafe {
+                    libc::syscall(libc::SYS_ioprio_set, IOPRIO_WHO_PROCESS, 0, IOPRIO_BE_7)
+                },
+                OK,
+            ),
+        ];
+        for (name, call, expected) in cases {
+            assert!(exec_outcome(own_group, sys(call), expected), "{name}");
+        }
+    }
+
+    const PRIO_PROCESS: i32 = 0;
+    const PRIO_PGRP: i32 = 1;
+    const PRIO_USER: i32 = 2;
+    const IOPRIO_WHO_PROCESS: i32 = 1;
+    const IOPRIO_WHO_PGRP: i32 = 2;
+    const IOPRIO_WHO_USER: i32 = 3;
+    /// `IOPRIO_PRIO_VALUE(IOPRIO_CLASS_BE, 7)`: la priorità più bassa della
+    /// classe ordinaria, ammessa senza privilegi.
+    const IOPRIO_BE_7: i32 = (2 << 13) | 7;
 
     /// `fork` e `wait4` (una shell che lancia un comando) restano ammesse.
     #[test]
