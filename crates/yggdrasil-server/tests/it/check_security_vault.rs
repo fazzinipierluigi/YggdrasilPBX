@@ -343,5 +343,5 @@ async fn gather_scripts_skips_a_bad_tenant() {
     yggdrasil_heimdall::scripts::create_script(&db, &draft, "test")
         .await
         .unwrap();
-    assert_eq!(gather_scripts(&mongo).await, Ok((1, 0)));
+    assert_eq!(gather_scripts(&mongo).await, Some((1, 0)));
 }

@@ -1327,14 +1327,14 @@ async fn gather_common(
         }
     };
     let scripts = match gather_scripts(mongo).await {
-        Ok((scripts_total, scripts_used)) => ScriptsCheckInput {
+        Some((scripts_total, scripts_used)) => ScriptsCheckInput {
             scripts_total,
             scripts_used,
             ..ScriptsCheckInput::default()
         },
         // Non va fra i «non verificabili»: un errore di `muspell` o della
         // sonda resta un errore (`check_scripts`).
-        Err(()) => ScriptsCheckInput {
+        None => ScriptsCheckInput {
             scripts_unreadable: true,
             ..ScriptsCheckInput::default()
         },
@@ -1402,13 +1402,14 @@ async fn gather_common(
 /// Script in tutti i tenant e quanti ne usa almeno un passo di un attuatore
 /// o di un instradamento dinamico. Un tenant con lo slug non valido o che non
 /// si legge si salta con un `warn` (i conteggi degli altri restano); solo
-/// l'elenco dei tenant illeggibile rende ignoti i conteggi.
-pub async fn gather_scripts(mongo: &MongoContext) -> Result<(u64, u64), ()> {
+/// l'elenco dei tenant illeggibile rende ignoti i conteggi (`None`).
+pub async fn gather_scripts(mongo: &MongoContext) -> Option<(u64, u64)> {
     let slugs = yggdrasil_db::list_tenant_slugs(mongo)
         .await
         .map_err(|error| {
             tracing::warn!("controllo script: tenant non letti: {error}");
-        })?;
+        })
+        .ok()?;
     let (mut total, mut used) = (0u64, 0u64);
     for slug in slugs {
         let Ok(parsed) = TenantSlug::parse(&slug) else {
@@ -1420,7 +1421,7 @@ pub async fn gather_scripts(mongo: &MongoContext) -> Result<(u64, u64), ()> {
             used += tenant_used;
         }
     }
-    Ok((total, used))
+    Some((total, used))
 }
 
 /// Gli script di un tenant e quanti ne usano i passi; l'errore è già nel log.
