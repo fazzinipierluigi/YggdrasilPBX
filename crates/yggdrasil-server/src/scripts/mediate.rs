@@ -61,14 +61,15 @@ const UNRESERVED: &AsciiSet = &NON_ALPHANUMERIC
 const STEP_DEADLINE_SLACK: Duration = Duration::from_millis(100);
 
 /// Intestazioni che lo script non sceglie: le compone il client.
-/// `accept-encoding` la mette il server (`identity`): una risposta
-/// compressa sfuggirebbe alla maschera dei segreti.
-const RESERVED_HEADERS: [&str; 5] = [
+/// `accept-encoding` la mette il server (`identity`) e `te` non si manda:
+/// una risposta compressa sfuggirebbe alla maschera dei segreti.
+const RESERVED_HEADERS: [&str; 6] = [
     "host",
     "content-length",
     "transfer-encoding",
     "connection",
     "accept-encoding",
+    "te",
 ];
 
 /// Una richiesta `http` dello script, come arriva da `muspell`.
@@ -549,5 +550,13 @@ mod tests {
         );
         let host = vec![("Host".to_string(), "altro".to_string())];
         assert_eq!(checked_headers(&host, None).err(), Some("invalid_request"));
+        for name in ["Accept-Encoding", "TE", "te"] {
+            let coding = vec![(name.to_string(), "gzip".to_string())];
+            assert_eq!(
+                checked_headers(&coding, None).err(),
+                Some("invalid_request"),
+                "{name}"
+            );
+        }
     }
 }

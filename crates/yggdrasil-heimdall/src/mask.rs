@@ -1,23 +1,31 @@
 //! Maschera dei segreti nel registro (spec §14).
 
-use std::fmt::Write as _;
-
-use crate::template::UNRESERVED;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use percent_encoding::utf8_percent_encode;
 use yggdrasil_vault::SecretValue;
 use zeroize::Zeroizing;
 
-/// Sostituisce con `***` ogni occorrenza del valore del segreto, delle sue
-/// forme percent-encoded (modo `query`, esadecimale maiuscolo o minuscolo,
-/// anche con `/` lasciato com'è), delle sue forme JSON-escaped (`\"`, `\\`,
-/// `/` com'è o `\/`, non ASCII com'è o `\uXXXX` minuscolo o maiuscolo) e
-/// del base64 di `utente:valore` (modo `basic`). Un valore vuoto non si
-/// cerca. Le copie del valore fatte qui si azzerano alla caduta.
+/// Sostituisce con `***` ogni occorrenza del valore del segreto in una
+/// qualunque delle forme che un servizio usa per rimandarlo:
 ///
-/// Trasformazioni arbitrarie (valore invertito, hash, altre codifiche) non
-/// si riconoscono: limite noto (ADR-0008).
+/// - così com'è, e il base64 di `utente:valore` (modo `basic`);
+/// - JSON-escaped, carattere per carattere e anche solo in parte: ogni
+///   carattere può essere com'è, l'escape breve (`\/`, `\"`, `\\`, `\b`,
+///   `\f`, `\n`, `\r`, `\t`) o `\uXXXX` con l'esadecimale in qualunque
+///   caso (coppia surrogata oltre il piano base) — così `+` scritto
+///   `\u002B` da System.Text.Json, o `<` scritto `\u003c` da Go;
+/// - percent-encoded, anche in parte, con `%XX` in qualunque caso e `+` per
+///   lo spazio (o `+` com'è).
+///
+/// Il testo si decodifica una volta per forma e l'occorrenza si cerca con
+/// Knuth-Morris-Pratt: tempo lineare nel testo e nel valore, qualunque cosa
+/// contenga il corpo. Un valore vuoto non si cerca. Le copie del valore
+/// fatte qui si azzerano alla caduta.
+///
+/// Limiti noti (ADR-0008): trasformazioni arbitrarie (valore invertito,
+/// hash, entità HTML, altre codifiche) e, nella forma JSON, una barra
+/// rovescia del valore lasciata com'è subito prima di una lettera di escape
+/// mentre il resto è escaped.
 pub fn mask_secret(text: &str, secret: &SecretValue) -> String {
     let value: &str = &secret.value;
     if value.is_empty() {
@@ -29,97 +37,221 @@ pub fn mask_secret(text: &str, secret: &SecretValue) -> String {
         value
     ));
     let basic = Zeroizing::new(STANDARD.encode(raw.as_bytes()));
-    let mut out = text.replace(basic.as_str(), "***");
-    let encoded = Zeroizing::new(utf8_percent_encode(value, UNRESERVED).to_string());
-    let slash_kept = Zeroizing::new(utf8_percent_encode(value, UNRESERVED_SLASH).to_string());
-    let mut forms: Vec<Zeroizing<String>> = Vec::new();
-    for form in [encoded, slash_kept] {
-        let lower = Zeroizing::new(lower_hex(&form));
-        forms.push(form);
-        forms.push(lower);
+    let needle = value.as_bytes();
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    find_all(text.as_bytes(), basic.as_bytes(), |start, end| {
+        ranges.push((start, end));
+    });
+    find_all(text.as_bytes(), needle, |start, end| {
+        ranges.push((start, end))
+    });
+    for decoded in [
+        json_decoded(text),
+        percent_decoded(text, false),
+        percent_decoded(text, true),
+    ] {
+        find_all(&decoded.bytes, needle, |start, end| {
+            ranges.push((decoded.spans[start].0, decoded.spans[end - 1].1));
+        });
     }
-    for slash in [false, true] {
-        for unicode in [Unicode::Raw, Unicode::Lower, Unicode::Upper] {
-            forms.push(json_escaped(value, slash, unicode));
-        }
-    }
-    // Le forme più lunghe prima: una forma non resta a metà perché una più
-    // corta ne ha già preso un pezzo.
-    forms.sort_by_key(|form| std::cmp::Reverse(form.len()));
-    for form in &forms {
-        if form.as_str() != value && out.contains(form.as_str()) {
-            out = out.replace(form.as_str(), "***");
-        }
-    }
-    out.replace(value, "***")
+    replace_ranges(text, ranges)
 }
 
-/// [`UNRESERVED`] che lascia anche `/` (come `quote()` di Python).
-const UNRESERVED_SLASH: &percent_encoding::AsciiSet = &UNRESERVED.remove(b'/');
-
-/// Come scrivere i caratteri non ASCII in [`json_escaped`].
-#[derive(Clone, Copy)]
-enum Unicode {
-    Raw,
-    Lower,
-    Upper,
+/// Il testo decodificato in una forma: i byte e, per ognuno, l'intervallo
+/// di byte del testo originale da cui viene.
+struct Decoded {
+    bytes: Zeroizing<Vec<u8>>,
+    spans: Vec<(usize, usize)>,
 }
 
-/// `value` come contenuto di una stringa JSON: `\"`, `\\`, controlli come
-/// `\n` (o `\u00XX`), `/` come `\/` se `slash`, non ASCII come `\uXXXX`
-/// (coppie surrogate oltre il piano base) salvo [`Unicode::Raw`].
-fn json_escaped(value: &str, slash: bool, unicode: Unicode) -> Zeroizing<String> {
-    let mut out = Zeroizing::new(String::with_capacity(value.len() + 8));
-    // Scritto direttamente nell'uscita: nessuna copia intermedia del valore.
-    let push_unit = |out: &mut String, unit: u16| {
-        let _ = match unicode {
-            Unicode::Upper => write!(out, "\\u{unit:04X}"),
-            Unicode::Raw | Unicode::Lower => write!(out, "\\u{unit:04x}"),
-        };
-    };
-    for c in value.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '/' if slash => out.push_str("\\/"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            '\u{8}' => out.push_str("\\b"),
-            '\u{c}' => out.push_str("\\f"),
-            c if u32::from(c) < 0x20 => {
-                push_unit(&mut out, u16::try_from(u32::from(c)).unwrap_or(0))
+impl Decoded {
+    fn with_capacity(len: usize) -> Self {
+        Self {
+            bytes: Zeroizing::new(Vec::with_capacity(len)),
+            spans: Vec::with_capacity(len),
+        }
+    }
+
+    fn push(&mut self, byte: u8, span: (usize, usize)) {
+        self.bytes.push(byte);
+        self.spans.push(span);
+    }
+
+    fn push_char(&mut self, c: char, span: (usize, usize)) {
+        let mut buf = [0u8; 4];
+        for byte in c.encode_utf8(&mut buf).bytes() {
+            self.push(byte, span);
+        }
+        buf.fill(0);
+    }
+}
+
+fn hex4(bytes: &[u8], at: usize) -> Option<u16> {
+    let digits = bytes.get(at..at + 4)?;
+    let text = std::str::from_utf8(digits).ok()?;
+    if !digits.iter().all(u8::is_ascii_hexdigit) {
+        return None;
+    }
+    u16::from_str_radix(text, 16).ok()
+}
+
+/// `\u` e quattro cifre esadecimali a `at`.
+fn unicode_escape(bytes: &[u8], at: usize) -> Option<u16> {
+    if bytes.get(at) == Some(&b'\\') && bytes.get(at + 1) == Some(&b'u') {
+        hex4(bytes, at + 2)
+    } else {
+        None
+    }
+}
+
+/// Le sequenze di escape JSON valide diventano il loro carattere; ogni altro
+/// byte (anche una `\` che non apre un escape valido) resta com'è.
+fn json_decoded(text: &str) -> Decoded {
+    let bytes = text.as_bytes();
+    let mut out = Decoded::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' {
+            let short = match bytes.get(i + 1) {
+                Some(b'"') => Some('"'),
+                Some(b'\\') => Some('\\'),
+                Some(b'/') => Some('/'),
+                Some(b'b') => Some('\u{8}'),
+                Some(b'f') => Some('\u{c}'),
+                Some(b'n') => Some('\n'),
+                Some(b'r') => Some('\r'),
+                Some(b't') => Some('\t'),
+                _ => None,
+            };
+            if let Some(c) = short {
+                out.push_char(c, (i, i + 2));
+                i += 2;
+                continue;
             }
-            c if c.is_ascii() => out.push(c),
-            c => match unicode {
-                Unicode::Raw => out.push(c),
-                Unicode::Lower | Unicode::Upper => {
-                    let mut units = [0u16; 2];
-                    for unit in c.encode_utf16(&mut units) {
-                        push_unit(&mut out, *unit);
-                    }
+            if let Some(unit) = unicode_escape(bytes, i) {
+                let decoded = if (0xD800..0xDC00).contains(&unit) {
+                    unicode_escape(bytes, i + 6)
+                        .filter(|low| (0xDC00..0xE000).contains(low))
+                        .and_then(|low| {
+                            let code = 0x10000
+                                + ((u32::from(unit) - 0xD800) << 10)
+                                + (u32::from(low) - 0xDC00);
+                            char::from_u32(code).map(|c| (c, 12))
+                        })
+                } else {
+                    char::from_u32(u32::from(unit)).map(|c| (c, 6))
+                };
+                if let Some((c, len)) = decoded {
+                    out.push_char(c, (i, i + len));
+                    i += len;
+                    continue;
                 }
-            },
+            }
         }
+        out.push(bytes[i], (i, i + 1));
+        i += 1;
     }
     out
 }
 
-/// `%2B` → `%2b`: solo le due cifre dopo ogni `%`.
-fn lower_hex(encoded: &str) -> String {
-    let mut out = String::with_capacity(encoded.len());
-    let mut hex_left = 0;
-    for c in encoded.chars() {
-        if hex_left > 0 {
-            out.push(c.to_ascii_lowercase());
-            hex_left -= 1;
+/// `%XX` (esadecimale in qualunque caso) diventa il suo byte; con
+/// `plus_space` anche `+` diventa uno spazio; ogni altro byte resta com'è.
+fn percent_decoded(text: &str, plus_space: bool) -> Decoded {
+    let bytes = text.as_bytes();
+    let mut out = Decoded::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let pair = bytes.get(i + 1..i + 3).filter(|_| bytes[i] == b'%');
+        if let Some(pair) = pair
+            && pair.iter().all(u8::is_ascii_hexdigit)
+            && let Some(byte) = std::str::from_utf8(pair)
+                .ok()
+                .and_then(|hex| u8::from_str_radix(hex, 16).ok())
+        {
+            out.push(byte, (i, i + 3));
+            i += 3;
+            continue;
+        }
+        let byte = if plus_space && bytes[i] == b'+' {
+            b' '
         } else {
-            if c == '%' {
-                hex_left = 2;
-            }
-            out.push(c);
+            bytes[i]
+        };
+        out.push(byte, (i, i + 1));
+        i += 1;
+    }
+    out
+}
+
+/// Ogni occorrenza di `needle` in `hay` (anche sovrapposte) come
+/// `(inizio, fine)`, con Knuth-Morris-Pratt: O(|hay| + |needle|).
+fn find_all(hay: &[u8], needle: &[u8], mut found: impl FnMut(usize, usize)) {
+    if needle.is_empty() || needle.len() > hay.len() {
+        return;
+    }
+    let mut fail = vec![0usize; needle.len()];
+    let mut k = 0;
+    for i in 1..needle.len() {
+        while k > 0 && needle[i] != needle[k] {
+            k = fail[k - 1];
+        }
+        if needle[i] == needle[k] {
+            k += 1;
+        }
+        fail[i] = k;
+    }
+    let mut k = 0;
+    for (i, &byte) in hay.iter().enumerate() {
+        while k > 0 && byte != needle[k] {
+            k = fail[k - 1];
+        }
+        if byte == needle[k] {
+            k += 1;
+        }
+        if k == needle.len() {
+            found(i + 1 - k, i + 1);
+            k = fail[k - 1];
         }
     }
+}
+
+/// `text` con ogni intervallo (unendo quelli sovrapposti, allargati ai
+/// confini di carattere) sostituito da `***`.
+fn replace_ranges(text: &str, mut ranges: Vec<(usize, usize)>) -> String {
+    if ranges.is_empty() {
+        return text.to_string();
+    }
+    ranges.sort_unstable();
+    let mut out = String::with_capacity(text.len());
+    let mut copied = 0;
+    let mut current: Option<(usize, usize)> = None;
+    let flush = |out: &mut String, copied: &mut usize, (start, end): (usize, usize)| {
+        let mut start = start.max(*copied);
+        while start > *copied && !text.is_char_boundary(start) {
+            start -= 1;
+        }
+        let mut end = end.min(text.len());
+        while end < text.len() && !text.is_char_boundary(end) {
+            end += 1;
+        }
+        out.push_str(&text[*copied..start]);
+        out.push_str("***");
+        *copied = end;
+    };
+    for (start, end) in ranges {
+        current = match current {
+            Some((s, e)) if start < e => Some((s, e.max(end))),
+            Some(previous) => {
+                flush(&mut out, &mut copied, previous);
+                Some((start, end))
+            }
+            None => Some((start, end)),
+        };
+    }
+    if let Some(last) = current {
+        flush(&mut out, &mut copied, last);
+    }
+    out.push_str(&text[copied..]);
     out
 }
 
@@ -179,6 +311,72 @@ mod tests {
         let s = secret(None, "ab/c+d");
         let text = "q=ab/c%2Bd e ab/c%2bd";
         assert_eq!(mask_secret(text, &s), "q=*** e ***");
+    }
+
+    /// System.Text.Json (ASP.NET Core) scrive `+` come `\u002B`; Go
+    /// scrive `<`, `>` e `&` come `\u003c` e così via.
+    #[test]
+    fn masks_ascii_written_as_unicode_escape() {
+        let s = secret(None, "ab+cd<e&f>==");
+        let text = r#"{"t":"ab\u002Bcd\u003Ce\u0026f\u003E\u003D="}"#;
+        assert_eq!(mask_secret(text, &s), r#"{"t":"***"}"#);
+    }
+
+    #[test]
+    fn masks_mixed_case_unicode_escapes() {
+        let s = secret(None, "a+b+c");
+        let text = r#"x a\u002Bb\u002bc y"#;
+        assert_eq!(mask_secret(text, &s), "x *** y");
+    }
+
+    #[test]
+    fn masks_partial_slash_escaping() {
+        let s = secret(None, "a/b/c/d");
+        let text = r#"[a\/b/c\/d]"#;
+        assert_eq!(mask_secret(text, &s), "[***]");
+    }
+
+    #[test]
+    fn masks_escaped_quote_inside_secret() {
+        let s = secret(None, "ab\"cd");
+        let text = r#"{"t":"ab\"cd"}"#;
+        assert_eq!(mask_secret(text, &s), r#"{"t":"***"}"#);
+    }
+
+    #[test]
+    fn masks_non_bmp_as_surrogates_any_case() {
+        let s = secret(None, "k\u{1f600}z");
+        for text in [r"k\ud83d\ude00z", r"k\uD83D\uDE00z", r"k\uD83d\ude00z"] {
+            assert_eq!(mask_secret(text, &s), "***", "{text}");
+        }
+    }
+
+    #[test]
+    fn masks_percent_mixed_case_and_plus_for_space() {
+        let s = secret(None, "a/b+c d");
+        for text in ["a%2fb%2Bc%20d", "a%2Fb%2bc+d", "a/b%2bc+d"] {
+            assert_eq!(mask_secret(text, &s), "***", "{text}");
+        }
+    }
+
+    /// Un corpo costruito per far lavorare il confronto (quasi-occorrenze
+    /// ripetute) resta lineare: 256 KiB in ben meno di un secondo.
+    #[test]
+    fn adversarial_body_is_bounded() {
+        let value = format!("{}B", "A".repeat(4095));
+        let s = secret(None, &value);
+        let mut text = String::new();
+        while text.len() < 256 * 1024 {
+            text.push_str("\\u0041A%41+");
+        }
+        let started = std::time::Instant::now();
+        let masked = mask_secret(&text, &s);
+        assert_eq!(masked, text);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(1),
+            "{:?}",
+            started.elapsed()
+        );
     }
 
     #[test]

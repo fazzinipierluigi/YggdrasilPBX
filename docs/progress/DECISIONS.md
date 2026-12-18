@@ -523,9 +523,11 @@
     system negato), applicato prima di leggere il codice.
   - **Credenziali solo nel server**: lo script nomina un permesso di credenziale; il server
     inserisce il valore nella richiesta e maschera ogni sua eco nella risposta prima di
-    restituirla. La maschera cerca il valore, le sue forme percent-encoded, JSON-escaped (`\/`,
-    `\uXXXX`) e il base64 di `basic`; il server chiede `Accept-Encoding: identity` e rifiuta
-    una risposta compressa. Limite noto: un'eco trasformata in altro modo (valore invertito,
+    restituirla. La maschera cerca il valore com'è, il base64 di `basic` e il testo decodificato carattere
+    per carattere come JSON (escape brevi e `\uXXXX` in qualunque caso, anche in parte) e come
+    percent-encoding (`%XX` in qualunque caso, `+` per lo spazio), in tempo lineare; il server
+    chiede `Accept-Encoding: identity`, non lascia mandare `TE` e rifiuta una risposta
+    compressa. Limite noto: un'eco trasformata in altro modo (valore invertito,
     hash, codifiche non previste) non si riconosce.
   - **`exec` fuori dall'interprete** (pezzo 4b): il processo che esegue JavaScript non ha mai
     `execve`. Lo script chiede al server di lanciare un programma approvato; il server avvia un
