@@ -305,13 +305,13 @@ Scelte che la spec lascia aperte, nel formato della spec (§30). Numerate `P`.
 **Files:**
 - Modify: `packaging/test/in-container-test.sh` (sezione `f5d` dopo la `f5c`, `[f5d]=16c` in `deps`, `f5d` in `known` dopo `f5c`, commento in testa coi dati verificati liberi; righe esistenti dei Global Constraints), `packaging/test/sipp/whreceiver.py` (P10)
 
-- [ ] **Step 1: Ricognizione.** Grep sull'intero script: verificare liberi i dati proposti nei Valori o sceglierne altri, e scriverli nel commento della sezione. Rileggere nella f5c gli aiuti (`f5c_*`), il file dei morosi del ricevitore, l'avvio e l'arresto con `sipp_relay alt pystart`/`stop`, il controllo `pgrep -u yggdrasil -x` (non `-f`) e come la f5c legge il registro e il giornale del servizio.
-- [ ] **Step 2: Ricevitore.** Percorsi di P10 in `whreceiver.py` (docstring aggiornata; percorsi della f5b e della f5c invariati). `python3 -m py_compile packaging/test/sipp/whreceiver.py`.
-- [ ] **Step 3: Scrivere la sezione** con i casi 1-22 del §28.2 della spec: caso 1 con `runuser -u yggdrasil -- …/current/muspell probe`, `file` «statically linked», `GET /api/v1/scripts/sandbox` e controllo 19 `ok`; caso 2 con ogni `--attempt` come `yggdrasil` e server e Asterisk vivi dopo; casi 3-22 come scritti (caso 12 con `pgrep -u yggdrasil -x muspell` vuoto dopo 1 s; caso 21 con `mongoexport` di `scripts` e `flow_runs` e il giornale del servizio senza marcatore; caso 22 con backup e ripristino); pulizia completa in fondo.
-- [ ] **Step 4: Righe esistenti.** Le tre righe del seed ACL a `…,16,17,18$` col testo aggiornato; moduli 27 → 28 nella f4a, f4e e f4f (valori e testi); f4b `"(24, set())"` e testo; `"/api/v1/scripts"` fra le esclusioni di `f4a_routes`.
-- [ ] **Step 5: `bash -n packaging/test/in-container-test.sh`**; `shellcheck` non installato, annotato nel log.
-- [ ] **Step 6: Prova.** Tarball ricostruito come nei Global Constraints (archivio di Asterisk collegato e `target/site` copiato nel worktree), poi `E2E_SECTIONS=f4a,f4b,f4e,f4f,f5a,f5b,f5c,f5d` su debian-12 e, finita quella, su alpine-3.22. Atteso: 0 FALLITO.
-- [ ] **Step 7: Commit.** `test(e2e): sezione f5d degli script isolati`
+- [x] **Step 1: Ricognizione.** Grep sull'intero script: verificare liberi i dati proposti nei Valori o sceglierne altri, e scriverli nel commento della sezione. Rileggere nella f5c gli aiuti (`f5c_*`), il file dei morosi del ricevitore, l'avvio e l'arresto con `sipp_relay alt pystart`/`stop`, il controllo `pgrep -u yggdrasil -x` (non `-f`) e come la f5c legge il registro e il giornale del servizio.
+- [x] **Step 2: Ricevitore.** Percorsi di P10 in `whreceiver.py` (docstring aggiornata; percorsi della f5b e della f5c invariati). `python3 -m py_compile packaging/test/sipp/whreceiver.py`.
+- [x] **Step 3: Scrivere la sezione** con i casi 1-22 del §28.2 della spec: caso 1 con `runuser -u yggdrasil -- …/current/muspell probe`, `file` «statically linked», `GET /api/v1/scripts/sandbox` e controllo 19 `ok`; caso 2 con ogni `--attempt` come `yggdrasil` e server e Asterisk vivi dopo; casi 3-22 come scritti (caso 12 con `pgrep -u yggdrasil -x muspell` vuoto dopo 1 s; caso 21 con `mongoexport` di `scripts` e `flow_runs` e il giornale del servizio senza marcatore; caso 22 con backup e ripristino); pulizia completa in fondo.
+- [x] **Step 4: Righe esistenti.** Le tre righe del seed ACL a `…,16,17,18$` col testo aggiornato; moduli 27 → 28 nella f4a, f4e e f4f (valori e testi); f4b `"(24, set())"` e testo; `"/api/v1/scripts"` fra le esclusioni di `f4a_routes`.
+- [x] **Step 5: `bash -n packaging/test/in-container-test.sh`**; `shellcheck` non installato, annotato nel log.
+- [x] **Step 6: Prova.** Tarball ricostruito come nei Global Constraints (archivio di Asterisk collegato e `target/site` copiato nel worktree), poi `E2E_SECTIONS=f4a,f4b,f4e,f4f,f5a,f5b,f5c,f5d` su debian-12 e, finita quella, su alpine-3.22. Atteso: 0 FALLITO.
+- [x] **Step 7: Commit.** `test(e2e): sezione f5d degli script isolati`
 
 ### Task 13: Suite completa, documenti, merge (da solo, ultimo)
 
