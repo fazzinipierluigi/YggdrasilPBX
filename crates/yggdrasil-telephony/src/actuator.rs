@@ -89,16 +89,42 @@ pub struct Actuator {
     pub updated_at: DateTime,
 }
 
+/// Destinazione di ogni `goto` e di ogni passo `script` (le sue
+/// `destinations`), rami e `on_error` compresi, in ordine di visita: tutte
+/// hanno un exten `g…` e sono passi automatici del grafo (spec degli
+/// script, §14.2).
+pub(crate) fn flow_destinations(steps: &[Step]) -> Vec<&Destination> {
+    let mut found = Vec::new();
+    walk_steps(steps, &mut |_, step| match step {
+        Step::Goto(goto) => found.push(&goto.destination),
+        Step::Script(script) => {
+            found.extend(script.destinations.iter().map(|choice| &choice.destination))
+        }
+        _ => {}
+    });
+    found
+}
+
+/// Gli script citati dai passi `script` (`on_error` compresi), come
+/// [`Ref::Script`]; un identificatore non valido non cita nulla (la
+/// scrittura lo rifiuta, vedi [`step_issues`]).
+pub(crate) fn flow_scripts(steps: &[Step]) -> Vec<Ref> {
+    let mut found = Vec::new();
+    walk_steps(steps, &mut |_, step| {
+        if let Step::Script(script) = step
+            && let Ok(id) = ObjectId::parse_str(&script.script_id)
+        {
+            found.push(Ref::Script(id));
+        }
+    });
+    found
+}
+
 impl Actuator {
-    /// Destinazione di ogni `goto`, rami compresi, in ordine di visita.
+    /// Destinazione di ogni `goto` e di ogni passo `script`, rami compresi,
+    /// in ordine di visita ([`flow_destinations`]).
     pub fn destinations(&self) -> Vec<&Destination> {
-        let mut found = Vec::new();
-        walk_steps(&self.steps, &mut |_, step| {
-            if let Step::Goto(goto) = step {
-                found.push(&goto.destination);
-            }
-        });
-        found
+        flow_destinations(&self.steps)
     }
 
     /// Audio citati dai passi (`play`, `read_digits.prompt`) e da `err`.
@@ -122,8 +148,8 @@ impl Actuator {
     }
 
     /// Elementi citati che ne bloccano la cancellazione: audio,
-    /// destinazioni dei `goto` e classe esterna. Gli interni ammessi no: si
-    /// cancellano come i membri di un ring group.
+    /// destinazioni dei `goto` e degli script, classe esterna e script. Gli
+    /// interni ammessi no: si cancellano come i membri di un ring group.
     pub fn references(&self) -> Vec<Ref> {
         self.sounds()
             .into_iter()
@@ -134,6 +160,7 @@ impl Actuator {
                     .filter_map(crate::references::target_of),
             )
             .chain(self.external_class.iter().cloned().map(Ref::Class))
+            .chain(flow_scripts(&self.steps))
             .collect()
     }
 }
@@ -156,8 +183,10 @@ pub(crate) fn text_of(error: TelephonyError) -> Result<String, TelephonyError> {
     }
 }
 
-/// Le righe dei passi: struttura (heimdall, in `mode`), audio e
-/// destinazioni (formato ed esistenza), ognuna col percorso del campo. Una
+/// Le righe dei passi: struttura (heimdall, in `mode`), script citati,
+/// audio e destinazioni dei `goto` e degli script (formato ed esistenza),
+/// ognuna col percorso del campo. Uno `script_id` vuoto lo segnala già
+/// heimdall. Una
 /// destinazione verso `own` (l'elemento che si scrive, magari non ancora
 /// salvato) non si cerca: è un giro, che il controllo dei giri rifiuta.
 pub(crate) async fn step_issues(
@@ -170,6 +199,7 @@ pub(crate) async fn step_issues(
         Ok(_) => Vec::new(),
         Err(issues) => issues,
     };
+    let mut scripts: Vec<(String, &str)> = Vec::new();
     let mut sounds: Vec<(String, &str)> = Vec::new();
     let mut destinations: Vec<(String, &Destination)> = Vec::new();
     walk_steps(steps, &mut |path, step| match step {
@@ -182,8 +212,35 @@ pub(crate) async fn step_issues(
         Step::Goto(goto) => {
             destinations.push((format!("steps.{path}.destination"), &goto.destination));
         }
+        Step::Script(script) => {
+            scripts.push((format!("steps.{path}.script_id"), script.script_id.as_str()));
+            for (index, choice) in script.destinations.iter().enumerate() {
+                destinations.push((
+                    format!("steps.{path}.destinations.{index}.destination"),
+                    &choice.destination,
+                ));
+            }
+        }
         _ => {}
     });
+    for (path, id) in scripts {
+        if id.trim().is_empty() {
+            continue;
+        }
+        let Ok(oid) = ObjectId::parse_str(id) else {
+            issues.push(issue(path, "identificatore dello script non valido"));
+            continue;
+        };
+        let found = yggdrasil_heimdall::scripts::find_script(db, &oid)
+            .await
+            .map_err(|error| match error {
+                yggdrasil_db::DbError::Connection(error) => TelephonyError::Db(error),
+                other => TelephonyError::Migration(other),
+            })?;
+        if found.is_none() {
+            issues.push(issue(path, format!("lo script '{oid}' non esiste")));
+        }
+    }
     for (path, name) in sounds {
         if let Err(error) = validate_identifier(name) {
             issues.push(issue(path, text_of(error)?));

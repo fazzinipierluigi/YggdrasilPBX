@@ -679,7 +679,8 @@ impl<'a> AppTargets<'a> {
 
     /// Context di un attuatore (spec §7.2, ADR-0007): `s` conta il salto ed
     /// entra in Stasis; `g…` ritorna al dialplan verso una destinazione
-    /// distinta dei suoi passi (un exten per destinazione, il nome viene dal
+    /// distinta dei suoi passi, `goto` e destinazioni dei passi `script`
+    /// (spec degli script, §14.2; un exten per destinazione, il nome viene dal
     /// contenuto: [`yggdrasil_heimdall::exten::goto_exten`]); `err` suona
     /// l'audio d'errore e riaggancia; `T` (rete di sicurezza e silenzio del
     /// server) e `i` (exten assente) vanno a `err`. Spento: `s` va subito a

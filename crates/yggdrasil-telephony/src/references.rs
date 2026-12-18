@@ -25,6 +25,7 @@ use crate::route::{
 };
 use mongodb::Database;
 use mongodb::bson::doc;
+use mongodb::bson::oid::ObjectId;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use yggdrasil_heimdall::limits::MAX_DYNAMIC_CHAIN;
@@ -57,11 +58,17 @@ pub enum Ref {
     /// Telefono dell'inventario, per MAC come si mostra (`80:5e:c0:aa:16:01`):
     /// blocca la cancellazione del suo interno.
     Phone(String),
+    /// Script del tenant (collezione `scripts` di heimdall), per `_id`:
+    /// citato dai passi `script` di attuatori e instradamenti dinamici, ne
+    /// blocca la cancellazione ([`script_users`]). Il testo porta l'id
+    /// esadecimale (`script 6761a1b2…`): il nome lo aggiunge chi lo mostra.
+    Script(ObjectId),
 }
 
 impl fmt::Display for Ref {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (kind, name) = match self {
+            Ref::Script(id) => return write!(f, "script {id}"),
             Ref::Sound(name) => ("sound", name),
             Ref::Ivr(name) => ("ivr", name),
             Ref::RingGroup(name) => ("ring_group", name),
@@ -272,6 +279,32 @@ pub async fn destination_users(db: &Database, target: &Ref) -> Result<Vec<String
         .iter()
         .map(ToString::to_string)
         .collect())
+}
+
+/// Chi usa lo script `id` con un passo `script` (anche dentro `if` e
+/// `on_error`): `actuator <numero> <nome>` e `dynamic_route <nome>`, in
+/// ordine e senza ripetizioni. Vuoto se nessuno lo cita: allora lo script si
+/// può cancellare (altrimenti 409 `in_use` con questi `users`).
+pub async fn script_users(db: &Database, id: &ObjectId) -> Result<Vec<String>, TelephonyError> {
+    let target = Ref::Script(*id);
+    let (actuators, routes) = futures::try_join!(
+        crate::actuator::list_actuators(db),
+        crate::dynamic_route::list_dynamic_routes(db)
+    )?;
+    let mut users: Vec<String> = actuators
+        .into_iter()
+        .filter(|actuator| actuator.references().contains(&target))
+        .map(|actuator| format!("{} {}", Ref::Actuator(actuator.number), actuator.name))
+        .chain(
+            routes
+                .into_iter()
+                .filter(|route| route.references().contains(&target))
+                .map(|route| Ref::DynamicRoute(route.name).to_string()),
+        )
+        .collect();
+    users.sort();
+    users.dedup();
+    Ok(users)
 }
 
 /// Come nasce un passo del percorso di una chiamata da un nodo a una
