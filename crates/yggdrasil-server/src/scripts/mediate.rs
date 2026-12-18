@@ -14,7 +14,10 @@
 //!    `min(timeout_ms, tempo rimasto)`; il valore del segreto si ottiene
 //!    solo qui ed entra solo nella [`PreparedRequest`], che si azzera alla
 //!    caduta;
-//! 5. corpo e intestazioni della risposta passano per `mask_secret` con
+//! 5. `Accept-Encoding: identity` sempre (lo script non lo sceglie) e una
+//!    risposta con un `Content-Encoding` diverso è rifiutata (`network`):
+//!    la maschera vede solo testo non compresso;
+//! 6. corpo e intestazioni della risposta passano per `mask_secret` con
 //!    **ogni** credenziale risolta nella corsa (§15.2) prima di arrivare
 //!    allo script.
 //!
@@ -58,7 +61,15 @@ const UNRESERVED: &AsciiSet = &NON_ALPHANUMERIC
 const STEP_DEADLINE_SLACK: Duration = Duration::from_millis(100);
 
 /// Intestazioni che lo script non sceglie: le compone il client.
-const RESERVED_HEADERS: [&str; 4] = ["host", "content-length", "transfer-encoding", "connection"];
+/// `accept-encoding` la mette il server (`identity`): una risposta
+/// compressa sfuggirebbe alla maschera dei segreti.
+const RESERVED_HEADERS: [&str; 5] = [
+    "host",
+    "content-length",
+    "transfer-encoding",
+    "connection",
+    "accept-encoding",
+];
 
 /// Una richiesta `http` dello script, come arriva da `muspell`.
 pub(crate) struct HttpAsk {
@@ -228,6 +239,8 @@ impl<'a> Mediator<'a> {
             return Err("invalid_request");
         }
         // 4. Invio, con il valore del segreto solo nella richiesta.
+        let mut headers = headers;
+        headers.push(("Accept-Encoding".to_string(), "identity".to_string()));
         let mut request = PreparedRequest {
             method,
             url: target.url.to_string(),
@@ -256,6 +269,16 @@ impl<'a> Mediator<'a> {
         let reply = send_script(self.shared, self.tenant, &request, timeout).await;
         drop(request);
         let reply = reply.map_err(http_code)?;
+        // Un corpo codificato (gzip e simili) nonostante `identity`: la
+        // maschera non vi troverebbe il segreto, quindi non passa.
+        if reply.headers.iter().any(|(name, value)| {
+            name.eq_ignore_ascii_case("content-encoding")
+                && value
+                    .split(',')
+                    .any(|coding| !coding.trim().eq_ignore_ascii_case("identity"))
+        }) {
+            return Err("network");
+        }
         // 5. Maschera di ogni eco.
         let body = self.mask(&String::from_utf8_lossy(&reply.body));
         let headers = reply

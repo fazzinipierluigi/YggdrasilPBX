@@ -41,6 +41,9 @@ const SECRET: &str = "SEGRETO-SCRIPT-41c7e2";
 const OTHER_SECRET: &str = "ALTRO-SEGRETO-9d02b5";
 const SECRET_ID: &str = "6760a1b2c3d4e5f607182930";
 const OTHER_SECRET_ID: &str = "6760a1b2c3d4e5f607182931";
+/// Un valore con i caratteri che JSON e percent-encoding trasformano.
+const ODD_SECRET: &str = "ab/cd+\u{e8}\"x\\y\u{1f600}";
+const ODD_SECRET_ID: &str = "6760a1b2c3d4e5f607182932";
 
 // ------------------------------------------------------------ ambiente ----
 
@@ -113,6 +116,7 @@ impl SecretPort for MemSecrets {
             let value = match id {
                 SECRET_ID => SECRET,
                 OTHER_SECRET_ID => OTHER_SECRET,
+                ODD_SECRET_ID => ODD_SECRET,
                 _ => return Err(()),
             };
             Ok(SecretValue {
@@ -305,6 +309,68 @@ async fn echo(request: Request) -> Response {
     ([("x-echo", text.clone())], text).into_response()
 }
 
+/// `text` come lo scrive `json_encode` di PHP (`\/`, non ASCII come
+/// `\uXXXX`), con l'esadecimale minuscolo o maiuscolo.
+fn php_json(text: &str, upper: bool) -> String {
+    let mut out = String::new();
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '/' => out.push_str("\\/"),
+            c if c.is_ascii() => out.push(c),
+            c => {
+                let mut units = [0u16; 2];
+                for unit in c.encode_utf16(&mut units) {
+                    let hex = format!("{unit:04x}");
+                    out.push_str("\\u");
+                    out.push_str(&if upper { hex.to_uppercase() } else { hex });
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Rimanda il parametro `k` della query: in JSON alla PHP (minuscolo e
+/// maiuscolo), in JSON con i soli `\"` e `\\` (serde), e la query così com'è
+/// (percent-encoded); in `X-Echo` la forma PHP.
+async fn echo_forms(request: Request) -> Response {
+    let query = request.uri().query().unwrap_or_default().to_string();
+    let raw = query.strip_prefix("k=").unwrap_or_default();
+    let value = percent_encoding::percent_decode_str(raw)
+        .decode_utf8_lossy()
+        .into_owned();
+    let serde_form = serde_json::to_string(&value).unwrap();
+    let serde_form = serde_form.trim_matches('"');
+    let body = format!(
+        "{}|{}|{}|{query}",
+        php_json(&value, false),
+        php_json(&value, true),
+        serde_form
+    );
+    ([("x-echo", php_json(&value, false))], body).into_response()
+}
+
+/// Il valore di `Accept-Encoding` ricevuto.
+async fn accept_encoding(request: Request) -> String {
+    request
+        .headers()
+        .get(header::ACCEPT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("-")
+        .to_string()
+}
+
+/// Una risposta che si dichiara compressa (con il segreto nel corpo).
+async fn gzipped() -> Response {
+    (
+        [(header::CONTENT_ENCODING, "gzip")],
+        format!("valore: {SECRET}"),
+    )
+        .into_response()
+}
+
 /// Il valore del segreto senza che la richiesta lo porti.
 async fn leak() -> String {
     format!("valore: {SECRET}")
@@ -346,6 +412,9 @@ fn app(seen: Seen) -> Router {
         .route("/seen", get(seen_auth))
         .route("/echo", get(echo))
         .route("/leak", get(leak))
+        .route("/echo-forms", get(echo_forms))
+        .route("/accept-encoding", get(accept_encoding))
+        .route("/gzip", get(gzipped))
         .route("/redirect", get(redirect))
         .route("/big", get(big))
         .route("/slow", get(slow))
@@ -654,6 +723,90 @@ async fn echo_masked_in_body_and_headers() {
     assert!(record.contains("***"));
     assert_eq!(outcome.record.http.len(), 2);
     assert_eq!(outcome.record.http[0].credential.as_deref(), Some("crm"));
+}
+
+/// Il valore rimandato in JSON (`\/`, `\uXXXX`, `\"`, `\\`) o
+/// percent-encoded non arriva allo script.
+#[tokio::test]
+async fn echo_masked_json_escaped() {
+    let seen = Seen::default();
+    let port_no = serve(seen.clone()).await;
+    let data = data_dir();
+    let shared = probed(muspell(), data.path()).await;
+    let code = format!(
+        r#"function main(vars) {{
+  const r = http.request({{ url: "http://svc.test:{port_no}/echo-forms", credential: "odd" }});
+  return {{ vars: {{ corpo: r.body, eco: r.headers["x-echo"] }} }};
+}}"#
+    );
+    let s = script(
+        &code,
+        vec![grant("svc.test", Scheme::Http, Some(port_no))],
+        vec![credential(
+            "odd",
+            ODD_SECRET_ID,
+            CredentialMode::Query {
+                param: "k".to_string(),
+            },
+            &["svc.test"],
+        )],
+    );
+    let outcome = run(&port(&shared, &s), &s, &["corpo", "eco"], STEP)
+        .await
+        .unwrap();
+    assert_eq!(outcome.vars["corpo"], "***|***|***|k=***");
+    assert_eq!(outcome.vars["eco"], "***");
+    let record = serde_json::to_string(&outcome.record).unwrap();
+    let forms = [
+        ODD_SECRET.to_string(),
+        php_json(ODD_SECRET, false),
+        php_json(ODD_SECRET, true),
+        "ab/cd".to_string(),
+        "ab\\/cd".to_string(),
+        "ab%2Fcd".to_string(),
+    ];
+    for text in [&outcome.vars["corpo"], &outcome.vars["eco"], &record] {
+        for form in &forms {
+            assert!(!text.contains(form.as_str()), "{text}");
+        }
+    }
+}
+
+/// Lo script non sceglie `Accept-Encoding`; il server chiede `identity` e
+/// rifiuta una risposta compressa (la maschera non vedrebbe il segreto).
+#[tokio::test]
+async fn compressed_reply_refused() {
+    let seen = Seen::default();
+    let port_no = serve(seen.clone()).await;
+    let data = data_dir();
+    let shared = probed(muspell(), data.path()).await;
+    let code = format!(
+        r#"function main(vars) {{
+  const out = [];
+  try {{ http.request({{ url: "http://svc.test:{port_no}/ok", headers: {{ "Accept-Encoding": "gzip" }} }}); out.push("inviata"); }}
+  catch (e) {{ out.push(e.code); }}
+  out.push(http.request({{ url: "http://svc.test:{port_no}/accept-encoding" }}).body);
+  try {{ const r = http.request({{ url: "http://svc.test:{port_no}/gzip", credential: "crm" }}); out.push(r.body); }}
+  catch (e) {{ out.push(e.code); }}
+  return {{ vars: {{ esito: out.join(",") }} }};
+}}"#
+    );
+    let s = script(
+        &code,
+        vec![grant("svc.test", Scheme::Http, Some(port_no))],
+        vec![credential(
+            "crm",
+            SECRET_ID,
+            CredentialMode::Bearer,
+            &["svc.test"],
+        )],
+    );
+    let outcome = run(&port(&shared, &s), &s, &["esito"], STEP).await;
+    assert_eq!(esito(&outcome), "invalid_request,identity,network");
+    let record = outcome.unwrap().record;
+    assert_eq!(seen.ok_hits.load(Ordering::SeqCst), 0);
+    assert_eq!(record.http[2].error.as_deref(), Some("network"));
+    assert!(!serde_json::to_string(&record).unwrap().contains(SECRET));
 }
 
 #[tokio::test]
