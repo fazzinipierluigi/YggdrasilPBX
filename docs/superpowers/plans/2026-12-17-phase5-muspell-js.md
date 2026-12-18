@@ -145,7 +145,7 @@ Scelte che la spec lascia aperte, nel formato della spec (§30). Numerate `P`.
 - [x] **Step 5: Implementare** i Produces.
 - [x] **Step 6: Eseguire e vedere passare.** Gli stessi comandi, più `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-heimdall codes limits script`, `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-acl seed` e `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server wire_invariance backup_ scripts_backup:: tenant_migrations config`. Atteso: PASS.
 - [x] **Step 7: fmt e clippy puliti**
-- [ ] **Step 8: Commit.** `feat: ADR-0008 e contratti degli script`
+- [x] **Step 8: Commit.** `feat: ADR-0008 e contratti degli script`
 
 ### Task 3: `yggdrasil-sandbox` (worktree B, dopo il Task 2, parallelo al Task 4)
 
