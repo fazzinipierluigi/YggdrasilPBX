@@ -72,6 +72,25 @@
   --sidenav-ring: var(--ring);
 }
 
+/* Barre di scorrimento nel tema scelto (classe `.dark`), non in quello del
+ * sistema. `color-scheme` fa disegnare al browser le barre native nel colore
+ * del tema anche dove `scrollbar-color` non arriva; `scrollbar-color` e
+ * `scrollbar-width` (Firefox, Chromium ≥ 121, Safari ≥ 18.2) le rendono
+ * sottili coi colori del tema. Il pollice deriva dai token, nessun colore
+ * nuovo: `--border` è troppo tenue sul fondo, `--muted-foreground` al 35-45%
+ * resta discreto ma visibile in entrambi i temi. */
+:root {
+  color-scheme: light;
+  --scrollbar-thumb: color-mix(in oklch, var(--muted-foreground) 35%, transparent);
+  --scrollbar-thumb-hover: color-mix(in oklch, var(--muted-foreground) 60%, transparent);
+}
+
+.dark {
+  color-scheme: dark;
+  --scrollbar-thumb: color-mix(in oklch, var(--muted-foreground) 45%, transparent);
+  --scrollbar-thumb-hover: color-mix(in oklch, var(--muted-foreground) 70%, transparent);
+}
+
 @font-face {
   font-family: "Inter";
   font-style: normal;
@@ -144,5 +163,48 @@
 
   dialog {
     margin: auto;
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thumb) transparent;
+  }
+}
+
+/* Menu laterale (`SidenavContent` di rust-ui): barra invisibile finché il
+ * puntatore non è sul menu o il fuoco non è dentro, poi coi colori del tema.
+ * La classe viene dal registro di rust-ui ma il suo CSS non era incluso:
+ * senza, il menu mostrava la barra di sistema chiara anche nel tema scuro. */
+.scrollbar__on_hover {
+  scrollbar-color: transparent transparent;
+}
+
+.scrollbar__on_hover:hover,
+.scrollbar__on_hover:focus-within {
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+}
+
+/* Browser senza `scrollbar-color` (Safari < 18.2): stessa resa via WebKit. */
+@supports not (scrollbar-color: auto) {
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+    border-radius: 9999px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: var(--scrollbar-thumb-hover);
+  }
+  .scrollbar__on_hover::-webkit-scrollbar-thumb {
+    background: transparent;
+  }
+  .scrollbar__on_hover:hover::-webkit-scrollbar-thumb,
+  .scrollbar__on_hover:focus-within::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
   }
 }

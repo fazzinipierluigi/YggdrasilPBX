@@ -1012,6 +1012,44 @@ fn dark_utilities_follow_the_theme_class() {
     );
 }
 
+/// Le barre di scorrimento seguono il tema scelto, non quello del sistema:
+/// `color-scheme` in `:root` e in `.dark` (barre native del colore giusto
+/// anche dove i browser ignorano `scrollbar-color`), barra sottile coi colori
+/// del tema ovunque, e `scrollbar__on_hover` del menu laterale (`sidenav`)
+/// definita: senza, la barra del menu restava chiara nel tema scuro.
+#[test]
+fn scrollbars_follow_the_theme() {
+    let css = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/style/main.css"))
+        .expect("style/main.css");
+    assert!(
+        css.contains("color-scheme: light;"),
+        "color-scheme chiaro mancante"
+    );
+    assert!(
+        css.contains("color-scheme: dark;"),
+        "color-scheme scuro mancante"
+    );
+    assert!(
+        css.contains("scrollbar-color: var(--scrollbar-thumb) transparent;"),
+        "colore della barra mancante"
+    );
+    assert_eq!(
+        css.matches("--scrollbar-thumb: ").count(),
+        2,
+        "--scrollbar-thumb: serve un valore in :root e uno in .dark"
+    );
+    assert!(
+        css.contains(".scrollbar__on_hover"),
+        "scrollbar__on_hover non definita"
+    );
+    let sidenav = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/src/components/ui/sidenav.rs"
+    ))
+    .expect("sidenav.rs");
+    assert!(sidenav.contains("\"scrollbar__on_hover\""), "{sidenav}");
+}
+
 /// I Badge Success, Warning e Info di rust-ui usano `bg-*-light` e
 /// `text-*-dark`: senza i token nei due temi restano testo senza fondo
 /// (per esempio «Tagliata» e «Ricerca» nella card «Rubrica» del telefono).
