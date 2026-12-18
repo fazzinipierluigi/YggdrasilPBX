@@ -10,8 +10,15 @@ publish.workspace = true
 # `futures`, `dyn-load`, `allocator`, niente `quickjs-libc` (nessun modulo
 # `std`/`os`). Le binding pregenerate coprono x86_64-unknown-linux-musl.
 [dependencies]
+# Landlock, seccomp, `rlimit` e `prctl` vengono da `yggdrasil-sandbox`
+# (feature `apply`): un solo profilo, provato in unità nel crate.
 rquickjs = { version = "=0.15.0", default-features = false }
-landlock = "=0.4.8"
-seccompiler = "=0.5.0"
+yggdrasil-sandbox = { workspace = true, features = ["apply"] }
+libc = "0.2.189"
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+yggdrasil-sandbox = { workspace = true }
 libc = "0.2.189"
 serde_json = { workspace = true }

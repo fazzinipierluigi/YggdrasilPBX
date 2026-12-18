@@ -1,0 +1,287 @@
+//! Libreria dello script (§12.2): `log`, `http`, `exec`, `HttpError`,
+//! `ExecError`. Nient'altro: niente `fetch`, `require`, `process`, `console`.
+//!
+//! La parte JavaScript ([`PRELUDE`]) gira prima del codice dello script e
+//! cattura le funzioni di base (`JSON.parse`, `Object.freeze`, …), così lo
+//! script non può cambiarne il comportamento sostituendole. Le funzioni native
+//! le arrivano come argomento e non finiscono mai fra i globali.
+//!
+//! `http.request` è sincrona: `muspell` scrive la cornice `http` e resta in
+//! lettura fino all'`http_reply` con lo stesso `id` (§9.3). Le credenziali sono
+//! solo nomi: il valore non entra mai nel processo (§15.2, §31.2).
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::Instant;
+
+use rquickjs::{Ctx, Function, Object};
+use serde::Deserialize;
+use yggdrasil_sandbox::proto::{ChildMsg, Init, LogLevel, ServerMsg};
+
+use crate::EXIT_PROTOCOL;
+use crate::io::{self, IoError};
+
+/// Caratteri al più di una riga di `log`.
+pub const MAX_LOG_CHARS: usize = 500;
+
+/// Valutata come script con il nome di file `muspell`: restituisce la
+/// funzione che riceve le native e definisce i globali (non scrivibili, non
+/// configurabili, oggetti congelati). `exec.run` in 4a lancia sempre
+/// `ExecError` `not_granted` senza parlare con il server (pezzo 4b).
+pub const PRELUDE: &str = r#"(function (natives) {
+  "use strict";
+  const g = globalThis;
+  const freeze = Object.freeze;
+  const keys = Object.keys;
+  const create = Object.create;
+  const defineProperty = Object.defineProperty;
+  const stringify = JSON.stringify;
+  const parse = JSON.parse;
+  const toText = String;
+  const nativeLog = natives.log;
+  const nativeHttp = natives.http;
+
+  class HttpError extends Error {
+    constructor(code) {
+      super("richiesta HTTP non riuscita: " + code);
+      this.name = "HttpError";
+      this.code = code;
+    }
+  }
+  class ExecError extends Error {
+    constructor(code) {
+      super("programma non eseguito: " + code);
+      this.name = "ExecError";
+      this.code = code;
+    }
+  }
+
+  const invalid = () => new HttpError("invalid_request");
+  const isSet = (v) => v !== undefined && v !== null;
+
+  const request = (options) => {
+    if (options === null || typeof options !== "object") throw invalid();
+    const method = isSet(options.method) ? options.method : "GET";
+    const url = options.url;
+    if (typeof method !== "string" || typeof url !== "string") throw invalid();
+    const headers = [];
+    let contentType = false;
+    const given = options.headers;
+    if (isSet(given)) {
+      if (typeof given !== "object") throw invalid();
+      for (const name of keys(given)) {
+        const text = toText(name);
+        headers.push([text, toText(given[name])]);
+        if (text.toLowerCase() === "content-type") contentType = true;
+      }
+    }
+    let body = null;
+    if (isSet(options.body)) {
+      if (typeof options.body === "string") {
+        body = options.body;
+      } else if (typeof options.body === "object") {
+        body = stringify(options.body);
+        if (!contentType) headers.push(["Content-Type", "application/json"]);
+      } else {
+        throw invalid();
+      }
+    }
+    const credential = isSet(options.credential) ? options.credential : null;
+    if (credential !== null && typeof credential !== "string") throw invalid();
+    const timeout = isSet(options.timeout_ms) ? options.timeout_ms : null;
+    if (timeout !== null && (typeof timeout !== "number" || !(timeout >= 0))) throw invalid();
+    const reply = parse(nativeHttp(stringify({
+      method: method.toUpperCase(), url, headers, body, credential, timeout_ms: timeout,
+    })));
+    if (isSet(reply.err)) throw new HttpError(reply.err);
+    const received = create(null);
+    for (const pair of reply.headers) {
+      const name = pair[0].toLowerCase();
+      received[name] = name in received ? received[name] + ", " + pair[1] : pair[1];
+    }
+    const text = reply.body;
+    return freeze({
+      status: reply.status,
+      headers: freeze(received),
+      body: text,
+      json: () => parse(text),
+    });
+  };
+
+  const constant = (name, value) => defineProperty(g, name, {
+    value, writable: false, enumerable: false, configurable: false,
+  });
+  constant("HttpError", HttpError);
+  constant("ExecError", ExecError);
+  constant("log", freeze({
+    info: (text) => { nativeLog("info", toText(text)); },
+    warn: (text) => { nativeLog("warn", toText(text)); },
+  }));
+  constant("http", freeze({ request }));
+  constant("exec", freeze({
+    run: () => { throw new ExecError("not_granted"); },
+  }));
+})"#;
+
+/// Stato delle native per una corsa.
+pub struct Api {
+    max_http: u32,
+    http_sent: u32,
+    next_id: u32,
+    max_log_lines: u32,
+    log_lines: u32,
+    note_sent: bool,
+    /// Fine del tempo del passo (senza il margine dell'interruzione).
+    deadline: Instant,
+}
+
+impl Api {
+    pub fn new(init: &Init, deadline: Instant) -> Self {
+        Api {
+            max_http: init.limits.max_http,
+            http_sent: 0,
+            next_id: 1,
+            max_log_lines: init.limits.max_log_lines,
+            log_lines: 0,
+            note_sent: false,
+            deadline,
+        }
+    }
+
+    fn log(&mut self, level: &str, text: &str) {
+        let level = if level == "warn" {
+            LogLevel::Warn
+        } else {
+            LogLevel::Info
+        };
+        let msg = if self.log_lines < self.max_log_lines {
+            self.log_lines += 1;
+            ChildMsg::Log {
+                level,
+                text: text.chars().take(MAX_LOG_CHARS).collect(),
+            }
+        } else if !self.note_sent {
+            self.note_sent = true;
+            ChildMsg::Log {
+                level: LogLevel::Warn,
+                text: format!(
+                    "altre righe di log ignorate: al più {} righe per corsa",
+                    self.max_log_lines
+                ),
+            }
+        } else {
+            return;
+        };
+        if io::send(&msg).is_err() {
+            std::process::exit(EXIT_PROTOCOL);
+        }
+    }
+
+    /// Richiesta normalizzata dal prelude → risposta per il prelude (JSON con
+    /// `status`, `headers`, `body` oppure `err`).
+    fn http(&mut self, request: &str) -> String {
+        match self.exchange(request) {
+            Ok(reply) => reply,
+            Err(HttpFailure::Code(code)) => serde_json::json!({ "err": code }).to_string(),
+            Err(HttpFailure::Io) => std::process::exit(EXIT_PROTOCOL),
+        }
+    }
+
+    fn exchange(&mut self, request: &str) -> Result<String, HttpFailure> {
+        let req: Request =
+            serde_json::from_str(request).map_err(|_| HttpFailure::Code("invalid_request"))?;
+        if self.http_sent >= self.max_http {
+            return Err(HttpFailure::Code("limit"));
+        }
+        let remaining = u64::try_from(
+            self.deadline
+                .saturating_duration_since(Instant::now())
+                .as_millis(),
+        )
+        .unwrap_or(u64::MAX);
+        if remaining == 0 {
+            return Err(HttpFailure::Code("timeout"));
+        }
+        let timeout_ms = match req.timeout_ms {
+            // `as` satura: un numero enorme diventa u64::MAX, poi il minimo.
+            Some(ms) => (ms as u64).min(remaining),
+            None => remaining,
+        };
+        let id = self.next_id;
+        self.next_id = self.next_id.wrapping_add(1);
+        self.http_sent += 1;
+        let msg = ChildMsg::Http {
+            id,
+            method: req.method,
+            url: req.url,
+            headers: req.headers,
+            body: req.body,
+            credential: req.credential,
+            timeout_ms,
+        };
+        match io::send(&msg) {
+            Ok(()) => {}
+            Err(IoError::TooLarge) => return Err(HttpFailure::Code("too_large")),
+            Err(_) => return Err(HttpFailure::Io),
+        }
+        match io::recv() {
+            Ok(ServerMsg::HttpReply {
+                id: reply_id,
+                ok,
+                err,
+            }) if reply_id == id => match (ok, err) {
+                (Some(r), None) => Ok(serde_json::json!({
+                    "status": r.status,
+                    "headers": r.headers,
+                    "body": r.body,
+                })
+                .to_string()),
+                (None, Some(e)) => Ok(serde_json::json!({ "err": e.code }).to_string()),
+                _ => Err(HttpFailure::Io),
+            },
+            _ => Err(HttpFailure::Io),
+        }
+    }
+}
+
+/// Richiesta come la prepara il prelude.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Request {
+    method: String,
+    url: String,
+    headers: Vec<(String, String)>,
+    body: Option<String>,
+    credential: Option<String>,
+    timeout_ms: Option<f64>,
+}
+
+enum HttpFailure {
+    /// `HttpError.code` per lo script.
+    Code(&'static str),
+    /// Server sparito o fuori protocollo: `muspell` esce.
+    Io,
+}
+
+/// Valuta il prelude e gli passa le native.
+pub fn install<'js>(ctx: &Ctx<'js>, api: Api) -> rquickjs::Result<()> {
+    let api = Rc::new(RefCell::new(api));
+    let natives = Object::new(ctx.clone())?;
+    let log_api = Rc::clone(&api);
+    natives.set(
+        "log",
+        Function::new(ctx.clone(), move |level: String, text: String| {
+            log_api.borrow_mut().log(&level, &text);
+        })?,
+    )?;
+    let http_api = Rc::clone(&api);
+    natives.set(
+        "http",
+        Function::new(ctx.clone(), move |request: String| -> String {
+            http_api.borrow_mut().http(&request)
+        })?,
+    )?;
+    let setup = crate::js::eval_raw(ctx, PRELUDE, c"muspell", 0)?;
+    let setup = setup.into_function().ok_or(rquickjs::Error::Unknown)?;
+    setup.call::<_, ()>((natives,))
+}
