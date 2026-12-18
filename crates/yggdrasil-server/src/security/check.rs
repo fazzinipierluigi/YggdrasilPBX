@@ -254,6 +254,12 @@ pub struct ScriptsCheckInput {
     pub scripts_used: u64,
     /// La lettura degli script da MongoDB non è riuscita: conteggi ignoti.
     pub scripts_unreadable: bool,
+    /// Record `approved` il cui file non passa i controlli di ogni `exec`
+    /// (P4, P21), come «tenant script nome».
+    pub missing_programs: Vec<String>,
+    /// La lettura delle approvazioni dal database di controllo non è
+    /// riuscita: quella parte del controllo non è verificabile.
+    pub approvals_unreadable: bool,
 }
 
 /// Stato su disco del file della chiave maestra.
@@ -909,17 +915,59 @@ pub fn check_vault(input: &CheckInput) -> CheckResult {
     )
 }
 
-/// Controllo 19 «Isolamento degli script» (spec degli script, §26, senza le
-/// voci del pezzo 4b): `ok` con la sonda riuscita (dettaglio: ABI di
-/// Landlock; sotto la 3 lo dice) o con la sonda fallita e nessuno script;
-/// avviso con la sonda fallita e script non usati; errore con la sonda
-/// fallita e almeno uno script usato da un passo, o con `muspell` mancante.
-/// Nei dettagli solo numeri e motivi, mai codice.
+/// Controllo 19 «Isolamento degli script» (spec degli script, §26):
+/// `ok` con la sonda riuscita (dettaglio: ABI di Landlock; sotto la 3 lo
+/// dice) o con la sonda fallita e nessuno script; avviso con la sonda
+/// fallita e script non usati; errore con la sonda fallita e almeno uno
+/// script usato da un passo, o con `muspell` mancante. Pezzo 4b (P21): i
+/// record `approved` il cui file non passa i controlli sono un avviso con
+/// «tenant script nome» (con l'isolamento in errore si aggiungono al
+/// dettaglio dell'errore); approvazioni illeggibili sono un avviso «non
+/// verificabile» per quella parte. Nei dettagli solo numeri, nomi e
+/// motivi, mai codice.
 pub fn check_scripts(input: &CheckInput) -> CheckResult {
     let scripts = &input.scripts;
+    let (level, detail) = scripts_isolation(scripts);
+    let programs = if !scripts.missing_programs.is_empty() {
+        Some(format!(
+            "Programmi approvati non conformi o spariti (le corse falliscono con exec_missing): {}",
+            scripts.missing_programs.join(", ")
+        ))
+    } else if scripts.approvals_unreadable {
+        Some(
+            "programmi approvati non verificabili: lettura delle approvazioni da MongoDB non riuscita"
+                .to_string(),
+        )
+    } else {
+        None
+    };
+    match (level, programs) {
+        (CheckLevel::Ok, None) => {
+            // Il dettaglio resta nel risultato anche da `ok` (nota, non
+            // rimedio).
+            let mut done = result(19, CheckLevel::Ok, None);
+            if let Some(note) = detail {
+                done.remedy = note;
+            }
+            done
+        }
+        (CheckLevel::Ok, Some(programs)) => result(19, CheckLevel::Warning, Some(programs)),
+        (level, Some(programs)) => {
+            let detail = match detail {
+                Some(detail) => format!("{detail}; {programs}"),
+                None => programs,
+            };
+            result(19, level, Some(detail))
+        }
+        (level, None) => result(19, level, detail),
+    }
+}
+
+/// La parte del controllo 19 sull'isolamento: livello e dettaglio (da `ok`,
+/// la nota sull'ABI).
+fn scripts_isolation(scripts: &ScriptsCheckInput) -> (CheckLevel, Option<String>) {
     if !scripts.muspell_present {
-        return result(
-            19,
+        return (
             CheckLevel::Error,
             Some("Il programma muspell manca o non è eseguibile".to_string()),
         );
@@ -931,10 +979,7 @@ pub fn check_scripts(input: &CheckInput) -> CheckResult {
         if abi < 3 {
             note.push_str("; Landlock sotto l'ABI 3 non controlla truncate (lo copre seccomp)");
         }
-        // Il dettaglio resta nel risultato anche da `ok` (nota, non rimedio).
-        let mut done = result(19, CheckLevel::Ok, None);
-        done.remedy = note;
-        return done;
+        return (CheckLevel::Ok, Some(note));
     }
     let reason = scripts
         .probe
@@ -945,16 +990,14 @@ pub fn check_scripts(input: &CheckInput) -> CheckResult {
     // senza sonda il controllo non è verificabile.
     if scripts.scripts_unreadable {
         return if scripts.probe.is_some() {
-            result(
-                19,
+            (
                 CheckLevel::Error,
                 Some(format!(
                     "Gli script non possono girare ({reason}); uso degli script non verificabile: lettura da MongoDB non riuscita"
                 )),
             )
         } else {
-            result(
-                19,
+            (
                 CheckLevel::Warning,
                 Some(format!(
                     "non verificabile: {reason}; lettura da MongoDB non riuscita"
@@ -963,11 +1006,10 @@ pub fn check_scripts(input: &CheckInput) -> CheckResult {
         };
     }
     if scripts.scripts_total == 0 {
-        return result(19, CheckLevel::Ok, None);
+        return (CheckLevel::Ok, None);
     }
     if scripts.scripts_used > 0 {
-        result(
-            19,
+        (
             CheckLevel::Error,
             Some(format!(
                 "Gli script non possono girare ({reason}): {} script usati da passi falliscono con sandbox",
@@ -975,8 +1017,7 @@ pub fn check_scripts(input: &CheckInput) -> CheckResult {
             )),
         )
     } else {
-        result(
-            19,
+        (
             CheckLevel::Warning,
             Some(format!(
                 "Gli script non possono girare ({reason}); {} script salvati, nessuno usato da un passo",
@@ -1326,7 +1367,7 @@ async fn gather_common(
             VaultCheckInput::default()
         }
     };
-    let scripts = match gather_scripts(mongo).await {
+    let mut scripts = match gather_scripts(mongo).await {
         Some((scripts_total, scripts_used)) => ScriptsCheckInput {
             scripts_total,
             scripts_used,
@@ -1339,6 +1380,10 @@ async fn gather_common(
             ..ScriptsCheckInput::default()
         },
     };
+    match gather_missing_programs(mongo).await {
+        Some(missing) => scripts.missing_programs = missing,
+        None => scripts.approvals_unreadable = true,
+    }
     let (weak, weak_failed) = weak_passwords(mongo).await;
     if weak_failed {
         unverifiable.push((7, READ_FAILED.to_string()));
@@ -1422,6 +1467,34 @@ pub async fn gather_scripts(mongo: &MongoContext) -> Option<(u64, u64)> {
         }
     }
     Some((total, used))
+}
+
+/// I record `approved` il cui file non passa i controlli di ogni `exec`
+/// ([`crate::scripts::program::verify_program`], P4, P21), come «tenant
+/// script nome» in ordine; `None` se le approvazioni non si leggono (dettaglio
+/// a `debug`). Nessuna impronta: un `stat` per file.
+pub async fn gather_missing_programs(mongo: &MongoContext) -> Option<Vec<String>> {
+    let records = yggdrasil_heimdall::exec_approvals::approved_records(&mongo.control())
+        .await
+        .map_err(|error| {
+            tracing::warn!("controllo script: approvazioni exec non lette");
+            tracing::debug!("controllo script: lettura delle approvazioni exec: {error}");
+        })
+        .ok()?;
+    let mut missing = Vec::new();
+    for record in records {
+        if crate::scripts::program::verify_program(&record.request)
+            .await
+            .is_err()
+        {
+            missing.push(format!(
+                "{} {} {}",
+                record.tenant, record.script_name, record.exec_name
+            ));
+        }
+    }
+    missing.sort();
+    Some(missing)
 }
 
 /// Gli script di un tenant e quanti ne usano i passi; l'errore è già nel log.

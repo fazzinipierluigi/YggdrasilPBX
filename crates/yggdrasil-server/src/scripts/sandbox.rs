@@ -22,7 +22,8 @@ use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
 use yggdrasil_heimdall::limits::{
-    MAX_SCRIPT_HTTP_REQUESTS, MAX_SCRIPT_LOG_LINES, SCRIPT_HEAP_MB, SCRIPT_STACK_KB,
+    MAX_SCRIPT_EXEC_PER_RUN, MAX_SCRIPT_HTTP_REQUESTS, MAX_SCRIPT_LOG_LINES, SCRIPT_HEAP_MB,
+    SCRIPT_STACK_KB,
 };
 use yggdrasil_sandbox::client::ScriptChild;
 use yggdrasil_sandbox::proto::{
@@ -111,8 +112,8 @@ pub(crate) fn child_limits() -> ChildLimits {
         heap_mb: SCRIPT_HEAP_MB,
         stack_kb: SCRIPT_STACK_KB,
         max_http: u32::try_from(MAX_SCRIPT_HTTP_REQUESTS).unwrap_or(u32::MAX),
-        // `exec` arriva col pezzo 4b: nessun programma in 4a.
-        max_exec: 0,
+        // Il server conta di nuovo ogni messaggio `exec` (P17).
+        max_exec: u32::try_from(MAX_SCRIPT_EXEC_PER_RUN).unwrap_or(u32::MAX),
         max_log_lines: u32::try_from(MAX_SCRIPT_LOG_LINES).unwrap_or(u32::MAX),
     }
 }

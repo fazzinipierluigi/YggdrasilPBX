@@ -14,8 +14,10 @@
 //!    prima della corsa;
 //! 5. scrive `init` e non scrive altro finché `ready` non conferma Landlock
 //!    (ABI ≥ 1), seccomp e `no_new_privs`;
-//! 6. media `http` ([`crate::scripts::mediate`]), risponde `not_granted` a
-//!    ogni `exec` (pezzo 4b), raccoglie `log`; maschera righe, errori e
+//! 6. media `http` ([`crate::scripts::mediate`]) ed `exec` (pezzo 4b,
+//!    [`crate::scripts::exec`]: conteggio, `stdin`, nome, stato del record
+//!    per la coppia della corsa, argomenti, sonda, controlli sul file, tempo,
+//!    limitatore, `muspell exec`), raccoglie `log`; maschera righe, errori e
 //!    `vars` con ogni credenziale risolta nella corsa;
 //! 7. si ferma poco prima del tempo del passo: oltre, uccide il gruppo
 //!    (`http` blocca `muspell` in lettura, fuori dall'interruzione di QuickJS
@@ -24,8 +26,9 @@
 //! Ogni via d'uscita uccide il gruppo: il tempo del passo qui, la caduta del
 //! futuro (tempo complessivo, riaggancio) e il panico del task con il `Drop`
 //! di [`ScriptChild`]. Nel log solo tenant, id e revisione dello script,
-//! esito, durata e numero di richieste; stderr di `muspell` a `debug`,
-//! mascherato, al più 16 KiB.
+//! esito, durata, numero di richieste e di `exec`; stderr di `muspell` a
+//! `debug`, mascherato, al più 16 KiB. Di un `exec` mai argomenti, `stdin`
+//! né uscite, né nel log né nel registro (solo i byte di `stdout`).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -35,21 +38,30 @@ use futures::future::BoxFuture;
 use mongodb::Database;
 use mongodb::bson::oid::ObjectId;
 use yggdrasil_heimdall::error::StepErrorCode;
+use yggdrasil_heimdall::exec_rules::request_sha256;
 use yggdrasil_heimdall::limits::{
-    MAX_SCRIPT_HTTP_REQUESTS, MAX_SCRIPT_LOG_CHARS, MAX_SCRIPT_LOG_LINES, MAX_SCRIPT_RESULT_BYTES,
-    SCRIPT_EXIT_GRACE_MS,
+    MAX_EXEC_STDIN, MAX_SCRIPT_EXEC_PER_RUN, MAX_SCRIPT_HTTP_REQUESTS, MAX_SCRIPT_LOG_CHARS,
+    MAX_SCRIPT_LOG_LINES, MAX_SCRIPT_RESULT_BYTES, SCRIPT_EXIT_GRACE_MS,
 };
 use yggdrasil_heimdall::ports::{ScriptFailure, ScriptOutcome, ScriptPort, ScriptRun, SecretPort};
-use yggdrasil_heimdall::runs::{ScriptErrorRecord, ScriptLogRecord, ScriptRecord};
+use yggdrasil_heimdall::runs::{
+    ScriptErrorRecord, ScriptExecRecord, ScriptLogRecord, ScriptRecord,
+};
 use yggdrasil_heimdall::scripts::{Script, find_script};
 use yggdrasil_sandbox::client::{ClientError, ExitInfo, ScriptChild};
 use yggdrasil_sandbox::frame::FrameError;
 use yggdrasil_sandbox::proto::{
-    ChildMsg, ErrorKind, Init, Language, LogLevel, Mode, PROTOCOL_VERSION, ReplyError, ServerMsg,
+    ChildMsg, ErrorKind, ExecResponse, Init, Language, LogLevel, Mode, PROTOCOL_VERSION,
+    ReplyError, ServerMsg,
 };
 
 use crate::scripts::ScriptsShared;
+use crate::scripts::exec::{
+    EXEC_MARGIN, ExecApprovalSource, ExecCode, LIMITER_WAIT, MIN_EXEC_TIME, authorize, check_name,
+    launch,
+};
 use crate::scripts::mediate::{HttpAsk, Mediator};
+use crate::scripts::program::verify_program;
 use crate::scripts::sandbox::child_limits;
 use crate::webhooks::WebhooksShared;
 
@@ -62,6 +74,8 @@ const STDERR_CAP: usize = 16 * 1024;
 const STDERR_WAIT: Duration = Duration::from_millis(200);
 /// Caratteri del messaggio d'errore dello script nel registro.
 const MAX_ERROR_CHARS: usize = 512;
+/// Caratteri del nome di una richiesta `exec` nel registro.
+const MAX_EXEC_NAME_CHARS: usize = 64;
 
 /// Dove `ServerScripts` legge gli script del tenant.
 pub trait ScriptSource: Send + Sync {
@@ -95,6 +109,10 @@ pub struct ServerScripts {
     pub source: Arc<dyn ScriptSource>,
     pub secrets: Arc<dyn SecretPort>,
     pub webhooks: WebhooksShared,
+    /// Stato delle approvazioni `exec` (pezzo 4b).
+    pub approvals: Arc<dyn ExecApprovalSource>,
+    /// Fuso IANA del tenant, già validato: `TZ` dei programmi (P18).
+    pub timezone: String,
 }
 
 impl ScriptPort for ServerScripts {
@@ -158,7 +176,6 @@ impl ServerScripts {
             outcome,
             duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
             requests,
-            // Nessun `exec` concesso nella 4a.
             exec = record.exec.len(),
             "script: passo eseguito"
         );
@@ -217,9 +234,23 @@ impl ServerScripts {
 
         let mut mediator =
             Mediator::new(&self.webhooks, &self.tenant, &script, self.secrets.as_ref());
+        let mut execs = ExecContext {
+            ports: self,
+            script_id: script.id.to_hex(),
+            stop_at,
+            sent: 0,
+        };
         let end = tokio::time::timeout_at(
             tokio::time::Instant::from_std(stop_at),
-            converse(&mut child, &mut mediator, &script, request, stop_at, record),
+            converse(
+                &mut child,
+                &mut mediator,
+                &mut execs,
+                &script,
+                request,
+                stop_at,
+                record,
+            ),
         )
         .await;
         *requests = mediator.sent();
@@ -391,6 +422,7 @@ fn accept(
 async fn converse(
     child: &mut ScriptChild,
     mediator: &mut Mediator<'_>,
+    execs: &mut ExecContext<'_>,
     script: &Script,
     request: &ScriptRun,
     stop_at: Instant,
@@ -408,7 +440,7 @@ async fn converse(
         outputs: request.outputs.clone(),
         destinations: request.destinations.clone(),
         http_grants: script.credentials.iter().map(|c| c.name.clone()).collect(),
-        exec_grants: Vec::new(),
+        exec_grants: script.exec.iter().map(|e| e.name.clone()).collect(),
         exec: None,
     });
     if child.send(&init).await.is_err() {
@@ -496,17 +528,69 @@ async fn converse(
                     Err(_) => return End::Broken,
                 }
             }
-            ChildMsg::Exec { id, .. } => {
-                // Pezzo 4b: nessun programma si lancia in 4a.
-                let reply = ServerMsg::ExecReply {
-                    id,
-                    ok: None,
-                    err: Some(ReplyError {
-                        code: "not_granted".to_string(),
-                    }),
+            ChildMsg::Exec {
+                id,
+                grant,
+                args,
+                stdin,
+            } => {
+                let started = Instant::now();
+                let reply = execs.exec(script, &grant, args, stdin).await;
+                let mut entry = ScriptExecRecord {
+                    name: truncate_chars(&grant, MAX_EXEC_NAME_CHARS),
+                    exit: None,
+                    signal: None,
+                    timed_out: false,
+                    stdout_bytes: 0,
+                    duration_ms: i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX),
+                    error: None,
                 };
-                if child.send(&reply).await.is_err() {
-                    return End::Broken;
+                let (ok, err) = match reply {
+                    Ok(response) => {
+                        entry.exit = response.exit;
+                        entry.signal = response.signal;
+                        entry.timed_out = response.timed_out;
+                        entry.stdout_bytes =
+                            u32::try_from(response.stdout.len()).unwrap_or(u32::MAX);
+                        (Some(response), None)
+                    }
+                    Err(code) => {
+                        entry.error = Some(code.as_str().to_string());
+                        (None, Some(code))
+                    }
+                };
+                if record.exec.len() < MAX_SCRIPT_EXEC_PER_RUN {
+                    record.exec.push(entry);
+                }
+                let sent = child
+                    .send(&ServerMsg::ExecReply {
+                        id,
+                        ok,
+                        err: err.map(|code| ReplyError {
+                            code: code.as_str().to_string(),
+                        }),
+                    })
+                    .await;
+                match sent {
+                    Ok(()) => {}
+                    // Non accade con i tetti di 64 KiB e 16 KiB (al più ×6 in
+                    // JSON); in ogni caso lo script riceve `limit`.
+                    Err(ClientError::Frame(FrameError::TooLarge)) => {
+                        if let Some(last) = record.exec.last_mut() {
+                            last.error = Some(ExecCode::Limit.as_str().to_string());
+                        }
+                        let reply = ServerMsg::ExecReply {
+                            id,
+                            ok: None,
+                            err: Some(ReplyError {
+                                code: ExecCode::Limit.as_str().to_string(),
+                            }),
+                        };
+                        if child.send(&reply).await.is_err() {
+                            return End::Broken;
+                        }
+                    }
+                    Err(_) => return End::Broken,
                 }
             }
             ChildMsg::Log { level, text } => {
@@ -537,12 +621,14 @@ async fn converse(
                     ErrorKind::Memory => (StepErrorCode::Memory, "memory"),
                     ErrorKind::Interrupted => (StepErrorCode::Timeout, "interrupted"),
                     ErrorKind::Sandbox => (StepErrorCode::Sandbox, "sandbox"),
-                    // Solo il lanciatore `muspell exec` lo manda (Task 6):
-                    // da `muspell run` non arriva, se arriva è isolamento
-                    // non affidabile.
-                    ErrorKind::ExecMissing => (StepErrorCode::Sandbox, "sandbox"),
+                    // Solo il lanciatore `muspell exec` lo manda, e lì
+                    // diventa `ExecError` `exec_missing` ([`launch`]): da
+                    // `muspell run` è un protocollo violato.
+                    ErrorKind::ExecMissing => {
+                        return End::Protocol("protocollo violato: exec_missing da muspell run");
+                    }
                 };
-                let hidden = matches!(kind, ErrorKind::Sandbox | ErrorKind::ExecMissing);
+                let hidden = matches!(kind, ErrorKind::Sandbox);
                 let message =
                     (!hidden).then(|| truncate_chars(&mediator.mask(&message), MAX_ERROR_CHARS));
                 fail(record, code, name, message, line);
@@ -552,6 +638,100 @@ async fn converse(
                 return End::Protocol("protocollo violato: messaggio fuori sequenza");
             }
         }
+    }
+}
+
+/// Quello che serve agli `exec` di una corsa: la porta (tenant, stato degli
+/// script, approvazioni, fuso), lo script letto all'inizio del passo (P15),
+/// la fine della corsa e il conteggio dei messaggi (P17).
+struct ExecContext<'a> {
+    ports: &'a ServerScripts,
+    script_id: String,
+    stop_at: Instant,
+    sent: usize,
+}
+
+impl ExecContext<'_> {
+    /// Un messaggio `exec`, nell'ordine dei controlli: conteggio (P17),
+    /// `stdin`, nome, stato del record per la coppia della corsa (P15),
+    /// argomenti, sonda, controlli sul file (P4), tempo e limitatore (P14),
+    /// poi `muspell exec`.
+    async fn exec(
+        &mut self,
+        script: &Script,
+        grant: &str,
+        args: Vec<String>,
+        stdin: Option<String>,
+    ) -> Result<ExecResponse, ExecCode> {
+        let ports = self.ports;
+        let tenant = ports.tenant.as_str();
+        self.sent += 1;
+        if self.sent > MAX_SCRIPT_EXEC_PER_RUN {
+            return Err(ExecCode::Limit);
+        }
+        let stdin = stdin.unwrap_or_default();
+        // Lo stato si legge solo per un nome dello script e uno `stdin` nei
+        // limiti: gli altri casi falliscono comunque in `authorize`.
+        let status = match script.exec.iter().find(|request| request.name == grant) {
+            Some(request) if stdin.len() <= MAX_EXEC_STDIN => ports
+                .approvals
+                .status(
+                    tenant,
+                    &self.script_id,
+                    grant,
+                    &script.code_sha256,
+                    &request_sha256(request),
+                )
+                .await
+                // Lettura fallita: nessuna approvazione confermata.
+                .unwrap_or(None),
+            _ => None,
+        };
+        let request = authorize(script, grant, &args, stdin.len(), status)?;
+        // Fail closed: senza una sonda riuscita nessun lanciatore.
+        if !ports.scripts.sandbox.status().available {
+            return Err(ExecCode::Sandbox);
+        }
+        let plan = verify_program(request).await.map_err(|check| {
+            tracing::warn!(
+                tenant,
+                script = %self.script_id,
+                exec = %request.name,
+                check = check_name(check),
+                "script: exec non avviato, programma non conforme (exec_missing)"
+            );
+            ExecCode::ExecMissing
+        })?;
+        let deadline = self
+            .stop_at
+            .checked_sub(EXEC_MARGIN)
+            .unwrap_or(self.stop_at);
+        let now = Instant::now();
+        if deadline.saturating_duration_since(now) < MIN_EXEC_TIME {
+            return Err(ExecCode::Timeout);
+        }
+        let wait_until = deadline.min(now + LIMITER_WAIT);
+        let Some(_permit) = ports.scripts.limiter.acquire(tenant, wait_until).await else {
+            return Err(ExecCode::Limit);
+        };
+        let result = launch(
+            ports.scripts.sandbox.muspell(),
+            plan,
+            args,
+            stdin,
+            &ports.timezone,
+            deadline,
+        )
+        .await;
+        if matches!(result, Err(ExecCode::ExecMissing)) {
+            tracing::warn!(
+                tenant,
+                script = %self.script_id,
+                exec = %request.name,
+                "script: exec non avviato, file del programma cambiato dopo il controllo (exec_missing)"
+            );
+        }
+        result
     }
 }
 
