@@ -8,6 +8,7 @@ use crate::config_v1::capture_logs;
 
 use std::collections::HashMap;
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -481,7 +482,21 @@ async fn exec_cannot_signal_or_steal_from_server() {
     let data = data_dir();
     let shared = probed(data.path()).await;
     let pid = std::process::id();
-    let line = format!("kill -0 {pid}; echo $?; kill -0 -{pid}; echo $?; kill -0 -1; echo $?");
+    // Un bersaglio vivo dello stesso utente, capo del proprio gruppo: senza
+    // seccomp `kill -0` riuscirebbe su pid e gruppo.
+    let mut target = std::process::Command::new("/usr/bin/sleep")
+        .arg("30")
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let other = target.id();
+    // SAFETY: `kill` con segnale 0 verso il processo appena avviato dal test.
+    assert_eq!(unsafe { libc::kill(other as i32, 0) }, 0);
+    // SAFETY: come sopra, verso il suo gruppo.
+    assert_eq!(unsafe { libc::kill(-(other as i32), 0) }, 0);
+    let line = format!(
+        "kill -0 {pid}; echo $?; kill -0 {other}; echo $?; kill -0 -{other}; echo $?; kill -0 -1; echo $?; kill -0 $$; echo $?"
+    );
     let g = grant("segnale", "/bin/sh", vec![lit("-c"), lit(&line)], &[]);
     let s = script(&calls_code(&json!([["segnale", ["-c", line]]])), vec![g]);
     let outcome = run(
@@ -491,10 +506,44 @@ async fn exec_cannot_signal_or_steal_from_server() {
         STEP,
     )
     .await;
+    let _ = target.kill();
+    let _ = target.wait();
     let r = results(&outcome);
     let statuses: Vec<&str> = r[0]["stdout"].as_str().unwrap().lines().collect();
-    assert_eq!(statuses.len(), 3, "{r:?}");
-    assert!(statuses.iter().all(|s| *s != "0"), "{r:?}");
+    // Negati server, processo altrui, gruppo altrui e tutti; ammesso sé stesso.
+    assert_eq!(statuses, ["1", "1", "1", "1", "0"], "{r:?}");
+    assert!(
+        r[0]["stderr"]
+            .as_str()
+            .unwrap()
+            .contains("Operation not permitted"),
+        "{r:?}"
+    );
+}
+
+/// Un discendente staccato (pipe chiuse, capo uscito) muore con l'`exec`:
+/// il gruppo si uccide prima di raccogliere il capo.
+#[tokio::test]
+async fn detached_child_dies_with_the_exec() {
+    let data = data_dir();
+    let shared = probed(data.path()).await;
+    let mark = "STACCATO-MARCATORE-4f2c19";
+    // Solo comandi interni: Landlock `exec` non lascia lanciare altri file.
+    let line = format!("( while :; do :; done ) >/dev/null 2>&1 </dev/null & echo ok; : {mark}");
+    let g = grant("stacca", "/bin/sh", vec![lit("-c"), lit(&line)], &[]);
+    let s = script(&calls_code(&json!([["stacca", ["-c", line]]])), vec![g]);
+    let outcome = run(
+        &shared,
+        &s,
+        Arc::new(FakeApprovals::all(ApprovalStatus::Approved)),
+        STEP,
+    )
+    .await;
+    let r = results(&outcome);
+    assert_eq!(r[0]["stdout"], "ok\n", "{r:?}");
+    assert_eq!(r[0]["timed_out"], false, "{r:?}");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(processes_with(mark), Vec::<i32>::new());
 }
 
 #[tokio::test]

@@ -93,6 +93,35 @@ async fn drain_capped<R: AsyncRead + Unpin>(
     }
 }
 
+/// Intervallo dei controlli sulla fine del capo in [`ScriptChild::wait_exit`]
+/// e [`ScriptChild::collect_exec`].
+const LEADER_POLL: Duration = Duration::from_millis(5);
+
+/// `true` se il processo `pid` (figlio nostro) è finito, senza raccoglierlo.
+/// Un errore di `waitid` (nessun figlio con quel pid) vale come finito.
+fn leader_exited_now(pid: u32) -> bool {
+    let id: libc::id_t = pid;
+    // SAFETY: `siginfo_t` è una struttura C: tutti zero è un valore valido.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    // SAFETY: `info` è valida per la scrittura; WNOWAIT lascia il processo
+    // raccoglibile, WNOHANG non blocca.
+    let rc = unsafe {
+        libc::waitid(
+            libc::P_PID,
+            id,
+            &mut info,
+            libc::WEXITED | libc::WNOWAIT | libc::WNOHANG,
+        )
+    };
+    if rc != 0 {
+        return true;
+    }
+    // SAFETY: dopo un `waitid` riuscito `si_pid` è letto dal campo del
+    // figlio; 0 se nessun figlio è cambiato di stato.
+    let child = unsafe { info.si_pid() };
+    child != 0
+}
+
 fn exit_info(status: &std::process::ExitStatus) -> ExitInfo {
     ExitInfo {
         code: status.code(),
@@ -166,8 +195,9 @@ impl ScriptChild {
     }
 
     /// `kill(-pgid, SIGKILL)`: uccide il processo e ogni suo discendente
-    /// rimasto nel gruppo. Ripetibile; nessun effetto dopo che `wait_exit`
-    /// ha raccolto il processo.
+    /// rimasto nel gruppo. Ripetibile; nessun effetto dopo che `wait_exit` o
+    /// `collect_exec` hanno raccolto il processo (lo fanno sempre dopo aver
+    /// ucciso il gruppo).
     pub fn kill_group(&mut self) {
         if self.reaped {
             return;
@@ -179,21 +209,43 @@ impl ScriptChild {
         }
     }
 
-    /// Attende l'uscita al più per `limit`; poi uccide il gruppo e attende
-    /// la fine.
+    /// Attende l'uscita al più per `limit`; poi uccide **sempre** il gruppo
+    /// e solo dopo raccoglie il processo: un discendente rimasto nel gruppo
+    /// non sopravvive al capo uscito da solo.
     pub async fn wait_exit(&mut self, limit: Duration) -> ExitInfo {
-        let status = match tokio::time::timeout(limit, self.child.wait()).await {
-            Ok(status) => status,
-            Err(_) => {
-                self.kill_group();
-                self.child.wait().await
-            }
+        let until = tokio::time::Instant::now() + limit;
+        self.leader_exited(until).await;
+        self.kill_group();
+        self.reap().await
+    }
+
+    /// Attende la fine del capo **senza raccoglierlo**, al più fino a
+    /// `until`: `true` se è finito. Finché il capo è uno zombie non raccolto
+    /// il numero del gruppo non si riusa, quindi `kill(-pgid)` dopo è sicuro.
+    /// `waitid(P_PID, …, WEXITED | WNOWAIT | WNOHANG)` a intervalli brevi.
+    async fn leader_exited(&self, until: tokio::time::Instant) -> bool {
+        let Some(pid) = self.child.id() else {
+            return true;
         };
-        if status.is_ok() {
-            self.reaped = true;
+        loop {
+            if leader_exited_now(pid) {
+                return true;
+            }
+            let now = tokio::time::Instant::now();
+            if now >= until {
+                return false;
+            }
+            tokio::time::sleep_until(until.min(now + LEADER_POLL)).await;
         }
-        match status {
-            Ok(status) => exit_info(&status),
+    }
+
+    /// Raccoglie il processo (dopo `kill_group`) e segna `reaped`.
+    async fn reap(&mut self) -> ExitInfo {
+        match self.child.wait().await {
+            Ok(status) => {
+                self.reaped = true;
+                exit_info(&status)
+            }
             Err(_) => ExitInfo {
                 code: None,
                 signal: None,
@@ -204,8 +256,9 @@ impl ScriptChild {
     /// Raccoglie l'uscita di un programma del modo `exec` (dopo `ready`):
     /// legge stdout e stderr in parallelo fino alla chiusura di entrambi,
     /// tiene al più `stdout_cap`/`stderr_cap` byte e scarta il resto, poi
-    /// attende l'uscita. Alla scadenza (`deadline`) uccide il gruppo e dà
-    /// `timed_out`. Chiude prima la pipe dei messaggi del server.
+    /// attende la fine del capo senza raccoglierlo, uccide il gruppo (anche i
+    /// discendenti staccati) e solo allora lo raccoglie. Alla scadenza
+    /// (`deadline`) dà `timed_out`. Chiude prima la pipe dei messaggi del server.
     pub async fn collect_exec(
         &mut self,
         stdout_cap: usize,
@@ -229,31 +282,13 @@ impl ScriptChild {
         let truncated = out_cut || err_cut;
         self.stdout = None;
         self.stderr = None;
-        let status = if timed_out {
-            None
-        } else {
-            tokio::time::timeout_at(deadline, self.child.wait())
-                .await
-                .ok()
-        };
-        let status = match status {
-            Some(status) => status,
-            None => {
-                timed_out = true;
-                self.kill_group();
-                self.child.wait().await
-            }
-        };
-        let exit = match status {
-            Ok(status) => {
-                self.reaped = true;
-                exit_info(&status)
-            }
-            Err(_) => ExitInfo {
-                code: None,
-                signal: None,
-            },
-        };
+        if !timed_out && !self.leader_exited(deadline).await {
+            timed_out = true;
+        }
+        // Sempre prima della raccolta: anche un discendente staccato (pipe
+        // chiuse, capo uscito) muore con il gruppo.
+        self.kill_group();
+        let exit = self.reap().await;
         ExecOutput {
             stdout,
             stderr,
@@ -332,32 +367,42 @@ mod tests {
         assert_eq!(live_members(pgid), Vec::<i32>::new());
     }
 
-    /// Dopo che `wait_exit` ha raccolto il processo, il numero del gruppo
-    /// può essere riusato: `Drop` non deve più mandare `kill(-pgid)`. Il
-    /// `sleep` rimasto nel gruppo (tenuto vivo apposta) lo dimostra.
+    /// Il capo esce lasciando un figlio nel gruppo: `wait_exit` uccide il
+    /// gruppo prima di raccogliere il capo (finché il capo è uno zombie il
+    /// numero del gruppo non si riusa), poi `Drop` non manda più segnali.
     #[tokio::test]
-    async fn drop_after_reap_does_not_kill_the_group() {
+    async fn wait_exit_kills_the_group_before_reaping() {
         let mut child = sh("sleep 30 & exit 0");
         let pgid = child.pgid().unwrap();
         let info = child.wait_exit(Duration::from_secs(5)).await;
         assert_eq!(info.code, Some(0));
         let started = Instant::now();
-        while live_members(pgid).is_empty() && started.elapsed() < Duration::from_secs(5) {
+        while !live_members(pgid).is_empty() && started.elapsed() < Duration::from_secs(1) {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        assert_eq!(live_members(pgid).len(), 1, "sleep non avviato");
+        assert_eq!(live_members(pgid), Vec::<i32>::new());
         drop(child);
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        let survivors = live_members(pgid);
-        // Pulizia: il gruppo esiste ancora (il `sleep` lo tiene), il numero
-        // non è stato riusato.
-        // SAFETY: segnale al gruppo creato da questo test.
-        unsafe { libc::kill(-pgid, libc::SIGKILL) };
-        assert_eq!(
-            survivors.len(),
-            1,
-            "Drop ha ucciso il gruppo dopo la raccolta"
-        );
+    }
+
+    /// Un figlio staccato (pipe chiuse, capo uscito) non sopravvive a
+    /// `collect_exec`, che non scade e riporta l'uscita del capo.
+    #[tokio::test]
+    async fn collect_exec_kills_detached_children() {
+        let mut child = sh("sleep 30 >/dev/null 2>&1 </dev/null & echo ok; exit 5");
+        let pgid = child.pgid().unwrap();
+        let started = Instant::now();
+        let out = child
+            .collect_exec(64 * 1024, 16 * 1024, started + Duration::from_secs(10))
+            .await;
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert!(!out.timed_out);
+        assert_eq!(out.stdout, b"ok\n");
+        assert_eq!(out.exit.code, Some(5));
+        let started = Instant::now();
+        while !live_members(pgid).is_empty() && started.elapsed() < Duration::from_secs(1) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(live_members(pgid), Vec::<i32>::new());
     }
 
     #[tokio::test]
