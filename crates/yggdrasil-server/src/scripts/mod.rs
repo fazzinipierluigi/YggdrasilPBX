@@ -16,8 +16,10 @@
 //! confermato Landlock, seccomp e `no_new_privs`; nessuna chiave di
 //! configurazione, variabile d'ambiente o feature salta l'isolamento.
 
+pub mod exec;
 pub mod limiter;
 pub(crate) mod mediate;
+pub mod program;
 pub mod sandbox;
 
 use limiter::ScriptLimiter;

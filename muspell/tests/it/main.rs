@@ -7,6 +7,7 @@
 //! regolare ucciderebbe il figlio con SIGXFSZ).
 
 mod escape;
+mod exec;
 mod js;
 
 use std::collections::BTreeMap;
@@ -120,6 +121,7 @@ pub fn init(mode: Mode, code: &str) -> Init {
         destinations: Vec::new(),
         http_grants: Vec::new(),
         exec_grants: Vec::new(),
+        exec: None,
     }
 }
 

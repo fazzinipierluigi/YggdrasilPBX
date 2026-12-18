@@ -151,6 +151,9 @@ pub const DYNAMIC_ROUTE_DELETE: &str = "dynamic_route.delete";
 pub const SCRIPT_CREATE: &str = "script.create";
 pub const SCRIPT_UPDATE: &str = "script.update";
 pub const SCRIPT_DELETE: &str = "script.delete";
+/// Richiesta `exec` creata o riportata a `pending` (pezzo 4b, §16.1): il
+/// soggetto è `<script> <nome>`, mai percorsi, argomenti né motivo.
+pub const SCRIPT_EXEC_REQUEST: &str = "script.exec_request";
 
 /// Webhook delle applicazioni (Fase 4, pezzo 9, spec §16): il soggetto è
 /// `<nome app>: <id webhook> (<origine dell'URL>)`; per [`WEBHOOK_UPDATE`]
@@ -297,6 +300,7 @@ mod tests {
         assert_eq!(SCRIPT_CREATE, "script.create");
         assert_eq!(SCRIPT_UPDATE, "script.update");
         assert_eq!(SCRIPT_DELETE, "script.delete");
+        assert_eq!(SCRIPT_EXEC_REQUEST, "script.exec_request");
     }
 
     #[test]

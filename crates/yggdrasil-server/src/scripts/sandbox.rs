@@ -299,6 +299,7 @@ async fn dialogue(child: &mut ScriptChild, paths: &[String]) -> Result<u8, &'sta
         destinations: Vec::new(),
         http_grants: Vec::new(),
         exec_grants: Vec::new(),
+        exec: None,
     });
     if child.send(&init).await.is_err() {
         return Err("muspell non ha accettato il messaggio iniziale");

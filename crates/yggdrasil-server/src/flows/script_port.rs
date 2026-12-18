@@ -409,6 +409,7 @@ async fn converse(
         destinations: request.destinations.clone(),
         http_grants: script.credentials.iter().map(|c| c.name.clone()).collect(),
         exec_grants: Vec::new(),
+        exec: None,
     });
     if child.send(&init).await.is_err() {
         return End::Broken;
@@ -536,9 +537,14 @@ async fn converse(
                     ErrorKind::Memory => (StepErrorCode::Memory, "memory"),
                     ErrorKind::Interrupted => (StepErrorCode::Timeout, "interrupted"),
                     ErrorKind::Sandbox => (StepErrorCode::Sandbox, "sandbox"),
+                    // Solo il lanciatore `muspell exec` lo manda (Task 6):
+                    // da `muspell run` non arriva, se arriva è isolamento
+                    // non affidabile.
+                    ErrorKind::ExecMissing => (StepErrorCode::Sandbox, "sandbox"),
                 };
-                let message = (kind != ErrorKind::Sandbox)
-                    .then(|| truncate_chars(&mediator.mask(&message), MAX_ERROR_CHARS));
+                let hidden = matches!(kind, ErrorKind::Sandbox | ErrorKind::ExecMissing);
+                let message =
+                    (!hidden).then(|| truncate_chars(&mediator.mask(&message), MAX_ERROR_CHARS));
                 fail(record, code, name, message, line);
                 return End::Failed(code);
             }

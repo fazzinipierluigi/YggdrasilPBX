@@ -52,6 +52,7 @@ pub mod ring_groups;
 pub mod roles;
 pub mod routes;
 pub mod schedules;
+pub mod script_approvals;
 pub mod scripts;
 pub mod secretary;
 pub mod security;

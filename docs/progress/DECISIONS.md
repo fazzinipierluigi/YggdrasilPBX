@@ -584,3 +584,56 @@
     (non `openat`).
   - Avvio di `muspell probe` fino alla morte per SIGSYS: mediana circa 1 ms, 95° percentile
     1,6 ms: niente pool (spec §3).
+
+### Pezzo 4b — `ExecGrant` (addendum ad ADR-0008, 2026-12-18)
+
+- **Stato**: DECISA (Fase 5, pezzo 4b). Piano: `docs/superpowers/plans/2026-12-18-phase5-exec-grant.md`
+  (Ruling P1-P23); spec §16 e §31.
+- **Approvazioni nel database di controllo**: la collezione `script_exec_approvals` sta nel
+  database di controllo (incluso nel backup), dove il tenant non ha nessuna via di scrittura:
+  non può fabbricarsi un'approvazione. Il tenant crea solo record `pending` e li porta a
+  `superseded` o `withdrawn`; solo la sessione della piattaforma li porta a `approved`,
+  `refused`, `revoked`. Indice unico su (`tenant`, `script_id`, `exec_name`, `code_sha256`,
+  `request_sha256`) e indice su `status`, in `SANDBOX_MIGRATIONS` (proprietario
+  `yggdrasil-sandbox`, versione 1; il codice sta in `yggdrasil-heimdall` perché
+  `yggdrasil-sandbox` è linkato da `muspell` e non deve dipendere da MongoDB: P1). L'azione
+  dell'audit di piattaforma è `script_exec.approve` / `.refuse` / `.revoke`, senza il prefisso
+  `platform.` della spec (§16.3), come ogni altra azione di `platform_audit` (P2).
+- **Decisione dell'utente (§16.6): nessun blocco sull'impronta del file.** L'approvazione vale
+  per percorso, argomenti ammessi, codice e richiesta. Un aggiornamento del pacchetto del
+  programma non la ferma; `sha256_at_approval` è solo informativo, mostrato accanto
+  all'impronta attuale. Un file sparito o non più conforme ai controlli strutturali fa fallire
+  la corsa con `exec_missing` (P4). Questa scelta prevale su ogni riga più vecchia della spec.
+- **Lanciatore `muspell exec`**: l'interprete JavaScript non ha mai `execve` (il profilo `run`
+  non cambia). Il server avvia un processo separato che apre i file con `O_PATH|O_NOFOLLOW`,
+  confronta `dev`/`ino` e proprietario con quelli del controllo (P5, TOCTOU), applica
+  `rlimit`, Landlock e seccomp, risponde `ready` ed esegue `execveat` sul descrittore.
+- **Profilo seccomp `exec` a lista negata** (P12): azione predefinita `Allow`, `EPERM` per
+  `socket`; `socketpair` con dominio ≠ `AF_UNIX`; `connect`, `bind`, `listen`, `accept`,
+  `accept4`; `ptrace`, `process_vm_readv`, `process_vm_writev`, `process_madvise`, `kcmp`,
+  `pidfd_open`, `pidfd_getfd`, `pidfd_send_signal`; `bpf`, `perf_event_open`, `keyctl`,
+  `add_key`, `request_key`; `mount`, `umount2`, `pivot_root`, `chroot`, `unshare`, `setns`,
+  `name_to_handle_at`, `open_by_handle_at`; `clone` con un flag `CLONE_NEW*`; `io_uring_setup`,
+  `io_uring_enter`, `io_uring_register`, `userfaultfd`, `kexec_load`, `kexec_file_load`,
+  `init_module`, `finit_module`, `delete_module`, `setsid`, `setpgid`, `migrate_pages`,
+  `move_pages`; `kill` con pid fuori da {proprio, 0, −proprio}; `tkill` con tid ≠ proprio;
+  `tgkill`, `rt_sigqueueinfo`, `rt_tgsigqueueinfo` con tgid ≠ proprio; `prlimit64`,
+  `sched_setaffinity`, `sched_setparam`, `sched_setscheduler`, `sched_setattr` con pid ≠ 0;
+  `setpriority` e `ioprio_set` con `who` ≠ 0. Un secondo filtro dà `ENOSYS` a `clone3`
+  (`seccompiler` ha una sola azione di corrispondenza per filtro). `pidfd_getfd` entra
+  nell'elenco perché, con lo stesso utente, ruberebbe i descrittori del server. Costo noto: un
+  programma che manda segnali ai propri figli per pid riceve `EPERM`.
+- **Landlock `exec`**: `Execute`+`ReadFile` solo per programma, interprete `#!` e caricatore
+  (`PT_INTERP`, sotto `/lib`, `/lib64`, `/usr/lib`, `/usr/lib64`: P3); lettura delle librerie di
+  sistema e dei pochi file di configurazione di base (`/etc/ld.so.cache`,
+  `/etc/ld-musl-x86_64.path`, `/etc/localtime`, …); `read_paths` approvati in sola lettura, mai
+  dentro né sopra le cartelle vietate (P6); `/dev/null` in lettura e scrittura; rete negata
+  (ABI ≥ 4). Il programma gira senza rete e senza file scrivibili.
+- **Conseguenze**: un processo in più per `exec` (il lanciatore); chi cerca il testo letterale
+  della spec per l'audit di piattaforma non lo trova (P2); un programma di terze parti che
+  manda segnali ai figli per pid non funziona; togliere e rimettere una richiesta chiede una
+  nuova approvazione (P9).
+- **Scartate**: il blocco sull'impronta del file (scelta dell'utente); un filtro seccomp a
+  lista ammessa (ogni programma di sistema richiederebbe un elenco proprio); risolvere i
+  percorsi per nome dentro il lanciatore (finestra TOCTOU: P5); scrivere le approvazioni nel
+  database del tenant (il tenant potrebbe falsificarle).

@@ -190,6 +190,10 @@ pub struct ScriptExecRecord {
     #[serde(default)]
     pub stdout_bytes: u32,
     pub duration_ms: i64,
+    /// Codice di `ExecError` se la richiesta è stata rifiutata o è fallita
+    /// (`not_granted`, `pending`, `exec_missing`, …; P17).
+    #[serde(default)]
+    pub error: Option<String>,
 }
 
 /// Una riga di `log` dello script, già mascherata.
@@ -912,6 +916,7 @@ mod tests {
                 timed_out: false,
                 stdout_bytes: 3,
                 duration_ms: 8,
+                error: None,
             }],
             logs: vec![ScriptLogRecord {
                 level: "info".into(),
@@ -928,5 +933,27 @@ mod tests {
         assert_eq!(script.get_str("sha").unwrap(), "0123456789ab");
         let back: StepRecord = bson::from_document(document).unwrap();
         assert_eq!(back.script, Some(record));
+    }
+
+    /// Un `exec` scritto prima del pezzo 4b (senza `error`) si legge con
+    /// `None`; il codice dell'errore va su BSON e torna uguale (P17).
+    #[test]
+    fn exec_record_error_defaults_none() {
+        let record = ScriptExecRecord {
+            name: "cancello".into(),
+            exit: None,
+            signal: None,
+            timed_out: false,
+            stdout_bytes: 0,
+            duration_ms: 1,
+            error: Some("pending".into()),
+        };
+        let mut document = bson::to_document(&record).unwrap();
+        assert_eq!(document.get_str("error"), Ok("pending"));
+        let back: ScriptExecRecord = bson::from_document(document.clone()).unwrap();
+        assert_eq!(back, record);
+        document.remove("error");
+        let old: ScriptExecRecord = bson::from_document(document).unwrap();
+        assert_eq!(old.error, None);
     }
 }

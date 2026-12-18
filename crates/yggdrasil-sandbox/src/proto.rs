@@ -77,6 +77,79 @@ pub struct Init {
     /// Nomi dei permessi di credenziale, mai i valori.
     pub http_grants: Vec<String>,
     pub exec_grants: Vec<String>,
+    /// Solo nel modo `exec`, e in quel modo con `code` vuoto (P11).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exec: Option<ExecSpec>,
+}
+
+/// Un file del programma con il `dev` e l'`ino` del controllo del server:
+/// il lanciatore lo apre `O_PATH|O_NOFOLLOW` e li confronta (P5).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PathRef {
+    pub path: String,
+    pub dev: u64,
+    pub ino: u64,
+}
+
+impl fmt::Debug for PathRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PathRef")
+            .field("dev", &self.dev)
+            .field("ino", &self.ino)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Interprete della riga `#!` del programma, con l'eventuale argomento.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InterpreterRef {
+    pub file: PathRef,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arg: Option<String>,
+}
+
+impl fmt::Debug for InterpreterRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("InterpreterRef")
+            .field("file", &self.file)
+            .field("arg", &self.arg.is_some())
+            .finish()
+    }
+}
+
+/// Programma da lanciare nel modo `exec` (P11).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExecSpec {
+    /// `argv[0]` come scritto (P5).
+    pub argv0: String,
+    pub exec: PathRef,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interpreter: Option<InterpreterRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script: Option<PathRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loader: Option<PathRef>,
+    pub args: Vec<String>,
+    pub env: Vec<(String, String)>,
+    pub stdin: String,
+    pub read_paths: Vec<PathRef>,
+}
+
+impl fmt::Debug for ExecSpec {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ExecSpec")
+            .field("interpreter", &self.interpreter.is_some())
+            .field("script", &self.script.is_some())
+            .field("loader", &self.loader.is_some())
+            .field("args", &self.args.len())
+            .field("env", &self.env.len())
+            .field("stdin_bytes", &self.stdin.len())
+            .field("read_paths", &self.read_paths.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl fmt::Debug for Init {
@@ -93,6 +166,7 @@ impl fmt::Debug for Init {
             .field("destinations", &self.destinations.len())
             .field("http_grants", &self.http_grants.len())
             .field("exec_grants", &self.exec_grants.len())
+            .field("exec", &self.exec)
             .finish()
     }
 }
@@ -133,6 +207,9 @@ pub struct ExecResponse {
     pub stdout: String,
     pub stderr: String,
     pub timed_out: bool,
+    /// `stdout` o `stderr` tagliati al limite (P16).
+    #[serde(default)]
+    pub truncated: bool,
 }
 
 impl fmt::Debug for ExecResponse {
@@ -143,6 +220,7 @@ impl fmt::Debug for ExecResponse {
             .field("stdout_bytes", &self.stdout.len())
             .field("stderr_bytes", &self.stderr.len())
             .field("timed_out", &self.timed_out)
+            .field("truncated", &self.truncated)
             .finish()
     }
 }
@@ -153,6 +231,9 @@ impl fmt::Debug for ExecResponse {
 /// tratta gli altri casi come errore di protocollo.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case", deny_unknown_fields)]
+// `init` è un solo messaggio per processo: la differenza di dimensione con le
+// risposte non costa nulla, mentre `Box` cambierebbe ogni chi costruisce `Init`.
+#[allow(clippy::large_enum_variant)]
 pub enum ServerMsg {
     Init(Init),
     HttpReply {
@@ -199,6 +280,8 @@ pub enum ErrorKind {
     Syntax,
     /// Isolamento non applicato (§10.2, punto 4): il server traduce `sandbox`.
     Sandbox,
+    /// Il file del programma non è più quello controllato dal server (P5).
+    ExecMissing,
 }
 
 /// Da `muspell` al server.
@@ -343,6 +426,49 @@ mod tests {
             destinations: vec!["umano".to_owned()],
             http_grants: vec!["crm".to_owned()],
             exec_grants: Vec::new(),
+            exec: None,
+        }
+    }
+
+    fn exec_spec() -> ExecSpec {
+        ExecSpec {
+            argv0: "/usr/local/bin/apri-varco".to_owned(),
+            exec: PathRef {
+                path: "/usr/local/bin/apri-varco".to_owned(),
+                dev: 2049,
+                ino: 131_077,
+            },
+            interpreter: Some(InterpreterRef {
+                file: PathRef {
+                    path: "/usr/bin/dash".to_owned(),
+                    dev: 2049,
+                    ino: 99,
+                },
+                arg: Some("-e".to_owned()),
+            }),
+            script: None,
+            loader: Some(PathRef {
+                path: "/usr/lib/ld-linux-x86-64.so.2".to_owned(),
+                dev: 2049,
+                ino: 7,
+            }),
+            args: vec!["--ARGOMENTO-X".to_owned(), "042".to_owned()],
+            env: vec![("TZ".to_owned(), "VALORE-AMBIENTE-X".to_owned())],
+            stdin: "STDIN-SEGRETO-X".to_owned(),
+            read_paths: vec![PathRef {
+                path: "/etc/apri-varco.conf".to_owned(),
+                dev: 2049,
+                ino: 55,
+            }],
+        }
+    }
+
+    fn exec_init() -> Init {
+        Init {
+            mode: Mode::Exec,
+            code: String::new(),
+            exec: Some(exec_spec()),
+            ..init()
         }
     }
 
@@ -373,9 +499,23 @@ mod tests {
                     stdout: "ok\n".to_owned(),
                     stderr: String::new(),
                     timed_out: false,
+                    truncated: false,
                 }),
                 err: None,
             },
+            ServerMsg::ExecReply {
+                id: 5,
+                ok: Some(ExecResponse {
+                    exit: None,
+                    signal: Some(9),
+                    stdout: "x".to_owned(),
+                    stderr: "e".to_owned(),
+                    timed_out: true,
+                    truncated: true,
+                }),
+                err: None,
+            },
+            ServerMsg::Init(exec_init()),
             ServerMsg::ExecReply {
                 id: 4,
                 ok: None,
@@ -439,6 +579,12 @@ mod tests {
             ChildMsg::Error {
                 kind: ErrorKind::Interrupted,
                 message: "interrotto".to_owned(),
+                line: None,
+                column: None,
+            },
+            ChildMsg::Error {
+                kind: ErrorKind::ExecMissing,
+                message: "file cambiato".to_owned(),
                 line: None,
                 column: None,
             },
@@ -506,6 +652,8 @@ mod tests {
                 "http_reply",
                 "http_reply",
                 "exec_reply",
+                "exec_reply",
+                "init",
                 "exec_reply"
             ]
         );
@@ -522,7 +670,7 @@ mod tests {
             tags,
             [
                 "ready", "ready", "http", "exec", "log", "result", "result", "error", "error",
-                "checked"
+                "error", "checked"
             ]
         );
         let err = serde_json::to_value(ChildMsg::Error {
@@ -572,5 +720,51 @@ mod tests {
                 assert!(!text.contains(secret), "{secret} in {text}");
             }
         }
+    }
+
+    #[test]
+    fn exec_spec_debug_hides_args_stdin_env() {
+        let text = format!("{:?}", ServerMsg::Init(exec_init()));
+        for secret in [
+            "--ARGOMENTO-X",
+            "042",
+            "VALORE-AMBIENTE-X",
+            "STDIN-SEGRETO-X",
+            "apri-varco",
+        ] {
+            assert!(!text.contains(secret), "{secret} in {text}");
+        }
+        let spec = format!("{:?}", exec_spec());
+        for secret in ["--ARGOMENTO-X", "VALORE-AMBIENTE-X", "STDIN-SEGRETO-X"] {
+            assert!(!spec.contains(secret), "{secret} in {spec}");
+        }
+        assert!(spec.contains("args"), "{spec}");
+        let reply = format!("{:?}", server_messages()[4]);
+        assert!(reply.contains("truncated"), "{reply}");
+    }
+
+    #[test]
+    fn execresponse_truncated_defaults_false() {
+        let old = r#"{"exit":0,"signal":null,"stdout":"","stderr":"","timed_out":false}"#;
+        let parsed: ExecResponse = serde_json::from_str(old).unwrap();
+        assert!(!parsed.truncated);
+        let json = serde_json::to_value(&parsed).unwrap();
+        assert_eq!(json["truncated"], false);
+        // `exec` assente in `init` si legge `None` e non si scrive.
+        let init_json = serde_json::to_value(ServerMsg::Init(init())).unwrap();
+        assert!(init_json.get("exec").is_none());
+        let back: ServerMsg = serde_json::from_value(init_json).unwrap();
+        assert_eq!(back, ServerMsg::Init(init()));
+        // Campi sconosciuti in `ExecSpec` e `PathRef` rifiutati.
+        let mut value = serde_json::to_value(ServerMsg::Init(exec_init())).unwrap();
+        value["exec"]["intruso"] = serde_json::Value::from(1);
+        assert!(serde_json::from_value::<ServerMsg>(value).is_err());
+        let mut value = serde_json::to_value(ServerMsg::Init(exec_init())).unwrap();
+        value["exec"]["exec"]["intruso"] = serde_json::Value::from(1);
+        assert!(serde_json::from_value::<ServerMsg>(value).is_err());
+        assert_eq!(
+            serde_json::to_value(ErrorKind::ExecMissing).unwrap(),
+            "exec_missing"
+        );
     }
 }

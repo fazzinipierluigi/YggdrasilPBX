@@ -11,6 +11,8 @@ pub mod concurrency;
 pub mod condition;
 pub mod engine;
 pub mod error;
+pub mod exec_approvals;
+pub mod exec_rules;
 pub mod exten;
 pub mod http;
 pub mod limits;

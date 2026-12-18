@@ -525,6 +525,7 @@ async fn check_dialogue(child: &mut ScriptChild, code: &str) -> Checked {
         destinations: Vec::new(),
         http_grants: Vec::new(),
         exec_grants: Vec::new(),
+        exec: None,
     });
     if child.send(&init).await.is_err() {
         return Checked::Broken;

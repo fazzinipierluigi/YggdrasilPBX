@@ -74,6 +74,7 @@ pub mod phones;
 pub mod platform;
 pub mod platform_backup;
 pub mod platform_provisioning;
+pub mod platform_scripts;
 pub mod platform_security;
 pub mod platform_sip_tls;
 pub mod platform_webhooks;
@@ -983,6 +984,7 @@ pub fn all_routes() -> impl Iterator<Item = &'static V1Route> {
         .chain(actuators::ROUTES)
         .chain(dynamic_routes::ROUTES)
         .chain(scripts::ROUTES)
+        .chain(platform_scripts::ROUTES)
         .chain(docs::ROUTES)
 }
 
@@ -1029,6 +1031,7 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
     document.merge(actuators::Doc::openapi());
     document.merge(dynamic_routes::Doc::openapi());
     document.merge(scripts::Doc::openapi());
+    document.merge(platform_scripts::Doc::openapi());
     document.info.version = env!("CARGO_PKG_VERSION").to_string();
     if let Some(components) = document.components.as_mut() {
         components.add_security_scheme(
