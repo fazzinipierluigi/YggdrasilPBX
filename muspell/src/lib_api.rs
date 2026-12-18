@@ -2,9 +2,16 @@
 //! `ExecError`. Nient'altro: niente `fetch`, `require`, `process`, `console`.
 //!
 //! La parte JavaScript ([`PRELUDE`]) gira prima del codice dello script e
-//! cattura le funzioni di base (`JSON.parse`, `Object.freeze`, …), così lo
-//! script non può cambiarne il comportamento sostituendole. Le funzioni native
-//! le arrivano come argomento e non finiscono mai fra i globali.
+//! cattura alcune funzioni di base (`JSON.parse`, `JSON.stringify`,
+//! `Object.freeze`, …), così sostituirle dopo non cambia il prelude. Non è
+//! una barriera: lo script può ancora cambiare i prototipi (`Array.prototype`,
+//! `String.prototype`, l'iteratore degli array) e quindi il comportamento del
+//! prelude **per sé stesso**. Nessuna garanzia dipende da qui: i conteggi
+//! (`max_http`, righe e lunghezza dei `log`) li tiene Rust, la richiesta arriva
+//! a Rust come JSON controllato con `deny_unknown_fields`, e il server valida
+//! ogni richiesta (permessi, limiti, URL, credenziali) come se venisse da un
+//! nemico. Le funzioni native arrivano al prelude come argomento e non
+//! finiscono mai fra i globali.
 //!
 //! `http.request` è sincrona: `muspell` scrive la cornice `http` e resta in
 //! lettura fino all'`http_reply` con lo stesso `id` (§9.3). Le credenziali sono
@@ -59,6 +66,10 @@ pub const PRELUDE: &str = r#"(function (natives) {
   const invalid = () => new HttpError("invalid_request");
   const isSet = (v) => v !== undefined && v !== null;
 
+  // Solo comodità: normalizza le opzioni nella forma che Rust si aspetta.
+  // `push`, `toLowerCase`, `toUpperCase` e gli iteratori sono quelli dei
+  // prototipi, che lo script può aver cambiato: i controlli veri sono in
+  // Rust (forma e conteggi) e nel server (tutto il resto).
   const request = (options) => {
     if (options === null || typeof options !== "object") throw invalid();
     const method = isSet(options.method) ? options.method : "GET";

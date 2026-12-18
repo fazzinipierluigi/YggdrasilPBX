@@ -135,6 +135,36 @@ fn infinite_loop_interrupted() {
     );
 }
 
+/// Scadenza nei lavori in coda: `await` senza fine e ciclo dentro un `.then`.
+#[test]
+fn async_loops_interrupted() {
+    let deadline_ms = 600;
+    for code in [
+        "async function main() { for (;;) await 0; }",
+        "function main() { return Promise.resolve().then(() => { for (;;) {} }); }",
+    ] {
+        let mut init = init(Mode::Run, code);
+        init.deadline_ms = deadline_ms;
+        let started = Instant::now();
+        let mut child = spawn(&["run"]);
+        child.send(&ServerMsg::Init(init));
+        let msgs = child.recv_all();
+        let elapsed = started.elapsed();
+        let exit = child.finish();
+        assert_eq!(exit.code, Some(0), "{code}: {exit:?}");
+        assert_eq!(
+            error(&msgs).0,
+            ErrorKind::Interrupted,
+            "{code}: {}",
+            show(&msgs)
+        );
+        assert!(
+            elapsed <= Duration::from_millis(deadline_ms + 200),
+            "{code}: {elapsed:?}"
+        );
+    }
+}
+
 #[test]
 fn memory_limit() {
     for code in [
@@ -145,6 +175,22 @@ fn memory_limit() {
         let msgs = run(code, &[]);
         assert_eq!(error(&msgs).0, ErrorKind::Memory, "{code}: {}", show(&msgs));
     }
+}
+
+/// Il limite è quello di QuickJS (64 MiB), non `RLIMIT_AS` (256 MiB): 96
+/// stringhe vere da 1 MiB tenute in vita superano il primo ma non il secondo,
+/// 32 stanno sotto entrambi.
+#[test]
+fn memory_limit_is_the_64_mib_heap() {
+    let code = |mib: u32| {
+        format!(
+            "function main() {{ const a = []; for (let i = 0; i < {mib}; i++) a.push('x'.repeat((1 << 20) + i)); return {{ vars: {{ n: a.length }} }}; }}"
+        )
+    };
+    let msgs = run(&code(96), &["n"]);
+    assert_eq!(error(&msgs).0, ErrorKind::Memory, "96 MiB: {}", show(&msgs));
+    let msgs = run(&code(32), &["n"]);
+    assert_eq!(vars(&msgs)["n"], "32", "32 MiB: {}", show(&msgs));
 }
 
 #[test]

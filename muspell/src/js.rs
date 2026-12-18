@@ -270,6 +270,13 @@ fn failure(ctx: &Ctx<'_>, e: JsError, interrupted: &Cell<bool>, kind: ErrorKind)
     }
     let caught = ctx.catch();
     let Some(object) = caught.as_object() else {
+        // Senza memoria QuickJS può non riuscire a creare l'`InternalError`:
+        // l'eccezione resta `null` (o vuota). Vicino al limite è `memory`,
+        // non un'eccezione dello script (un `throw null` lontano dal limite
+        // resta `exception`).
+        if heap_exhausted(ctx) {
+            return error(ErrorKind::Memory, "memoria dello script esaurita");
+        }
         let text = Coerced::<String>::from_js(ctx, caught)
             .map(|c| c.0)
             .unwrap_or_else(|_| "eccezione senza testo".to_owned());
@@ -297,6 +304,22 @@ fn failure(ctx: &Ctx<'_>, e: JsError, interrupted: &Cell<bool>, kind: ErrorKind)
         line,
         column,
     }
+}
+
+/// Margine sotto il limite di memoria entro cui un'eccezione senza oggetto
+/// si legge come memoria esaurita.
+const OOM_SLACK: i64 = MIB as i64;
+
+/// Memoria di QuickJS al limite (`set_memory_limit`) a meno di [`OOM_SLACK`].
+fn heap_exhausted(ctx: &Ctx<'_>) -> bool {
+    // SAFETY: runtime del contesto vivo; `usage` è scritta per intero dalla
+    // chiamata, che legge solo strutture interne del runtime.
+    let usage = unsafe {
+        let mut usage: qjs::JSMemoryUsage = std::mem::zeroed();
+        qjs::JS_ComputeMemoryUsage(qjs::JS_GetRuntime(ctx.as_raw().as_ptr()), &mut usage);
+        usage
+    };
+    usage.malloc_limit > 0 && usage.malloc_size.saturating_add(OOM_SLACK) >= usage.malloc_limit
 }
 
 /// Prima posizione `script:<riga>:<colonna>` di una traccia di QuickJS
@@ -432,6 +455,51 @@ fn to_text<'js>(ctx: &Ctx<'js>, value: Value<'js>) -> rquickjs::Result<Option<St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Runtime da 8 MiB riempito fino al limite (le stringhe restano vive in
+    /// `globalThis.a`), poi `throw null`: è il caso in cui QuickJS non riesce
+    /// nemmeno a creare l'`InternalError` e l'eccezione non è un oggetto.
+    #[test]
+    fn null_exception_at_memory_limit_is_memory() {
+        let runtime = Runtime::new().unwrap();
+        runtime.set_memory_limit(8 * MIB);
+        let context = Context::full(&runtime).unwrap();
+        let flag = Cell::new(false);
+        context.with(|ctx| {
+            let thrown = ctx.throw(Value::new_null(ctx.clone()));
+            let msg = failure(&ctx, thrown, &flag, ErrorKind::Exception);
+            assert!(
+                matches!(
+                    msg,
+                    ChildMsg::Error {
+                        kind: ErrorKind::Exception,
+                        ..
+                    }
+                ),
+                "lontano dal limite `throw null` resta un'eccezione"
+            );
+            // L'esito non conta (al limite può fallire anche il `catch`):
+            // conta solo che le stringhe restino vive.
+            if ctx
+                .eval::<(), _>("globalThis.a = []; for (;;) a.push('x'.repeat(65536 + a.length));")
+                .is_err()
+            {
+                drop(ctx.catch());
+            }
+            let thrown = ctx.throw(Value::new_null(ctx.clone()));
+            let msg = failure(&ctx, thrown, &flag, ErrorKind::Exception);
+            assert!(
+                matches!(
+                    msg,
+                    ChildMsg::Error {
+                        kind: ErrorKind::Memory,
+                        ..
+                    }
+                ),
+                "al limite: memory"
+            );
+        });
+    }
 
     #[test]
     fn positions_from_quickjs_stacks() {
