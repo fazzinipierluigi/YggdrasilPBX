@@ -275,12 +275,12 @@ Scelte che la spec lascia aperte, nel formato della spec (§30). Numerate `P`.
 - Consumes: Task 9 (`services::scripts::*`), tipi del Task 2.
 - Produces: voce di menu, elenco e pagina del §23 (4a: la `Card` «Programmi» mostra solo «Disponibile con l'approvazione della piattaforma», nessun controllo); credenziali in sola lettura con una nota senza `Vault: Scrittura`; `Alert` non chiudibile dell'isolamento in cima a «Script» e sulla scheda del passo; scheda del passo `script` in `flow_steps.rs` (`Select` dello script con `Scripts: Elenco`, altrimenti `Input` dell'id; `timeout_s`; `outputs`; `destinations` con il selettore condiviso; `on_error` come `http`); voce `script` nel dettaglio di un'esecuzione (nome e revisione con collegamento, richieste, righe di log, errore); etichetta «Script {nome}» nell'elenco «usato da» del portafoglio.
 
-- [ ] **Step 1: Test.** `ui_scripts_requires_module`; `ui_scripts_crud_and_check`; `credentials_read_only_without_vault_write`; `sandbox_alert_rendered_when_unavailable`; `script_step_in_editor_roundtrip`; `run_detail_shows_script_entry_masked_without_personal_data`; `vault_used_by_label_script`; `ui_routes_declared` e `ui_server_fns_match_declarations` passano.
-- [ ] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server ui_scripts:: ui_routes ui_server_fns`. Atteso: FAIL.
-- [ ] **Step 3: Implementare** con soli componenti rust-ui.
-- [ ] **Step 4: Eseguire e vedere passare.** Lo stesso comando, più `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server ui_actuators:: ui_dynamic_routes:: ui_vault::` e `timeout -s KILL 900 cargo check -p yggdrasil-ui --features ssr` (e `hydrate` se il target `wasm32` è installato; altrimenti scriverlo nel resoconto). Atteso: PASS.
-- [ ] **Step 5: fmt e clippy puliti**
-- [ ] **Step 6: Commit.** `feat(ui): pagina Script e passo script nell'editor`
+- [x] **Step 1: Test.** `ui_scripts_requires_module`; `ui_scripts_crud_and_check`; `credentials_read_only_without_vault_write`; `sandbox_alert_rendered_when_unavailable`; `script_step_in_editor_roundtrip`; `run_detail_shows_script_entry_masked_without_personal_data`; `vault_used_by_label_script`; `ui_routes_declared` e `ui_server_fns_match_declarations` passano.
+- [x] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server ui_scripts:: ui_routes ui_server_fns`. Atteso: FAIL.
+- [x] **Step 3: Implementare** con soli componenti rust-ui.
+- [x] **Step 4: Eseguire e vedere passare.** Lo stesso comando, più `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server ui_actuators:: ui_dynamic_routes:: ui_vault::` e `timeout -s KILL 900 cargo check -p yggdrasil-ui --features ssr` (e `hydrate` se il target `wasm32` è installato; altrimenti scriverlo nel resoconto). Atteso: PASS.
+- [x] **Step 5: fmt e clippy puliti**
+- [x] **Step 6: Commit.** `feat(ui): pagina Script e passo script nell'editor`
 
 ### Task 11: TUI (dopo il Task 10)
 
