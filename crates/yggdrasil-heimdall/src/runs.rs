@@ -4,7 +4,7 @@
 //! `running` all'inizio, un solo aggiornamento alla fine.
 
 use crate::engine::RunEnd;
-use crate::limits::{MAX_LOGGED_BODY, MAX_LOGGED_VAR, MAX_RUN_STEPS};
+use crate::limits::{MAX_LOGGED_BODY, MAX_LOGGED_SCRIPT_TEXT, MAX_LOGGED_VAR, MAX_RUN_STEPS};
 use futures::TryStreamExt;
 use futures::future::BoxFuture;
 use mongodb::bson::oid::ObjectId;
@@ -285,10 +285,57 @@ pub async fn start_run(db: &Database, run: &FlowRun) -> Result<ObjectId, DbError
     Ok(run.id)
 }
 
+/// Segno di un testo tagliato dal tetto del registro dei passi `script`.
+const TRUNCATED: &str = "…";
+
+/// Tiene al più `budget` byte di `text` (tetto condiviso dalla corsa): oltre,
+/// taglia su un confine di carattere e aggiunge [`TRUNCATED`]; a tetto
+/// esaurito resta il solo segno.
+fn spend(text: &mut String, budget: &mut usize) {
+    if text.len() <= *budget {
+        *budget -= text.len();
+        return;
+    }
+    let keep = truncate_bytes(text, budget.saturating_sub(TRUNCATED.len())).len();
+    text.truncate(keep);
+    text.push_str(TRUNCATED);
+    *budget = 0;
+}
+
+/// Il tetto di [`MAX_LOGGED_SCRIPT_TEXT`] sui passi `script`, in ordine:
+/// messaggio d'errore, URL, righe di `log`. A tetto esaurito le righe in più
+/// diventano una sola riga che dice quante sono.
+fn clamp_script(script: &mut ScriptRecord, budget: &mut usize) {
+    if let Some(message) = script.error.as_mut().and_then(|e| e.message.as_mut()) {
+        spend(message, budget);
+    }
+    for url in script.http.iter_mut().filter_map(|h| h.url.as_mut()) {
+        spend(url, budget);
+    }
+    let mut kept = 0;
+    for line in &mut script.logs {
+        if *budget == 0 {
+            break;
+        }
+        spend(&mut line.text, budget);
+        kept += 1;
+    }
+    let dropped = script.logs.len() - kept;
+    if dropped > 0 {
+        script.logs.truncate(kept);
+        script.logs.push(ScriptLogRecord {
+            level: "warn".into(),
+            text: format!("{TRUNCATED} {dropped} righe omesse (limite del registro)"),
+        });
+    }
+}
+
 /// Applica i limiti del registro: 200 voci, corpi a 4 KiB, valori delle
-/// variabili a 256 caratteri. I segreti sono già mascherati dal motore.
+/// variabili a 256 caratteri, testo dei passi `script` a 1 MiB per corsa.
+/// I segreti sono già mascherati dal motore.
 fn clamp_steps(mut steps: Vec<StepRecord>) -> Vec<StepRecord> {
     steps.truncate(MAX_RUN_STEPS);
+    let mut script_budget = MAX_LOGGED_SCRIPT_TEXT;
     for step in &mut steps {
         if let Some(http) = &mut step.http {
             for body in [&mut http.request_body, &mut http.response_body]
@@ -303,6 +350,9 @@ fn clamp_steps(mut steps: Vec<StepRecord>) -> Vec<StepRecord> {
             if let Some((index, _)) = var.value.char_indices().nth(MAX_LOGGED_VAR) {
                 var.value.truncate(index);
             }
+        }
+        if let Some(script) = &mut step.script {
+            clamp_script(script, &mut script_budget);
         }
     }
     steps
@@ -576,6 +626,88 @@ pub const HEIMDALL_MIGRATIONS: MigrationSet = MigrationSet {
 mod tests {
     use super::*;
     use mongodb::bson;
+
+    /// Un passo `script` al massimo dei suoi limiti: 50 righe da 500
+    /// caratteri di 4 byte, 10 URL da 2048 caratteri, messaggio d'errore.
+    fn fat_script_step(index: usize) -> StepRecord {
+        let wide = "\u{1f600}".repeat(500);
+        StepRecord {
+            path: index.to_string(),
+            kind: "script".into(),
+            started_ms: 0,
+            duration_ms: 1,
+            result: StepResult::Error,
+            error: Some("script".into()),
+            http: None,
+            branch: None,
+            condition_results: Vec::new(),
+            vars: Vec::new(),
+            script: Some(ScriptRecord {
+                id: "id".into(),
+                name: "s".into(),
+                revision: 1,
+                sha: "abc".into(),
+                http: (0..10)
+                    .map(|_| ScriptHttpRecord {
+                        method: "GET".into(),
+                        url: Some(format!("https://h.example/{}", "p".repeat(2030))),
+                        status: Some(200),
+                        error: None,
+                        bytes: Some(1),
+                        duration_ms: 1,
+                        credential: None,
+                    })
+                    .collect(),
+                exec: Vec::new(),
+                logs: (0..50)
+                    .map(|_| ScriptLogRecord {
+                        level: "info".into(),
+                        text: wide.clone(),
+                    })
+                    .collect(),
+                error: Some(ScriptErrorRecord {
+                    kind: "exception".into(),
+                    message: Some(wide.clone()),
+                    line: Some(1),
+                }),
+            }),
+        }
+    }
+
+    /// 200 passi `script` pieni restano ben sotto i 16 MiB di BSON: oltre
+    /// il tetto per corsa i testi si tagliano con il segno `…` e le righe
+    /// in più lasciano una riga che dice quante sono.
+    #[test]
+    fn script_records_capped_per_run() {
+        let steps: Vec<StepRecord> = (0..MAX_RUN_STEPS).map(fat_script_step).collect();
+        let clamped = clamp_steps(steps);
+        let size = bson::to_vec(&doc! { "steps": to_b(&clamped).unwrap() })
+            .unwrap()
+            .len();
+        assert!(size < 4 * 1024 * 1024, "registro di {size} byte");
+        // Il primo passo resta intero.
+        assert_eq!(clamped[0], fat_script_step(0));
+        // L'ultimo è tagliato, con i segni.
+        let last = clamped[MAX_RUN_STEPS - 1].script.as_ref().unwrap();
+        assert!(last.logs.len() <= 1);
+        assert!(last.logs.iter().all(|line| line.text.contains("omesse")));
+        assert!(
+            last.http
+                .iter()
+                .all(|http| http.url.as_deref() == Some(TRUNCATED))
+        );
+        let message = last.error.as_ref().unwrap().message.as_deref().unwrap();
+        assert_eq!(message, TRUNCATED);
+        // Da qualche parte un testo è stato tagliato a metà, con il segno.
+        assert!(clamped.iter().any(|step| {
+            step.script.as_ref().is_some_and(|script| {
+                script
+                    .logs
+                    .iter()
+                    .any(|line| line.text.ends_with(TRUNCATED) && line.text.len() > TRUNCATED.len())
+            })
+        }));
+    }
 
     #[test]
     fn run_outcome_serde_names() {

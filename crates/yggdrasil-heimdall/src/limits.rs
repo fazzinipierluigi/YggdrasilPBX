@@ -58,6 +58,10 @@ pub const MAX_RUN_STEPS: usize = 200;
 pub const MAX_LOGGED_BODY: usize = 4096;
 /// Valori delle variabili nel registro, in caratteri.
 pub const MAX_LOGGED_VAR: usize = 256;
+/// Testo dei passi `script` (righe di `log`, URL, messaggi d'errore) nel
+/// registro di un'esecuzione, in byte: 200 passi pieni passerebbero i
+/// 16 MiB di un documento BSON.
+pub const MAX_LOGGED_SCRIPT_TEXT: usize = 1024 * 1024;
 /// `wait.seconds`.
 pub const WAIT_S: RangeInclusive<u8> = 1..=60;
 /// `read_digits.max_digits`.
@@ -226,6 +230,7 @@ mod tests {
         assert_eq!(MAX_RUN_STEPS, 200);
         assert_eq!(MAX_LOGGED_BODY, 4096);
         assert_eq!(MAX_LOGGED_VAR, 256);
+        assert_eq!(MAX_LOGGED_SCRIPT_TEXT, 1_048_576);
         assert_eq!((*WAIT_S.start(), *WAIT_S.end()), (1, 60));
         assert_eq!((*MAX_DIGITS.start(), *MAX_DIGITS.end()), (1, 32));
         assert_eq!(
