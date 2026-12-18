@@ -802,6 +802,75 @@ fn flow_tree_script_step_without_list_takes_the_id() {
     assert_eq!(steps_of(&app)[0], step);
 }
 
+/// Spegnere «Gestisci gli errori» con passi nel ramo chiede conferma
+/// prima di toglierli; annullando si torna al modulo e il ramo resta.
+#[test]
+fn flow_tree_script_step_confirms_dropping_on_error() {
+    let mut app = tenant(Permissions {
+        dynamic_routes: AccessLevel::Scrittura,
+        ..Permissions::default()
+    });
+    open(&mut app, Section::DynamicRoutes.label());
+    app.on_reply(
+        Purpose::Manage(Section::DynamicRoutes, Fetch::List),
+        Ok(to_json(&yggdrasil_ui::server::DynamicRoutesPage {
+            items: vec![yggdrasil_ui::server::DynamicRouteRow {
+                id: "r1".to_string(),
+                name: "moroso".to_string(),
+                description: String::new(),
+                enabled: true,
+                fallback: Destination::new(DestinationKind::Hangup, ""),
+                steps_count: 1,
+                last_outcome: None,
+            }],
+            next_after: None,
+            can_write: true,
+            choices: None,
+        })),
+    );
+    press(&mut app, KeyCode::Enter);
+    let step = Step::Script(ScriptStep {
+        script_id: "6761".to_string(),
+        timeout_s: 7,
+        outputs: Vec::new(),
+        destinations: Vec::new(),
+        on_error: Some(vec![Step::Hangup, Step::Hangup]),
+    });
+    app.on_reply(
+        Purpose::Manage(Section::DynamicRoutes, Fetch::Detail(0)),
+        Ok(to_json(&route_view(vec![step.clone()]))),
+    );
+    press(&mut app, KeyCode::Char('s'));
+    app.on_reply(
+        Purpose::Manage(Section::DynamicRoutes, Fetch::DetailForm),
+        Ok(to_json(&route_view(vec![step.clone()]))),
+    );
+    let switch_off = |app: &mut App| {
+        press(app, KeyCode::Char('e'));
+        modal_form(app).focus("handle_errors");
+        press(app, KeyCode::Left);
+        assert_eq!(modal_form(app).value("handle_errors"), "false");
+        press(app, KeyCode::Enter);
+    };
+    switch_off(&mut app);
+    let out = draw(&app, 120, 50);
+    assert!(out.contains(texts::ON_ERROR_DROP_CONFIRM), "{out}");
+    assert!(out.contains("2 passi"), "{out}");
+    assert_eq!(steps_of(&app)[0], step);
+    // Annullato: di nuovo nel modulo, il ramo resta.
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(modal_form(&mut app).value("handle_errors"), "false");
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(steps_of(&app)[0], step);
+    // Confermato: il ramo sparisce.
+    switch_off(&mut app);
+    press(&mut app, KeyCode::Enter);
+    let Step::Script(script) = &steps_of(&app)[0] else {
+        panic!("{:?}", steps_of(&app));
+    };
+    assert_eq!(script.on_error, None);
+}
+
 /// Il portafoglio chiama per nome lo script che usa una credenziale.
 #[test]
 fn vault_used_by_names_a_script() {

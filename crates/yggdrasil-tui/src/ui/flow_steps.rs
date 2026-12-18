@@ -633,6 +633,21 @@ fn script_form(step: &ScriptStep, data: &FormData<'_>) -> Vec<Field> {
     ]
 }
 
+/// L'avviso se `step` spegne il gestore degli errori di un passo `script`
+/// che ha passi nel ramo (si perderebbero).
+fn dropped_on_error(original: &Step, step: &Step) -> Option<String> {
+    match (original, step) {
+        (
+            Step::Script(ScriptStep {
+                on_error: Some(branch),
+                ..
+            }),
+            Step::Script(ScriptStep { on_error: None, .. }),
+        ) => script_texts::on_error_drop_warning(branch.len()),
+        _ => None,
+    }
+}
+
 /// Il passo `script` dal modulo, con la regola comune del pannello
 /// ([`script_texts::script_step`]): gestore spento, nessun `on_error`.
 fn read_script(original: &ScriptStep, form: &Form) -> Result<Step, ManageError> {
@@ -1013,6 +1028,9 @@ struct Modal {
 enum Ask {
     Delete(String),
     Discard,
+    /// Il passo `script` col gestore degli errori spento: il ramo con passi
+    /// si toglie solo dopo la conferma.
+    DropOnError(String, Box<Step>),
 }
 
 /// La finestra dei passi di un attuatore o di un instradamento.
@@ -1041,12 +1059,16 @@ pub struct StepsScreen {
     nr: u32,
     modal: Option<Modal>,
     ask: Option<(Confirm, Ask)>,
+    /// Chi guarda non ha `Scrittura`: si scorre e si aprono i rami, nulla
+    /// si cambia.
+    read_only: bool,
 }
 
 impl StepsScreen {
     /// La finestra dei passi di un attuatore, con i dati dell'editor letti
     /// dal servizio.
     pub fn open(view: ActuatorEditorView) -> Self {
+        let read_only = !view.can_write;
         Self::new(
             FlowMode::Actuator,
             view.detail.id,
@@ -1056,10 +1078,12 @@ impl StepsScreen {
             view.secrets,
             view.can_use_secrets,
         )
+        .with_read_only(read_only)
     }
 
     /// La finestra dei passi di un instradamento dinamico.
     pub fn open_route(view: DynamicRouteEditorView) -> Self {
+        let read_only = !view.can_write;
         Self::new(
             FlowMode::DynamicRoute,
             view.detail.id,
@@ -1069,6 +1093,12 @@ impl StepsScreen {
             view.secrets,
             view.can_use_secrets,
         )
+        .with_read_only(read_only)
+    }
+
+    fn with_read_only(mut self, read_only: bool) -> Self {
+        self.read_only = read_only;
+        self
     }
 
     fn new(
@@ -1099,6 +1129,7 @@ impl StepsScreen {
             nr: 0,
             modal: None,
             ask: None,
+            read_only: false,
         }
     }
 
@@ -1380,6 +1411,10 @@ impl StepsScreen {
                 match ask {
                     Ask::Discard => return None,
                     Ask::Delete(path) => self.remove(&path),
+                    Ask::DropOnError(path, step) => {
+                        texts::replace_step(&mut self.steps, &path, *step);
+                        self.modal = None;
+                    }
                 }
             }
         }
@@ -1429,6 +1464,18 @@ impl StepsScreen {
                 };
                 match read_step(&original, &modal.overlay.form) {
                     Ok(step) => {
+                        if let Some(warning) = dropped_on_error(&original, &step) {
+                            self.ask = Some((
+                                Confirm::new(
+                                    script_texts::ON_ERROR_DROP_CONFIRM,
+                                    vec![warning],
+                                    "spegni",
+                                    Then::Quit,
+                                ),
+                                Ask::DropOnError(path, Box::new(step)),
+                            ));
+                            return Effects::default();
+                        }
                         texts::replace_step(&mut self.steps, &path, step);
                         self.modal = None;
                         Effects::default()
@@ -1476,6 +1523,15 @@ impl StepsScreen {
                     self.toggle(&row.path);
                 }
             }
+            // Sola lettura: oltre a scorrere e aprire i rami, nessun tasto.
+            KeyCode::Enter if self.read_only => {
+                if let Some(row) = &row
+                    && row.open.is_some()
+                {
+                    self.toggle(&row.path);
+                }
+            }
+            _ if self.read_only => {}
             KeyCode::Enter => {
                 let Some(row) = row else {
                     return Some(Effects::default());
@@ -1643,6 +1699,13 @@ impl StepsScreen {
         if self.modal.is_some() {
             return vec![("Invio", "applica"), ("Esc", "annulla")];
         }
+        if self.read_only {
+            return vec![
+                ("Esc", "chiudi"),
+                ("↑↓", "scegli"),
+                ("Invio", "apri/chiudi"),
+            ];
+        }
         vec![
             ("Esc", "chiudi"),
             ("↑↓", "scegli"),
@@ -1713,6 +1776,9 @@ impl StepsScreen {
                 "Modifiche non salvate: s salva.",
                 muted_style(),
             ));
+        }
+        if self.read_only {
+            lines.push(Line::styled(texts::STEPS_READ_ONLY, muted_style()));
         }
         if lines.is_empty() {
             lines.push(Line::styled(texts::STEPS_DESCRIPTION, muted_style()));

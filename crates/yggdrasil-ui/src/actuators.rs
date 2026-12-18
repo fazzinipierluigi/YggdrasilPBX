@@ -104,6 +104,9 @@ pub const CHOICE_NONE: &str = "Nessuno";
 // -------------------------------------------------------------- passi ----
 
 pub const STEPS_TITLE: &str = "Sequenza dei passi";
+/// L'editor dei passi aperto da chi non ha `Scrittura`.
+pub const STEPS_READ_ONLY: &str =
+    "Sola lettura: per cambiare i passi serve il permesso di scrittura.";
 pub const STEPS_DESCRIPTION: &str = "I passi si eseguono in ordine. Una condizione ha due rami; una richiesta HTTP può avere i passi da fare se fallisce.";
 pub const NO_STEPS: &str = "Nessun passo: la chiamata cade subito sull'audio d'errore.";
 pub const NO_BRANCH_STEPS: &str = "Nessun passo.";

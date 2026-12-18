@@ -480,22 +480,21 @@ impl Kind for DynamicRoutes {
         Ok(edit_overlay(&view))
     }
 
-    /// `r`: il registro, a chi legge.
+    /// `r`: il registro, e `s`: i passi, a chi legge.
     fn own_detail_key(
         key: KeyEvent,
         opened: &Opened<Self>,
         permissions: &Permissions,
     ) -> Option<DetailKey> {
         match key.code {
-            // `s`: l'editor dei passi (con `Scrittura`), sui dati appena
-            // riletti; con `Scripts: Elenco` anche gli script da scegliere
-            // nei passi `script` e lo stato dell'isolamento.
-            KeyCode::Char('s') if permissions.dynamic_routes >= AccessLevel::Scrittura => {
-                Some(DetailKey::Fetch {
-                    code: KeyCode::Char('s'),
-                    ops: steps_ops(Self::detail_op(opened.key), permissions),
-                })
-            }
+            // `s`: l'editor dei passi sui dati appena riletti, in sola
+            // lettura senza `Scrittura` (lo dice `can_write` della risposta);
+            // con `Scripts: Elenco` anche gli script da scegliere nei passi
+            // `script` e lo stato dell'isolamento.
+            KeyCode::Char('s') => Some(DetailKey::Fetch {
+                code: KeyCode::Char('s'),
+                ops: steps_ops(Self::detail_op(opened.key), permissions),
+            }),
             KeyCode::Char('r') => Some(DetailKey::Effects(Box::new(RunsScreen::open_route(
                 opened.key,
                 &opened.detail.detail.name,
@@ -505,11 +504,7 @@ impl Kind for DynamicRoutes {
     }
 
     fn own_detail_hints(_opened: &Opened<Self>, _permissions: &Permissions) -> Vec<KeyHint> {
-        vec![("r", RUNS_HINT)]
-    }
-
-    fn detail_hints(_opened: &Opened<Self>) -> Vec<KeyHint> {
-        vec![("s", STEPS_HINT)]
+        vec![("r", RUNS_HINT), ("s", STEPS_HINT)]
     }
 
     fn detail_fetched(code: KeyCode, _opened: &Opened<Self>, fetched: Vec<Value>) -> Effects {

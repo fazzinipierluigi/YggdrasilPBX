@@ -749,3 +749,34 @@ fn vault_used_by_names_a_dynamic_route() {
     let out = screen(&app);
     assert!(out.contains("Instradamento dinamico moroso"), "{out}");
 }
+
+/// Con `DynamicRoutes: Lettura` il tasto `s` apre i passi in sola lettura.
+#[test]
+fn route_reader_sees_steps_read_only() {
+    let mut app = detail_open(AccessLevel::Lettura, sample_steps());
+    let actions = press(&mut app, KeyCode::Char('s'));
+    assert!(
+        actions.iter().any(|a| matches!(
+            a,
+            Action::Call {
+                purpose: Purpose::Manage(Section::DynamicRoutes, Fetch::DetailForm),
+                op: Op::DynamicRouteGet { id },
+            } if id == "r1"
+        )),
+        "{actions:?}"
+    );
+    let mut read_only = view(sample_steps());
+    read_only.can_write = false;
+    reply(&mut app, Fetch::DetailForm, to_json(&read_only));
+    let out = draw(&app, 120, 40);
+    assert!(
+        out.contains(yggdrasil_ui::actuators::STEPS_READ_ONLY),
+        "{out}"
+    );
+    for code in [KeyCode::Char('a'), KeyCode::Char('d'), KeyCode::Char('s')] {
+        assert!(press(&mut app, code).is_empty(), "{code:?}");
+    }
+    let out = draw(&app, 120, 40);
+    assert!(!out.contains("conferma"), "{out}");
+    assert!(!rows(&app).is_empty());
+}

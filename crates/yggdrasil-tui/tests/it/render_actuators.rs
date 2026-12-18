@@ -915,3 +915,63 @@ fn run_detail(personal_data: bool) -> FlowRunDetail {
         }],
     }
 }
+
+/// Con `Actuators: Lettura` il tasto `s` apre i passi in sola lettura:
+/// si scorrono e si aprono i rami, ma nessun tasto aggiunge, modifica,
+/// sposta, elimina o salva; i suggerimenti lo dicono.
+#[test]
+fn reader_sees_steps_read_only() {
+    let mut app = detail_open(AccessLevel::Lettura, sample_steps());
+    let out = draw(&app, 120, 30);
+    assert!(out.contains("s passi"), "{out}");
+    let actions = press(&mut app, KeyCode::Char('s'));
+    assert!(
+        actions.iter().any(|a| matches!(
+            a,
+            Action::Call {
+                purpose: Purpose::Manage(Section::Actuators, Fetch::DetailForm),
+                op: Op::ActuatorGet { id },
+            } if id == "a1"
+        )),
+        "{actions:?}"
+    );
+    let mut read_only = view(sample_steps());
+    read_only.can_write = false;
+    reply(&mut app, Fetch::DetailForm, to_json(&read_only));
+    assert!(matches!(
+        app.overlays.last(),
+        Some(Overlay::ActuatorSteps(_))
+    ));
+    let before = steps(&app);
+    let out = draw(&app, 120, 40);
+    assert!(out.contains(texts::STEPS_READ_ONLY), "{out}");
+    assert!(!out.contains("salva"), "{out}");
+    assert!(!out.contains("aggiungi"), "{out}");
+    press(&mut app, KeyCode::Down);
+    for code in [
+        KeyCode::Char('a'),
+        KeyCode::Char('A'),
+        KeyCode::Char('e'),
+        KeyCode::Enter,
+        KeyCode::Char('d'),
+        KeyCode::Char('K'),
+        KeyCode::Char('J'),
+        KeyCode::Char('s'),
+    ] {
+        let actions = press(&mut app, code);
+        assert!(actions.is_empty(), "{code:?}: {actions:?}");
+        assert!(
+            matches!(app.overlays.last(), Some(Overlay::ActuatorSteps(_))),
+            "{code:?}"
+        );
+        let out = draw(&app, 120, 40);
+        assert!(!out.contains("conferma"), "{code:?}: {out}");
+        assert!(!out.contains("applica"), "{code:?}: {out}");
+    }
+    assert_eq!(steps(&app), before);
+    press(&mut app, KeyCode::Esc);
+    assert!(!matches!(
+        app.overlays.last(),
+        Some(Overlay::ActuatorSteps(_))
+    ));
+}
