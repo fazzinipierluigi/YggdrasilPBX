@@ -210,12 +210,12 @@ Scelte che la spec lascia aperte, nel formato della spec (§30). Numerate `P`.
 - Consumes: Task 4 (`CStep::Script`, `CompiledFlow::destinations`), `heimdall::scripts::find_script`.
 - Produces: exten `g…` per ogni destinazione distinta dei passi `script` (stesso `goto_exten`); `collect_uses` e `call_steps` vedono le destinazioni degli script come passi automatici (giri e catene del pezzo 3); `Ref::Script(ObjectId)` con `script_users(db, id) -> Result<Vec<String>, TelephonyError>` (attuatori e instradamenti che lo citano, anche dentro `if`/`on_error`); `check_actuator`/`check_dynamic_route` rifiutano un `script_id` inesistente con la riga del passo.
 
-- [ ] **Step 1: Test.** `script_destinations_get_goto_extens` (snapshot), `cycle_through_script_destination_rejected`, `chain_through_script_counts`, `script_users_lists_actuator_and_route` (con passo annidato in `on_error`), `missing_script_id_is_step_row`.
-- [ ] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-telephony scripts::`. Atteso: FAIL.
-- [ ] **Step 3: Implementare** i Produces.
-- [ ] **Step 4: Eseguire e vedere passare.** Lo stesso comando, più `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-telephony` (snapshot esistenti invariati). Atteso: PASS.
-- [ ] **Step 5: fmt e clippy puliti**
-- [ ] **Step 6: Commit.** `feat(telephony): destinazioni degli script nel dialplan e nel grafo`
+- [x] **Step 1: Test.** `script_destinations_get_goto_extens` (snapshot), `cycle_through_script_destination_rejected`, `chain_through_script_counts`, `script_users_lists_actuator_and_route` (con passo annidato in `on_error`), `missing_script_id_is_step_row`.
+- [x] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-telephony scripts::`. Atteso: FAIL.
+- [x] **Step 3: Implementare** i Produces.
+- [x] **Step 4: Eseguire e vedere passare.** Lo stesso comando, più `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-telephony` (snapshot esistenti invariati). Atteso: PASS.
+- [x] **Step 5: fmt e clippy puliti**
+- [x] **Step 6: Commit.** `feat(telephony): destinazioni degli script nel dialplan e nel grafo`
 
 ### Task 7: `ServerScripts`, sonda, limitatore e controllo 19 (worktree A, dopo i Task 5 e 6, parallelo al Task 8)
 
