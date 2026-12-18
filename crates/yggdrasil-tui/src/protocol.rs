@@ -21,6 +21,7 @@ use yggdrasil_ui::server::{
 pub use yggdrasil_ui::server::{ManageError, Permissions};
 use yggdrasil_wire::actuators::ActuatorPatchInput;
 use yggdrasil_wire::dynamic_routes::{DynamicRouteInput, DynamicRoutePatchInput};
+use yggdrasil_wire::scripts::{ScriptInput, ScriptPatchInput};
 use yggdrasil_wire::voicemail::Folder;
 
 /// Versione del protocollo, scambiata nel primo messaggio.
@@ -1161,6 +1162,45 @@ pub enum Op {
         id: String,
         run_id: String,
     },
+    // Script (Fase 5, pezzo 4a, spec degli script §24): le stesse funzioni
+    // del pannello (`ScriptsBackend`). Nessuna operazione esegue uno script
+    // (la verifica compila soltanto) e nessuna porta il valore di un
+    // segreto: un permesso di credenziale cita solo l'identificatore. Le
+    // approvazioni dei programmi (pezzo 4b) non ci sono.
+    /// Script del tenant, per nome, senza codice, con lo stato
+    /// dell'isolamento (`Scripts: Elenco`).
+    ScriptsList {
+        after: String,
+    },
+    /// Uno script con il codice e i dati dell'editor; `new`: nessuno script,
+    /// solo i dati dell'editor (`Scripts: Lettura`).
+    ScriptGet {
+        id: String,
+    },
+    /// Script nuovo (`Scripts: Scrittura`; con credenziali anche `Vault:
+    /// Scrittura`). Errori di sintassi e righe dei permessi tornano come
+    /// dati.
+    ScriptCreate {
+        input: ScriptInput,
+    },
+    /// Modifica parziale (liste intere; campo assente: invariato). Per le
+    /// credenziali e gli host che citano anche `Vault: Scrittura`.
+    ScriptUpdate {
+        id: String,
+        patch: ScriptPatchInput,
+    },
+    /// Cancellazione; usato da un passo: `in_use` con l'elenco.
+    ScriptDelete {
+        id: String,
+    },
+    /// Verifica della sintassi di un codice non salvato: compila senza
+    /// eseguire (`Scripts: Scrittura`).
+    ScriptCheck {
+        code: String,
+    },
+    /// Stato dell'isolamento (esito dell'ultima sonda) e limiti
+    /// (`Scripts: Elenco`).
+    ScriptSandbox,
 }
 
 /// File scritto da `ContactsExportPath`.
@@ -1558,6 +1598,13 @@ impl Op {
             Self::DynamicRouteDelete { .. } => "dynamic_route_delete",
             Self::DynamicRouteRunsList { .. } => "dynamic_route_runs_list",
             Self::DynamicRouteRunGet { .. } => "dynamic_route_run_get",
+            Self::ScriptsList { .. } => "scripts_list",
+            Self::ScriptGet { .. } => "script_get",
+            Self::ScriptCreate { .. } => "script_create",
+            Self::ScriptUpdate { .. } => "script_update",
+            Self::ScriptDelete { .. } => "script_delete",
+            Self::ScriptCheck { .. } => "script_check",
+            Self::ScriptSandbox => "script_sandbox",
         }
     }
 
@@ -1835,7 +1882,14 @@ impl Op {
             | Self::DynamicRouteUpdate { .. }
             | Self::DynamicRouteDelete { .. }
             | Self::DynamicRouteRunsList { .. }
-            | Self::DynamicRouteRunGet { .. } => false,
+            | Self::DynamicRouteRunGet { .. }
+            | Self::ScriptsList { .. }
+            | Self::ScriptGet { .. }
+            | Self::ScriptCreate { .. }
+            | Self::ScriptUpdate { .. }
+            | Self::ScriptDelete { .. }
+            | Self::ScriptCheck { .. }
+            | Self::ScriptSandbox => false,
         }
     }
 }
@@ -2911,6 +2965,26 @@ mod tests {
                 id: s(),
                 run_id: s(),
             },
+            Op::ScriptsList { after: s() },
+            Op::ScriptGet { id: s() },
+            Op::ScriptCreate {
+                input: ScriptInput {
+                    name: s(),
+                    description: s(),
+                    language: Default::default(),
+                    code: s(),
+                    network: Vec::new(),
+                    credentials: Vec::new(),
+                    exec: Vec::new(),
+                },
+            },
+            Op::ScriptUpdate {
+                id: s(),
+                patch: ScriptPatchInput::default(),
+            },
+            Op::ScriptDelete { id: s() },
+            Op::ScriptCheck { code: s() },
+            Op::ScriptSandbox,
             Op::MyTokensList { after: s() },
             Op::MyTokenGet { id: s() },
             Op::MyTokenCreate {
@@ -2936,7 +3010,7 @@ mod tests {
     #[test]
     fn op_name_is_the_wire_tag_for_every_variant() {
         let ops = all_ops();
-        assert_eq!(ops.len(), 271);
+        assert_eq!(ops.len(), 278);
         let mut names = std::collections::HashSet::new();
         for op in ops {
             let wire = serde_json::to_value(&op).unwrap();
@@ -3295,6 +3369,58 @@ mod tests {
         );
         let back: Op = serde_json::from_value(serde_json::to_value(&update).unwrap()).unwrap();
         assert_eq!(back, update);
+    }
+
+    /// Nomi di filo degli script, gemello del test degli instradamenti:
+    /// nessuna operazione della piattaforma (le approvazioni del pezzo 4b
+    /// non ci sono), la modifica parziale viaggia come la v1 e la verifica
+    /// porta solo il codice.
+    #[test]
+    fn script_ops_wire_shape() {
+        let names: Vec<&str> = all_ops()
+            .iter()
+            .map(Op::name)
+            .filter(|name| name.starts_with("script"))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "scripts_list",
+                "script_get",
+                "script_create",
+                "script_update",
+                "script_delete",
+                "script_check",
+                "script_sandbox",
+            ]
+        );
+        assert!(
+            all_ops()
+                .iter()
+                .all(|op| !op.name().starts_with("script") || !op.is_platform())
+        );
+        let update = Op::ScriptUpdate {
+            id: "s1".into(),
+            patch: ScriptPatchInput {
+                code: Some("function main() {}".into()),
+                ..ScriptPatchInput::default()
+            },
+        };
+        assert_eq!(
+            serde_json::to_value(&update).unwrap(),
+            serde_json::json!({"op": "script_update", "id": "s1",
+                "patch": {"code": "function main() {}"}})
+        );
+        let back: Op = serde_json::from_value(serde_json::to_value(&update).unwrap()).unwrap();
+        assert_eq!(back, update);
+        assert_eq!(
+            serde_json::to_value(Op::ScriptSandbox).unwrap(),
+            serde_json::json!({"op": "script_sandbox"})
+        );
+        assert_eq!(
+            serde_json::to_value(Op::ScriptCheck { code: "x".into() }).unwrap(),
+            serde_json::json!({"op": "script_check", "code": "x"})
+        );
     }
 
     /// Nomi di filo dei webhook e forma di una rotazione.

@@ -38,6 +38,7 @@ use yggdrasil_tui::ui::recordings::Recordings;
 use yggdrasil_tui::ui::ring_groups::RingGroups;
 use yggdrasil_tui::ui::roles::Roles;
 use yggdrasil_tui::ui::schedules::Schedules;
+use yggdrasil_tui::ui::scripts::Scripts;
 use yggdrasil_tui::ui::sounds::Sounds;
 use yggdrasil_tui::ui::trunks::Trunks;
 use yggdrasil_tui::ui::users::Users;
@@ -395,6 +396,17 @@ fn tui_reply(op: &Op) -> Reply {
         Op::DynamicRouteDelete { .. } => NoPayload,
         Op::DynamicRouteRunsList { .. } => Decode(decodes::<yggdrasil_ui::server::RunsPage>),
         Op::DynamicRouteRunGet { .. } => Decode(decodes::<yggdrasil_ui::server::RunDetailView>),
+        // Script: elenco e scheda della sezione, salvataggi e verifica come
+        // dati (errori di sintassi e righe dei permessi), stato
+        // dell'isolamento.
+        Op::ScriptsList { .. } => Decode(decodes::<List<Scripts>>),
+        Op::ScriptGet { .. } => Decode(decodes::<Detail<Scripts>>),
+        Op::ScriptCreate { .. } | Op::ScriptUpdate { .. } => {
+            Decode(decodes::<yggdrasil_ui::server::ScriptSaved>)
+        }
+        Op::ScriptDelete { .. } => NoPayload,
+        Op::ScriptCheck { .. } => Decode(decodes::<yggdrasil_ui::server::ScriptCheck>),
+        Op::ScriptSandbox => Decode(decodes::<yggdrasil_wire::scripts::SandboxView>),
         Op::MyTokensList { .. } => Decode(decodes::<List<MyTokens>>),
         Op::MyTokenGet { .. } => Decode(decodes::<Detail<MyTokens>>),
         Op::MyTokenCreate { .. } => Decode(decodes::<CreatedPersonalTokenView>),
@@ -783,6 +795,22 @@ async fn fixture() -> Fixture {
         scripts: Default::default(),
         trusted_proxies: vec![yggdrasil_telephony::security::Cidr::parse("127.0.0.1/32").unwrap()],
     });
+    // Isolamento confermato da una sonda vera di `muspell`
+    // (`YGGDRASIL_TEST_MUSPELL`, da `packaging/dev/test.sh`): la verifica
+    // degli script gira davvero.
+    let sandbox = yggdrasil_server::scripts::sandbox::SandboxState::new(
+        PathBuf::from(
+            std::env::var("YGGDRASIL_TEST_MUSPELL")
+                .expect("YGGDRASIL_TEST_MUSPELL mancante: lanciare con packaging/dev/test.sh"),
+        ),
+        state.asterisk_data_dir.join("vault/master.key"),
+    );
+    let status = sandbox.probe_now().await;
+    assert!(status.available, "sonda non riuscita: {status:?}");
+    state.scripts = yggdrasil_server::scripts::ScriptsShared {
+        sandbox,
+        limiter: Default::default(),
+    };
     state.sip_tls = Arc::new(SipTlsShared {
         interval: Duration::from_millis(100),
         restart_timeout: Duration::from_millis(300),
@@ -2808,6 +2836,61 @@ async fn tenant_people(c: &mut Contract, admin: &mut Client, root: &mut Client, 
     )
     .await;
     c.run(admin, Op::DynamicRouteDelete { id: route_id }).await;
+
+    // Script: verifica, creazione, elenco, scheda, modifica, stato
+    // dell'isolamento, poi via.
+    let script_code = "function main(vars) { return { vars: {} }; }";
+    c.run(
+        admin,
+        Op::ScriptCheck {
+            code: script_code.to_string(),
+        },
+    )
+    .await;
+    let script = c
+        .run(
+            admin,
+            Op::ScriptCreate {
+                input: yggdrasil_wire::scripts::ScriptInput {
+                    name: "crm_moroso".to_string(),
+                    description: String::new(),
+                    language: Default::default(),
+                    code: script_code.to_string(),
+                    network: Vec::new(),
+                    credentials: Vec::new(),
+                    exec: Vec::new(),
+                },
+            },
+        )
+        .await;
+    let script_id = text(&script, "/id");
+    c.run(
+        admin,
+        Op::ScriptsList {
+            after: String::new(),
+        },
+    )
+    .await;
+    c.run(
+        admin,
+        Op::ScriptGet {
+            id: script_id.clone(),
+        },
+    )
+    .await;
+    c.run(
+        admin,
+        Op::ScriptUpdate {
+            id: script_id.clone(),
+            patch: yggdrasil_wire::scripts::ScriptPatchInput {
+                description: Some("Chiede al CRM".to_string()),
+                ..Default::default()
+            },
+        },
+    )
+    .await;
+    c.run(admin, Op::ScriptSandbox).await;
+    c.run(admin, Op::ScriptDelete { id: script_id }).await;
 }
 
 /// Le eliminazioni del tenant, dopo le letture che vogliono i dati.

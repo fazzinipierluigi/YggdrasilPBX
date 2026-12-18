@@ -37,7 +37,9 @@ use crate::ui::actuators::RunsScreen;
 use crate::ui::app::{Ctx, Effects, FormOverlay, Notice, Submit, decode};
 use crate::ui::confirm::{Confirm, Then};
 use crate::ui::destination::{Editor, Slot, read_slot, slot_fields, toggle_field};
-use crate::ui::flow_steps::{StepsScreen, open_end_lines, route_tree_lines};
+use crate::ui::flow_steps::{
+    StepsScreen, open_end_lines, route_tree_lines, scripts_page, steps_ops,
+};
 use crate::ui::form::{Field, Form};
 use crate::ui::layout::{KeyHint, error_style, muted_style};
 use crate::ui::manage::{DetailKey, Kind, Opened, fit, form_overlay, heading, item};
@@ -482,9 +484,18 @@ impl Kind for DynamicRoutes {
     fn own_detail_key(
         key: KeyEvent,
         opened: &Opened<Self>,
-        _permissions: &Permissions,
+        permissions: &Permissions,
     ) -> Option<DetailKey> {
         match key.code {
+            // `s`: l'editor dei passi (con `Scrittura`), sui dati appena
+            // riletti; con `Scripts: Elenco` anche gli script da scegliere
+            // nei passi `script` e lo stato dell'isolamento.
+            KeyCode::Char('s') if permissions.dynamic_routes >= AccessLevel::Scrittura => {
+                Some(DetailKey::Fetch {
+                    code: KeyCode::Char('s'),
+                    ops: steps_ops(Self::detail_op(opened.key), permissions),
+                })
+            }
             KeyCode::Char('r') => Some(DetailKey::Effects(Box::new(RunsScreen::open_route(
                 opened.key,
                 &opened.detail.detail.name,
@@ -497,17 +508,6 @@ impl Kind for DynamicRoutes {
         vec![("r", RUNS_HINT)]
     }
 
-    /// `s`: l'editor dei passi, sui dati appena riletti.
-    fn detail_key(key: KeyEvent, opened: &Opened<Self>) -> Option<DetailKey> {
-        match key.code {
-            KeyCode::Char('s') => Some(DetailKey::Fetch {
-                code: KeyCode::Char('s'),
-                ops: vec![Self::detail_op(opened.key)],
-            }),
-            _ => None,
-        }
-    }
-
     fn detail_hints(_opened: &Opened<Self>) -> Vec<KeyHint> {
         vec![("s", STEPS_HINT)]
     }
@@ -516,12 +516,13 @@ impl Kind for DynamicRoutes {
         if code != KeyCode::Char('s') {
             return Effects::default();
         }
-        match fetched
-            .into_iter()
-            .next()
-            .map(decode::<DynamicRouteEditorView>)
-        {
-            Some(Ok(view)) => Effects::overlay(StepsScreen::open_route(view).into()),
+        let mut fetched = fetched.into_iter();
+        match fetched.next().map(decode::<DynamicRouteEditorView>) {
+            Some(Ok(view)) => Effects::overlay(
+                StepsScreen::open_route(view)
+                    .with_scripts(scripts_page(fetched.next()))
+                    .into(),
+            ),
             Some(Err(error)) => Effects::notice(Notice::error(error.message)),
             None => Effects::default(),
         }

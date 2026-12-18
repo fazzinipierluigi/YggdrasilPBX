@@ -21,6 +21,7 @@ mod render_phone_keys;
 mod render_phones;
 mod render_presence;
 mod render_recordings;
+mod render_scripts;
 mod render_security;
 mod render_sip_tls;
 mod render_tftp;

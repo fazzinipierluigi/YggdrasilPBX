@@ -28,6 +28,13 @@
 //! I campi a più righe (intestazioni, corpo, estrazioni, condizioni) si
 //! scrivono in una riga sola, con `\n` al posto dell'a capo e `\\` per una
 //! barra rovesciata vera.
+//!
+//! Il passo `script` (pezzo 4a, spec degli script §14 e §24) sceglie lo
+//! script fra quelli del tenant (con `Scripts: Elenco`; senza, se ne scrive
+//! l'identificatore); il ramo «In caso di errore» c'è solo col gestore
+//! acceso: spento, `on_error` non parte affatto (mai `[]`, che è un gestore
+//! vuoto). Se gli script non possono girare sul server e la sequenza ne ha
+//! uno, un riquadro lo dice in cima.
 
 use std::collections::BTreeSet;
 
@@ -43,23 +50,26 @@ use ratatui::widgets::{Block, Borders};
 use yggdrasil_ui::actuators::{self as texts, issue_label};
 use yggdrasil_ui::call_apps::DestinationContext;
 use yggdrasil_ui::dynamic_routes as route_texts;
+use yggdrasil_ui::scripts as script_texts;
 use yggdrasil_ui::server::{
-    ActuatorEditorView, DestinationChoices, DynamicRouteEditorView, ManageError, SecretChoice,
-    StepIssueRow,
+    AccessLevel, ActuatorEditorView, DestinationChoices, DynamicRouteEditorView, ManageError,
+    Permissions, ScriptChoice, ScriptsPage, SecretChoice, StepIssueRow,
 };
 use yggdrasil_wire::actuators::ActuatorPatchInput;
+use yggdrasil_wire::destination::{Destination, DestinationKind};
 use yggdrasil_wire::dynamic_routes::DynamicRoutePatchInput;
 use yggdrasil_wire::flow::{
-    AuthMode, HttpAuth, HttpBody, HttpStep, IfStep, Match, PlayStep, ReadDigitsStep, SetStep, Step,
-    Terminator, WaitStep,
+    AuthMode, HttpAuth, HttpBody, HttpStep, IfStep, Match, PlayStep, ReadDigitsStep,
+    ScriptDestination, ScriptStep, SetStep, Step, Terminator, WaitStep,
 };
+use yggdrasil_wire::scripts::SandboxView;
 
 use crate::protocol::Op;
 use crate::ui::actuators::ActuatorCall;
 use crate::ui::app::{Action, Effects, FormOverlay, Notice, Overlay, Purpose, Submit, decode};
 use crate::ui::confirm::{Confirm, ConfirmEvent, Then};
 use crate::ui::destination::{Editor, Slot, read_slot, slot_fields, sound_field, toggle_field};
-use crate::ui::form::{Field, FormEvent};
+use crate::ui::form::{Field, Form, FormEvent};
 use crate::ui::layout::{
     KeyHint, error_style, hint_spans, muted_style, popup, render_form_overlay, wrapped,
 };
@@ -192,6 +202,12 @@ fn branches_of(step: &Step) -> Vec<(&'static str, &'static str, &[Step])> {
             ("else", texts::BRANCH_ELSE, branch.else_.as_slice()),
         ],
         Step::Http(http) => vec![("on_error", texts::BRANCH_ON_ERROR, http.on_error.as_slice())],
+        // Il ramo c'è solo col gestore acceso (anche vuoto).
+        Step::Script(script) => script
+            .on_error
+            .as_deref()
+            .map(|on_error| vec![("on_error", texts::BRANCH_ON_ERROR, on_error)])
+            .unwrap_or_default(),
         _ => Vec::new(),
     }
 }
@@ -492,6 +508,187 @@ struct FormData<'a> {
     choices: &'a DestinationChoices,
     secrets: Option<&'a [SecretChoice]>,
     can_use_secrets: bool,
+    /// Script del tenant (`None` senza `Scripts: Elenco`: si scrive
+    /// l'identificatore).
+    scripts: Option<&'a [ScriptChoice]>,
+}
+
+// ------------------------------------------------------- passo script ----
+
+const SCRIPT_ID_LABEL: &str = "Identificatore dello script";
+const SCRIPT_ID_HINT: &str = "Senza il permesso di elencare gli script si scrive l'identificatore.";
+const OUTPUTS_HINT: &str = "Separate da spazi o virgole: minuscole, cifre e _, che cominciano con una lettera (al più 16).";
+const DESTINATIONS_HINT: &str = "«chiave tipo numero», una per riga, per esempio «amministrazione extension 201» (tipi: extension, queue, ivr, ring_group, sound, hangup, external, voicemail, voicemail_main, conference, actuator, dynamic_route).";
+
+/// Lo script da eseguire: un elenco con `Scripts: Elenco`, altrimenti
+/// l'identificatore.
+fn script_field(current: &str, scripts: Option<&[ScriptChoice]>) -> Field {
+    let Some(scripts) = scripts else {
+        return Field::text("script_id", SCRIPT_ID_LABEL)
+            .with_value(current)
+            .max_chars(MAX_NAME_CHARS)
+            .hint(SCRIPT_ID_HINT);
+    };
+    let mut options = vec![(String::new(), script_texts::CHOOSE_SCRIPT.to_string())];
+    if !current.is_empty() && !scripts.iter().any(|script| script.id == current) {
+        options.push((
+            current.to_string(),
+            format!("{current} {}", texts::SECRET_MISSING_MARK),
+        ));
+    }
+    options.extend(
+        scripts
+            .iter()
+            .map(|script| (script.id.clone(), script.name.clone())),
+    );
+    Field::select("script_id", script_texts::FIELD_STEP_SCRIPT, options)
+        .with_value(current)
+        .hint(script_texts::FIELD_STEP_SCRIPT_HINT)
+}
+
+/// Le destinazioni di un passo `script`, una per riga: «chiave tipo
+/// numero».
+fn format_destinations(destinations: &[ScriptDestination]) -> String {
+    destinations
+        .iter()
+        .map(|item| {
+            let kind = item.destination.kind.as_storage_str();
+            if item.destination.number.is_empty() {
+                format!("{} {kind}", item.key)
+            } else {
+                format!("{} {kind} {}", item.key, item.destination.number)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Le destinazioni dalle righe del modulo; una destinazione rimasta uguale
+/// tiene priorità e saluto che aveva.
+fn parse_destinations(
+    text: &str,
+    original: &[ScriptDestination],
+) -> Result<Vec<(String, Destination)>, String> {
+    let mut out = Vec::new();
+    for (index, line) in text.lines().enumerate() {
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        let (key, kind, number) = match parts.as_slice() {
+            [] => continue,
+            [key, kind] => (*key, *kind, ""),
+            [key, kind, number] => (*key, *kind, *number),
+            _ => {
+                return Err(format!(
+                    "Destinazioni, riga {}: scrivi chiave, tipo e numero",
+                    index + 1
+                ));
+            }
+        };
+        let kind: DestinationKind = serde_json::from_value(Value::String(kind.to_string()))
+            .map_err(|_| {
+                format!(
+                    "Destinazioni, riga {}: tipo «{kind}» sconosciuto",
+                    index + 1
+                )
+            })?;
+        let destination = original
+            .iter()
+            .find(|item| {
+                item.key == key
+                    && item.destination.kind == kind
+                    && item.destination.number == number
+            })
+            .map_or_else(
+                || Destination::new(kind, number),
+                |item| item.destination.clone(),
+            );
+        out.push((key.to_string(), destination));
+    }
+    Ok(out)
+}
+
+fn script_form(step: &ScriptStep, data: &FormData<'_>) -> Vec<Field> {
+    vec![
+        script_field(&step.script_id, data.scripts),
+        Field::text("timeout_s", script_texts::FIELD_STEP_TIMEOUT)
+            .with_value(step.timeout_s.to_string())
+            .max_chars(3)
+            .hint(script_texts::FIELD_STEP_TIMEOUT_HINT),
+        Field::text("outputs", script_texts::FIELD_STEP_OUTPUTS)
+            .with_value(step.outputs.join(" "))
+            .max_chars(MAX_TEXT_CHARS)
+            .hint(OUTPUTS_HINT),
+        Field::text("destinations", script_texts::FIELD_STEP_DESTINATIONS)
+            .with_value(pack(&format_destinations(&step.destinations)))
+            .max_chars(MAX_TEXT_CHARS)
+            .hint(format!(
+                "{} {DESTINATIONS_HINT} {LINES_HINT}",
+                script_texts::FIELD_STEP_DESTINATIONS_HINT
+            )),
+        toggle_field(
+            "handle_errors",
+            script_texts::FIELD_STEP_ON_ERROR,
+            step.on_error.is_some(),
+            script_texts::FIELD_STEP_ON_ERROR_HINT,
+        ),
+    ]
+}
+
+/// Il passo `script` dal modulo, con la regola comune del pannello
+/// ([`script_texts::script_step`]): gestore spento, nessun `on_error`.
+fn read_script(original: &ScriptStep, form: &Form) -> Result<Step, ManageError> {
+    let outputs = form
+        .value("outputs")
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .filter(|name| !name.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let destinations =
+        parse_destinations(&unpack(form.value("destinations")), &original.destinations)
+            .map_err(|message| ManageError::at("destinations", &message))?;
+    script_texts::script_step(
+        form.value("script_id"),
+        form.value("timeout_s"),
+        &outputs,
+        destinations,
+        form.value("handle_errors") == "true",
+        original.on_error.clone(),
+    )
+    .map_err(|message| {
+        let field = if message.starts_with("Tempo") {
+            "timeout_s"
+        } else if message.starts_with("Ogni destinazione") {
+            "destinations"
+        } else {
+            "script_id"
+        };
+        ManageError::at(field, &message)
+    })
+}
+
+/// Le letture che aprono l'editor dei passi: il flusso (`detail`) e, con
+/// `Scripts: Elenco`, gli script del tenant con lo stato dell'isolamento.
+pub fn steps_ops(detail: Op, permissions: &Permissions) -> Vec<Op> {
+    let mut ops = vec![detail];
+    if permissions.scripts >= AccessLevel::Elenco {
+        ops.push(Op::ScriptsList {
+            after: String::new(),
+        });
+    }
+    ops
+}
+
+/// La risposta degli script di [`steps_ops`], se c'è e si legge.
+pub fn scripts_page(fetched: Option<Value>) -> Option<ScriptsPage> {
+    fetched.and_then(|value| decode(value).ok())
+}
+
+/// La sequenza ha un passo `script`, anche dentro un ramo.
+fn has_script(steps: &[Step]) -> bool {
+    let mut found = false;
+    yggdrasil_wire::flow::walk_steps(steps, &mut |_, step| {
+        found |= matches!(step, Step::Script(_));
+    });
+    found
 }
 
 fn http_form(step: &HttpStep, data: &FormData<'_>) -> Vec<Field> {
@@ -751,9 +948,7 @@ fn step_fields(step: &Step, data: &FormData<'_>) -> Vec<Field> {
             data.choices,
         ),
         Step::Hangup => Vec::new(),
-        // Sola lettura finché l'editor del passo `script` non arriva (Task 11
-        // del pezzo 4a): nessun campo, il passo resta com'è.
-        Step::Script(_) => Vec::new(),
+        Step::Script(script) => script_form(script, data),
     }
 }
 
@@ -793,7 +988,7 @@ fn read_step(original: &Step, form: &crate::ui::form::Form) -> Result<Step, Mana
             Step::Goto(yggdrasil_wire::flow::GotoStep { destination })
         }
         Step::Hangup => Step::Hangup,
-        Step::Script(script) => Step::Script(script.clone()),
+        Step::Script(script) => read_script(script, form)?,
     })
 }
 
@@ -835,6 +1030,10 @@ pub struct StepsScreen {
     choices: DestinationChoices,
     secrets: Option<Vec<SecretChoice>>,
     can_use_secrets: bool,
+    /// Script del tenant (`None` senza `Scripts: Elenco`).
+    scripts: Option<Vec<ScriptChoice>>,
+    /// Stato dell'isolamento, letto con gli script.
+    sandbox: Option<SandboxView>,
     issues: Vec<StepIssueRow>,
     error: Option<String>,
     /// Numero del salvataggio in corso (`None`: nessuno).
@@ -892,6 +1091,8 @@ impl StepsScreen {
             choices,
             secrets,
             can_use_secrets,
+            scripts: None,
+            sandbox: None,
             issues: Vec::new(),
             error: None,
             saving: None,
@@ -901,14 +1102,64 @@ impl StepsScreen {
         }
     }
 
+    /// Gli script del tenant da scegliere nei passi `script` e lo stato
+    /// dell'isolamento (`None`: senza `Scripts: Elenco`).
+    pub fn with_scripts(mut self, page: Option<ScriptsPage>) -> Self {
+        if let Some(page) = page {
+            self.scripts = Some(
+                page.items
+                    .into_iter()
+                    .map(|row| ScriptChoice {
+                        id: row.id,
+                        name: row.name,
+                    })
+                    .collect(),
+            );
+            self.sandbox = Some(page.sandbox);
+        }
+        self
+    }
+
+    /// Il modulo aperto sopra l'albero (un passo o la scelta del tipo).
+    pub fn modal_form(&mut self) -> Option<&mut Form> {
+        self.modal.as_mut().map(|modal| &mut modal.overlay.form)
+    }
+
     /// Di chi sono i passi.
     pub fn mode(&self) -> FlowMode {
         self.mode
     }
 
-    /// Le righe dell'albero ora (con i segni della modalità).
+    /// Le righe dell'albero ora (con i segni della modalità); un passo
+    /// `script` dice il nome dello script, se è fra quelli elencati.
     pub fn rows(&self) -> Vec<TreeRow> {
-        flow_tree_rows(&self.steps, &self.closed, self.mode)
+        let mut rows = flow_tree_rows(&self.steps, &self.closed, self.mode);
+        let Some(scripts) = &self.scripts else {
+            return rows;
+        };
+        for row in &mut rows {
+            if row.kind != RowKind::Step {
+                continue;
+            }
+            if let Some(Step::Script(step)) = texts::step_at(&self.steps, &row.path)
+                && let Some(script) = scripts.iter().find(|script| script.id == step.script_id)
+            {
+                row.text = row.text.replace(
+                    &format!("Script {}", step.script_id),
+                    &format!("Script {}", script.name),
+                );
+            }
+        }
+        rows
+    }
+
+    /// Gli script non possono girare sul server e la sequenza ne usa uno:
+    /// il riquadro dell'isolamento sta in cima.
+    fn sandbox_warning(&self) -> bool {
+        self.sandbox
+            .as_ref()
+            .is_some_and(|sandbox| !sandbox.available)
+            && has_script(&self.steps)
     }
 
     /// Le liste che finiscono senza destinazione, ricalcolate sulla lista
@@ -951,6 +1202,7 @@ impl StepsScreen {
             choices: &self.choices,
             secrets: self.secrets.as_deref(),
             can_use_secrets: self.can_use_secrets,
+            scripts: self.scripts.as_deref(),
         }
     }
 
@@ -1415,8 +1667,9 @@ impl StepsScreen {
         };
         let title = format!("{} · {}", texts::STEPS_TITLE, self.title);
         let inner = popup(frame, area, &title);
-        let [notice, body, ends, keys] = Layout::vertical([
+        let [notice, sandbox, body, ends, keys] = Layout::vertical([
             Constraint::Length(self.notice_height(inner.width)),
+            Constraint::Length(self.sandbox_height(inner.width)),
             Constraint::Fill(1),
             Constraint::Length(self.open_end_height()),
             Constraint::Length(2),
@@ -1430,6 +1683,14 @@ impl StepsScreen {
                 .title(route_texts::NOTICE_TITLE);
             frame.render_widget(wrapped(route_texts::NOTICE_TEXT).block(block), notice);
             frame.render_widget(wrapped(open_end_lines(&self.open_ends())), ends);
+        }
+        if self.sandbox_warning() {
+            // Il riquadro dell'isolamento (spec degli script §10.6).
+            let block = Block::default()
+                .borders(Borders::ALL)
+                .border_style(error_style())
+                .title(script_texts::SANDBOX_TITLE);
+            frame.render_widget(wrapped(self.sandbox_text()).block(block), sandbox);
         }
         let mut lines: Vec<Line<'static>> = Vec::new();
         if let Some(error) = &self.error {
@@ -1526,6 +1787,29 @@ impl StepsScreen {
         u16::try_from(lines + 2).unwrap_or(u16::MAX)
     }
 
+    /// Il testo del riquadro dell'isolamento, col motivo dell'ultima sonda.
+    fn sandbox_text(&self) -> String {
+        let reason = self
+            .sandbox
+            .as_ref()
+            .and_then(|sandbox| sandbox.reason.as_deref())
+            .map(|reason| format!(" {}", script_texts::sandbox_reason(reason)))
+            .unwrap_or_default();
+        format!("{}{reason}", script_texts::SANDBOX_TEXT)
+    }
+
+    /// Righe del riquadro dell'isolamento (bordi compresi) a larghezza
+    /// `width`, contate a capo per parole come le disegna il `Paragraph`;
+    /// zero se non serve.
+    fn sandbox_height(&self, width: u16) -> u16 {
+        if !self.sandbox_warning() {
+            return 0;
+        }
+        let inside = usize::from(width.saturating_sub(2));
+        let lines = crate::ui::form::wrapped_rows(&self.sandbox_text(), inside);
+        u16::try_from(lines + 2).unwrap_or(u16::MAX)
+    }
+
     /// Righe in fondo per i rami aperti (titolo e una per ramo).
     fn open_end_height(&self) -> u16 {
         match self.open_ends().len() {
@@ -1580,6 +1864,69 @@ mod tests {
     }
     use yggdrasil_wire::flow::{HttpMethod, HttpStep};
 
+    /// Il riquadro dell'isolamento c'è solo con un passo `script` e gli
+    /// script che non possono girare; è alto quanto le righe a capo del
+    /// testo (motivo compreso) più i due bordi, a ogni larghezza.
+    #[test]
+    fn sandbox_height_follows_the_wrapped_lines() {
+        let script = Step::Script(ScriptStep {
+            script_id: "s1".to_string(),
+            timeout_s: 5,
+            outputs: Vec::new(),
+            destinations: Vec::new(),
+            on_error: None,
+        });
+        let page = |available: bool| ScriptsPage {
+            items: Vec::new(),
+            next_after: None,
+            can_write: false,
+            sandbox: SandboxView {
+                available,
+                landlock_abi: None,
+                reason: Some("Landlock non attivo nel kernel".to_string()),
+                checked_at: None,
+                limits: Default::default(),
+            },
+        };
+        let screen = |steps: Vec<Step>, available: bool| {
+            StepsScreen::new(
+                FlowMode::Actuator,
+                "a1".to_string(),
+                "600".to_string(),
+                steps,
+                DestinationChoices::default(),
+                None,
+                false,
+            )
+            .with_scripts(Some(page(available)))
+        };
+        let warned = screen(
+            vec![Step::If(IfStep {
+                match_: Match::All,
+                conditions: Vec::new(),
+                then: vec![script.clone()],
+                else_: Vec::new(),
+            })],
+            false,
+        );
+        for width in [40_u16, 60, 78, 80, 100, 108, 120] {
+            let rows =
+                crate::ui::form::wrapped_rows(&warned.sandbox_text(), usize::from(width - 2));
+            assert_eq!(
+                usize::from(warned.sandbox_height(width)),
+                rows + 2,
+                "{width}"
+            );
+        }
+        assert!(
+            warned
+                .sandbox_text()
+                .contains("Landlock non attivo nel kernel")
+        );
+        assert_eq!(screen(vec![script], true).sandbox_height(100), 0);
+        assert_eq!(screen(vec![Step::Hangup], false).sandbox_height(100), 0);
+    }
+
     /// Corpo e intestazioni accettano quanto il server (16 KiB): un corpo
     /// lungo scritto dalla v1 si apre intero e si allunga ancora.
     #[test]
@@ -1604,6 +1951,7 @@ mod tests {
             choices: &choices,
             secrets: None,
             can_use_secrets: false,
+            scripts: None,
         };
         let fields = http_form(&step, &data);
         for name in ["body", "headers"] {

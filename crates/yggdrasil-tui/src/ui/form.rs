@@ -1,6 +1,11 @@
 //! Modulo con i campi uno sotto l'altro e gli errori accanto al campo
 //! (decisione 6 della spec). Usato dal login, dai dialoghi con un motivo e
 //! dalle sezioni di gestione.
+//!
+//! Il campo multilinea ([`FieldKind::Multiline`], Ruling P9 della spec degli
+//! script) è un testo con gli a capo in una finestra di righe che segue il
+//! cursore: lì `Invio` va a capo e le frecce muovono il cursore; `Tab`
+//! passa al campo dopo, `Ctrl+S` invia (in ogni modulo) ed `Esc` esce.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::Frame;
@@ -24,6 +29,11 @@ pub enum FieldKind {
     Select(Vec<(String, String)>),
     /// Opzioni `(chiave, etichetta)`, scelta multipla.
     Multi(Vec<(String, String)>),
+    /// Testo con gli a capo (il codice di uno script), mostrato in una
+    /// finestra di `rows` righe che scorre col cursore.
+    Multiline {
+        rows: u16,
+    },
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -45,6 +55,11 @@ pub struct Field {
     pub option_hints: Vec<(String, String)>,
     /// Opzione evidenziata di un campo `Multi` (fra quelle filtrate).
     cursor: usize,
+    /// Cursore di un campo `Multiline`: byte nel valore (riportato al
+    /// carattere valido più vicino se il valore cambia da fuori).
+    caret: usize,
+    /// Prima riga mostrata di un campo `Multiline`.
+    top: usize,
 }
 
 /// Senza il valore: può essere una password.
@@ -71,6 +86,8 @@ impl Field {
             hint: None,
             option_hints: Vec::new(),
             cursor: 0,
+            caret: 0,
+            top: 0,
         }
     }
 
@@ -80,6 +97,20 @@ impl Field {
 
     pub fn password(name: &'static str, label: &str) -> Self {
         Self::new(name, label, FieldKind::Password)
+    }
+
+    /// Campo di testo con gli a capo, in una finestra di `rows` righe
+    /// (almeno una); il cursore parte dall'inizio.
+    pub fn multiline(name: &'static str, label: &str, rows: u16) -> Self {
+        Self::new(name, label, FieldKind::Multiline { rows: rows.max(1) })
+    }
+
+    /// Righe della finestra di un campo `Multiline` (`None` per gli altri).
+    pub fn multiline_rows(&self) -> Option<u16> {
+        match self.kind {
+            FieldKind::Multiline { rows } => Some(rows),
+            _ => None,
+        }
     }
 
     /// Campo a scelta singola; il valore iniziale è la prima opzione.
@@ -145,14 +176,28 @@ impl Field {
     fn accepts_text(&self) -> bool {
         matches!(
             self.kind,
-            FieldKind::Text | FieldKind::Password | FieldKind::Multi(_)
+            FieldKind::Text
+                | FieldKind::Password
+                | FieldKind::Multi(_)
+                | FieldKind::Multiline { .. }
         )
     }
 
-    /// Valore come appare a video.
+    /// Valore come appare a video (per un campo `Multiline` la riga di
+    /// stato: le righe le disegna [`Form::render`]).
     pub(crate) fn shown(&self) -> String {
         match &self.kind {
             FieldKind::Text => self.value.clone(),
+            FieldKind::Multiline { .. } => {
+                let (line, column) = self.caret_position();
+                format!(
+                    "riga {}/{}, colonna {} · {} byte",
+                    line + 1,
+                    self.value.split('\n').count(),
+                    column + 1,
+                    self.value.len()
+                )
+            }
             FieldKind::Password => "•".repeat(self.value.chars().count()),
             FieldKind::Select(options) => {
                 let label = options
@@ -198,6 +243,161 @@ impl Field {
                 format!("{out}: {before}{}{after}", window.join(" "))
             }
         }
+    }
+}
+
+// ------------------------------------------------------- multilinea ----
+
+impl Field {
+    /// Il cursore riportato dentro il valore, su un carattere valido.
+    fn clamped_caret(&self) -> usize {
+        let mut caret = self.caret.min(self.value.len());
+        while !self.value.is_char_boundary(caret) {
+            caret -= 1;
+        }
+        caret
+    }
+
+    /// Riga e colonna (in caratteri) del cursore, da zero.
+    fn caret_position(&self) -> (usize, usize) {
+        let caret = self.clamped_caret();
+        let before = &self.value[..caret];
+        let line = before.matches('\n').count();
+        let start = before.rfind('\n').map_or(0, |at| at + 1);
+        (line, before[start..].chars().count())
+    }
+
+    /// Inizio (byte) di ogni riga del valore.
+    fn line_starts(&self) -> Vec<usize> {
+        std::iter::once(0)
+            .chain(self.value.match_indices('\n').map(|(at, _)| at + 1))
+            .collect()
+    }
+
+    /// Byte della colonna `column` (in caratteri) della riga `line`, o la
+    /// fine della riga se è più corta.
+    fn offset_of(&self, line: usize, column: usize) -> usize {
+        let starts = self.line_starts();
+        let Some(&start) = starts.get(line) else {
+            return self.value.len();
+        };
+        let end = starts
+            .get(line + 1)
+            .map_or(self.value.len(), |next| next - 1);
+        let text = &self.value[start..end];
+        start
+            + text
+                .char_indices()
+                .nth(column)
+                .map_or(text.len(), |(at, _)| at)
+    }
+
+    /// La finestra segue il cursore.
+    fn follow_caret(&mut self) {
+        let Some(rows) = self.multiline_rows() else {
+            return;
+        };
+        let rows = usize::from(rows);
+        let (line, _) = self.caret_position();
+        if line < self.top {
+            self.top = line;
+        } else if line >= self.top + rows {
+            self.top = line + 1 - rows;
+        }
+    }
+
+    /// Un tasto di un campo `Multiline`; `true` se il valore è cambiato.
+    fn edit_multiline(&mut self, key: KeyEvent) -> bool {
+        let caret = self.clamped_caret();
+        let rows = usize::from(self.multiline_rows().unwrap_or(1));
+        let (line, column) = self.caret_position();
+        let mut changed = false;
+        match key.code {
+            KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                self.value.insert(caret, c);
+                self.caret = caret + c.len_utf8();
+                changed = true;
+            }
+            KeyCode::Enter => {
+                self.value.insert(caret, '\n');
+                self.caret = caret + 1;
+                changed = true;
+            }
+            KeyCode::Backspace => {
+                if let Some((at, _)) = self.value[..caret].char_indices().next_back() {
+                    self.value.replace_range(at..caret, "");
+                    self.caret = at;
+                    changed = true;
+                }
+            }
+            KeyCode::Delete => {
+                if let Some(c) = self.value[caret..].chars().next() {
+                    self.value.replace_range(caret..caret + c.len_utf8(), "");
+                    self.caret = caret;
+                    changed = true;
+                }
+            }
+            KeyCode::Left => {
+                self.caret = self.value[..caret]
+                    .char_indices()
+                    .next_back()
+                    .map_or(0, |(at, _)| at);
+            }
+            KeyCode::Right => {
+                self.caret = self.value[caret..]
+                    .chars()
+                    .next()
+                    .map_or(caret, |c| caret + c.len_utf8());
+            }
+            KeyCode::Up => self.caret = self.offset_of(line.saturating_sub(1), column),
+            KeyCode::Down => {
+                let last = self.line_starts().len() - 1;
+                self.caret = self.offset_of((line + 1).min(last), column);
+            }
+            KeyCode::PageUp => self.caret = self.offset_of(line.saturating_sub(rows), column),
+            KeyCode::PageDown => {
+                let last = self.line_starts().len() - 1;
+                self.caret = self.offset_of((line + rows).min(last), column);
+            }
+            KeyCode::Home => self.caret = self.offset_of(line, 0),
+            KeyCode::End => self.caret = self.offset_of(line, usize::MAX),
+            _ => {}
+        }
+        self.follow_caret();
+        changed
+    }
+
+    /// Le righe a video di un campo `Multiline` larghe `width` colonne: il
+    /// numero di riga, poi il testo tagliato (scorre di lato per mostrare
+    /// il cursore), con il cursore se il campo ha il fuoco.
+    fn multiline_lines(&self, width: usize, focused: bool) -> Vec<Line<'static>> {
+        let rows = usize::from(self.multiline_rows().unwrap_or(1));
+        let (caret_line, caret_column) = self.caret_position();
+        let lines: Vec<&str> = self.value.split('\n').collect();
+        let top = self.top.min(lines.len().saturating_sub(1));
+        let numbers = (top + rows).to_string().len().max(3);
+        // Spazio del testo: numero, « │ » e una colonna per il cursore.
+        let room = width.saturating_sub(numbers + 4).max(1);
+        let shift = (caret_column + 1).saturating_sub(room);
+        (top..top + rows)
+            .map(|index| {
+                let Some(text) = lines.get(index) else {
+                    return Line::styled(format!("{:>numbers$} │", ""), muted_style());
+                };
+                let mut chars: Vec<char> = text
+                    .chars()
+                    .map(|c| if c == '\t' || c.is_control() { ' ' } else { c })
+                    .collect();
+                if focused && index == caret_line {
+                    chars.insert(caret_column.min(chars.len()), '▏');
+                }
+                let shown: String = chars.into_iter().skip(shift).take(room).collect();
+                Line::from(vec![
+                    Span::styled(format!("{:>numbers$} │ ", index + 1), muted_style()),
+                    Span::raw(shown),
+                ])
+            })
+            .collect()
     }
 }
 
@@ -348,11 +548,22 @@ impl Form {
 
     pub fn handle_key(&mut self, key: KeyEvent) -> FormEvent {
         let count = self.fields.len();
+        // Nel campo multilinea `Invio` va a capo e le frecce muovono il
+        // cursore: `Ctrl+S` invia, `Tab` cambia campo.
+        let multiline = self
+            .fields
+            .get(self.focus)
+            .is_some_and(|field| field.multiline_rows().is_some());
+        if key.code == KeyCode::Char('s') && key.modifiers.contains(KeyModifiers::CONTROL) {
+            return FormEvent::Submit;
+        }
         match key.code {
-            KeyCode::Enter => return FormEvent::Submit,
+            KeyCode::Enter if !multiline => return FormEvent::Submit,
             KeyCode::Esc => return FormEvent::Cancel,
-            KeyCode::Tab | KeyCode::Down if count > 0 => self.focus = (self.focus + 1) % count,
-            KeyCode::BackTab | KeyCode::Up if count > 0 => {
+            KeyCode::Tab if count > 0 => self.focus = (self.focus + 1) % count,
+            KeyCode::Down if count > 0 && !multiline => self.focus = (self.focus + 1) % count,
+            KeyCode::BackTab if count > 0 => self.focus = (self.focus + count - 1) % count,
+            KeyCode::Up if count > 0 && !multiline => {
                 self.focus = (self.focus + count - 1) % count;
             }
             _ => {
@@ -399,10 +610,15 @@ impl Form {
             let pointer = if focused { "› " } else { "  " };
             let label = format!("{pointer}{:<label_width$}  ", field.label);
             let mut value = field.shown();
+            if field.multiline_rows().is_some() {
+                value = format!("({value})");
+            }
             if focused && matches!(field.kind, FieldKind::Text | FieldKind::Password) {
                 value.push('▏');
             }
-            let value_style = if focused {
+            let value_style = if field.multiline_rows().is_some() {
+                muted_style()
+            } else if focused {
                 Style::new().add_modifier(Modifier::UNDERLINED)
             } else {
                 Style::new()
@@ -420,6 +636,9 @@ impl Form {
                 ));
             }
             lines.push(Line::from(spans));
+            if field.multiline_rows().is_some() {
+                lines.extend(field.multiline_lines(width, focused));
+            }
             if let Some(error) = &field.error {
                 lines.push(Line::styled(
                     format!("{:width$}↳ {error}", "", width = label_width + 4),
@@ -466,6 +685,7 @@ pub fn wrapped_rows(text: &str, width: usize) -> usize {
 /// Applica un tasto di modifica al campo; `true` se il valore è cambiato.
 fn edit_field(field: &mut Field, key: KeyEvent) -> bool {
     match &field.kind {
+        FieldKind::Multiline { .. } => field.edit_multiline(key),
         FieldKind::Text | FieldKind::Password => match key.code {
             KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
                 let full = field

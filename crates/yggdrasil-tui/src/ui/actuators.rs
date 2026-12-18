@@ -35,7 +35,7 @@ use crate::ui::actuator_steps::{StepsScreen, tree_lines};
 use crate::ui::app::{Action, Ctx, Effects, FormOverlay, Notice, Overlay, Purpose, Submit, decode};
 use crate::ui::confirm::{Confirm, Then};
 use crate::ui::destination::{sound_field, toggle_field};
-use crate::ui::flow_steps::FlowMode;
+use crate::ui::flow_steps::{FlowMode, scripts_page, steps_ops};
 use crate::ui::form::{Field, Form};
 use crate::ui::layout::{KeyHint, error_style, hint_spans, muted_style, popup, wrapped};
 use crate::ui::manage::{DetailKey, Kind, Opened, clip, fit, form_overlay, heading, item};
@@ -444,9 +444,18 @@ impl Kind for Actuators {
     fn own_detail_key(
         key: KeyEvent,
         opened: &Opened<Self>,
-        _permissions: &Permissions,
+        permissions: &Permissions,
     ) -> Option<DetailKey> {
         match key.code {
+            // `s`: l'editor dei passi (con `Scrittura`), sui dati appena
+            // riletti; con `Scripts: Elenco` anche gli script da scegliere
+            // nei passi `script` e lo stato dell'isolamento.
+            KeyCode::Char('s') if permissions.actuators >= AccessLevel::Scrittura => {
+                Some(DetailKey::Fetch {
+                    code: KeyCode::Char('s'),
+                    ops: steps_ops(Self::detail_op(opened.key), permissions),
+                })
+            }
             KeyCode::Char('r') => Some(DetailKey::Effects(Box::new(RunsScreen::open(
                 opened.key,
                 &format!(
@@ -462,17 +471,6 @@ impl Kind for Actuators {
         vec![("r", "esecuzioni")]
     }
 
-    /// `s`: l'editor dei passi, sui dati appena riletti.
-    fn detail_key(key: KeyEvent, opened: &Opened<Self>) -> Option<DetailKey> {
-        match key.code {
-            KeyCode::Char('s') => Some(DetailKey::Fetch {
-                code: KeyCode::Char('s'),
-                ops: vec![Self::detail_op(opened.key)],
-            }),
-            _ => None,
-        }
-    }
-
     fn detail_hints(_opened: &Opened<Self>) -> Vec<KeyHint> {
         vec![("s", "passi")]
     }
@@ -481,8 +479,13 @@ impl Kind for Actuators {
         if code != KeyCode::Char('s') {
             return Effects::default();
         }
-        match fetched.into_iter().next().map(decode::<ActuatorEditorView>) {
-            Some(Ok(view)) => Effects::overlay(StepsScreen::open(view).into()),
+        let mut fetched = fetched.into_iter();
+        match fetched.next().map(decode::<ActuatorEditorView>) {
+            Some(Ok(view)) => Effects::overlay(
+                StepsScreen::open(view)
+                    .with_scripts(scripts_page(fetched.next()))
+                    .into(),
+            ),
             Some(Err(error)) => Effects::notice(Notice::error(error.message)),
             None => Effects::default(),
         }

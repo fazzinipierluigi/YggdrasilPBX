@@ -9706,3 +9706,383 @@ async fn tui_dynamic_routes_rows() {
     assert!(writer.call(Op::DynamicRouteGet { id }).await.is_err());
     service.shutdown().await;
 }
+
+/// Servizio con gli script e il portafoglio: tenant `acme` con le
+/// migrazioni del portafoglio e di heimdall, i riferimenti ai segreti dei
+/// flussi e gli utenti `nobody` (solo `Vault: Elenco`), `lister` (`Scripts:
+/// Elenco`), `reader` (`Scripts: Lettura`), `writer` (`Scripts`,
+/// `DynamicRoutes` e `Vault: Scrittura`) e `vlister` (`Scripts: Scrittura`,
+/// `Vault: Elenco`). Con `isolated` l'isolamento è confermato da una sonda
+/// vera di `muspell` (`YGGDRASIL_TEST_MUSPELL`, da `packaging/dev/test.sh`).
+async fn seeded_with_scripts(isolated: bool) -> (common::TestMongo, Service) {
+    use yggdrasil_server::scripts::ScriptsShared;
+    use yggdrasil_server::scripts::limiter::ScriptLimiter;
+    use yggdrasil_server::scripts::sandbox::SandboxState;
+    let mongo = common::start().await;
+    let ctx = yggdrasil_db::MongoContext::connect(&mongo.uri)
+        .await
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let config_dir = dir.path().join("asterisk-etc");
+    std::fs::create_dir_all(&config_dir).unwrap();
+    let (mut state, control) = state_with(ctx, config_dir);
+    let vault_dir = dir.path().join("vault-data");
+    state.vault = yggdrasil_vault::Vault::load(&vault_dir).unwrap();
+    if isolated {
+        let muspell = PathBuf::from(
+            std::env::var("YGGDRASIL_TEST_MUSPELL")
+                .expect("YGGDRASIL_TEST_MUSPELL mancante: lanciare con packaging/dev/test.sh"),
+        );
+        let sandbox = SandboxState::new(muspell, vault_dir.join("vault/master.key"));
+        let status = sandbox.probe_now().await;
+        assert!(status.available, "sonda non riuscita: {status:?}");
+        state.scripts = ScriptsShared {
+            sandbox,
+            limiter: ScriptLimiter::default(),
+        };
+    }
+    let state = state.with_secret_references(std::sync::Arc::new(
+        yggdrasil_server::services::FlowSecretReferences,
+    ));
+    let service = start_with_state(dir, state, control, ServiceMode::Normal).await;
+    let state = &service.state;
+    add_tenant(state, "acme", TenantStatus::Active).await;
+    let db = state.mongo.tenant(&TenantSlug::parse("acme").unwrap());
+    for migrations in [
+        &yggdrasil_vault::VAULT_MIGRATIONS,
+        &yggdrasil_heimdall::HEIMDALL_MIGRATIONS,
+    ] {
+        yggdrasil_db::apply_pending(&db, migrations).await.unwrap();
+    }
+    for (name, grants) in [
+        ("nobody", vec![(Module::Vault, Level::Elenco)]),
+        ("lister", vec![(Module::Scripts, Level::Elenco)]),
+        ("reader", vec![(Module::Scripts, Level::Lettura)]),
+        (
+            "writer",
+            vec![
+                (Module::Scripts, Level::Scrittura),
+                (Module::DynamicRoutes, Level::Scrittura),
+                (Module::Vault, Level::Scrittura),
+            ],
+        ),
+        (
+            "vlister",
+            vec![
+                (Module::Scripts, Level::Scrittura),
+                (Module::Vault, Level::Elenco),
+            ],
+        ),
+    ] {
+        add_user(state, "acme", name, grants).await;
+    }
+    (mongo, service)
+}
+
+const SCRIPT_CODE: &str = "function main(vars) { return { vars: { moroso: \"no\" } }; }";
+
+fn script_input(name: &str, code: &str) -> yggdrasil_wire::scripts::ScriptInput {
+    yggdrasil_wire::scripts::ScriptInput {
+        name: name.to_string(),
+        description: String::new(),
+        language: Default::default(),
+        code: code.to_string(),
+        network: Vec::new(),
+        credentials: Vec::new(),
+        exec: Vec::new(),
+    }
+}
+
+fn script_ops() -> Vec<Op> {
+    vec![
+        Op::ScriptsList {
+            after: String::new(),
+        },
+        Op::ScriptSandbox,
+        Op::ScriptGet { id: "new".into() },
+        Op::ScriptCreate {
+            input: script_input("crm_moroso", SCRIPT_CODE),
+        },
+        Op::ScriptUpdate {
+            id: "crm_moroso".into(),
+            patch: Default::default(),
+        },
+        Op::ScriptDelete {
+            id: "crm_moroso".into(),
+        },
+        Op::ScriptCheck {
+            code: SCRIPT_CODE.into(),
+        },
+    ]
+}
+
+/// Ogni operazione degli script chiede il suo livello di `Scripts`: chi non
+/// ha il modulo non fa nulla, `Elenco` legge l'elenco e lo stato
+/// dell'isolamento, `Lettura` non scrive né verifica. Nessuna operazione
+/// esegue uno script.
+#[tokio::test]
+async fn tui_scripts_requires_module() {
+    let (_mongo, service) = seeded_with_scripts(false).await;
+    let mut nobody = login_as(&service, "acme", "nobody").await;
+    for op in script_ops() {
+        assert_eq!(nobody.call(op.clone()).await, denied(), "{op:?}");
+    }
+    let mut lister = login_as(&service, "acme", "lister").await;
+    let list = lister
+        .call(Op::ScriptsList {
+            after: String::new(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(list["items"], serde_json::json!([]), "{list}");
+    assert_eq!(list["can_write"], false, "{list}");
+    assert_eq!(list["sandbox"]["available"], false, "{list}");
+    let sandbox = lister.call(Op::ScriptSandbox).await.unwrap();
+    assert_eq!(sandbox["available"], false, "{sandbox}");
+    assert!(
+        sandbox["limits"]["max_scripts"].as_u64().unwrap() > 0,
+        "{sandbox}"
+    );
+    for op in script_ops().into_iter().skip(2) {
+        assert_eq!(lister.call(op.clone()).await, denied(), "{op:?}");
+    }
+    let mut reader = login_as(&service, "acme", "reader").await;
+    for op in script_ops().into_iter().skip(3) {
+        assert_eq!(reader.call(op.clone()).await, denied(), "{op:?}");
+    }
+    let view = reader
+        .call(Op::ScriptGet { id: "new".into() })
+        .await
+        .unwrap();
+    assert_eq!(view["detail"], Value::Null, "{view}");
+    assert_eq!(view["can_write"], false, "{view}");
+    service.shutdown().await;
+}
+
+/// Creazione, errori di sintassi e righe dei permessi come dati, elenco,
+/// scheda senza valori dei segreti, verifica con `muspell check` vero,
+/// credenziali e host citati solo con `Vault: Scrittura`, credenziale e
+/// script usati che dicono da chi, cancellazione.
+#[tokio::test]
+async fn tui_scripts_rows() {
+    use yggdrasil_wire::flow::{ScriptStep, Step};
+    use yggdrasil_wire::scripts::{
+        CredentialGrant, CredentialMode, NetworkGrant, Scheme, ScriptPatchInput,
+    };
+    const MARKER: &str = "marcatore-script-TUI-55821";
+    let (_mongo, service) = seeded_with_scripts(true).await;
+    let mut writer = login_as(&service, "acme", "writer").await;
+
+    // Nome non valido: il testo del pannello.
+    let error = writer
+        .call(Op::ScriptCreate {
+            input: script_input("new", SCRIPT_CODE),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.message,
+        yggdrasil_ui::scripts::INVALID_NAME,
+        "{error:?}"
+    );
+    // Errore di sintassi: dato del campo del codice, testo nostro.
+    let bad = "function main(vars) {\n  return {;\n}";
+    let saved = writer
+        .call(Op::ScriptCreate {
+            input: script_input("rotto", bad),
+        })
+        .await
+        .unwrap();
+    assert_eq!(saved["id"], Value::Null, "{saved}");
+    let message = saved["code_error"].as_str().unwrap().to_string();
+    assert!(
+        message.starts_with("riga 2, colonna ") && message.ends_with(": errore di sintassi."),
+        "{message}"
+    );
+    let check = writer
+        .call(Op::ScriptCheck { code: bad.into() })
+        .await
+        .unwrap();
+    assert_eq!(check["ok"], false, "{check}");
+    assert_eq!(check["message"], message.as_str(), "{check}");
+    let check = writer
+        .call(Op::ScriptCheck {
+            code: SCRIPT_CODE.into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(check["ok"], true, "{check}");
+    // Righe dei permessi: ognuna al suo percorso.
+    let mut input = script_input("rete", SCRIPT_CODE);
+    input.network = vec![NetworkGrant {
+        host: "127.0.0.1".to_string(),
+        scheme: Scheme::Https,
+        port: None,
+    }];
+    let saved = writer.call(Op::ScriptCreate { input }).await.unwrap();
+    assert_eq!(saved["id"], Value::Null, "{saved}");
+    assert_eq!(saved["rows"][0]["path"], "network.0.host", "{saved}");
+
+    // Uno script con una credenziale.
+    let secret = writer
+        .call(Op::VaultSecretCreate {
+            input: secret_input("crm", MARKER),
+        })
+        .await
+        .unwrap();
+    let secret_id = secret["id"].as_str().unwrap().to_string();
+    let host = NetworkGrant {
+        host: "crm.example.com".to_string(),
+        scheme: Scheme::Https,
+        port: Some(443),
+    };
+    let grant = CredentialGrant {
+        name: "crm".to_string(),
+        secret_id: secret_id.clone(),
+        mode: CredentialMode::Bearer,
+        hosts: vec!["crm.example.com".to_string()],
+    };
+    let mut input = script_input("crm_moroso", SCRIPT_CODE);
+    input.network = vec![host.clone()];
+    input.credentials = vec![grant.clone()];
+    // Senza `Vault: Scrittura` le credenziali non si scelgono.
+    let mut vlister = login_as(&service, "acme", "vlister").await;
+    let error = vlister
+        .call(Op::ScriptCreate {
+            input: input.clone(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.message,
+        yggdrasil_ui::scripts::VAULT_WRITE_REQUIRED,
+        "{error:?}"
+    );
+    let saved = writer.call(Op::ScriptCreate { input }).await.unwrap();
+    let id = saved["id"].as_str().unwrap().to_string();
+
+    let list = writer
+        .call(Op::ScriptsList {
+            after: String::new(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(list["items"][0]["name"], "crm_moroso", "{list}");
+    assert_eq!(list["items"][0]["credential_count"], 1, "{list}");
+    assert_eq!(list["can_write"], true, "{list}");
+    assert_eq!(list["sandbox"]["available"], true, "{list}");
+    let view = writer.call(Op::ScriptGet { id: id.clone() }).await.unwrap();
+    assert_eq!(view["detail"]["code"], SCRIPT_CODE, "{view}");
+    assert_eq!(view["can_use_secrets"], true, "{view}");
+    assert_eq!(view["secrets"][0]["name"], "crm", "{view}");
+    assert!(
+        !view.to_string().contains(MARKER),
+        "il valore non esce: {view}"
+    );
+
+    // `vlister`: il codice sì, le credenziali e l'host citato no.
+    let saved = vlister
+        .call(Op::ScriptUpdate {
+            id: id.clone(),
+            patch: ScriptPatchInput {
+                code: Some("function main() {}".to_string()),
+                ..ScriptPatchInput::default()
+            },
+        })
+        .await
+        .unwrap();
+    assert_eq!(saved["id"], id.as_str(), "{saved}");
+    let view = vlister
+        .call(Op::ScriptGet { id: id.clone() })
+        .await
+        .unwrap();
+    assert_eq!(view["can_use_secrets"], false, "{view}");
+    assert_eq!(view["detail"]["revision"], 2, "{view}");
+    for patch in [
+        ScriptPatchInput {
+            credentials: Some(Vec::new()),
+            ..ScriptPatchInput::default()
+        },
+        ScriptPatchInput {
+            network: Some(Vec::new()),
+            ..ScriptPatchInput::default()
+        },
+    ] {
+        let error = vlister
+            .call(Op::ScriptUpdate {
+                id: id.clone(),
+                patch,
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.message,
+            yggdrasil_ui::scripts::VAULT_WRITE_REQUIRED,
+            "{error:?}"
+        );
+    }
+
+    // La credenziale usata dallo script non si cancella.
+    let error = writer
+        .call(Op::VaultSecretDelete {
+            id: secret_id.clone(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.users,
+        vec!["Script crm_moroso".to_string()],
+        "{error:?}"
+    );
+
+    // Un instradamento che usa lo script: lo script non si cancella.
+    let route = writer
+        .call(Op::DynamicRouteCreate {
+            input: route_input(
+                "moroso",
+                hangup_destination(),
+                vec![
+                    Step::Script(ScriptStep {
+                        script_id: id.clone(),
+                        timeout_s: 5,
+                        outputs: vec!["moroso".to_string()],
+                        destinations: Vec::new(),
+                        on_error: None,
+                    }),
+                    Step::Hangup,
+                ],
+            ),
+        })
+        .await
+        .unwrap();
+    let view = writer.call(Op::ScriptGet { id: id.clone() }).await.unwrap();
+    assert_eq!(
+        view["detail"]["used_by"],
+        serde_json::json!(["dynamic_route moroso"]),
+        "{view}"
+    );
+    let error = writer
+        .call(Op::ScriptDelete { id: id.clone() })
+        .await
+        .unwrap_err();
+    assert_eq!(error.message, yggdrasil_ui::scripts::IN_USE, "{error:?}");
+    assert_eq!(
+        error.users,
+        vec!["Instradamento dinamico moroso".to_string()],
+        "{error:?}"
+    );
+    assert_eq!(
+        writer
+            .call(Op::DynamicRouteDelete {
+                id: route["id"].as_str().unwrap().to_string(),
+            })
+            .await,
+        Ok(Value::Null)
+    );
+    assert_eq!(
+        writer.call(Op::ScriptDelete { id: id.clone() }).await,
+        Ok(Value::Null)
+    );
+    assert!(writer.call(Op::ScriptGet { id }).await.is_err());
+    service.shutdown().await;
+}

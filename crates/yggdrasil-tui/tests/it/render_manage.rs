@@ -295,6 +295,8 @@ fn tenant_menu_has_the_management_sections_in_web_order() {
             // Gli instradamenti dinamici con `DynamicRoutes: Elenco`, dopo
             // gli attuatori.
             "Instradamenti",
+            // Gli script con `Scripts: Elenco`, dopo gli instradamenti.
+            "Script",
             // Token personali: l'elenco con `Users: Elenco`, i propri di tutti.
             "Token personali",
             "I miei token",

@@ -27,6 +27,7 @@ mod listener;
 mod personal_tokens;
 mod phones;
 mod recordings;
+mod scripts;
 mod security;
 mod session;
 mod sip_tls;

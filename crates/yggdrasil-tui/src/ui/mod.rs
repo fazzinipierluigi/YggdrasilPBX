@@ -49,6 +49,7 @@ pub mod ring_groups;
 pub mod roles;
 pub mod route_rules;
 pub mod schedules;
+pub mod scripts;
 pub mod secretary_filter;
 pub mod security;
 pub mod service_down;
