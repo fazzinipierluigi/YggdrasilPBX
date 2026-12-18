@@ -28,16 +28,22 @@ rustup target add x86_64-unknown-linux-musl
 # Oltre ai due della release, gli strumenti che gli script di asterisk-build/
 # eseguono (e che i test di installazione eseguiranno in container Alpine e
 # AlmaLinux 8) finiscono in /out/tools/.
+#
+# muspell (esecutore isolato degli script, ADR-0008) incorpora QuickJS-NG,
+# compilato in C da rquickjs-sys con cc: per il target musl serve musl-gcc
+# (pacchetto musl-tools), altrimenti cc cerca x86_64-linux-musl-gcc.
 cd /src
+CC_x86_64_unknown_linux_musl=musl-gcc \
 CARGO_TARGET_DIR=/out/cache/target cargo build --release --locked \
     --target x86_64-unknown-linux-musl \
     -p yggdrasil-server --bin yggdrasil \
     -p yggdrasil-tools --bin yggdrasil-sign \
     -p yggdrasil-tools --bin yggdrasil-asterisk-config \
-    -p yggdrasil-tools --bin yggdrasil-ari-ping
+    -p yggdrasil-tools --bin yggdrasil-ari-ping \
+    -p muspell --bin muspell
 
 release=/out/cache/target/x86_64-unknown-linux-musl/release
-binaries=(yggdrasil yggdrasil-sign yggdrasil-asterisk-config yggdrasil-ari-ping)
+binaries=(yggdrasil yggdrasil-sign yggdrasil-asterisk-config yggdrasil-ari-ping muspell)
 
 # Controllo di sanità, PRIMA di copiare qualunque cosa in /out: i binari devono
 # essere statici. Un interprete dinamico (INTERP) o una dipendenza (NEEDED)

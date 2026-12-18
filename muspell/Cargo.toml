@@ -5,5 +5,13 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+# Versioni fissate dal Task 1 della Fase 5, pezzo 4a (docs/progress/tasks/
+# 2026-12-17-prova-muspell.md). rquickjs senza feature: niente `loader`,
+# `futures`, `dyn-load`, `allocator`, niente `quickjs-libc` (nessun modulo
+# `std`/`os`). Le binding pregenerate coprono x86_64-unknown-linux-musl.
 [dependencies]
-yggdrasil-shared = { workspace = true }
+rquickjs = { version = "=0.15.0", default-features = false }
+landlock = "=0.4.8"
+seccompiler = "=0.5.0"
+libc = "0.2.189"
+serde_json = { workspace = true }
