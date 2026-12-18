@@ -714,6 +714,65 @@ pub async fn send_step(
     request: &PreparedRequest,
     timeout: Duration,
 ) -> Result<HttpReply, StepErrorCode> {
+    let (status, _, body) = send_prepared(shared, tenant, request, timeout).await?;
+    Ok(HttpReply { status, body })
+}
+
+/// Risposta a una richiesta di uno script (spec degli script, §15.1):
+/// come [`HttpReply`] più le intestazioni, che lo script legge. Il server
+/// le maschera prima di passarle allo script. `Debug` senza valori.
+pub struct ScriptReply {
+    pub status: u16,
+    /// Nome in minuscolo e valore (byte non UTF-8 sostituiti).
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+impl fmt::Debug for ScriptReply {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ScriptReply")
+            .field("status", &self.status)
+            .field("headers", &self.headers.len())
+            .field("bytes", &self.body.len())
+            .finish()
+    }
+}
+
+/// La richiesta HTTP di uno script (spec degli script, §15.1, punto 4):
+/// gli stessi controlli e limiti di [`send_step`] (IP letterale, client del
+/// tenant con il risolutore che controlla tutti gli indirizzi, reti aperte,
+/// nessun redirect né proxy, risposta al più 256 KiB), con le intestazioni
+/// della risposta.
+pub async fn send_script(
+    shared: &WebhooksShared,
+    tenant: &str,
+    request: &PreparedRequest,
+    timeout: Duration,
+) -> Result<ScriptReply, StepErrorCode> {
+    let (status, headers, body) = send_prepared(shared, tenant, request, timeout).await?;
+    let headers = headers
+        .iter()
+        .map(|(name, value)| {
+            (
+                name.as_str().to_string(),
+                String::from_utf8_lossy(value.as_bytes()).into_owned(),
+            )
+        })
+        .collect();
+    Ok(ScriptReply {
+        status,
+        headers,
+        body,
+    })
+}
+
+/// Il corpo comune di [`send_step`] e [`send_script`].
+async fn send_prepared(
+    shared: &WebhooksShared,
+    tenant: &str,
+    request: &PreparedRequest,
+    timeout: Duration,
+) -> Result<(u16, HeaderMap, Vec<u8>), StepErrorCode> {
     let url = reqwest::Url::parse(&request.url).map_err(|_| StepErrorCode::Blocked)?;
     let https = match url.scheme() {
         "https" => true,
@@ -749,8 +808,9 @@ pub async fn send_step(
             .await
             .map_err(|error| step_code(translate(error, &origin)))?;
         let status = response.status().as_u16();
+        let headers = response.headers().clone();
         let body = read_limited(response, &origin).await?;
-        Ok(HttpReply { status, body })
+        Ok((status, headers, body))
     };
     tokio::time::timeout(timeout, exchange)
         .await

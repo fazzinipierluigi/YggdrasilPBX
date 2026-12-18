@@ -414,6 +414,8 @@ async fn service_main() {
             // In setup il portafoglio non si usa: nessuna chiave.
             vault: yggdrasil_vault::Vault::without_key(std::path::Path::new("")),
             secret_references: std::sync::Arc::new(yggdrasil_vault::NoReferences),
+            // In setup nessuno script gira: nessuna sonda.
+            scripts: Default::default(),
         };
 
         // Canale locale della TUI: in setup mode dice `Setup` e rifiuta il
@@ -537,6 +539,18 @@ async fn service_main() {
         }
     };
 
+    // Isolamento degli script (ADR-0008): `muspell` accanto all'eseguibile
+    // o in `[scripts] muspell`; la sonda prova anche la chiave maestra del
+    // portafoglio. Nasce «non verificato»: nessuno script gira prima di una
+    // sonda riuscita.
+    let scripts = yggdrasil_server::scripts::ScriptsShared {
+        sandbox: yggdrasil_server::scripts::sandbox::SandboxState::new(
+            yggdrasil_server::scripts::sandbox::resolve_muspell(config.scripts.muspell.as_deref()),
+            vault.key_path().to_path_buf(),
+        ),
+        limiter: Default::default(),
+    };
+
     let state = yggdrasil_server::AppState {
         contacts_lookup: Default::default(),
         mongo: std::sync::Arc::new(mongo),
@@ -575,6 +589,7 @@ async fn service_main() {
         regeneration: Default::default(),
         vault,
         secret_references: std::sync::Arc::new(yggdrasil_server::services::FlowSecretReferences),
+        scripts,
     };
 
     // Dati e legami dei contatti personali di utenti che non esistono più,
@@ -674,6 +689,15 @@ async fn service_main() {
             }
         }
     }
+    // Sonda dell'isolamento degli script ogni 6 ore (la prima l'ha fatta il
+    // controllo qui sopra), in background, fino allo spegnimento.
+    let sandbox_probe = tokio::spawn(
+        state
+            .scripts
+            .sandbox
+            .clone()
+            .run_periodic(shutdown_token.clone()),
+    );
     // Stato osservato per `yggdrasil check-security`: subito e ogni minuto.
     let runtime_writer = tokio::spawn(yggdrasil_server::security::run_runtime_writer(
         state.clone(),
@@ -743,6 +767,7 @@ async fn service_main() {
     // Il portafoglio dello stato: l'applicazione degli attuatori risolve i
     // segreti con la stessa chiave.
     let vault = state.vault.clone();
+    let scripts = state.scripts.clone();
     // Rotte del listener HTTP in `direct_tls`: il provisioning, con lo stesso
     // firewall del listener HTTPS.
     let plain_app = yggdrasil_server::provisioning::plain_app(state.clone());
@@ -763,12 +788,16 @@ async fn service_main() {
         services,
         https_tls,
         vault,
+        scripts,
     )
     .await;
     // Anche se il servizio è fallito: il task notturno si ferma e una
     // generazione in corso finisce (sotto il lock della generazione) prima
     // dell'uscita, senza lasciare file a metà.
     shutdown_token.cancel();
+    if let Err(error) = sandbox_probe.await {
+        tracing::error!("sonda dell'isolamento degli script terminata in modo anomalo: {error}");
+    }
     if let Err(error) = nightly.await {
         tracing::error!("rigenerazione notturna terminata in modo anomalo: {error}");
     }

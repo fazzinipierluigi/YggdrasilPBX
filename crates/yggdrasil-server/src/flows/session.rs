@@ -22,6 +22,7 @@
 
 use super::ari_port::{AriCallPort, Inbox};
 use super::http_port::{ServerHttp, VaultSecrets};
+use super::script_port::{ServerScripts, TenantScripts};
 use super::{FlowsContext, Sessions};
 use crate::call_services::ServicesAri;
 use crate::contacts::lookup::lookup_name_in;
@@ -57,9 +58,10 @@ use yggdrasil_wire::flow::Step;
 
 const TIMEOUT_VAR: &str = "TIMEOUT(absolute)";
 
-/// Porta degli script finché `ServerScripts` non c'è (Ruling P5 del piano
-/// degli script): ogni passo `script` fallisce subito con `sandbox`, senza
-/// avviare processi (fail closed anche a metà del pezzo).
+/// Porta degli script quando la sonda non ha confermato l'isolamento
+/// (fail closed, spec degli script §10.6): ogni passo `script` fallisce
+/// subito con `sandbox`, senza avviare processi. `ServerScripts` ricontrolla
+/// lo stato a ogni passo.
 struct UnavailableScripts;
 
 impl ScriptPort for UnavailableScripts {
@@ -89,6 +91,7 @@ impl ScriptPort for UnavailableScripts {
         })
     }
 }
+
 /// Oltre questo tempo la lettura di tenant e flusso è vicina alla scadenza
 /// di `s` ([`ENTRY_TIMEOUT_S`]): un `warn`.
 const SLOW_ADMIT: Duration = Duration::from_secs(2);
@@ -306,7 +309,22 @@ async fn session(
                 predefined,
                 needs_answer: !answered,
             };
-            run(input, &call, &http, &secrets, &UnavailableScripts).await
+            let scripts: Box<dyn ScriptPort> = if context.scripts().sandbox.status().available {
+                Box::new(ServerScripts {
+                    tenant: slug.as_str().to_string(),
+                    scripts: context.scripts().clone(),
+                    source: Arc::new(TenantScripts { db: db.clone() }),
+                    secrets: Arc::new(VaultSecrets {
+                        vault: context.vault.clone(),
+                        db: db.clone(),
+                        slug: slug.as_str().to_string(),
+                    }),
+                    webhooks: context.webhooks.clone(),
+                })
+            } else {
+                Box::new(UnavailableScripts)
+            };
+            run(input, &call, &http, &secrets, scripts.as_ref()).await
         }
     };
 

@@ -87,6 +87,7 @@ async fn asterisk_startup_failure_also_stops_the_http_server() {
             Default::default(),
             None,
             yggdrasil_vault::Vault::without_key(tmp.path()),
+            Default::default(),
         ),
     )
     .await
@@ -146,6 +147,7 @@ async fn clean_shutdown_stops_both_subsystems_successfully() {
         Default::default(),
         None,
         yggdrasil_vault::Vault::without_key(tmp.path()),
+        Default::default(),
     ));
 
     // Prima dello shutdown, entrambi i sottosistemi devono essere operativi.

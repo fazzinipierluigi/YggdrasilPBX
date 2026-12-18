@@ -128,6 +128,9 @@ pub struct AppState {
     /// instradamenti non lo registrano (pezzi 2-3); la cancellazione di un
     /// segreto in uso è rifiutata.
     pub secret_references: std::sync::Arc<dyn yggdrasil_vault::SecretReferences>,
+    /// Isolamento degli script (esito della sonda) e limitatore dei processi
+    /// `muspell`: il predefinito non ha sondato, nessuno script gira.
+    pub scripts: crate::scripts::ScriptsShared,
 }
 
 impl AppState {
@@ -176,6 +179,7 @@ impl AppState {
                 &std::env::temp_dir().join(format!("yggdrasil-vault-{}", uuid::Uuid::new_v4())),
             ),
             secret_references: std::sync::Arc::new(crate::services::FlowSecretReferences),
+            scripts: Default::default(),
         }
     }
 }

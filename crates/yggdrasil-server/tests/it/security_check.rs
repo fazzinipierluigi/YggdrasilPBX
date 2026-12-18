@@ -6,12 +6,13 @@ use crate::common;
 use std::net::IpAddr;
 use std::path::PathBuf;
 use yggdrasil_server::Mode;
+use yggdrasil_server::scripts::sandbox::SandboxStatus;
 use yggdrasil_server::security::RuntimeStatus;
 use yggdrasil_server::security::check::{
     BackupCheckInput, CHECK_TEXTS, CheckInput, CheckLevel, CheckResult, FirmwareCheckInput,
-    ProvisioningCheckInput, SipTlsCheckInput, TftpCheckInput, VaultCheckInput, exit_code,
-    is_weak_password, logger_security_is_json, mongodb_uri, parse_proc_status, parse_runtime_doc,
-    render_report, run_checks, startup_findings,
+    ProvisioningCheckInput, ScriptsCheckInput, SipTlsCheckInput, TftpCheckInput, VaultCheckInput,
+    check_scripts, exit_code, is_weak_password, logger_security_is_json, mongodb_uri,
+    parse_proc_status, parse_runtime_doc, render_report, run_checks, startup_findings,
 };
 use yggdrasil_telephony::security::{
     Access, Cidr, NetworkEntry, RuleSettings, SecuritySettings, Zone,
@@ -64,8 +65,33 @@ fn healthy() -> CheckInput {
         sip_tls: SipTlsCheckInput::default(),
         tftp: TftpCheckInput::default(),
         vault: VaultCheckInput::default(),
+        scripts: scripts_ok(),
         now: now(),
     }
+}
+
+/// Sonda riuscita con Landlock ABI 6, `muspell` presente, nessuno script.
+fn scripts_ok() -> ScriptsCheckInput {
+    ScriptsCheckInput {
+        probe: Some(SandboxStatus {
+            available: true,
+            abi: Some(6),
+            reason: None,
+            checked_at: Some(now()),
+        }),
+        muspell_present: true,
+        scripts_total: 0,
+        scripts_used: 0,
+    }
+}
+
+fn probe_failed() -> Option<SandboxStatus> {
+    Some(SandboxStatus {
+        available: false,
+        abi: None,
+        reason: Some("Landlock non attivo nel kernel".to_string()),
+        checked_at: Some(now()),
+    })
 }
 
 /// Backup pianificati riusciti un'ora fa, chiave salvata, cartella 0700.
@@ -93,11 +119,12 @@ fn find(results: &[CheckResult], id: u8) -> &CheckResult {
 }
 
 #[test]
-fn eighteen_checks() {
+fn nineteen_checks() {
     let results = run_checks(&healthy());
     let ids: Vec<u8> = results.iter().map(|r| r.id).collect();
-    assert_eq!(ids, (1..=18).collect::<Vec<u8>>());
-    assert_eq!(CHECK_TEXTS.len(), 18);
+    assert_eq!(ids, (1..=19).collect::<Vec<u8>>());
+    assert_eq!(CHECK_TEXTS.len(), 19);
+    assert_eq!(find(&results, 19).title, "Isolamento degli script");
     assert_eq!(find(&results, 14).title, "Provisioning");
     assert_eq!(find(&results, 15).title, "Firmware");
     assert_eq!(find(&results, 16).title, "SIP cifrato");
@@ -385,7 +412,7 @@ fn exit_code_is_1_only_with_errors() {
     let results = run_checks(&error);
     assert_eq!(exit_code(&results), 1);
     let report = render_report(&results);
-    assert_eq!(report.lines().count(), 18);
+    assert_eq!(report.lines().count(), 19);
     assert!(report.contains("[errore] 9."));
     assert!(report.contains("[ok] 1."));
 }
@@ -1079,4 +1106,80 @@ fn tftp_check_ok_errors_and_warnings() {
         ..on
     });
     assert_eq!(both.level, CheckLevel::Error);
+}
+
+// ------------------------------------------------ controllo 19, script ----
+
+fn scripts(input: ScriptsCheckInput) -> CheckResult {
+    check_scripts(&CheckInput {
+        scripts: input,
+        ..healthy()
+    })
+}
+
+#[test]
+fn check_19_ok_probe_ok() {
+    let ok = scripts(ScriptsCheckInput {
+        scripts_total: 4,
+        scripts_used: 2,
+        ..scripts_ok()
+    });
+    assert_eq!((ok.id, ok.level), (19, CheckLevel::Ok));
+    assert!(ok.remedy.contains("ABI 6"), "{}", ok.remedy);
+    // ABI < 3: resta ok, lo dice il dettaglio.
+    let mut old = scripts_ok();
+    old.probe = Some(SandboxStatus {
+        abi: Some(2),
+        ..old.probe.unwrap()
+    });
+    let old = scripts(old);
+    assert_eq!(old.level, CheckLevel::Ok);
+    assert!(
+        old.remedy.contains("ABI 2") && old.remedy.contains("truncate"),
+        "{}",
+        old.remedy
+    );
+}
+
+#[test]
+fn check_19_ok_no_scripts() {
+    for probe in [probe_failed(), None] {
+        let result = scripts(ScriptsCheckInput {
+            probe,
+            ..scripts_ok()
+        });
+        assert_eq!(result.level, CheckLevel::Ok);
+    }
+}
+
+#[test]
+fn check_19_warning_unused() {
+    let result = scripts(ScriptsCheckInput {
+        probe: probe_failed(),
+        scripts_total: 3,
+        scripts_used: 0,
+        ..scripts_ok()
+    });
+    assert_eq!(result.level, CheckLevel::Warning);
+    assert!(result.remedy.contains("Landlock non attivo nel kernel"));
+    assert!(result.remedy.contains("lsm="), "{}", result.remedy);
+}
+
+#[test]
+fn check_19_error_used_or_missing_binary() {
+    let used = scripts(ScriptsCheckInput {
+        probe: probe_failed(),
+        scripts_total: 3,
+        scripts_used: 1,
+        ..scripts_ok()
+    });
+    assert_eq!(used.level, CheckLevel::Error);
+    assert!(used.remedy.contains("Landlock non attivo nel kernel"));
+    let missing = scripts(ScriptsCheckInput {
+        probe: probe_failed(),
+        muspell_present: false,
+        ..scripts_ok()
+    });
+    assert_eq!(missing.level, CheckLevel::Error);
+    assert!(missing.remedy.contains("muspell"), "{}", missing.remedy);
 }

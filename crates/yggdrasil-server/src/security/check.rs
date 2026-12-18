@@ -7,6 +7,7 @@
 
 use crate::AppState;
 use crate::config::{Config, DEFAULT_TRUSTED_PROXIES, Mode};
+use crate::scripts::sandbox::SandboxStatus;
 use crate::security::RuntimeStatus;
 use mongodb::bson::{Bson, DateTime, Document, doc};
 use serde::{Deserialize, Serialize};
@@ -119,6 +120,8 @@ pub struct CheckInput {
     pub tftp: TftpCheckInput,
     /// Portafoglio credenziali (controllo 18).
     pub vault: VaultCheckInput,
+    /// Isolamento degli script (controllo 19).
+    pub scripts: ScriptsCheckInput,
     /// Ora del controllo (per l'età della lettura di `security.log`).
     pub now: jiff::Timestamp,
 }
@@ -236,6 +239,21 @@ pub struct VaultCheckInput {
     pub tenants: Vec<(String, u32, u32)>,
 }
 
+/// Quello che serve al controllo dell'isolamento degli script (spec degli
+/// script, §26). Il predefinito non ha sondato e non trova `muspell`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ScriptsCheckInput {
+    /// Esito della sonda fatta per il controllo; `None` se non è girata.
+    pub probe: Option<SandboxStatus>,
+    /// `muspell` c'è ed è eseguibile.
+    pub muspell_present: bool,
+    /// Script in tutti i tenant.
+    pub scripts_total: u64,
+    /// Script usati da almeno un passo di un attuatore o di un
+    /// instradamento dinamico.
+    pub scripts_used: u64,
+}
+
 /// Stato su disco del file della chiave maestra.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VaultKeyFile {
@@ -312,6 +330,7 @@ pub fn run_checks(input: &CheckInput) -> Vec<CheckResult> {
         check_sip_tls(input),
         check_tftp(input),
         check_vault(input),
+        check_scripts(input),
     ];
     for (id, reason) in &input.unverifiable {
         if let Some(slot) = results.iter_mut().find(|check| check.id == *id) {
@@ -888,6 +907,62 @@ pub fn check_vault(input: &CheckInput) -> CheckResult {
     )
 }
 
+/// Controllo 19 «Isolamento degli script» (spec degli script, §26, senza le
+/// voci del pezzo 4b): `ok` con la sonda riuscita (dettaglio: ABI di
+/// Landlock; sotto la 3 lo dice) o con la sonda fallita e nessuno script;
+/// avviso con la sonda fallita e script non usati; errore con la sonda
+/// fallita e almeno uno script usato da un passo, o con `muspell` mancante.
+/// Nei dettagli solo numeri e motivi, mai codice.
+pub fn check_scripts(input: &CheckInput) -> CheckResult {
+    let scripts = &input.scripts;
+    if !scripts.muspell_present {
+        return result(
+            19,
+            CheckLevel::Error,
+            Some("Il programma muspell manca o non è eseguibile".to_string()),
+        );
+    }
+    let available = scripts.probe.as_ref().filter(|probe| probe.available);
+    if let Some(probe) = available {
+        let abi = probe.abi.unwrap_or(0);
+        let mut note = format!("Isolamento attivo: Landlock ABI {abi}, seccomp");
+        if abi < 3 {
+            note.push_str("; Landlock sotto l'ABI 3 non controlla truncate (lo copre seccomp)");
+        }
+        // Il dettaglio resta nel risultato anche da `ok` (nota, non rimedio).
+        let mut done = result(19, CheckLevel::Ok, None);
+        done.remedy = note;
+        return done;
+    }
+    if scripts.scripts_total == 0 {
+        return result(19, CheckLevel::Ok, None);
+    }
+    let reason = scripts
+        .probe
+        .as_ref()
+        .and_then(|probe| probe.reason.clone())
+        .unwrap_or_else(|| "sonda dell'isolamento non eseguita".to_string());
+    if scripts.scripts_used > 0 {
+        result(
+            19,
+            CheckLevel::Error,
+            Some(format!(
+                "Gli script non possono girare ({reason}): {} script usati da passi falliscono con sandbox",
+                scripts.scripts_used
+            )),
+        )
+    } else {
+        result(
+            19,
+            CheckLevel::Warning,
+            Some(format!(
+                "Gli script non possono girare ({reason}); {} script salvati, nessuno usato da un passo",
+                scripts.scripts_total
+            )),
+        )
+    }
+}
+
 /// Controllo 16 «SIP cifrato» (spec del SIP su TLS, §19): `ok` se il TLS è
 /// spento e nessun tenant lo usa.
 pub fn check_sip_tls(input: &CheckInput) -> CheckResult {
@@ -1228,6 +1303,17 @@ async fn gather_common(
             VaultCheckInput::default()
         }
     };
+    let scripts = match gather_scripts(mongo).await {
+        Ok((scripts_total, scripts_used)) => ScriptsCheckInput {
+            scripts_total,
+            scripts_used,
+            ..ScriptsCheckInput::default()
+        },
+        Err(()) => {
+            unverifiable.push((19, READ_FAILED.to_string()));
+            ScriptsCheckInput::default()
+        }
+    };
     let (weak, weak_failed) = weak_passwords(mongo).await;
     if weak_failed {
         unverifiable.push((7, READ_FAILED.to_string()));
@@ -1283,8 +1369,60 @@ async fn gather_common(
         sip_tls,
         tftp,
         vault,
+        scripts,
         now: jiff::Timestamp::now(),
     }
+}
+
+/// Script in tutti i tenant e quanti ne usa almeno un passo di un attuatore
+/// o di un instradamento dinamico.
+async fn gather_scripts(mongo: &MongoContext) -> Result<(u64, u64), ()> {
+    use yggdrasil_telephony::references::Ref;
+    let slugs = yggdrasil_db::list_tenant_slugs(mongo)
+        .await
+        .map_err(|error| {
+            tracing::warn!("controllo script: tenant non letti: {error}");
+        })?;
+    let (mut total, mut used) = (0u64, 0u64);
+    for slug in slugs {
+        let parsed = TenantSlug::parse(&slug).map_err(|_| ())?;
+        let db = mongo.tenant(&parsed);
+        let scripts = yggdrasil_heimdall::scripts::list_scripts(&db)
+            .await
+            .map_err(|error| {
+                tracing::warn!("controllo script: script di {slug} non letti: {error}");
+            })?;
+        if scripts.is_empty() {
+            continue;
+        }
+        total += scripts.len() as u64;
+        let (actuators, routes) = futures::try_join!(
+            yggdrasil_telephony::actuator::list_actuators(&db),
+            yggdrasil_telephony::dynamic_route::list_dynamic_routes(&db)
+        )
+        .map_err(|error| {
+            tracing::warn!("controllo script: passi di {slug} non letti: {error}");
+        })?;
+        let references: Vec<Ref> = actuators
+            .iter()
+            .flat_map(|actuator| actuator.references())
+            .chain(routes.iter().flat_map(|route| route.references()))
+            .collect();
+        used += scripts
+            .iter()
+            .filter(|script| references.contains(&Ref::Script(script.id)))
+            .count() as u64;
+    }
+    Ok((total, used))
+}
+
+/// Sonda dell'isolamento e presenza di `muspell` per il controllo 19.
+async fn probe_scripts(
+    input: &mut ScriptsCheckInput,
+    sandbox: &crate::scripts::sandbox::SandboxState,
+) {
+    input.muspell_present = crate::scripts::sandbox::muspell_present(sandbox.muspell());
+    input.probe = Some(sandbox.probe_now().await);
 }
 
 /// Stato del SIP cifrato da `platform_config`, la coppia sorgente letta e
@@ -1685,6 +1823,8 @@ pub async fn gather_in_process(state: &AppState, config: &Config) -> CheckInput 
     }
     input.no_new_privs = no_new_privs;
     input.uid = uid;
+    // Ogni `check-security` ripete la sonda (spec degli script, §10.5).
+    probe_scripts(&mut input.scripts, &state.scripts.sandbox).await;
     input
 }
 
@@ -1835,6 +1975,12 @@ pub async fn gather_cli(config: &Config, mongo: &MongoContext) -> CheckInput {
         input.no_new_privs = found.no_new_privs;
         input.uid = found.uid;
     }
+    // La sonda dalla CLI, con lo stesso `muspell` del servizio.
+    let sandbox = crate::scripts::sandbox::SandboxState::new(
+        crate::scripts::sandbox::resolve_muspell(config.scripts.muspell.as_deref()),
+        vault_key_path,
+    );
+    probe_scripts(&mut input.scripts, &sandbox).await;
     input
 }
 

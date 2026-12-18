@@ -67,6 +67,10 @@ fn base(vault: VaultCheckInput) -> CheckInput {
         sip_tls: SipTlsCheckInput::default(),
         tftp: TftpCheckInput::default(),
         vault,
+        scripts: yggdrasil_server::security::check::ScriptsCheckInput {
+            muspell_present: true,
+            ..Default::default()
+        },
         now: now(),
     }
 }
