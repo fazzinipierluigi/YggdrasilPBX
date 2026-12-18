@@ -84,8 +84,8 @@ il binario. L'isolamento non è un'opzione.
   remoto che lo rimanda indietro.
 - Uno script che gira **senza** isolamento perché il kernel non lo offre (nessun ripiego
   silenzioso, nessuna opzione per spegnerlo).
-- Un `ExecGrant` approvato che resta valido dopo una modifica del codice, della richiesta o del
-  file del programma.
+- Un `ExecGrant` approvato che resta valido dopo una modifica del codice o della richiesta (il
+  file del programma può cambiare: decisione dell'utente, §16.6).
 - Un'approvazione scritta dove il tenant può scrivere.
 - Una chiamata ferma perché uno script è lento, in un ciclo infinito o esaurisce la memoria.
 - Un comportamento diverso fra debian-12 e alpine-3.22.
@@ -684,10 +684,10 @@ const r = exec.run("cancello", ["--varco", "12"], { stdin: "" });
 Il server, per ogni messaggio `exec`: limiti (al più 3 per corsa, `stdin` al più 16 KiB);
 richiesta `name` presente nello script **corrente**; record `approved` per (tenant, script,
 nome, `code_sha256` corrente, `request_sha256` corrente); argomenti conformi alle regole;
-SHA-256 attuale del programma (e dell'interprete) uguale a quello approvato. Eccezioni
-`ExecError.code`: `not_granted`, `pending`, `refused`, `revoked`, `args`, `changed` (file del
-programma diverso dall'approvato: anche `warn` nel log e controllo 19), `limit`, `timeout`,
-`sandbox`.
+programma presente ed eseguibile (l'impronta attuale **non** si confronta con quella approvata:
+§16.6). Eccezioni `ExecError.code`: `not_granted`, `pending`, `refused`, `revoked`, `args`,
+`exec_missing` (file del programma sparito o non eseguibile: anche `warn` nel log e controllo
+19), `limit`, `timeout`, `sandbox`.
 
 ### 16.5 Lanciatore `muspell exec`
 
@@ -722,9 +722,12 @@ programma **non ha rete né file scrivibili** in Fase 5 (§31).
 
 ### 16.6 Revoca automatica
 
-Un programma il cui SHA-256 cambia (aggiornamento del pacchetto) non si esegue (`changed`) finché
-la piattaforma non lo **riapprova** dal dettaglio (stessa azione `approve`, che ricalcola
-`program`). Il controllo 19 elenca i record approvati con il file cambiato o sparito.
+**Decisione dell'utente (2026-12-18): niente blocco sull'impronta del file.** L'approvazione vale
+per percorso assoluto, argomenti ammessi, codice e richiesta; un aggiornamento del pacchetto del
+programma (SHA-256 cambiato) **non** la ferma. L'impronta del file si registra all'approvazione
+solo come informazione (`program.sha256_at_approval`), mostrata nel dettaglio accanto a quella
+attuale. Un file **sparito** o non più eseguibile fa fallire la corsa con `exec_missing` (nessuno
+stato `changed`). Il controllo 19 elenca come avviso i record approvati il cui file è sparito.
 
 ## 17. `PbxApiGrant` e `FsGrant`
 
@@ -805,8 +808,8 @@ script: { id, name, revision, sha: "<12 esadecimali>",
 - (4b) Database di controllo: `SANDBOX_MIGRATIONS` (proprietario `yggdrasil-sandbox`, applicata
   in `main.rs` accanto a `SECURITY_MIGRATIONS`) versione **1**: indici della §16.2.
 - **Backup**: `scripts` in `TENANT_INCLUDED`; `script_exec_approvals` in `CONTROL_INCLUDED`
-  (`backup/catalog.rs`). Dopo un ripristino su un'altra macchina i programmi con impronta diversa
-  risultano `changed` (§16.6): nessuna approvazione si trasferisce in silenzio su file diversi.
+  (`backup/catalog.rs`). Dopo un ripristino su un'altra macchina un'approvazione resta valida se il
+  percorso esiste (§16.6, scelta dell'utente); se manca, `exec_missing`.
 
 ## 22. Rotte v1
 
@@ -907,7 +910,7 @@ Piattaforma (4b):
 - `ok`: sonda riuscita (dettaglio: ABI di Landlock), oppure sonda fallita senza nessuno script
   in nessun tenant.
 - `avviso`: sonda fallita e script presenti ma non usati da nessun passo; (4b) record
-  `approved` con il file del programma cambiato o sparito (elenco «tenant script nome»). Un'ABI di
+  `approved` con il file del programma sparito (elenco «tenant script nome»). Un'ABI di
   Landlock < 3 (niente controllo di `truncate`, coperto da seccomp) resta `ok` e lo dice nel
   dettaglio.
 - `errore`: sonda fallita con almeno uno script usato da un passo; `muspell` mancante o non
@@ -979,7 +982,7 @@ Piattaforma (4b):
   - (4b) `exec` con `/bin/echo` e `/bin/sleep` del sistema di sviluppo (i controlli di
     proprietà e cartelle valgono già: sono di root); il lanciatore vero con Landlock e seccomp
     `exec` (`cat` di un file fuori dai `read_paths` → `EACCES`, segnale al pid del test →
-    `EPERM`); stati `pending`/`refused`/`revoked`/`changed`, argomenti fuori regola, impronta del codice
+    `EPERM`); stati `pending`/`refused`/`revoked`/`exec_missing`, argomenti fuori regola, impronta del codice
     cambiata → `pending`, record nel database di controllo non scrivibile dalle rotte del tenant.
 - **UI/TUI**: rendering dell'`Alert` dell'isolamento; permessi in sola lettura senza `Vault:
   Scrittura`; passo `script` nell'editor; (4b) bottone «Approva» spento con un controllo fallito.
@@ -1064,8 +1067,9 @@ Pezzo 4b (casi aggiunti alla stessa sezione):
 27. Argomenti fuori regola (`["--varco","x"]`, `["--altro","1"]`, tre argomenti) → `args`.
 28. Modifica del codice → `pending` di nuovo, corsa → `pending`; ritorno al codice di prima →
     di nuovo `approved` senza nuova approvazione.
-29. Modifica del file del programma (una riga in più) → `changed`; controllo 19 in avviso con il
-    nome; riapprovazione → di nuovo eseguibile.
+29. Modifica del file del programma (una riga in più) → la corsa resta `approved` e il programma
+    gira; il dettaglio mostra l'impronta cambiata. File rimosso → `exec_missing`, controllo 19 in
+    avviso con il nome.
 30. `refuse` con nota → `refused`, la nota è visibile al tenant; `revoke` di un approvato →
     `revoked`.
 31. Percorso `/var/lib/yggdrasil/current/yggdrasil` o `/tmp/x` → 422 alla richiesta; un
@@ -1166,9 +1170,9 @@ Input che più probabilmente fanno male:
 16. Ruling: `Scripts` concedibile ad applicazioni e token — come `Actuators` — costo: un token
     con `Scripts: Scrittura` cambia codice che usa credenziali verso host già concessi.
 
-## 31. Decisioni di sicurezza da confermare
+## 31. Decisioni di sicurezza confermate dall'utente (2026-12-18)
 
-Prese per non fermare il lavoro; ognuna è difficile da cambiare dopo che gli script sono in uso.
+Confermate i punti 1, 2, 3 e 5; il punto 4 è **cambiato**: niente blocco sull'impronta (§16.6).
 
 1. **Fail closed senza Landlock** (Ruling 4): alternativa scartata, eseguire con il solo
    seccomp e un avviso. Sui kernel di serie di debian-12 (6.1) e alpine-3.22 (6.12) Landlock è
@@ -1180,8 +1184,9 @@ Prese per non fermare il lavoro; ognuna è difficile da cambiare dopo che gli sc
 3. **Programmi `exec` senza rete né scrittura** (Ruling 15): il caso «apro il cancello con
    `curl`» non funziona con `exec` (si fa con `http`). Dare rete al programma significherebbe
    aggirare la protezione SSRF (MongoDB, ARI e AMI in locale).
-4. **Approvazione legata all'impronta del file** (§16.6): ogni aggiornamento del pacchetto del
-   programma ferma lo script finché la piattaforma non riapprova.
+4. ~~Approvazione legata all'impronta del file~~ → **l'approvazione non dipende dall'impronta del
+   file** (scelta dell'utente): un aggiornamento del pacchetto non ferma lo script; l'impronta
+   resta visibile come informazione.
 5. **Il codice dello script è visibile all'amministratore della piattaforma** nell'approvazione
    (necessario per decidere) e a chi ha `Scripts: Lettura` nel tenant.
 
