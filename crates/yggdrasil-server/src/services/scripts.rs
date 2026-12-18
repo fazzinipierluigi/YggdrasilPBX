@@ -24,6 +24,8 @@ use mongodb::bson::doc;
 use mongodb::bson::oid::ObjectId;
 use serde_json::Value;
 use yggdrasil_heimdall::error::StepIssue;
+use yggdrasil_heimdall::exec_approvals as approvals_store;
+use yggdrasil_heimdall::exec_rules::{request_sha256, validate_requests};
 use yggdrasil_heimdall::limits::{
     DEFAULT_SCRIPT_TIMEOUT_S, MAX_CREDENTIAL_HOSTS, MAX_SCRIPT_CODE_BYTES,
     MAX_SCRIPT_CREDENTIAL_GRANTS, MAX_SCRIPT_DESTINATIONS, MAX_SCRIPT_EXEC_GRANTS,
@@ -51,9 +53,9 @@ use crate::tenant::{AppState, TenantContext};
 use crate::webhooks::net::{AddressClass, classify};
 
 pub use yggdrasil_wire::scripts::{
-    ArgRule, CredentialGrant, CredentialMode, ExecGrant, ExecGrantView, GrantStatus, Language,
-    NetworkGrant, SandboxView, Scheme, ScriptDetail, ScriptInput, ScriptLimitsView,
-    ScriptPatchInput, ScriptSummary,
+    ApprovalStatus, ArgRule, CredentialGrant, CredentialMode, ExecGrant, ExecGrantView,
+    GrantStatus, Language, NetworkGrant, SandboxView, Scheme, ScriptDetail, ScriptInput,
+    ScriptLimitsView, ScriptPatchInput, ScriptSummary,
 };
 
 /// Il tipo dei riferimenti a un segreto che vengono da uno script (vault,
@@ -80,8 +82,10 @@ const MODE_READ: &str = "Modalità «read» non ammessa: le credenziali non sono
 script (si usano solo come intestazione, «basic» o parametro).";
 const PBX_API: &str = "Le API del centralino per gli script arrivano con gli agenti (Fase 6).";
 const FS: &str = "L'accesso ai file non è disponibile per gli script.";
-const EXEC_4B: &str =
-    "Il lancio di programmi (`exec`) sarà disponibile con il pezzo 4b: la lista va lasciata vuota.";
+const EXEC_REQUESTS_UNAVAILABLE: &str = "Le richieste di programmi non sono state registrate: \
+riprova a salvare fra poco.";
+const EXEC_STATE_UNAVAILABLE: &str = "Lo stato delle richieste di programmi non è disponibile: \
+riprova fra poco.";
 const CHECK_BUSY: &str = "Troppi script in esecuzione: riprova la verifica fra poco.";
 const SANDBOX_BROKEN: &str = "La verifica del codice non è riuscita: l'isolamento degli script \
 non ha risposto come previsto.";
@@ -353,8 +357,16 @@ fn validate_draft(draft: &ScriptDraft) -> Result<(), ServiceError> {
         ));
     }
     validate_code(&draft.code)?;
-    if !draft.exec.is_empty() {
-        return Err(ServiceError::invalid("exec", EXEC_4B));
+    let exec_rows: Vec<StepIssue> = validate_requests(&draft.exec)
+        .into_iter()
+        .map(|issue| row(issue.path, issue.message))
+        .collect();
+    if !exec_rows.is_empty() {
+        return Err(ServiceError::FieldRows {
+            field: "exec",
+            message: "Alcune richieste di programmi non sono valide.".to_string(),
+            rows: exec_rows,
+        });
     }
     if draft.network.len() > MAX_SCRIPT_NETWORK_GRANTS {
         return Err(ServiceError::invalid(
@@ -667,7 +679,11 @@ fn count(value: usize) -> u32 {
     u32::try_from(value).unwrap_or(u32::MAX)
 }
 
-fn summary_of(script: &ScriptHead, used_by_count: u32) -> ScriptSummary {
+fn summary_of(
+    script: &ScriptHead,
+    used_by_count: u32,
+    exec_status: Option<GrantStatus>,
+) -> ScriptSummary {
     ScriptSummary {
         id: script.id.to_hex(),
         name: script.name.clone(),
@@ -677,8 +693,7 @@ fn summary_of(script: &ScriptHead, used_by_count: u32) -> ScriptSummary {
         network_count: count(script.network.len()),
         credential_count: count(script.credentials.len()),
         exec_count: count(script.exec.len()),
-        // Nessuna richiesta `exec` nel pezzo 4a.
-        exec_status: None,
+        exec_status,
         used_by_count,
         updated_at: timestamp(script.updated_at),
     }
@@ -726,6 +741,128 @@ async fn problems_of(
     Ok(problems)
 }
 
+/// Lo stato di una richiesta visto dal tenant (P19): `superseded` e
+/// `withdrawn` non sono suoi, la coppia corrente senza un record vivo vale
+/// `pending`.
+fn grant_status(status: Option<ApprovalStatus>) -> GrantStatus {
+    match status {
+        Some(ApprovalStatus::Approved) => GrantStatus::Approved,
+        Some(ApprovalStatus::Refused) => GrantStatus::Refused,
+        Some(ApprovalStatus::Revoked) => GrantStatus::Revoked,
+        Some(ApprovalStatus::Pending | ApprovalStatus::Superseded | ApprovalStatus::Withdrawn)
+        | None => GrantStatus::Pending,
+    }
+}
+
+/// Peso di uno stato per «lo stato peggiore» (P19): `revoked` > `refused` >
+/// `pending` > `approved`.
+fn grant_weight(status: GrantStatus) -> u8 {
+    match status {
+        GrantStatus::Approved => 0,
+        GrantStatus::Pending => 1,
+        GrantStatus::Refused => 2,
+        GrantStatus::Revoked => 3,
+    }
+}
+
+/// Le richieste di uno script con stato e nota dal record della coppia
+/// corrente (codice e richiesta di adesso), nello stesso ordine di `exec`.
+/// Insieme a ogni vista, lo stato.
+async fn exec_views(
+    state: &AppState,
+    tenant: &TenantContext,
+    script_id: &ObjectId,
+    code_sha256: &str,
+    exec: &[ExecGrant],
+) -> Result<Vec<(ExecGrantView, GrantStatus)>, ServiceError> {
+    let mut views = Vec::with_capacity(exec.len());
+    if exec.is_empty() {
+        return Ok(views);
+    }
+    let control = state.mongo.control();
+    for grant in exec {
+        let record = approvals_store::status_for(
+            &control,
+            tenant.slug.as_str(),
+            script_id,
+            &grant.name,
+            code_sha256,
+            &request_sha256(grant),
+        )
+        .await
+        .map_err(|error| {
+            tracing::error!("stato delle richieste exec non letto: {error}");
+            ServiceError::Unavailable {
+                message: EXEC_STATE_UNAVAILABLE.to_string(),
+            }
+        })?;
+        let status = grant_status(record.as_ref().map(|record| record.status));
+        // La nota è della decisione: solo per gli stati che il tenant vede.
+        let note = record
+            .filter(|record| {
+                matches!(
+                    record.status,
+                    ApprovalStatus::Approved | ApprovalStatus::Refused | ApprovalStatus::Revoked
+                )
+            })
+            .and_then(|record| record.note);
+        views.push((
+            ExecGrantView {
+                request: grant.clone(),
+                status,
+                note,
+            },
+            status,
+        ));
+    }
+    Ok(views)
+}
+
+/// Dopo il salvataggio (P9, P20): crea o riporta a `pending` i record delle
+/// richieste di adesso e scrive `script.exec_request` per ognuno. Se il
+/// database di controllo non risponde lo script resta salvato e la risposta
+/// è 503: lo stesso salvataggio ripetuto rifà la sincronizzazione.
+async fn sync_exec(
+    state: &AppState,
+    tenant: &TenantContext,
+    actor: &Actor,
+    script: &Script,
+) -> Result<(), ServiceError> {
+    let outcome = approvals_store::sync_requests(
+        &state.mongo.control(),
+        tenant.slug.as_str(),
+        script,
+        &actor.audit_name(),
+    )
+    .await
+    .map_err(|error| {
+        tracing::error!(
+            "richieste exec non registrate: tenant {}, script {}: {error}",
+            tenant.slug.as_str(),
+            script.id.to_hex()
+        );
+        ServiceError::Unavailable {
+            message: EXEC_REQUESTS_UNAVAILABLE.to_string(),
+        }
+    })?;
+    for name in &outcome.requested {
+        record_audit(
+            state,
+            tenant,
+            actor,
+            audit::SCRIPT_EXEC_REQUEST,
+            &format!("{} {name}", script.name),
+        )
+        .await;
+        tracing::info!(
+            "richiesta exec in attesa: tenant {}, script {}, nome {name}",
+            tenant.slug.as_str(),
+            script.id.to_hex()
+        );
+    }
+    Ok(())
+}
+
 async fn users_of(tenant: &TenantContext, id: &ObjectId) -> Result<Vec<String>, ServiceError> {
     script_users(&tenant.db, id)
         .await
@@ -739,6 +876,11 @@ async fn detail_of(
 ) -> Result<ScriptDetail, ServiceError> {
     let used_by = users_of(tenant, &script.id).await?;
     let problems = problems_of(state, tenant, &script).await?;
+    let exec = exec_views(state, tenant, &script.id, &script.code_sha256, &script.exec)
+        .await?
+        .into_iter()
+        .map(|(view, _)| view)
+        .collect();
     Ok(ScriptDetail {
         id: script.id.to_hex(),
         name: script.name,
@@ -749,8 +891,7 @@ async fn detail_of(
         revision: script.revision,
         network: script.network,
         credentials: script.credentials,
-        // Nessuna richiesta `exec` nel pezzo 4a (422 al salvataggio).
-        exec: Vec::new(),
+        exec,
         used_by,
         problems,
         created_at: timestamp(script.created_at),
@@ -839,7 +980,7 @@ async fn usage_counts(tenant: &TenantContext) -> Result<HashMap<ObjectId, u32>, 
 /// Elenco per nome, a cursore (il nome dell'ultima voce), con filtro per
 /// testo (nome o descrizione, maiuscole ignorate). Senza codice.
 pub async fn list(
-    _state: &AppState,
+    state: &AppState,
     tenant: &TenantContext,
     page: PageRequest,
     q: Option<String>,
@@ -870,12 +1011,21 @@ pub async fn list(
     found.truncate(usize::try_from(limit).unwrap_or(usize::MAX) + 1);
     let page = Page::from_overfetch(found, limit, |script: &ScriptHead| script.name.clone());
     let counts = usage_counts(tenant).await?;
+    let mut items = Vec::with_capacity(page.items.len());
+    for script in &page.items {
+        let worst = exec_views(state, tenant, &script.id, &script.code_sha256, &script.exec)
+            .await?
+            .into_iter()
+            .map(|(_, status)| status)
+            .max_by_key(|status| grant_weight(*status));
+        items.push(summary_of(
+            script,
+            counts.get(&script.id).copied().unwrap_or(0),
+            worst,
+        ));
+    }
     Ok(Page {
-        items: page
-            .items
-            .iter()
-            .map(|script| summary_of(script, counts.get(&script.id).copied().unwrap_or(0)))
-            .collect(),
+        items,
         next_after: page.next_after,
     })
 }
@@ -931,6 +1081,7 @@ pub async fn create(
         created.id.to_hex(),
         created.name
     );
+    sync_exec(state, tenant, actor, &created).await?;
     detail_of(state, tenant, created).await
 }
 
@@ -952,6 +1103,9 @@ fn changed_fields(before: &Script, after: &Script) -> Vec<String> {
     }
     if before.credentials != after.credentials {
         changed.push("credentials".to_string());
+    }
+    if before.exec != after.exec {
+        changed.push("exec".to_string());
     }
     changed
 }
@@ -1041,6 +1195,7 @@ pub async fn update(
             after.revision
         );
     }
+    sync_exec(state, tenant, actor, &after).await?;
     detail_of(state, tenant, after).await
 }
 
@@ -1069,6 +1224,19 @@ pub async fn delete(
     })
     .await?;
     record_audit(state, tenant, actor, audit::SCRIPT_DELETE, &current.name).await;
+    // Le richieste `pending` e `approved` passano a `withdrawn`. Lo script è
+    // già cancellato, quindi nessun record può più servire a una corsa: se il
+    // database di controllo non risponde resta un `warn` e la cancellazione
+    // vale.
+    if let Err(error) =
+        approvals_store::withdraw_script(&state.mongo.control(), tenant.slug.as_str(), &oid).await
+    {
+        tracing::warn!(
+            "richieste exec non ritirate: tenant {}, script {}: {error}",
+            tenant.slug.as_str(),
+            oid.to_hex()
+        );
+    }
     tracing::info!(
         "script cancellato: tenant {}, id {}, nome {}",
         tenant.slug.as_str(),

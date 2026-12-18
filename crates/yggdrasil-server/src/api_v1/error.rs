@@ -44,7 +44,8 @@ pub struct ErrorDetail {
     /// `duplicate`, `in_use`, `last_user_manager`, `unsupported_auth_source`,
     /// `method_not_allowed`, `user_required`, `token_expired`,
     /// `token_revoked`, `application_disabled`, `rate_limited`,
-    /// `limit_reached`, `cycle`, `chain_too_long`, `import_rejected`,
+    /// `limit_reached`, `cycle`, `chain_too_long`, `program_invalid`,
+    /// `superseded`, `not_pending`, `import_rejected`,
     /// `too_many_connections`,
     /// `unavailable`, `insufficient_storage`, `operation_failed`,
     /// `restart_required`, `sandbox_unavailable`, `internal`; dei comandi sulle chiamate
@@ -444,6 +445,12 @@ impl From<ServiceError> for ApiError {
                 field: "cycle",
                 message,
             } => Self::new(status, "cycle", message),
+            // Le approvazioni degli `exec` degli script (pezzo 4b): il codice
+            // è il nome del conflitto.
+            ServiceError::Conflict {
+                field: field @ ("program_invalid" | "superseded" | "not_pending"),
+                message,
+            } => Self::new(status, field, message),
             ServiceError::Conflict { message, .. }
             | ServiceError::HostUnavailable { message }
             | ServiceError::Busy { message } => Self::new(status, "conflict", message),
