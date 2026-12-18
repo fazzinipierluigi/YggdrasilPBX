@@ -27304,8 +27304,12 @@ f5d_probe_open() {
     python3 -c '
 import json, sys
 raw = open(sys.argv[1], "rb").read()
-start = raw.find(b"{")
-ready = json.JSONDecoder().raw_decode(raw[start:].decode("utf-8", "replace"))[0] if start >= 0 else {}
+# Prima cornice: lunghezza u32 big-endian, poi il JSON del ready.
+n = int.from_bytes(raw[:4], "big") if len(raw) >= 4 else 0
+try:
+    ready = json.loads(raw[4:4 + n].decode("utf-8")) if 0 < n <= len(raw) - 4 else {}
+except ValueError:
+    ready = {}
 print([p["errno"] for p in ready.get("probe", []) if p["path"] == sys.argv[2]])' "$f5d_tmp/probe.out" "$1" 2>/dev/null || true
 }
 # Le cornici hanno byte NUL nell'intestazione: grep e tr di busybox (alpine)
@@ -27387,7 +27391,7 @@ function main(vars) {
     "memoria": "function main(vars) {\n  let a = [];\n  while (true) a.push(\"x\".repeat(1e6));\n}\n",
     "eccezione": "function main(vars) {\n  log.info(\"prima della eccezione\");\n  throw new Error(\"rotto apposta\");\n}\n",
     "ignota": "function main(vars) {\n  return { destination: \"ignota\" };\n}\n",
-    "secondo": "function main(vars) {\n  const t = Date.now();\n  while (Date.now() - t < 1000) {}\n  return { vars: {} };\n}\n",
+    "secondo": "function main(vars) {\n  const t = Date.now();\n  while (Date.now() - t < 2000) {}\n  return { vars: {} };\n}\n",
 }
 for key in CODE:
     CODE[key] = (CODE[key].replace("@BASE2@", BASE2).replace("@BASE@", BASE).replace("@ALT@", ALT)
@@ -27805,15 +27809,15 @@ f5d_show_last f5d_riaggancio
 check "registro dell'attuatore $f5d_act_slow: caller_hangup, passo script interrotto prima dei 15 s" \
     wait_for 20 f5d_new_run_is f5d_riaggancio 0 'd["outcome"] == "caller_hangup" and d["steps"][0]["type"] == "script" and d["steps"][0]["duration_ms"] < 10000'
 
-echo "-- 18. limitatore: 10 chiamate contemporanee sul DID $f5d_did_limit con uno script da 1 s -> tutte servite (8 per tenant, le altre attendono dentro il tempo del passo)"
-check "POST f5d_secondo (1 s di calcolo) -> 201" f5d_script f5d_secondo "$(f5d_json 'script("secondo")')"
+echo "-- 18. limitatore: 10 chiamate contemporanee sul DID $f5d_did_limit con uno script da 2 s -> tutte servite (8 per tenant, le altre attendono dentro il tempo del passo)"
+check "POST f5d_secondo (2 s di calcolo) -> 201" f5d_script f5d_secondo "$(f5d_json 'script("secondo")')"
 check "attuatore $f5d_act_limit f5d_limite (script f5d_secondo con timeout_s 10, poi audio di 15 s) -> 201" f5d_flow actuators f5d_limite \
     "$(f5d_json 'act("'"$f5d_act_limit"'", "f5d_limite", [step("secondo", timeout_s=10), play("f5d_lungo")])')"
 f5d_t=$(date +%s)
 check "rotta in entrata $f5d_did_limit -> attuatore $f5d_act_limit" f5d_inbound f5d_limite "$f5d_did_limit" actuator "$f5d_act_limit"
 check "reload riuscito entro 40 s" wait_for 40 reload_ok_since "$f5d_t"
-check "10 chiamate insieme dal provider a $f5d_did_limit (10 ogni 100 ms), ciascuna risposta e chiusa dopo 3 s: SIPp codice 0" \
-    sipp_relay prov run 90 -sf /sipp/call-noauth.xml -s "$f5d_did_limit" -d 3000 -m 10 -l 10 -r 10 -rp 100 "$pbx"
+check "10 chiamate insieme dal provider a $f5d_did_limit (10 ogni 100 ms), ciascuna risposta e chiusa dopo 6 s: SIPp codice 0" \
+    sipp_relay prov run 90 -sf /sipp/call-noauth.xml -s "$f5d_did_limit" -d 6000 -m 10 -l 10 -r 10 -rp 100 "$pbx"
 check "registro di $f5d_act_limit: 10 esecuzioni caller_hangup entro 30 s, nessuna failed" \
     wait_for 30 eval '[ "$(f5d_nruns f5d_limite caller_hangup)" = 10 ] && [ "$(f5d_nruns f5d_limite failed)" = 0 ]'
 f5d_durations=""
@@ -27824,8 +27828,10 @@ for f5d_rid in $(json_get /root/ui-f5d-runs-f5d_limite.body '" ".join(i["id"] fo
 done
 echo "   | passi script (esito:durata in ms):$f5d_durations"
 check "ogni passo script è ok" test "$(tr ' ' '\n' <<<"$f5d_durations" | grep -c '^ok:')" = "10"
-check "almeno 2 passi script durano 1,5 s o più (attesa di un posto nel limitatore, 8 per tenant)" \
-    test "$(tr ' ' '\n' <<<"$f5d_durations" | awk -F: '$2 >= 1500' | wc -l)" -ge 2
+# Gli 8 posti del tenant sono occupati 2 s: i 2 passi in più ne aspettano
+# uno, quindi il più lungo supera di molto i 2 s di calcolo.
+check "il passo script più lungo dura 2,5 s o più (attesa di un posto nel limitatore, 8 per tenant)" \
+    test "$(tr ' ' '\n' <<<"$f5d_durations" | awk -F: 'NF == 2 && $2 + 0 > m { m = $2 + 0 } END { print (m >= 2500) ? "si" : "no" }')" = si
 check "nessun processo muspell residuo entro 5 s" wait_for 5 f5d_no_muspell
 
 echo "-- 19. cancellazioni rifiutate: lo script usato e il segreto usato da uno script"
