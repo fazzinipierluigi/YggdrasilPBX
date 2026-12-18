@@ -342,7 +342,7 @@ fn ApprovalsList(
         GridColumn::new("date", texts::COL_DATE, 200).class("tabular-nums"),
     ];
     if tab == "refused" {
-        columns.insert(3, GridColumn::new("status", "Stato", 110));
+        columns.insert(3, GridColumn::new("status", texts::COL_STATUS, 110));
     }
     let cell = Arc::new(|row: &ApprovalRow, column: &'static str| match column {
         "tenant" => row.tenant.clone().into_any(),

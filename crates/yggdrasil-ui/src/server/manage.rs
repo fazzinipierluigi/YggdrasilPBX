@@ -869,6 +869,7 @@ pub const MANAGE_MESSAGES: &[&str] = &[
     crate::scripts::LIMIT_REACHED,
     crate::scripts::IN_USE,
     crate::scripts::INVALID_GRANTS,
+    crate::scripts::INVALID_PROGRAMS,
     crate::scripts::VAULT_WRITE_REQUIRED,
     crate::scripts::SANDBOX_UNAVAILABLE,
     crate::scripts::CHECK_BUSY,

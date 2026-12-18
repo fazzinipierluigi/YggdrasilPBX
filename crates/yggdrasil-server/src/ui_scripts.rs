@@ -67,8 +67,12 @@ pub(crate) fn script_error(error: ServiceError) -> ManageError {
             "description" => ManageError::at("description", texts::INVALID_DESCRIPTION),
             "network" => ManageError::at("network", texts::INVALID_GRANTS),
             "credentials" => ManageError::at("credentials", texts::INVALID_GRANTS),
+            "exec" => ManageError::at("exec", texts::INVALID_PROGRAMS),
             _ => ManageError::at("payload", step_texts::INVALID_PAYLOAD),
         },
+        ServiceError::FieldRows { field: "exec", .. } => {
+            ManageError::at("exec", texts::INVALID_PROGRAMS)
+        }
         ServiceError::FieldRows { field, .. } => ManageError::at(field, texts::INVALID_GRANTS),
         ServiceError::NotFound => ManageError::general(texts::NOT_FOUND),
         ServiceError::Conflict { .. } => ManageError::at("name", texts::DUPLICATE_NAME),
@@ -317,6 +321,25 @@ mod tests {
             script_error(ServiceError::Internal).message,
             SERVICE_UNAVAILABLE
         );
+    }
+
+    #[test]
+    fn invalid_program_rows_have_their_own_text() {
+        let error = script_error(ServiceError::FieldRows {
+            field: "exec",
+            rows: Vec::new(),
+            message: String::new(),
+        });
+        assert_eq!(error.message, texts::INVALID_PROGRAMS);
+        assert_eq!(error.field.as_deref(), Some("exec"));
+        let error = script_error(ServiceError::invalid("exec", "x"));
+        assert_eq!(error.message, texts::INVALID_PROGRAMS);
+        let error = script_error(ServiceError::FieldRows {
+            field: "network",
+            rows: Vec::new(),
+            message: String::new(),
+        });
+        assert_eq!(error.message, texts::INVALID_GRANTS);
     }
 
     #[test]

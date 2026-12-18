@@ -58,6 +58,7 @@ pub const COL_TENANT: &str = "Tenant";
 pub const COL_SCRIPT: &str = "Script";
 pub const COL_NAME: &str = "Nome";
 pub const COL_PATH: &str = "Percorso";
+pub const COL_STATUS: &str = "Stato";
 pub const COL_REASON: &str = "Motivo";
 pub const COL_DATE: &str = "Richiesta il";
 pub const SHOW: &str = "Apri";

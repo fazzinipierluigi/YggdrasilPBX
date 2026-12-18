@@ -394,16 +394,6 @@ impl ArgRow {
             value: RwSignal::new(value),
         }
     }
-
-    fn rule(&self) -> ArgRule {
-        // Il valore si manda com'è: uno spazio ai bordi è parte dell'argomento.
-        let value = self.value.get_untracked();
-        if self.kind.get_untracked() == "pattern" {
-            ArgRule::Pattern(value)
-        } else {
-            ArgRule::Literal(value)
-        }
-    }
 }
 
 /// Un percorso in lettura di un programma.
@@ -426,6 +416,8 @@ struct ExecRow {
     /// Stato letto dal server (`None`: riga nuova, non ancora salvata).
     status: Option<GrantStatus>,
     note: StoredValue<Option<String>>,
+    /// La richiesta com'è salvata, per accorgersi di una modifica.
+    original: StoredValue<Option<ExecGrant>>,
 }
 
 impl ExecRow {
@@ -455,6 +447,7 @@ impl ExecRow {
             ),
             status: Some(view.status),
             note: StoredValue::new(view.note.clone()),
+            original: StoredValue::new(Some(view.request.clone())),
         }
     }
 
@@ -468,24 +461,61 @@ impl ExecRow {
             read_paths: RwSignal::new(Vec::new()),
             status: None,
             note: StoredValue::new(None),
+            original: StoredValue::new(None),
         }
     }
 
     fn grant(&self) -> ExecGrant {
+        self.read(false)
+    }
+
+    /// I campi come richiesta; con `tracked` la lettura è reattiva.
+    fn read(&self, tracked: bool) -> ExecGrant {
+        let text = |signal: RwSignal<String>| {
+            if tracked {
+                signal.get()
+            } else {
+                signal.get_untracked()
+            }
+        };
+        let args = if tracked {
+            self.args.get()
+        } else {
+            self.args.get_untracked()
+        };
+        let read_paths = if tracked {
+            self.read_paths.get()
+        } else {
+            self.read_paths.get_untracked()
+        };
         ExecGrant {
-            name: self.name.get_untracked().trim().to_string(),
-            path: self.path.get_untracked().trim().to_string(),
-            args: self
-                .args
-                .with_untracked(|rows| rows.iter().map(ArgRow::rule).collect()),
-            read_paths: self.read_paths.with_untracked(|rows| {
-                rows.iter()
-                    .map(|row| row.value.get_untracked().trim().to_string())
-                    .filter(|path| !path.is_empty())
-                    .collect()
-            }),
-            reason: self.reason.get_untracked().trim().to_string(),
+            name: text(self.name).trim().to_string(),
+            path: text(self.path).trim().to_string(),
+            args: args
+                .iter()
+                .map(|arg| {
+                    let value = text(arg.value);
+                    if text(arg.kind) == "pattern" {
+                        ArgRule::Pattern(value)
+                    } else {
+                        ArgRule::Literal(value)
+                    }
+                })
+                .collect(),
+            read_paths: read_paths
+                .iter()
+                .map(|row| text(row.value).trim().to_string())
+                .filter(|path| !path.is_empty())
+                .collect(),
+            reason: text(self.reason).trim().to_string(),
         }
+    }
+
+    /// La riga salvata è stata cambiata (l'approvazione decadrà al salvataggio).
+    fn edited(&self) -> bool {
+        self.original
+            .get_value()
+            .is_some_and(|original| original != self.read(true))
     }
 }
 
@@ -1225,6 +1255,15 @@ fn ProgramsCard(
 /// Il `Badge` dello stato di una richiesta e la nota della piattaforma.
 #[component]
 fn ProgramStatus(row: ExecRow) -> impl IntoView {
+    let edited = move || {
+        row.edited().then(|| {
+            view! {
+                <Badge variant=BadgeVariant::Outline attr:data-name="ProgramEdited">
+                    {texts::PROGRAM_EDITED}
+                </Badge>
+            }
+        })
+    };
     let status = row.status.map(|status| {
         let variant = match status {
             GrantStatus::Approved => BadgeVariant::Default,
@@ -1245,7 +1284,7 @@ fn ProgramStatus(row: ExecRow) -> impl IntoView {
         }
     });
     view! {
-        <div class="flex flex-wrap items-center gap-2">{status}</div>
+        <div class="flex flex-wrap items-center gap-2">{status} {edited}</div>
         {note}
     }
     .into_any()

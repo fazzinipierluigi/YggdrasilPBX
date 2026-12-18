@@ -161,6 +161,10 @@ pub const FIELD_PROGRAM_REASON_HINT: &str =
     "La piattaforma lo legge per decidere: perché serve il programma e che cosa fa.";
 pub const ADD_PROGRAM: &str = "Aggiungi programma";
 pub const NO_PROGRAMS: &str = "Nessun programma: lo script non lancia nulla.";
+/// Dei programmi non validi nel loro insieme.
+pub const INVALID_PROGRAMS: &str = "Le richieste di programmi non sono valide: al più 4, con nomi diversi, percorsi sotto le cartelle ammesse e regole degli argomenti corrette";
+/// La riga è stata modificata e non ancora salvata.
+pub const PROGRAM_EDITED: &str = "Modificata: da salvare, poi serve una nuova approvazione";
 pub const PLATFORM_NOTE: &str = "Nota della piattaforma";
 
 /// Lo stato di una richiesta `exec` visto dal tenant.
@@ -420,6 +424,7 @@ pub const MESSAGES: &[&str] = &[
     LIMIT_REACHED,
     IN_USE,
     INVALID_GRANTS,
+    INVALID_PROGRAMS,
     VAULT_WRITE_REQUIRED,
     SANDBOX_UNAVAILABLE,
     CHECK_BUSY,
