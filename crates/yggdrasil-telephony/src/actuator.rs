@@ -186,9 +186,9 @@ pub(crate) fn text_of(error: TelephonyError) -> Result<String, TelephonyError> {
 /// Le righe dei passi: struttura (heimdall, in `mode`), script citati,
 /// audio e destinazioni dei `goto` e degli script (formato ed esistenza),
 /// ognuna col percorso del campo. Uno `script_id` vuoto lo segnala già
-/// heimdall. Una
-/// destinazione verso `own` (l'elemento che si scrive, magari non ancora
-/// salvato) non si cerca: è un giro, che il controllo dei giri rifiuta.
+/// heimdall. Una destinazione verso `own` (l'elemento che si scrive, magari
+/// non ancora salvato) non si cerca: è un giro, che il controllo dei giri
+/// rifiuta.
 pub(crate) async fn step_issues(
     db: &Database,
     steps: &[Step],

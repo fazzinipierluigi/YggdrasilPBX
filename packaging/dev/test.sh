@@ -44,7 +44,7 @@ fi
 
 # `muspell` vero per i test del server sugli script (ServerScripts): senza la
 # variabile quei test falliscono, non si saltano.
-cargo build -p muspell
+cargo build -p muspell --locked
 export YGGDRASIL_TEST_MUSPELL="${CARGO_TARGET_DIR:-$repo/target}/debug/muspell"
 
 "$here/mongo-pool.sh" start "${YGG_TEST_MONGO_POOL_SIZE:-8}" >/dev/null
