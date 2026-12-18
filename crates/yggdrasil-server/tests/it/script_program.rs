@@ -94,6 +94,13 @@ async fn missing_file_fails_regular_file() {
     );
     let inspection = inspect_program(&request, true).await;
     assert_eq!(inspection.checks.len(), ALL_CHECKS.len());
+    // Un file che non si risolve non ha una cartella ammessa verde.
+    assert!(
+        inspection
+            .checks
+            .iter()
+            .all(|check| !check.ok || check.name == FileCheckName::ReadPaths)
+    );
     assert!(inspection.plan.is_none());
     assert!(inspection.facts.is_none());
 }

@@ -279,15 +279,36 @@ fn symlink_out_of_allowed_dirs_fails() {
     assert_eq!(failed(&inspection), vec![FileCheckName::AllowedDir]);
 }
 
-#[test]
-fn group_writable_ancestor_fails() {
-    let sandbox = Sandbox::new();
+/// Un programma in `sandbox/sub/prog` con `sub` nel modo dato.
+fn program_under_dir_with_mode(sandbox: &Sandbox, mode: u32) -> PathBuf {
     let sub = sandbox.path().join("sub");
     fs::create_dir(&sub).expect("cartella");
-    fs::set_permissions(&sub, fs::Permissions::from_mode(0o775)).expect("modo");
+    fs::set_permissions(&sub, fs::Permissions::from_mode(mode)).expect("modo");
     let program = sub.join("prog");
     fs::write(&program, b"#!/bin/sh\necho ok\n").expect("file");
     fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("modo");
+    program
+}
+
+#[test]
+fn group_writable_ancestor_ok() {
+    // Antenati scrivibili dal gruppo ammessi (§16.3; `/usr/local` 2775
+    // root:staff su Debian): solo la scrittura per altri è rifiutata.
+    let sandbox = Sandbox::new();
+    let program = program_under_dir_with_mode(&sandbox, 0o775);
+    let inspection = inspect(
+        &grant(&program),
+        &sandbox.program_dirs(),
+        my_uid(),
+        FORBIDDEN_READ_DIRS,
+    );
+    assert_eq!(failed(&inspection), Vec::<FileCheckName>::new());
+}
+
+#[test]
+fn others_writable_ancestor_fails() {
+    let sandbox = Sandbox::new();
+    let program = program_under_dir_with_mode(&sandbox, 0o757);
     let inspection = inspect(
         &grant(&program),
         &sandbox.program_dirs(),
@@ -295,6 +316,82 @@ fn group_writable_ancestor_fails() {
         FORBIDDEN_READ_DIRS,
     );
     assert_eq!(failed(&inspection), vec![FileCheckName::Ancestors]);
+}
+
+#[test]
+fn non_root_symlink_in_path_rejected() {
+    // Il collegamento è dell'utente dei test, il bersaglio è di root in una
+    // cartella ammessa: la risoluzione si ferma al collegamento, rosso in
+    // `allowed_dir`; il resto resta «non verificabile».
+    let sandbox = Sandbox::new();
+    let link = sandbox.path().join("eco");
+    symlink("/usr/bin/echo", &link).expect("collegamento");
+    let inspection = inspect(
+        &grant(&link),
+        &sandbox.program_dirs(),
+        0,
+        FORBIDDEN_READ_DIRS,
+    );
+    assert_foreign_link(&inspection);
+    let dirs = sandbox.program_dirs();
+    let dirs: Vec<&str> = dirs.iter().map(String::as_str).collect();
+    let roots = Roots {
+        owner_uid: 0,
+        program_dirs: &dirs,
+        loader_dirs: LOADER_DIRS,
+        forbidden_read_dirs: FORBIDDEN_READ_DIRS,
+    };
+    assert_eq!(
+        verify_with_roots(&grant(&link), &roots),
+        Err(FileCheckName::AllowedDir)
+    );
+    // Lo stesso collegamento in una cartella intermedia del percorso.
+    let dir_link = sandbox.path().join("bin");
+    symlink("/usr/bin", &dir_link).expect("collegamento");
+    let inspection = inspect(
+        &grant(&dir_link.join("echo")),
+        &sandbox.program_dirs(),
+        0,
+        FORBIDDEN_READ_DIRS,
+    );
+    assert_foreign_link(&inspection);
+}
+
+/// `allowed_dir` rosso per un collegamento non di root, niente piano.
+fn assert_foreign_link(inspection: &Inspection) {
+    let first = inspection
+        .checks
+        .iter()
+        .find(|c| !c.ok)
+        .expect("un controllo rosso");
+    assert_eq!(first.name, FileCheckName::AllowedDir);
+    assert!(
+        first
+            .detail
+            .as_deref()
+            .is_some_and(|d| d.contains("collegamento")),
+        "{first:?}"
+    );
+    assert!(inspection.plan.is_none());
+}
+
+#[test]
+fn unresolvable_path_is_not_green() {
+    let sandbox = Sandbox::new();
+    let dangling = sandbox.path().join("pendente");
+    symlink("/tmp/yggdrasil-file-che-non-esiste", &dangling).expect("collegamento");
+    let missing = sandbox.path().join("manca");
+    for path in [dangling, missing] {
+        let inspection = inspect(
+            &grant(&path),
+            &sandbox.program_dirs(),
+            my_uid(),
+            FORBIDDEN_READ_DIRS,
+        );
+        assert!(!check(&inspection, FileCheckName::AllowedDir), "{path:?}");
+        assert!(!check(&inspection, FileCheckName::RegularFile), "{path:?}");
+        assert!(inspection.plan.is_none());
+    }
 }
 
 #[test]
@@ -383,6 +480,36 @@ fn read_path_symlink_to_forbidden_fails() {
     let inspection = inspect(&request, &sandbox.program_dirs(), 0, &forbidden_dirs);
     assert_eq!(failed(&inspection), vec![FileCheckName::ReadPaths]);
     assert!(inspection.plan.is_none());
+}
+
+#[test]
+fn forbidden_read_path_skipped_at_execution() {
+    let sandbox = Sandbox::new();
+    let forbidden = sandbox.path().join("vietata");
+    fs::create_dir(&forbidden).expect("cartella");
+    let allowed = sandbox.path().join("dati");
+    fs::create_dir(&allowed).expect("cartella");
+    let link = sandbox.path().join("collegamento");
+    symlink(&forbidden, &link).expect("collegamento");
+    let forbidden_text = forbidden.display().to_string();
+    let forbidden_dirs = [forbidden_text.as_str()];
+    let dirs = sandbox.program_dirs();
+    let dirs: Vec<&str> = dirs.iter().map(String::as_str).collect();
+    let roots = Roots {
+        owner_uid: my_uid(),
+        program_dirs: &dirs,
+        loader_dirs: LOADER_DIRS,
+        forbidden_read_dirs: &forbidden_dirs,
+    };
+    let mut request = grant(Path::new("/usr/bin/echo"));
+    request.read_paths = vec![link.display().to_string(), allowed.display().to_string()];
+    // In approvazione resta rosso.
+    let inspection = inspect_with_roots(&request, true, &roots);
+    assert_eq!(failed(&inspection), vec![FileCheckName::ReadPaths]);
+    // In esecuzione si salta: nessun `exec_missing`.
+    let plan = verify_with_roots(&request, &roots).expect("piano");
+    let paths: Vec<String> = plan.read_paths.into_iter().map(|r| r.path).collect();
+    assert_eq!(paths, vec![allowed.display().to_string()]);
 }
 
 #[test]

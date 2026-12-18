@@ -10,11 +10,12 @@
 //! `exec_missing`.
 
 use sha2::{Digest, Sha256};
+use std::ffi::OsString;
 use std::fmt;
 use std::fs::{self, File, Metadata};
-use std::io::{self, Read};
-use std::os::unix::fs::MetadataExt;
-use std::path::Path;
+use std::io;
+use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
+use std::path::{Component, Path, PathBuf};
 use yggdrasil_heimdall::exec_rules::{
     FORBIDDEN_READ_DIRS, LOADER_DIRS, MAX_PATH_BYTES, PROGRAM_DIRS, normal_abs_path, under,
 };
@@ -50,6 +51,8 @@ const ET_DYN: u16 = 3;
 const EM_X86_64: u16 = 62;
 const PT_INTERP: u32 = 3;
 const UNVERIFIABLE: &str = "non verificabile: un controllo precedente è fallito";
+/// Collegamenti al più attraversati risolvendo un percorso (come `MAXSYMLINKS`).
+const MAX_SYMLINK_HOPS: usize = 40;
 
 /// Perché il contenuto non è un programma ammesso (P22). Il testo è nostro.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -200,16 +203,30 @@ pub(crate) fn verify_with_roots(
     request: &ExecGrant,
     roots: &Roots<'_>,
 ) -> Result<LaunchPlan, FileCheckName> {
-    let inspection = inspect_with_roots(request, false, roots);
+    let inspection = inspect_inner(request, false, ReadPathFailure::Skip, roots);
     match inspection.plan {
         Some(plan) => Ok(plan),
-        None => Err(inspection
-            .checks
-            .iter()
-            .find(|check| !check.ok)
-            .map(|check| check.name)
-            .unwrap_or(FileCheckName::AllowedDir)),
+        None => Err(first_failure(&inspection.checks)),
     }
+}
+
+/// Il primo controllo rosso deciso; quelli «non verificabili» solo se non
+/// ce n'è un altro (un file assente è `regular_file`, non `allowed_dir`).
+fn first_failure(checks: &[FileCheck]) -> FileCheckName {
+    let failed = || checks.iter().filter(|check| !check.ok);
+    failed()
+        .find(|check| check.detail.as_deref() != Some(UNVERIFIABLE))
+        .or_else(|| failed().next())
+        .map(|check| check.name)
+        .unwrap_or(FileCheckName::AllowedDir)
+}
+
+/// Cosa fare di un `read_path` che non passa i controlli: rosso in
+/// approvazione, saltato in esecuzione (P6, solo `debug`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReadPathFailure {
+    Red,
+    Skip,
 }
 
 /// Il corpo dei controlli, sincrono, con radici e cartelle come parametro.
@@ -218,28 +235,31 @@ pub(crate) fn inspect_with_roots(
     with_hashes: bool,
     roots: &Roots<'_>,
 ) -> Inspection {
+    inspect_inner(request, with_hashes, ReadPathFailure::Red, roots)
+}
+
+fn inspect_inner(
+    request: &ExecGrant,
+    with_hashes: bool,
+    read_failure: ReadPathFailure,
+    roots: &Roots<'_>,
+) -> Inspection {
     let mut board = Board::new();
-    let launch = match Resolved::of(&request.path) {
-        None => {
-            if roots
-                .program_dirs
-                .iter()
-                .any(|dir| under(dir, &request.path))
-            {
-                board.pass(FileCheckName::AllowedDir);
-            } else {
-                board.fail(
-                    FileCheckName::AllowedDir,
-                    "il programma non sta sotto una cartella ammessa",
-                );
-            }
+    let launch = match Resolved::of(&request.path, roots) {
+        Err(ResolveError::Missing) => {
+            // Cartella ammessa lasciata «non verificabile»: il testo scritto
+            // da solo non dice dove porta il percorso.
             board.fail(
                 FileCheckName::RegularFile,
                 "il file non esiste o non è raggiungibile",
             );
             None
         }
-        Some(program) => {
+        Err(ResolveError::ForeignLink(link)) => {
+            board.fail(FileCheckName::AllowedDir, foreign_link(&link));
+            None
+        }
+        Ok(program) => {
             for (name, outcome) in structural(&program, roots.program_dirs, roots) {
                 match outcome {
                     Ok(()) => board.pass(name),
@@ -253,7 +273,7 @@ pub(crate) fn inspect_with_roots(
             }
         }
     };
-    let read_paths = check_read_paths(request, roots, &mut board);
+    let read_paths = check_read_paths(request, roots, read_failure, &mut board);
     let Some(launch) = launch.filter(|_| board.all_ok()) else {
         return Inspection {
             checks: board.finish(),
@@ -330,30 +350,143 @@ impl Board {
     }
 }
 
-/// Un file risolto: percorso come scritto, canonico e `lstat` del canonico.
-#[derive(Clone)]
+/// Perché un percorso non si risolve.
+enum ResolveError {
+    /// Assente, non raggiungibile o con troppi collegamenti.
+    Missing,
+    /// Un collegamento lungo il percorso non è di root.
+    ForeignLink(String),
+}
+
+fn foreign_link(link: &str) -> String {
+    format!("il collegamento {link} non è di root")
+}
+
+/// `realpath` scritto a mano: ogni collegamento incontrato (anche in una
+/// cartella intermedia) dev'essere di root, altrimenti un membro del gruppo
+/// di una cartella 2775 potrebbe puntare un percorso approvato verso un
+/// altro programma di root.
+fn resolve_checked(written: &str, roots: &Roots<'_>) -> Result<PathBuf, ResolveError> {
+    let mut pending: Vec<OsString> = Vec::new();
+    let push = |pending: &mut Vec<OsString>, path: &Path| {
+        for part in path.components().rev() {
+            match part {
+                Component::Normal(name) => pending.push(name.to_os_string()),
+                Component::ParentDir => pending.push(OsString::from("..")),
+                Component::RootDir | Component::CurDir | Component::Prefix(_) => {}
+            }
+        }
+    };
+    push(&mut pending, Path::new(written));
+    let mut current = PathBuf::from("/");
+    let mut hops = 0usize;
+    while let Some(part) = pending.pop() {
+        if part == ".." {
+            current.pop();
+            continue;
+        }
+        let next = current.join(&part);
+        let meta = fs::symlink_metadata(&next).map_err(|error| {
+            tracing::debug!("script: file exec non risolto: {error}");
+            ResolveError::Missing
+        })?;
+        if !meta.file_type().is_symlink() {
+            current = next;
+            continue;
+        }
+        if !roots.owner_ok(meta.uid()) {
+            return Err(ResolveError::ForeignLink(next.display().to_string()));
+        }
+        hops += 1;
+        if hops > MAX_SYMLINK_HOPS {
+            return Err(ResolveError::Missing);
+        }
+        let target = fs::read_link(&next).map_err(|_| ResolveError::Missing)?;
+        if target.is_absolute() {
+            current = PathBuf::from("/");
+        }
+        push(&mut pending, &target);
+    }
+    Ok(current)
+}
+
+/// Un file risolto: percorso come scritto, canonico e metadati. Un file
+/// regolare resta aperto (`O_NOFOLLOW`): metadati, `dev`/`ino`,
+/// intestazione e impronta vengono tutti dallo stesso descrittore.
 struct Resolved {
     written: String,
     canonical: String,
     meta: Metadata,
+    file: Option<File>,
 }
 
 impl Resolved {
-    fn of(written: &str) -> Option<Self> {
-        let canonical = match fs::canonicalize(written) {
-            Ok(path) => path,
-            Err(error) => {
-                tracing::debug!("script: file exec non risolto: {error}");
-                return None;
+    fn of(written: &str, roots: &Roots<'_>) -> Result<Self, ResolveError> {
+        let canonical = resolve_checked(written, roots)?;
+        let canonical = canonical.to_str().ok_or(ResolveError::Missing)?.to_string();
+        let mut meta = fs::symlink_metadata(&canonical).map_err(|_| ResolveError::Missing)?;
+        let mut file = None;
+        if meta.is_file() {
+            let opened = fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .open(&canonical)
+                .and_then(|handle| handle.metadata().map(|fresh| (handle, fresh)));
+            match opened {
+                Ok((handle, fresh)) => {
+                    meta = fresh;
+                    file = Some(handle);
+                }
+                Err(error) => tracing::debug!("script: file exec non aperto: {error}"),
             }
-        };
-        let canonical = canonical.to_str()?.to_string();
-        let meta = fs::symlink_metadata(&canonical).ok()?;
-        Some(Self {
+        }
+        Ok(Self {
             written: written.to_string(),
             canonical,
             meta,
+            file,
         })
+    }
+
+    fn header(&self) -> io::Result<Vec<u8>> {
+        let file = self.opened()?;
+        let mut bytes = vec![0u8; usize::try_from(HEADER_READ_BYTES).unwrap_or(64 * 1024)];
+        let mut filled = 0;
+        while filled < bytes.len() {
+            let read = file.read_at(&mut bytes[filled..], filled as u64)?;
+            if read == 0 {
+                break;
+            }
+            filled += read;
+        }
+        bytes.truncate(filled);
+        Ok(bytes)
+    }
+
+    fn sha256(&self) -> io::Result<String> {
+        let file = self.opened()?;
+        let mut hasher = Sha256::new();
+        let mut buffer = vec![0u8; 64 * 1024];
+        let mut offset = 0u64;
+        loop {
+            let read = file.read_at(&mut buffer, offset)?;
+            if read == 0 {
+                break;
+            }
+            hasher.update(&buffer[..read]);
+            offset += read as u64;
+        }
+        Ok(hasher
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect())
+    }
+
+    fn opened(&self) -> io::Result<&File> {
+        self.file
+            .as_ref()
+            .ok_or_else(|| io::Error::other("file non aperto"))
     }
 
     fn path_ref(&self) -> PathRef {
@@ -372,7 +505,7 @@ impl Resolved {
         Ok(ApprovedFile {
             written_path: self.written.clone(),
             canonical_path: self.canonical.clone(),
-            sha256_at_approval: sha256_file(&self.canonical)?,
+            sha256_at_approval: self.sha256()?,
         })
     }
 }
@@ -416,17 +549,18 @@ fn structural(
     ]
 }
 
-/// Ogni cartella antenata (fino a `/`) è di root e non scrivibile dal
-/// gruppo o da altri.
+/// Ogni cartella antenata (fino a `/`) è di root e non scrivibile da altri.
+/// La scrittura del gruppo è ammessa (§16.3; `/usr/local` 2775 root:staff su
+/// Debian): i collegamenti lungo il percorso devono comunque essere di root.
 fn ancestors(canonical: &str, roots: &Roots<'_>) -> Result<(), String> {
     let mut next = Path::new(canonical).parent();
     while let Some(dir) = next {
         let clean = fs::symlink_metadata(dir).is_ok_and(|meta| {
-            meta.is_dir() && roots.owner_ok(meta.uid()) && meta.mode() & 0o022 == 0
+            meta.is_dir() && roots.owner_ok(meta.uid()) && meta.mode() & 0o002 == 0
         });
         if !clean {
             return Err(format!(
-                "la cartella {} non è di root o è scrivibile dal gruppo o da altri",
+                "la cartella {} non è di root o è scrivibile da altri",
                 dir.display()
             ));
         }
@@ -481,7 +615,7 @@ impl Launch {
         };
         Ok(ApprovedProgram {
             canonical_path: self.program.canonical.clone(),
-            sha256_at_approval: sha256_file(&self.program.canonical)?,
+            sha256_at_approval: self.program.sha256()?,
             size: self.program.meta.len(),
             owner_uid: self.program.meta.uid(),
             mode: self.program.meta.mode() & 0o7777,
@@ -498,7 +632,7 @@ fn program_launch(
     roots: &Roots<'_>,
     board: &mut Board,
 ) -> Option<Launch> {
-    let Ok(header) = read_header(&program.canonical) else {
+    let Ok(header) = program.header() else {
         board.fail(FileCheckName::Format, "il file non si può leggere");
         return None;
     };
@@ -556,15 +690,18 @@ fn check_interpreter(
     written: &str,
     roots: &Roots<'_>,
 ) -> Result<(Resolved, Option<String>), String> {
-    let interpreter =
-        Resolved::of(written).ok_or_else(|| format!("l'interprete {written} non esiste"))?;
+    let interpreter = Resolved::of(written, roots).map_err(|error| match error {
+        ResolveError::Missing => format!("l'interprete {written} non esiste"),
+        ResolveError::ForeignLink(link) => format!("interprete: {}", foreign_link(&link)),
+    })?;
     if interpreter.file_name() == Some("env") {
         return Err(FormatError::Env.to_string());
     }
     if let Some(issue) = accessory_issue(&interpreter, roots.program_dirs, roots) {
         return Err(format!("interprete: {issue}"));
     }
-    let header = read_header(&interpreter.canonical)
+    let header = interpreter
+        .header()
         .map_err(|_| "l'interprete non si può leggere".to_string())?;
     let loader = elf_interp(&header)
         .map_err(|error| format!("l'interprete non è un ELF ammesso: {error}"))?;
@@ -582,12 +719,22 @@ fn check_loader(
         board.pass(FileCheckName::Loader);
         return Some(None);
     };
-    let Some(loader) = Resolved::of(&written) else {
-        board.fail(
-            FileCheckName::Loader,
-            format!("il caricatore {written} non esiste"),
-        );
-        return None;
+    let loader = match Resolved::of(&written, roots) {
+        Ok(loader) => loader,
+        Err(ResolveError::Missing) => {
+            board.fail(
+                FileCheckName::Loader,
+                format!("il caricatore {written} non esiste"),
+            );
+            return None;
+        }
+        Err(ResolveError::ForeignLink(link)) => {
+            board.fail(
+                FileCheckName::Loader,
+                format!("caricatore: {}", foreign_link(&link)),
+            );
+            return None;
+        }
     };
     if let Some(issue) = accessory_issue(&loader, roots.loader_dirs, roots) {
         board.fail(FileCheckName::Loader, format!("caricatore: {issue}"));
@@ -597,24 +744,41 @@ fn check_loader(
     Some(Some(loader))
 }
 
-/// I `read_paths` (P6): ammessi come scritti e dopo la risoluzione; quelli
-/// assenti si saltano (P5).
-fn check_read_paths(request: &ExecGrant, roots: &Roots<'_>, board: &mut Board) -> Vec<PathRef> {
+/// I `read_paths` (P6): ammessi come scritti e dopo la risoluzione, con i
+/// collegamenti lungo il percorso di root; quelli assenti si saltano (P5).
+/// Un percorso non ammesso è rosso in approvazione e saltato in esecuzione
+/// (solo `debug`, mai `exec_missing`: togliere una lettura non dà nulla).
+fn check_read_paths(
+    request: &ExecGrant,
+    roots: &Roots<'_>,
+    on_failure: ReadPathFailure,
+    board: &mut Board,
+) -> Vec<PathRef> {
     let mut refs = Vec::new();
     let mut refused = Vec::new();
     let mut missing = 0usize;
     for (index, path) in request.read_paths.iter().enumerate() {
-        if !roots.read_allowed(path) {
+        let allowed = if roots.read_allowed(path) {
+            match Resolved::of(path, roots) {
+                Err(ResolveError::Missing) => {
+                    missing += 1;
+                    continue;
+                }
+                Err(ResolveError::ForeignLink(_)) => false,
+                Ok(file) if roots.read_allowed(&file.canonical) => {
+                    refs.push(file.path_ref());
+                    continue;
+                }
+                Ok(_) => false,
+            }
+        } else {
+            false
+        };
+        if !allowed {
             refused.push(index.to_string());
-            continue;
-        }
-        match Resolved::of(path) {
-            None => missing += 1,
-            Some(file) if roots.read_allowed(&file.canonical) => refs.push(file.path_ref()),
-            Some(_) => refused.push(index.to_string()),
         }
     }
-    if !refused.is_empty() {
+    if !refused.is_empty() && on_failure == ReadPathFailure::Red {
         board.fail(
             FileCheckName::ReadPaths,
             format!(
@@ -622,42 +786,28 @@ fn check_read_paths(request: &ExecGrant, roots: &Roots<'_>, board: &mut Board) -
                 refused.join(", ")
             ),
         );
-    } else if missing > 0 {
+        return refs;
+    }
+    if !refused.is_empty() {
+        tracing::debug!(
+            check = ?FileCheckName::ReadPaths,
+            skipped = %refused.join(", "),
+            "script: percorsi di lettura exec non ammessi, saltati"
+        );
+    }
+    let skipped = missing + refused.len();
+    if skipped > 0 {
         board.set(
             FileCheckName::ReadPaths,
             true,
-            Some(format!("{missing} percorsi di lettura assenti: saltati")),
+            Some(format!(
+                "{skipped} percorsi di lettura assenti o non ammessi: saltati"
+            )),
         );
     } else {
         board.pass(FileCheckName::ReadPaths);
     }
     refs
-}
-
-fn read_header(path: &str) -> io::Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    File::open(path)?
-        .take(HEADER_READ_BYTES)
-        .read_to_end(&mut bytes)?;
-    Ok(bytes)
-}
-
-fn sha256_file(path: &str) -> io::Result<String> {
-    let mut file = File::open(path)?;
-    let mut hasher = Sha256::new();
-    let mut buffer = vec![0u8; 64 * 1024];
-    loop {
-        let read = file.read(&mut buffer)?;
-        if read == 0 {
-            break;
-        }
-        hasher.update(&buffer[..read]);
-    }
-    Ok(hasher
-        .finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect())
 }
 
 fn field<const N: usize>(bytes: &[u8], at: usize) -> Result<[u8; N], FormatError> {
