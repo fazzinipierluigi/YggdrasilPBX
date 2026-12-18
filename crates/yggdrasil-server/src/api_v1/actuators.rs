@@ -35,7 +35,7 @@ use utoipa::{IntoParams, OpenApi, ToSchema};
 use yggdrasil_acl::{Level, Module};
 use yggdrasil_wire::actuators::{FlowRunError, RunStepRow};
 use yggdrasil_wire::destination::Destination;
-use yggdrasil_wire::flow::Step;
+use yggdrasil_wire::flow::{ScriptStep, Step};
 
 /// Rotte del modulo.
 pub const ROUTES: &[V1Route] = &[
@@ -130,8 +130,9 @@ ignorate) e un tempo complessivo `limits.total_s` (10-900 secondi, predefinito 1
 (vuota = tutti) limita la chiamata diretta al numero. `external_class` serve se un passo \
 `goto` porta a un numero esterno; `error_sound` è l'audio d'errore (predefinito `ss-noservice`).\n\n\
 **Passi** (`steps`, 1-100, `type`): `http`, `if`, `set`, `wait`, `play`, `read_digits`, `goto`, \
-`hangup`. Un campo o un tipo sconosciuto è 422. Profondità massima 5; `on_error` si scrive solo \
-sul passo `http`. In fondo alla sequenza la chiamata si chiude.\n\n\
+`hangup`, `script` (uno script del tenant, schema `ScriptStep`, tag `scripts`). Un campo o \
+un tipo sconosciuto è 422. Profondità massima 5; `on_error` si scrive sui passi `http` e \
+`script`. In fondo alla sequenza la chiamata si chiude.\n\n\
 **Variabili e modelli**: `{{nome}}` nei campi `url` (solo dopo l'host), `headers`, `body`, \
 `set.value` e nelle condizioni. Le variabili predefinite descrivono la chiamata (`caller.number`, \
 `caller.name`, `call.dialed`, `call.id`, `agent`); le tue hanno la forma `[a-z][a-z0-9_]{0,31}`, \
@@ -166,6 +167,7 @@ della richiesta non si registra.";
     paths(list, create, get_one, update, delete_one, runs_list, run_one),
     components(schemas(
         Step,
+        ScriptStep,
         ActuatorBody,
         ActuatorDetailBody,
         NewActuatorBody,

@@ -97,6 +97,7 @@ fn script(code: &str, port: u16) -> Script {
             hosts: vec!["svc.test".to_string()],
         }],
         exec: Vec::new(),
+        unchecked: false,
         created_at: now,
         updated_at: now,
         updated_by: "test".to_string(),

@@ -172,6 +172,7 @@ fn script(code: &str, network: Vec<NetworkGrant>, credentials: Vec<CredentialGra
         network,
         credentials,
         exec: Vec::new(),
+        unchecked: false,
         created_at: now,
         updated_at: now,
         updated_by: "test".to_string(),

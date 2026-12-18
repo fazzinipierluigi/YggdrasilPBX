@@ -47,7 +47,7 @@ pub struct ErrorDetail {
     /// `limit_reached`, `cycle`, `chain_too_long`, `import_rejected`,
     /// `too_many_connections`,
     /// `unavailable`, `insufficient_storage`, `operation_failed`,
-    /// `restart_required`, `internal`; dei comandi sulle chiamate
+    /// `restart_required`, `sandbox_unavailable`, `internal`; dei comandi sulle chiamate
     /// `extension_not_allowed`, `call_not_controllable`,
     /// `call_not_answered`, `not_a_party`, `already_held`, `not_held`,
     /// `transfer_in_progress`, `no_transfer`, `click_to_call_pending`,
@@ -420,6 +420,17 @@ impl From<ServiceError> for ApiError {
                 api.rows = Some(rows_of(&rows));
                 api
             }
+            // I permessi di uno script e simili: una riga per errore, con il
+            // percorso del campo (`network.1.host`).
+            ServiceError::FieldRows {
+                field,
+                message,
+                rows,
+            } => {
+                let mut api = Self::new(status, "validation", message).with_field(field);
+                api.rows = Some(rows_of(&rows));
+                api
+            }
             ServiceError::NotFound => Self::new(status, "not_found", "Elemento non trovato."),
             ServiceError::FileMissing { message } => Self::new(status, "not_found", message),
             ServiceError::Duplicate { field } => Self::new(
@@ -481,6 +492,10 @@ impl From<ServiceError> for ApiError {
             // Asterisk non raggiungibile per AstDB: nulla è cambiato, si può
             // riprovare (spec 7a §6.4).
             ServiceError::Unavailable { message } => Self::new(status, "unavailable", message),
+            // Isolamento degli script non confermato (spec degli script §10.6).
+            ServiceError::SandboxUnavailable { message } => {
+                Self::new(status, "sandbox_unavailable", message)
+            }
             ServiceError::VaultUnavailable => Self::vault_unavailable(),
             // La catena di instradamenti dinamici troppo lunga, col percorso
             // in `users` (spec del pezzo 3 §16).

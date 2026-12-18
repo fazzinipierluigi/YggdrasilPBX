@@ -42,6 +42,10 @@ pub struct Script {
     pub credentials: Vec<CredentialGrant>,
     #[serde(default)]
     pub exec: Vec<ExecGrant>,
+    /// Il codice è stato salvato senza la verifica della sintassi (limitatore
+    /// pieno o isolamento non disponibile): il dettaglio lo segnala.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unchecked: bool,
     pub created_at: DateTime,
     pub updated_at: DateTime,
     pub updated_by: String,
@@ -74,6 +78,8 @@ pub struct ScriptDraft {
     pub network: Vec<NetworkGrant>,
     pub credentials: Vec<CredentialGrant>,
     pub exec: Vec<ExecGrant>,
+    /// Salvato senza la verifica della sintassi.
+    pub unchecked: bool,
 }
 
 impl fmt::Debug for ScriptDraft {
@@ -97,6 +103,9 @@ pub enum ScriptsError {
     NameTaken,
     /// Il tenant ha già [`MAX_SCRIPTS_PER_TENANT`] script.
     Limit,
+    /// Lo script è cambiato fra la lettura e la scrittura: la modifica non
+    /// è applicata.
+    Modified,
     Db(DbError),
 }
 
@@ -105,6 +114,7 @@ impl fmt::Display for ScriptsError {
         match self {
             ScriptsError::NameTaken => f.write_str("esiste già uno script con questo nome"),
             ScriptsError::Limit => write!(f, "al più {MAX_SCRIPTS_PER_TENANT} script per tenant"),
+            ScriptsError::Modified => f.write_str("lo script è cambiato nel frattempo"),
             ScriptsError::Db(_) => f.write_str("errore del database degli script"),
         }
     }
@@ -114,7 +124,7 @@ impl std::error::Error for ScriptsError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             ScriptsError::Db(error) => Some(error),
-            ScriptsError::NameTaken | ScriptsError::Limit => None,
+            ScriptsError::NameTaken | ScriptsError::Limit | ScriptsError::Modified => None,
         }
     }
 }
@@ -190,6 +200,7 @@ pub async fn create_script(
         network: draft.network.clone(),
         credentials: draft.credentials.clone(),
         exec: draft.exec.clone(),
+        unchecked: draft.unchecked,
         created_at: now,
         updated_at: now,
         updated_by: by.to_string(),
@@ -200,7 +211,8 @@ pub async fn create_script(
 
 /// Sostituisce i campi di `draft` nello script `id`: la revisione sale di
 /// uno solo se `code` cambia (byte esatti), `created_at` resta. `None` se lo
-/// script non c'è; `NameTaken` se il nome nuovo è di un altro script.
+/// script non c'è; `NameTaken` se il nome nuovo è di un altro script;
+/// `Modified` se cambia mentre si scrive (vedi [`update_script_from`]).
 pub async fn update_script(
     db: &Database,
     id: &ObjectId,
@@ -210,7 +222,25 @@ pub async fn update_script(
     let Some(current) = find_script(db, id).await? else {
         return Ok(None);
     };
+    update_script_from(db, &current, draft, by).await
+}
+
+/// Come [`update_script`], a partire da `current` già letto. La scrittura
+/// vale solo se lo script è ancora quello letto (stessi revisione, impronta
+/// e data di modifica): due modifiche insieme non danno mai la stessa
+/// revisione a due codici diversi. Altrimenti `Modified` (o `None` se nel
+/// frattempo è sparito).
+pub async fn update_script_from(
+    db: &Database,
+    current: &Script,
+    draft: &ScriptDraft,
+    by: &str,
+) -> Result<Option<Script>, ScriptsError> {
     let code_changed = current.code != draft.code;
+    let mut updated_at = DateTime::now();
+    if updated_at <= current.updated_at {
+        updated_at = DateTime::from_millis(current.updated_at.timestamp_millis().saturating_add(1));
+    }
     let script = Script {
         id: current.id,
         name: draft.name.clone(),
@@ -226,12 +256,25 @@ pub async fn update_script(
         network: draft.network.clone(),
         credentials: draft.credentials.clone(),
         exec: draft.exec.clone(),
+        unchecked: draft.unchecked,
         created_at: current.created_at,
-        updated_at: DateTime::now(),
+        updated_at,
         updated_by: by.to_string(),
     };
-    let result = scripts(db).replace_one(doc! { "_id": id }, &script).await?;
-    Ok((result.matched_count > 0).then_some(script))
+    let filter = doc! {
+        "_id": current.id,
+        "revision": i64::from(current.revision),
+        "code_sha256": &current.code_sha256,
+        "updated_at": current.updated_at,
+    };
+    let result = scripts(db).replace_one(filter, &script).await?;
+    if result.matched_count > 0 {
+        return Ok(Some(script));
+    }
+    if find_script(db, &current.id).await?.is_some() {
+        return Err(ScriptsError::Modified);
+    }
+    Ok(None)
 }
 
 /// Cancella lo script; `false` se non c'è. Chi lo usa (`in_use`) lo
@@ -304,6 +347,7 @@ mod tests {
             network: vec![],
             credentials: vec![],
             exec: vec![],
+            unchecked: false,
             created_at: DateTime::from_millis(1_700_000_000_000),
             updated_at: DateTime::from_millis(1_700_000_000_000),
             updated_by: "mario".into(),

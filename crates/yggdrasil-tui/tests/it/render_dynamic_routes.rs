@@ -688,6 +688,7 @@ fn route_runs_show_the_fallback() {
                     response_body: None,
                 }),
                 vars: Vec::new(),
+                script: None,
             }],
         },
         personal_data: false,

@@ -11,6 +11,7 @@ use yggdrasil_heimdall::limits::MAX_SCRIPTS_PER_TENANT;
 use yggdrasil_heimdall::scripts::{
     SCRIPTS_COLLECTION, SCRIPTS_NAME_INDEX, ScriptDraft, ScriptsError, count_scripts,
     create_script, delete_script, find_script, find_script_by_name, list_scripts, update_script,
+    update_script_from,
 };
 use yggdrasil_wire::scripts::{Language, NetworkGrant, Scheme};
 
@@ -95,6 +96,7 @@ fn draft(name: &str, code: &str) -> ScriptDraft {
         network: vec![],
         credentials: vec![],
         exec: vec![],
+        unchecked: false,
     }
 }
 
@@ -232,5 +234,48 @@ async fn limit_200() {
     assert_eq!(
         count_scripts(db).await.unwrap(),
         MAX_SCRIPTS_PER_TENANT as u64
+    );
+}
+
+/// Due modifiche dalla stessa lettura: la seconda non vale (`Modified`),
+/// quindi due codici diversi non hanno mai la stessa revisione.
+#[tokio::test]
+async fn stale_update_is_modified() {
+    let fixture = migrated().await;
+    let db = &fixture.db;
+    let read = create_script(db, &draft("crm", "abc"), "mario")
+        .await
+        .unwrap();
+    let first = update_script_from(db, &read, &draft("crm", "abcd"), "mario")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.revision, 2);
+    assert!(matches!(
+        update_script_from(db, &read, &draft("crm", "abcde"), "luigi").await,
+        Err(ScriptsError::Modified)
+    ));
+    assert_eq!(
+        find_script(db, &read.id).await.unwrap(),
+        Some(first.clone())
+    );
+    // Anche un cambio senza codice parte dall'ultima lettura.
+    let mut renamed = draft("erp", "abcd");
+    renamed.description = "x".into();
+    assert!(matches!(
+        update_script_from(db, &read, &renamed, "luigi").await,
+        Err(ScriptsError::Modified)
+    ));
+    let again = update_script_from(db, &first, &renamed, "luigi")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(again.revision, 2);
+    assert!(delete_script(db, &read.id).await.unwrap());
+    assert_eq!(
+        update_script_from(db, &again, &renamed, "luigi")
+            .await
+            .unwrap(),
+        None
     );
 }

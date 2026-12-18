@@ -1008,6 +1008,16 @@ impl<T: DeserializeOwned, S: Send + Sync> axum::extract::FromRequest<S> for V1Js
     async fn from_request(request: Request, state: &S) -> Result<Self, Self::Rejection> {
         match axum::Json::<T>::from_request(request, state).await {
             Ok(axum::Json(value)) => Ok(V1Json(value)),
+            // Oltre il limite del corpo (2 MiB salvo rotte con il proprio):
+            // 413, non un errore di forma.
+            Err(rejection) if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+                Err(ApiError::new(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "validation",
+                    "Il corpo della richiesta è troppo grande.",
+                )
+                .with_field("body"))
+            }
             Err(rejection) => {
                 let field = body_field(&rejection.body_text());
                 let status = if matches!(

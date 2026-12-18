@@ -911,6 +911,7 @@ fn run_detail(personal_data: bool) -> FlowRunDetail {
                 name: "stato".to_string(),
                 value: shown("chiuso"),
             }],
+            script: None,
         }],
     }
 }

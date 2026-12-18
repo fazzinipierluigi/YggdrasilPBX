@@ -181,6 +181,63 @@ pub struct RunStepRow {
     pub branch: Option<String>,
     pub condition_results: Vec<bool>,
     pub vars: Vec<VarRow>,
+    /// Solo per un passo `script` (spec degli script, §19).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script: Option<ScriptRunRow>,
+}
+
+/// La voce `script` di un passo (spec degli script, §19): nome, revisione e
+/// impronta corta al momento della corsa, richieste, righe di log ed
+/// errore. URL, righe di log e messaggio d'errore sono `null` senza
+/// `PersonalData: Lettura` (possono portare numeri e dati del CRM); ogni
+/// testo è già mascherato dai segreti.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ScriptRunRow {
+    pub id: String,
+    pub name: String,
+    pub revision: u32,
+    /// Primi 12 caratteri esadecimali dell'impronta del codice.
+    pub sha: String,
+    pub http: Vec<ScriptHttpRow>,
+    pub logs: Option<Vec<ScriptLogRow>>,
+    pub error: Option<ScriptErrorRow>,
+}
+
+/// Una richiesta HTTP di uno script.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ScriptHttpRow {
+    pub method: String,
+    /// Senza query né frammento; `null` senza `PersonalData: Lettura`.
+    pub url: Option<String>,
+    pub status: Option<u16>,
+    /// Codice di `HttpError` se la richiesta è fallita.
+    pub error: Option<String>,
+    pub bytes: Option<u32>,
+    pub duration_ms: i64,
+    /// Nome del permesso di credenziale usato.
+    pub credential: Option<String>,
+}
+
+/// Una riga di `log` dello script.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ScriptLogRow {
+    /// `info` o `warn`.
+    pub level: String,
+    pub text: String,
+}
+
+/// L'errore dello script.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ScriptErrorRow {
+    /// `exception`, `memory`, `interrupted`, `invalid_result`, `sandbox`, …
+    pub kind: String,
+    /// `null` senza `PersonalData: Lettura`.
+    pub message: Option<String>,
+    pub line: Option<u32>,
 }
 
 /// Un'esecuzione per intero.
