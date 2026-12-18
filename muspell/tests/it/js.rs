@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use yggdrasil_sandbox::proto::{
-    ChildMsg, ErrorKind, HttpResponse, Init, LogLevel, Mode, ReplyError, ServerMsg,
+    ChildMsg, ErrorKind, ExecResponse, HttpResponse, Init, LogLevel, Mode, ReplyError, ServerMsg,
 };
 
 use crate::{assert_ready, init, run_init, show, spawn};
@@ -462,11 +462,101 @@ fn http_roundtrip_through_frames() {
 }
 
 #[test]
-fn exec_run_not_granted() {
+fn exec_run_roundtrip_through_frames() {
+    let code = r#"function main() {
+      const r = exec.run("cancello", ["--varco", "12"], { stdin: "dati" });
+      let code = "";
+      try {
+        exec.run("altro", []);
+      } catch (e) {
+        code = (e instanceof ExecError) + ":" + e.name + ":" + e.code;
+      }
+      return { vars: {
+        r: JSON.stringify([r.exit, r.signal, r.stdout, r.stderr, r.timed_out, r.truncated]),
+        keys: Object.keys(r).sort().join(","),
+        frozen: String(Object.isFrozen(r)),
+        code,
+      } };
+    }"#;
+    let mut init = init(Mode::Run, code);
+    init.outputs = ["r", "keys", "frozen", "code"].map(str::to_owned).to_vec();
+    init.exec_grants = vec!["cancello".to_owned(), "altro".to_owned()];
+    let mut child = spawn(&["run"]);
+    child.send(&ServerMsg::Init(init));
+    assert_ready(child.recv().as_ref());
+
+    let Some(ChildMsg::Exec {
+        id,
+        grant,
+        args,
+        stdin,
+    }) = child.recv()
+    else {
+        panic!("atteso exec");
+    };
+    assert_eq!(grant, "cancello");
+    assert_eq!(args, ["--varco", "12"]);
+    assert_eq!(stdin.as_deref(), Some("dati"));
+    child.send(&ServerMsg::ExecReply {
+        id,
+        ok: Some(ExecResponse {
+            exit: Some(0),
+            signal: None,
+            stdout: "ok\n".to_owned(),
+            stderr: "attenzione\n".to_owned(),
+            timed_out: false,
+            truncated: true,
+        }),
+        err: None,
+    });
+
+    let Some(ChildMsg::Exec {
+        id: second_id,
+        grant,
+        args,
+        stdin,
+    }) = child.recv()
+    else {
+        panic!("atteso il secondo exec");
+    };
+    assert_ne!(second_id, id);
+    assert_eq!(grant, "altro");
+    assert!(args.is_empty());
+    assert_eq!(stdin, None);
+    child.send(&ServerMsg::ExecReply {
+        id: second_id,
+        ok: None,
+        err: Some(ReplyError {
+            code: "pending".to_owned(),
+        }),
+    });
+    let msgs = child.recv_all();
+    let exit = child.finish();
+    assert_eq!(exit.code, Some(0), "{exit:?}");
+    let v = vars(&msgs);
+    assert_eq!(v["r"], r#"[0,null,"ok\n","attenzione\n",false,true]"#);
+    assert_eq!(v["keys"], "exit,signal,stderr,stdout,timed_out,truncated");
+    assert_eq!(v["frozen"], "true");
+    assert_eq!(v["code"], "true:ExecError:pending");
+}
+
+#[test]
+fn exec_run_bad_args_is_args_error() {
     let msgs = run(
         r#"function main() {
-             try { exec.run("cancello", ["--varco", "12"], { stdin: "" }); return { vars: { c: "eseguito" } }; }
-             catch (e) { return { vars: { c: (e instanceof ExecError) + ":" + e.name + ":" + e.code } }; }
+             const calls = [
+               () => exec.run("x", "a"),
+               () => exec.run("x", [1]),
+               () => exec.run("x", ["a", null]),
+               () => exec.run(1, []),
+               () => exec.run("x"),
+               () => exec.run("x", [], { stdin: 3 }),
+               () => exec.run("x", [], 5),
+             ];
+             const codes = calls.map((f) => {
+               try { f(); return "eseguito"; } catch (e) { return (e instanceof ExecError) + ":" + e.code; }
+             });
+             return { vars: { c: codes.join(",") } };
            }"#,
         &["c"],
     );
@@ -475,5 +565,46 @@ fn exec_run_not_granted() {
         "{}",
         show(&msgs)
     );
-    assert_eq!(vars(&msgs)["c"], "true:ExecError:not_granted");
+    assert_eq!(vars(&msgs)["c"], ["true:args"; 7].join(","));
+}
+
+#[test]
+fn exec_fourth_call_is_limit() {
+    let code = r#"function main() {
+      const codes = [];
+      for (let i = 0; i < 4; i++) {
+        try { exec.run("cancello", []); codes.push("eseguito"); } catch (e) { codes.push(e.code); }
+      }
+      return { vars: { c: codes.join(",") } };
+    }"#;
+    let mut init = init(Mode::Run, code);
+    init.outputs = vec!["c".to_owned()];
+    init.limits.max_exec = 3;
+    let mut child = spawn(&["run"]);
+    child.send(&ServerMsg::Init(init));
+    assert_ready(child.recv().as_ref());
+    for _ in 0..3 {
+        let Some(ChildMsg::Exec { id, .. }) = child.recv() else {
+            panic!("atteso exec");
+        };
+        child.send(&ServerMsg::ExecReply {
+            id,
+            ok: None,
+            err: Some(ReplyError {
+                code: "not_granted".to_owned(),
+            }),
+        });
+    }
+    let msgs = child.recv_all();
+    let exit = child.finish();
+    assert_eq!(exit.code, Some(0), "{exit:?}");
+    assert!(
+        !msgs.iter().any(|m| matches!(m, ChildMsg::Exec { .. })),
+        "{}",
+        show(&msgs)
+    );
+    assert_eq!(
+        vars(&msgs)["c"],
+        "not_granted,not_granted,not_granted,limit"
+    );
 }
