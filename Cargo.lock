@@ -8023,6 +8023,15 @@ dependencies = [
 [[package]]
 name = "yggdrasil-sandbox"
 version = "0.1.0"
+dependencies = [
+ "landlock",
+ "libc",
+ "seccompiler",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.20",
+ "tokio",
+]
 
 [[package]]
 name = "yggdrasil-server"
