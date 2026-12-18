@@ -115,16 +115,16 @@ Scelte che la spec lascia aperte, nel formato della spec (§30). Numerate `P`.
 **Interfaces:**
 - Produces: versioni fissate in `muspell/Cargo.toml`; elenco delle chiamate di sistema osservate (per il Task 3); esiti di P1 nel file di prova.
 
-- [ ] **Step 1: Versioni.** `cargo info rquickjs`, `cargo info landlock`, `cargo info seccompiler`: scegliere le ultime stabili (rquickjs attesa ≥ 0.9), controllare che `rquickjs` senza feature non porti `loader`, `futures`, `dyn-load` né `quickjs-libc`. Annotare.
-- [ ] **Step 2: Build musl.** Prototipo compilato con `cargo build --release --target x86_64-unknown-linux-musl -p muspell` sull'host e con `packaging/container-build-release.sh` (debian 12, `musl-tools`); `file` dice «statically linked»; dimensione del binario e aumento del tarball annotati. Se le binding pregenerate mancano: P1 (a).
-- [ ] **Step 3: Kernel di sviluppo.** `muspell probe` sull'host: ABI di Landlock (`landlock::ABI` più alta accettata), `/sys/kernel/security/lsm`, `open` di un file → `EACCES`, `socket` → morte per SIGSYS (`$?` 159). Se Landlock manca: P1 (b).
-- [ ] **Step 4: Container di prova.** Copiare il binario in un container debian-12 e in uno alpine-3.22 avviati come in `packaging/install-test.sh` (`--privileged`, kernel dell'host) e ripetere lo Step 3 come utente non root (`runuser`/`su` verso un utente creato al volo). Atteso: stesso esito su entrambi.
-- [ ] **Step 5: Kernel di serie.** Nel container debian-12 `apt-get download linux-image-amd64` (e il pacchetto della versione puntata), nel container alpine-3.22 `apk fetch linux-lts`: estrarre `config-*` e annotare `CONFIG_SECURITY_LANDLOCK`, `CONFIG_LSM`, `CONFIG_SECCOMP_FILTER` e la versione. Landlock non in `CONFIG_LSM` → P1 (c), con la riga di comando del kernel da proporre.
-- [ ] **Step 6: Lista del filtro.** Prototipo senza filtro (variante locale, non committata: il commit tiene il filtro `KILL_PROCESS`) sotto `strace -f -c` e `strace -f -o`, con Landlock applicato: uno script che usa ogni funzione della §12 (log, `http` finto, `JSON`, `Date`, `Math.random`, `Promise`, eccezione, ciclo fino all'interruzione, memoria fino al limite). Annotare chiamate e argomenti; confronto con il §10.3; differenze secondo P1 (d).
-- [ ] **Step 7: Tempo d'avvio.** 100 esecuzioni di `muspell probe` (senza `strace`): mediana e 95° percentile annotati; P1 (e).
-- [ ] **Step 8: Esiti** scritti nel file di prova con una riga «ipotesi confermate / smentite» per ciascuna delle §11, §10.3, §25, §31.1; se uno stop di P1 scatta, fermarsi qui e riferire.
-- [ ] **Step 9: fmt e clippy puliti**
-- [ ] **Step 10: Commit.** `chore(muspell): prova di rquickjs su musl, Landlock e seccomp`
+- [x] **Step 1: Versioni.** `cargo info rquickjs`, `cargo info landlock`, `cargo info seccompiler`: scegliere le ultime stabili (rquickjs attesa ≥ 0.9), controllare che `rquickjs` senza feature non porti `loader`, `futures`, `dyn-load` né `quickjs-libc`. Annotare.
+- [x] **Step 2: Build musl.** Prototipo compilato con `cargo build --release --target x86_64-unknown-linux-musl -p muspell` sull'host e con `packaging/container-build-release.sh` (debian 12, `musl-tools`); `file` dice «statically linked»; dimensione del binario e aumento del tarball annotati. Se le binding pregenerate mancano: P1 (a).
+- [x] **Step 3: Kernel di sviluppo.** `muspell probe` sull'host: ABI di Landlock (`landlock::ABI` più alta accettata), `/sys/kernel/security/lsm`, `open` di un file → `EACCES`, `socket` → morte per SIGSYS (`$?` 159). Se Landlock manca: P1 (b).
+- [x] **Step 4: Container di prova.** Copiare il binario in un container debian-12 e in uno alpine-3.22 avviati come in `packaging/install-test.sh` (`--privileged`, kernel dell'host) e ripetere lo Step 3 come utente non root (`runuser`/`su` verso un utente creato al volo). Atteso: stesso esito su entrambi.
+- [x] **Step 5: Kernel di serie.** Nel container debian-12 `apt-get download linux-image-amd64` (e il pacchetto della versione puntata), nel container alpine-3.22 `apk fetch linux-lts`: estrarre `config-*` e annotare `CONFIG_SECURITY_LANDLOCK`, `CONFIG_LSM`, `CONFIG_SECCOMP_FILTER` e la versione. Landlock non in `CONFIG_LSM` → P1 (c), con la riga di comando del kernel da proporre.
+- [x] **Step 6: Lista del filtro.** Prototipo senza filtro (variante locale, non committata: il commit tiene il filtro `KILL_PROCESS`) sotto `strace -f -c` e `strace -f -o`, con Landlock applicato: uno script che usa ogni funzione della §12 (log, `http` finto, `JSON`, `Date`, `Math.random`, `Promise`, eccezione, ciclo fino all'interruzione, memoria fino al limite). Annotare chiamate e argomenti; confronto con il §10.3; differenze secondo P1 (d).
+- [x] **Step 7: Tempo d'avvio.** 100 esecuzioni di `muspell probe` (senza `strace`): mediana e 95° percentile annotati; P1 (e).
+- [x] **Step 8: Esiti** scritti nel file di prova con una riga «ipotesi confermate / smentite» per ciascuna delle §11, §10.3, §25, §31.1; se uno stop di P1 scatta, fermarsi qui e riferire.
+- [x] **Step 9: fmt e clippy puliti**
+- [x] **Step 10: Commit.** `chore(muspell): prova di rquickjs su musl, Landlock e seccomp`
 
 ### Task 2: ADR-0008 e contratti (da solo, dopo il Task 1)
 
