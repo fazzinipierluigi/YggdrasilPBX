@@ -16,6 +16,7 @@ use std::collections::HashSet;
 use std::time::Duration;
 use yggdrasil_db::{DbError, MigrationSet, MigrationStep};
 use yggdrasil_wire::destination::Destination;
+use yggdrasil_wire::scripts::Language;
 
 pub const FLOW_RUNS_COLLECTION: &str = "flow_runs";
 
@@ -221,6 +222,8 @@ pub struct ScriptRecord {
     pub id: String,
     pub name: String,
     pub revision: u32,
+    #[serde(default)]
+    pub language: Language,
     /// Primi 12 caratteri esadecimali di `code_sha256`.
     pub sha: String,
     #[serde(default)]
@@ -650,6 +653,7 @@ mod tests {
                 id: "id".into(),
                 name: "s".into(),
                 revision: 1,
+                language: Language::Javascript,
                 sha: "abc".into(),
                 http: (0..10)
                     .map(|_| ScriptHttpRecord {
@@ -752,6 +756,17 @@ mod tests {
 
     /// Il documento di §14 va su BSON e torna uguale; i campi facoltativi
     /// assenti non si scrivono.
+    #[test]
+    fn script_record_language_defaults_javascript() {
+        let document = doc! { "id": "x", "name": "s", "revision": 1, "sha": "abc" };
+        let record: ScriptRecord = bson::from_document(document).unwrap();
+        assert_eq!(record.language, Language::Javascript);
+        let python =
+            doc! { "id": "x", "name": "s", "revision": 1, "language": "python", "sha": "abc" };
+        let record: ScriptRecord = bson::from_document(python).unwrap();
+        assert_eq!(record.language, Language::Python);
+    }
+
     #[test]
     fn flow_run_document_roundtrip() {
         let run = FlowRun {
@@ -899,6 +914,7 @@ mod tests {
             id: "6761a1b2c3d4e5f607182931".into(),
             name: "crm_moroso".into(),
             revision: 4,
+            language: Language::Javascript,
             sha: "0123456789ab".into(),
             http: vec![ScriptHttpRecord {
                 method: "GET".into(),

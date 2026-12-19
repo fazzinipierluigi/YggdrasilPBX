@@ -834,6 +834,7 @@ fn script_run(kind: &str, id: &str, number: &str, name: &str) -> FlowRun {
                 id: ObjectId::new().to_hex(),
                 name: "crm_moroso".to_string(),
                 revision: 3,
+                language: Language::Javascript,
                 sha: "0123456789ab".to_string(),
                 http: vec![ScriptHttpRecord {
                     method: "GET".to_string(),

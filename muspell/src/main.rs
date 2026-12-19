@@ -103,6 +103,10 @@ fn isolated(mode: Mode, attempt: Option<probe::Attempt>) -> i32 {
         Ok(init) => init,
         Err(code) => return code,
     };
+    if init.language == Language::Python {
+        // Fino al Task 4 il ramo Python non esiste.
+        return fail_sandbox("linguaggio non ancora disponibile");
+    }
     let started = Instant::now();
     if let Err(e) = apply::set_run_rlimits(timeout_s(init.deadline_ms)) {
         return fail_sandbox(&e.to_string());
@@ -124,7 +128,6 @@ fn read_init(mode: Mode) -> Result<Init, i32> {
         Ok(ServerMsg::Init(init))
             if init.v == PROTOCOL_VERSION
                 && init.mode == mode
-                && init.language == Language::Javascript
                 && init.exec.is_some() == (mode == Mode::Exec)
                 && (mode != Mode::Exec || init.code.is_empty()) =>
         {

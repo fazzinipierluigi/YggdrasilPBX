@@ -32,8 +32,8 @@ use yggdrasil_heimdall::limits::{
     MAX_SCRIPT_HTTP_REQUESTS, MAX_SCRIPT_LOG_CHARS, MAX_SCRIPT_LOG_LINES,
     MAX_SCRIPT_NETWORK_GRANTS, MAX_SCRIPT_OUTPUTS, MAX_SCRIPT_PROCESSES_PER_TENANT,
     MAX_SCRIPT_PROCESSES_PLATFORM, MAX_SCRIPT_REQUEST_BODY, MAX_SCRIPT_RESPONSE_BODY,
-    MAX_SCRIPT_RESULT_BYTES, MAX_SCRIPTS_PER_TENANT, SCRIPT_CHECK_TIMEOUT_S, SCRIPT_HEAP_MB,
-    SCRIPT_STACK_KB, SCRIPT_TIMEOUT_S,
+    MAX_SCRIPT_RESULT_BYTES, MAX_SCRIPTS_PER_TENANT, PYTHON_MODULES, PYTHON_VERSION,
+    SCRIPT_CHECK_TIMEOUT_S, SCRIPT_HEAP_MB, SCRIPT_STACK_KB, SCRIPT_TIMEOUT_S,
 };
 use yggdrasil_heimdall::scripts::{
     self as store, Script, ScriptDraft, ScriptHead, ScriptsError, update_script_from,
@@ -607,6 +607,12 @@ pub async fn check(
 ) -> Result<(), ServiceError> {
     match language {
         Language::Javascript => {}
+        Language::Python => {
+            return Err(ServiceError::invalid(
+                "language",
+                "Python è disponibile con il pezzo 5.",
+            ));
+        }
     }
     validate_code(code)?;
     match run_check(state, tenant, code).await {
@@ -658,6 +664,8 @@ fn limits_view() -> ScriptLimitsView {
         max_result_bytes: n(MAX_SCRIPT_RESULT_BYTES),
         max_processes_platform: n(MAX_SCRIPT_PROCESSES_PLATFORM),
         max_processes_per_tenant: n(MAX_SCRIPT_PROCESSES_PER_TENANT),
+        python_modules: PYTHON_MODULES.iter().map(|m| (*m).to_owned()).collect(),
+        python_version: PYTHON_VERSION.to_owned(),
     }
 }
 

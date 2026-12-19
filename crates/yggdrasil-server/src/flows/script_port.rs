@@ -155,6 +155,7 @@ impl ServerScripts {
             id: request.script_id.clone(),
             name: String::new(),
             revision: 0,
+            language: yggdrasil_wire::scripts::Language::Javascript,
             sha: String::new(),
             http: Vec::new(),
             exec: Vec::new(),
@@ -215,6 +216,7 @@ impl ServerScripts {
         };
         record.name = script.name.clone();
         record.revision = script.revision;
+        record.language = script.language;
         record.sha = script.code_sha256.chars().take(12).collect();
 
         // Fail closed: senza una sonda riuscita nessun processo.

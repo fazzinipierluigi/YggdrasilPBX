@@ -927,6 +927,7 @@ fn run_doc(actuator_id: &str, script_id: &str) -> FlowRun {
                 id: script_id.to_string(),
                 name: "crm_moroso".to_string(),
                 revision: 3,
+                language: yggdrasil_wire::scripts::Language::Javascript,
                 sha: "0123456789ab".to_string(),
                 http: vec![ScriptHttpRecord {
                     method: "GET".to_string(),

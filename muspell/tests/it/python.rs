@@ -5,6 +5,9 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use sha2::{Digest, Sha256};
+use yggdrasil_sandbox::proto::{ChildMsg, ErrorKind, Language, Mode};
+
+use crate::{init, run_init};
 
 /// `Cargo.lock` del workspace, letto alla compilazione del test.
 const CARGO_LOCK: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../Cargo.lock"));
@@ -156,4 +159,21 @@ fn pylib_files_are_the_documented_ones() {
     let mut on_disk = BTreeSet::new();
     python_files(&root, &root, &mut on_disk);
     assert_eq!(on_disk, expected, "file .py in muspell/pylib");
+}
+
+/// Fino al Task 4 il linguaggio Python è accettato dal protocollo ma non
+/// eseguito: `error` `sandbox` e uscita 3.
+#[test]
+fn python_init_is_accepted_until_task_4() {
+    let mut init = init(Mode::Run, "def main(v):\n    return {}");
+    init.language = Language::Python;
+    let (msgs, exit) = run_init(init);
+    assert_eq!((exit.code, exit.signal), (Some(3), None), "{exit:?}");
+    match msgs.as_slice() {
+        [ChildMsg::Error { kind, message, .. }] => {
+            assert_eq!(*kind, ErrorKind::Sandbox);
+            assert_eq!(message, "linguaggio non ancora disponibile");
+        }
+        other => panic!("atteso un solo error: {other:?}"),
+    }
 }

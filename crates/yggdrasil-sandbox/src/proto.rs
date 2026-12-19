@@ -45,6 +45,7 @@ impl Mode {
 #[serde(rename_all = "snake_case")]
 pub enum Language {
     Javascript,
+    Python,
 }
 
 /// Limiti passati al figlio in `init`.
@@ -473,8 +474,12 @@ mod tests {
     }
 
     fn server_messages() -> Vec<ServerMsg> {
+        let mut python = init();
+        python.language = Language::Python;
+        python.code = "def main(v):\n    return {}".to_owned();
         vec![
             ServerMsg::Init(init()),
+            ServerMsg::Init(python),
             ServerMsg::HttpReply {
                 id: 1,
                 ok: Some(HttpResponse {
@@ -630,6 +635,20 @@ mod tests {
     }
 
     #[test]
+    fn language_wire_names() {
+        assert_eq!(
+            serde_json::to_value(Language::Javascript).unwrap(),
+            "javascript"
+        );
+        assert_eq!(serde_json::to_value(Language::Python).unwrap(), "python");
+        assert_eq!(
+            serde_json::from_str::<Language>("\"python\"").unwrap(),
+            Language::Python
+        );
+        assert!(serde_json::from_str::<Language>("\"bash\"").is_err());
+    }
+
+    #[test]
     fn wire_names_are_the_documented_ones() {
         let init_json = serde_json::to_value(ServerMsg::Init(init())).unwrap();
         assert_eq!(init_json["t"], "init");
@@ -648,6 +667,7 @@ mod tests {
         assert_eq!(
             tags,
             [
+                "init",
                 "init",
                 "http_reply",
                 "http_reply",

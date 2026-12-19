@@ -78,6 +78,7 @@ impl ScriptPort for UnavailableScripts {
                     id: request.script_id,
                     name: String::new(),
                     revision: 0,
+                    language: yggdrasil_wire::scripts::Language::Javascript,
                     sha: String::new(),
                     http: Vec::new(),
                     exec: Vec::new(),
