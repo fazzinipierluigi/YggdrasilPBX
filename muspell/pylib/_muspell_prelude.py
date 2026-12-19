@@ -13,10 +13,12 @@ moduli già caricati e a queste funzioni. Ogni garanzia sta nell'isolamento
 """
 
 import builtins
+import math
 import sys
 import time
 from json import dumps as _dumps
 from json import loads as _loads
+from types import MappingProxyType as _MappingProxy
 
 # Builtin tolti (§11.4): stdout è il protocollo, niente file né terminale.
 _REMOVED_BUILTINS = ("print", "input", "open", "help", "breakpoint", "exit", "quit")
@@ -103,6 +105,8 @@ _list = list
 _type = type
 _isinstance = isinstance
 _setattr = object.__setattr__
+_tuple = tuple
+_isfinite = math.isfinite
 
 
 class HttpError(Exception):
@@ -174,6 +178,28 @@ def _is_number(value):
     return _type(value) in (_int, _float) and value >= 0
 
 
+def _timeout(value):
+    """`timeout_ms` come `JSON.stringify` in JavaScript: infinito o oltre
+    `f64` diventa `None`, cioè il tempo rimasto (lo taglia comunque Rust)."""
+    try:
+        value = _float(value)
+    except OverflowError:
+        return None
+    return value if _isfinite(value) else None
+
+
+def _finite(value):
+    """Corpo JSON come `JSON.stringify`: `NaN` e `±Infinity` diventano `None`
+    (`null`); le tuple diventano liste come in `json`."""
+    if _isinstance(value, _float):
+        return value if _isfinite(value) else None
+    if _isinstance(value, _dict):
+        return {k: _finite(v) for k, v in value.items()}
+    if _isinstance(value, (_list, _tuple)):
+        return [_finite(v) for v in value]
+    return value
+
+
 def install(natives, g):
     """Mette la libreria nei globali `g` dello script (§12.2)."""
     native_log, native_http, native_exec = natives
@@ -194,8 +220,9 @@ def install(natives, g):
             if not _isinstance(headers, _dict):
                 raise HttpError("invalid_request")
             for name, value in _list(headers.items()):
-                name = _str(name)
-                pairs.append([name, _str(value)])
+                if _type(name) is not _str or _type(value) is not _str:
+                    raise HttpError("invalid_request")
+                pairs.append([name, value])
                 if name.lower() == "content-type":
                     content_type = True
         if body is not None:
@@ -203,7 +230,12 @@ def install(natives, g):
                 pass
             elif _isinstance(body, (_dict, _list)):
                 try:
-                    body = _dumps(body, separators=(",", ":"), ensure_ascii=False)
+                    body = _dumps(
+                        _finite(body),
+                        separators=(",", ":"),
+                        ensure_ascii=False,
+                        allow_nan=False,
+                    )
                 except (TypeError, ValueError, RecursionError):
                     raise HttpError("invalid_request") from None
                 if not content_type:
@@ -212,10 +244,12 @@ def install(natives, g):
                 raise HttpError("invalid_request")
         if credential is not None and _type(credential) is not _str:
             raise HttpError("invalid_request")
-        if timeout_ms is not None and not _is_number(timeout_ms):
-            raise HttpError("invalid_request")
+        if timeout_ms is not None:
+            if not _is_number(timeout_ms):
+                raise HttpError("invalid_request")
+            timeout_ms = _timeout(timeout_ms)
         # `ensure_ascii`: un surrogato isolato arriva a Rust come `\udXXX`,
-        # che `serde_json` rifiuta (`invalid_request`), come `Infinity`.
+        # che `serde_json` rifiuta (`invalid_request`).
         reply = _loads(native_http(_dumps({
             "method": method.upper(),
             "url": url,
@@ -230,7 +264,7 @@ def install(natives, g):
         for name, value in reply["headers"]:
             name = name.lower()
             received[name] = received[name] + ", " + value if name in received else value
-        return Response(reply["status"], received, reply["body"])
+        return Response(reply["status"], _MappingProxy(received), reply["body"])
 
     def run(name, args, *, stdin=""):
         if _type(name) is not _str or _type(args) is not _list:

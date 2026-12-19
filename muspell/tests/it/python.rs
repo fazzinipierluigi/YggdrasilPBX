@@ -1263,6 +1263,11 @@ def main(v):
     attempt("status", assign)
     attempt("del", remove)
     attempt("nuovo", add)
+    try:
+        r.headers["x-a"] = "3"
+        out.append("headers:scritto")
+    except TypeError:
+        out.append("headers:TypeError")
     return {"vars": {
         "status": r.status,
         "tipo": type(r.status).__name__,
@@ -1296,7 +1301,7 @@ def main(v):
     assert_eq!(v["json"], "7");
     assert_eq!(
         v["ro"],
-        "status:AttributeError,del:AttributeError,nuovo:AttributeError"
+        "status:AttributeError,del:AttributeError,nuovo:AttributeError,headers:TypeError"
     );
 }
 
@@ -1310,9 +1315,27 @@ def main(v):
         out.append("eseguito")
     except HttpError as e:
         out.append("%s|%s|%s|%s" % (isinstance(e, Exception), type(e).__name__, e.code, str(e)))
-    for kw in [{"headers": 5}, {"body": 3}, {"credential": 1}, {"timeout_ms": -1}, {"method": 1}]:
+    cases = [
+        {"headers": 5},
+        {"body": 3},
+        {"credential": 1},
+        {"timeout_ms": -1},
+        {"method": 1},
+        {"headers": {"X-A": 1}},
+        {"headers": {"X-A": None}},
+        {"headers": {"X-A": b"1"}},
+        {"headers": {1: "a"}},
+        {"headers": {"X-A": "\udc80"}},
+        {"headers": {"\udc80": "a"}},
+        {"body": "\udc80"},
+        {"body": {"a": "\udc80"}},
+        {"body": b"testo"},
+        {"url": "https://x.example.com/\udc80"},
+    ]
+    for kw in cases:
+        url = kw.pop("url", "https://x.example.com/")
         try:
-            http.request("https://x.example.com/", **kw)
+            http.request(url, **kw)
             out.append("eseguito")
         except HttpError as e:
             out.append(e.code)
@@ -1331,15 +1354,12 @@ def main(v):
     assert_eq!(
         result_vars(&msgs)["r"],
         [
-            "True|HttpError|not_granted|richiesta HTTP non riuscita: not_granted",
-            "invalid_request",
-            "invalid_request",
-            "invalid_request",
-            "invalid_request",
-            "invalid_request",
-            "invalid_request",
+            "True|HttpError|not_granted|richiesta HTTP non riuscita: not_granted".to_owned(),
+            ["invalid_request"; 16].join("\n"),
         ]
-        .join("\n")
+        .join("\n"),
+        "{}",
+        show(&msgs)
     );
 }
 
@@ -1477,6 +1497,10 @@ def main(v):
         lambda: exec.run("p", ["a", None]),
         lambda: exec.run("p", ("a",)),
         lambda: exec.run("p", [], stdin=3),
+        lambda: exec.run("p", [], stdin=b"x"),
+        lambda: exec.run("p", ["\udc80"]),
+        lambda: exec.run("p\udc80", []),
+        lambda: exec.run("p", [], stdin="\udc80"),
     ]
     out = []
     for f in calls:
@@ -1489,7 +1513,7 @@ def main(v):
 "#;
     let msgs = py_run(code, &["r"]);
     no_frames(&msgs);
-    assert_eq!(result_vars(&msgs)["r"], ["args"; 6].join(","));
+    assert_eq!(result_vars(&msgs)["r"], ["args"; 10].join(","));
 }
 
 #[test]
@@ -1534,4 +1558,80 @@ def main(v):
     assert_eq!(v["nomi"], "log,log,http,exec", "{v:?}");
     assert_eq!(v["trovate"], "", "{v:?}");
     assert_eq!(v["importabili"], "False,False,False,False", "{v:?}");
+}
+
+#[test]
+fn python_exec_limit_counted_in_rust() {
+    let code = format!(
+        r#"{NATIVES_OF}
+def main(v):
+    out = []
+    for i in range(4):
+        try:
+            exec.run("cancello", [])
+            out.append("eseguito")
+        except ExecError as e:
+            out.append(e.code)
+    native = natives_of(exec.run)[0]
+    out.append(native('{{"name":"cancello","args":[],"stdin":null}}'))
+    return {{"vars": {{"r": ",".join(out)}}}}
+"#
+    );
+    let mut child = py_child(&code, |init| {
+        init.outputs = vec!["r".to_owned()];
+        init.limits.max_exec = 3;
+    });
+    for _ in 0..3 {
+        let Some(ChildMsg::Exec { id, .. }) = child.recv() else {
+            panic!("atteso exec");
+        };
+        child.send(&ServerMsg::ExecReply {
+            id,
+            ok: None,
+            err: Some(ReplyError {
+                code: "not_granted".to_owned(),
+            }),
+        });
+    }
+    let msgs = py_finish(child);
+    no_frames(&msgs);
+    assert_eq!(
+        result_vars(&msgs)["r"],
+        r#"not_granted,not_granted,not_granted,limit,{"err":"limit"}"#,
+        "{}",
+        show(&msgs)
+    );
+}
+
+/// Numeri non finiti come in JavaScript: nel corpo `NaN` e `Infinity`
+/// diventano `null`; un `timeout_ms` infinito o oltre `f64` vale il tempo
+/// rimasto.
+#[test]
+fn python_http_non_finite_numbers() {
+    let code = r#"
+def main(v):
+    nan = float("nan")
+    inf = float("inf")
+    http.request("https://x.example.com/a", body={"x": nan, "y": [inf, -inf, 1.5, (nan,)]})
+    http.request("https://x.example.com/b", timeout_ms=inf)
+    http.request("https://x.example.com/c", timeout_ms=10**400)
+"#;
+    let mut child = py_child(code, |_| {});
+    let (id, _, _, _, body, _, _) = expect_http(&mut child);
+    assert_eq!(
+        body.as_deref(),
+        Some(r#"{"x":null,"y":[null,null,1.5,[null]]}"#)
+    );
+    reply_http(&mut child, id, 200, &[], "");
+    for _ in 0..2 {
+        let (id, _, _, _, _, _, timeout_ms) = expect_http(&mut child);
+        assert!(timeout_ms > 0 && timeout_ms <= 4900, "{timeout_ms}");
+        reply_http(&mut child, id, 200, &[], "");
+    }
+    let msgs = py_finish(child);
+    assert!(
+        matches!(msgs.last(), Some(ChildMsg::Result { .. })),
+        "{}",
+        show(&msgs)
+    );
 }
