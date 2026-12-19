@@ -292,6 +292,16 @@ fn network_rows(network: &[NetworkGrant]) -> Vec<StepIssue> {
             rows.push(row(format!("network.{index}.port"), "porta non valida"));
             continue;
         }
+        // I permessi di rete valgono solo per HTTP: gli host dei database
+        // stanno in `DatabaseGrant.hosts` (decisione della revisione del
+        // Task 2, definitiva).
+        if grant.scheme.is_database() {
+            rows.push(row(
+                format!("network.{index}.scheme"),
+                "lo schema è https o http: gli host dei database vanno nei permessi di database",
+            ));
+            continue;
+        }
         if !seen.insert((grant.scheme, grant.host.clone(), effective_port(grant))) {
             rows.push(row(format!("network.{index}"), "permesso ripetuto"));
         }

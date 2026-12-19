@@ -508,10 +508,19 @@ connessione successiva, audit di piattaforma `script_db.networks.set` con sogget
 
 ### 15.1 Versione
 
-`PROTOCOL_VERSION` passa a **2** **[scelta nostra]** (Ruling 9): `init` cambia forma (campo
-nuovo con `deny_unknown_fields`), quindi un `muspell` e un server di versioni diverse falliscono
-con un errore di protocollo chiaro (`sandbox`) invece che con un campo sconosciuto. Server e
-`muspell` stanno nella stessa cartella di versione: nessuna compatibilità all'indietro.
+`PROTOCOL_VERSION` passa a **2** **[scelta nostra]** (Ruling 9): `init` cambia forma (campi
+nuovi `db_grants` e `limits.max_db`), quindi un `muspell` e un server di versioni diverse non
+eseguono script. Le due direzioni non sono simmetriche:
+
+- server v1 e `muspell` v2: i campi nuovi hanno un predefinito (`serde(default)`: nessun
+  permesso, 0 operazioni), l'`init` si legge e la versione lo rifiuta con l'errore di protocollo
+  chiaro (`sandbox`), uscita 4;
+- server v2 e `muspell` v1: l'`init` della v1 ha `deny_unknown_fields` e non legge i campi
+  nuovi; `muspell` esce con 4 **senza** cornice `error` (il binario v1 non si può cambiare). Il
+  server vede un figlio uscito prima di `ready`: la sonda fallisce e gli script restano non
+  disponibili (fail closed).
+
+Server e `muspell` stanno nella stessa cartella di versione: nessuna compatibilità all'indietro.
 
 ### 15.2 Campi nuovi
 

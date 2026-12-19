@@ -325,6 +325,41 @@ async fn syntax_error_has_line_and_column() {
     ));
 }
 
+/// Un permesso di rete con lo schema di un database non si salva mai: i
+/// permessi di rete sono per HTTP, gli host dei database stanno nei
+/// permessi di database (decisione della revisione del Task 2).
+#[tokio::test]
+async fn network_database_scheme_rejected() {
+    let sx = sfx(true).await;
+    for scheme in ["postgres", "mysql", "mssql", "mongodb"] {
+        let body = json!({"name": "rete_db", "code": CODE, "network": [
+            {"host": "crm.example.com", "scheme": "https"},
+            {"host": "db.example.com", "scheme": scheme}]});
+        let error = sx.create(input(body), false).await.unwrap_err();
+        let ServiceError::FieldRows { field, rows, .. } = error else {
+            panic!("atteso FieldRows per {scheme}");
+        };
+        assert_eq!(field, "network");
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0].path, "network.1.scheme");
+        assert!(rows[0].message.contains("permessi di database"), "{rows:?}");
+    }
+    // Anche in modifica.
+    let ok = sx.create(simple("solo_https", CODE), false).await.unwrap();
+    assert!(matches!(
+        sx.update(
+            &ok.id,
+            json!({"network": [{"host": "db.example.com", "scheme": "postgres"}]}),
+            false
+        )
+        .await,
+        Err(ServiceError::FieldRows {
+            field: "network",
+            ..
+        })
+    ));
+}
+
 /// Fino al Task 4 del piano dei database una lista `databases` non vuota
 /// non si salva (422 su `databases`); quella vuota sì, e una modifica senza
 /// il campo lascia lo script com'è.
