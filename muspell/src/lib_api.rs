@@ -59,6 +59,7 @@ pub const PRELUDE: &str = r#"(function (natives) {
   const isArray = Array.isArray;
   const isInteger = Number.isInteger;
   const isFinite = Number.isFinite;
+  const maxNumber = Number.MAX_VALUE;
 
   class HttpError extends Error {
     constructor(code) {
@@ -212,14 +213,16 @@ pub const PRELUDE: &str = r#"(function (natives) {
     }
     return v;
   };
-  // `NaN` e `±Infinity` diventano `null` (come `JSON.stringify`); un
-  // `timeout_ms` infinito non è valido.
+  // `NaN` e `±Infinity` nei valori diventano `null` (come `JSON.stringify`);
+  // un `timeout_ms` infinito vale il tempo rimasto, come in `http`: arriva a
+  // Rust come il più grande `f64` finito, che Rust taglia al tempo rimasto.
   const call = (name, options, req) => {
     text(name);
-    const timeout = isSet(options.timeout_ms) ? options.timeout_ms : null;
-    if (timeout !== null && (typeof timeout !== "number" || !isFinite(timeout) || timeout < 0)) {
+    let timeout = isSet(options.timeout_ms) ? options.timeout_ms : null;
+    if (timeout !== null && (typeof timeout !== "number" || !(timeout >= 0))) {
       throw dbInvalid();
     }
+    if (timeout !== null && !isFinite(timeout)) timeout = maxNumber;
     let request;
     try {
       request = stringify({ grant: name, timeout_ms: timeout, req });

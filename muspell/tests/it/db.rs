@@ -433,8 +433,6 @@ def main(v):
 #[test]
 fn db_bad_args_no_frame() {
     let js = r#"function main() {
-      const seventeen = [];
-      for (let i = 0; i < 17; i++) seventeen.push({ sql: "INSERT 1" });
       const calls = [
         () => db.query(1, "SELECT 1"),
         () => db.query("crm", 5),
@@ -442,11 +440,9 @@ fn db_bad_args_no_frame() {
         () => db.query("crm", "SELECT 1", [], { max_rows: 0 }),
         () => db.query("crm", "SELECT 1", [], { max_rows: 1001 }),
         () => db.query("crm", "SELECT 1", [], { max_rows: 1.5 }),
-        () => db.query("crm", "SELECT 1", [], { timeout_ms: Infinity }),
         () => db.query("crm", "SELECT 1", [], { timeout_ms: -1 }),
         () => db.query("crm", "SELECT 1", [], { timeout_ms: NaN }),
         () => db.batch("crm", []),
-        () => db.batch("crm", seventeen),
         () => db.batch("crm", [{ sql: 1 }]),
         () => db.find("crm", "", {}),
         () => db.find("crm", "c", [1]),
@@ -464,7 +460,6 @@ fn db_bad_args_no_frame() {
     }"#;
     let py = r#"
 def main(v):
-    seventeen = [{"sql": "INSERT 1"}] * 17
     calls = [
         lambda: db.query(1, "SELECT 1"),
         lambda: db.query("crm", 5),
@@ -472,11 +467,9 @@ def main(v):
         lambda: db.query("crm", "SELECT 1", [], max_rows=0),
         lambda: db.query("crm", "SELECT 1", [], max_rows=1001),
         lambda: db.query("crm", "SELECT 1", [], max_rows=1.5),
-        lambda: db.query("crm", "SELECT 1", [], timeout_ms=float("inf")),
         lambda: db.query("crm", "SELECT 1", [], timeout_ms=-1),
         lambda: db.query("crm", "SELECT 1", [], timeout_ms=float("nan")),
         lambda: db.batch("crm", []),
-        lambda: db.batch("crm", seventeen),
         lambda: db.batch("crm", [{"sql": 1}]),
         lambda: db.find("crm", "", {}),
         lambda: db.find("crm", "c", [1]),
@@ -486,7 +479,6 @@ def main(v):
         lambda: db.update("crm", "c", {}, {"$set": {}}, many="si"),
         lambda: db.count("crm", "c", None),
         lambda: db.query("crm", "SELECT $1", [object()]),
-        lambda: db.query("crm", "SELECT 1", [], timeout_ms=10**400),
     ]
     codes = []
     for f in calls:
@@ -502,11 +494,73 @@ def main(v):
     for lang in LANGS {
         let child = db_child(lang, pick(lang, js, py), &["r"], |_| {});
         let msgs = db_finish(child, lang);
-        let count = if lang == Lang::Js { 20 } else { 21 };
+        let count = 18;
         assert_eq!(
             result_r(&msgs, lang),
             vec!["si:invalid_request"; count].join(","),
             "{lang:?}"
+        );
+    }
+}
+
+/// Oltre 16 enunciati in `batch`: `limit` senza cornice (§20.1).
+#[test]
+fn db_batch_over_16_is_limit() {
+    let js = r#"function main() {
+      const list = [];
+      for (let i = 0; i < 17; i++) list.push({ sql: "INSERT 1" });
+      try { db.batch("crm", list); return { vars: { r: "eseguito" } }; }
+      catch (e) { return { vars: { r: (e instanceof DbError ? "si" : "no") + ":" + e.code } }; }
+    }"#;
+    let py = r#"
+def main(v):
+    try:
+        db.batch("crm", [{"sql": "INSERT 1"}] * 17)
+        return {"vars": {"r": "eseguito"}}
+    except DbError as e:
+        return {"vars": {"r": "si:" + e.code}}
+"#;
+    for lang in LANGS {
+        let child = db_child(lang, pick(lang, js, py), &["r"], |_| {});
+        let msgs = db_finish(child, lang);
+        assert_eq!(result_r(&msgs, lang), "si:limit", "{lang:?}");
+    }
+}
+
+/// Un `timeout_ms` infinito (o oltre `f64` in Python) vale il tempo rimasto
+/// meno 100 ms, come in `http` (`python_http_non_finite_numbers`).
+#[test]
+fn db_non_finite_timeout_is_remaining_time() {
+    let js = r#"function main() {
+      db.query("crm", "SELECT 1", [], { timeout_ms: Infinity });
+      db.query("crm", "SELECT 1", [], { timeout_ms: 1e308 });
+      return {};
+    }"#;
+    let py = r#"
+def main(v):
+    db.query("crm", "SELECT 1", [], timeout_ms=float("inf"))
+    db.query("crm", "SELECT 1", [], timeout_ms=10**400)
+    return {}
+"#;
+    for lang in LANGS {
+        let mut child = db_child(lang, pick(lang, js, py), &[], |_| {});
+        for _ in 0..2 {
+            let (id, _, timeout_ms, _) = expect_db(&mut child, lang);
+            assert!(
+                timeout_ms > 0 && timeout_ms <= 4800,
+                "{lang:?}: {timeout_ms}"
+            );
+            reply_ok(
+                &mut child,
+                id,
+                json!({ "columns": [], "rows": [], "truncated": false }),
+            );
+        }
+        let msgs = db_finish(child, lang);
+        assert!(
+            matches!(msgs.last(), Some(ChildMsg::Result { .. })),
+            "{lang:?}: {}",
+            show(&msgs)
         );
     }
 }

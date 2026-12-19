@@ -180,9 +180,7 @@ impl Api {
     fn db_exchange(&mut self, request: &str) -> Result<String, HttpFailure> {
         let call: DbCall =
             serde_json::from_str(request).map_err(|_| HttpFailure::Code("invalid_request"))?;
-        if !db_shape_ok(&call) {
-            return Err(HttpFailure::Code("invalid_request"));
-        }
+        db_shape(&call).map_err(HttpFailure::Code)?;
         if self.db_sent >= self.max_db {
             return Err(HttpFailure::Code("limit"));
         }
@@ -235,23 +233,34 @@ impl Api {
     }
 }
 
-/// Forma che i tipi non dicono (§16, §19 della spec dei database): `timeout_ms`
-/// finito e non negativo, `max_rows` e `limit` fra 1 e 1000, da 1 a 16
-/// enunciati in `batch`, almeno un documento in `insert`, collezione non
-/// vuota. Gli altri limiti (testo, parametri, documenti) li applica il
+/// Forma che i tipi non dicono (§16, §19, §20.1 della spec dei database):
+/// `timeout_ms` non negativo, `max_rows` e `limit` fra 1 e 1000, almeno un
+/// enunciato in `batch`, almeno un documento in `insert`, collezione non
+/// vuota (altrimenti `invalid_request`); oltre 16 enunciati in `batch`
+/// `limit`. Gli altri limiti (testo, parametri, documenti) li applica il
 /// server.
-fn db_shape_ok(call: &DbCall) -> bool {
-    if call
-        .timeout_ms
-        .is_some_and(|ms| !ms.is_finite() || ms < 0.0)
-    {
-        return false;
+fn db_shape(call: &DbCall) -> Result<(), &'static str> {
+    if call.timeout_ms.is_some_and(|ms| ms.is_nan() || ms < 0.0) {
+        return Err("invalid_request");
     }
+    if let DbRequest::Batch { statements } = &call.req
+        && statements.len() > MAX_DB_BATCH
+    {
+        return Err("limit");
+    }
+    if db_shape_ok(call) {
+        Ok(())
+    } else {
+        Err("invalid_request")
+    }
+}
+
+fn db_shape_ok(call: &DbCall) -> bool {
     let rows_ok = |rows: Option<u32>| rows.is_none_or(|n| (1..=MAX_DB_ROWS).contains(&n));
     match &call.req {
         DbRequest::Query { max_rows, .. } => rows_ok(*max_rows),
         DbRequest::Execute { .. } => true,
-        DbRequest::Batch { statements } => (1..=MAX_DB_BATCH).contains(&statements.len()),
+        DbRequest::Batch { statements } => !statements.is_empty(),
         DbRequest::Find {
             collection, limit, ..
         } => !collection.is_empty() && rows_ok(*limit),

@@ -112,6 +112,7 @@ _isfinite = math.isfinite
 _hasattr = hasattr
 _getattr = getattr
 _len = len
+_MAX_FLOAT = sys.float_info.max
 
 
 class HttpError(Exception):
@@ -306,17 +307,16 @@ def _db_call(native, name, timeout_ms, req):
     """Una cornice `db` (§15.3 della spec dei database). Solo comodità, come
     `request`: tipi controllati qui, intervalli e forma in Rust, tutto il
     resto nel server. `NaN` e `±Infinity` nei valori diventano `None`, come
-    `JSON.stringify`; un `timeout_ms` infinito non è valido."""
+    `JSON.stringify`; un `timeout_ms` infinito o oltre `f64` vale il tempo
+    rimasto, come in `http`: arriva a Rust come il più grande `float` finito,
+    che Rust taglia al tempo rimasto."""
     _db_text(name)
     if timeout_ms is not None:
         if not _is_number(timeout_ms):
             raise DbError("invalid_request")
-        try:
-            timeout_ms = _float(timeout_ms)
-        except OverflowError:
-            raise DbError("invalid_request") from None
-        if not _isfinite(timeout_ms):
-            raise DbError("invalid_request")
+        timeout_ms = _timeout(timeout_ms)
+        if timeout_ms is None:
+            timeout_ms = _MAX_FLOAT
     # Le opzioni assenti non vanno nella cornice.
     req = {k: v for k, v in req.items() if v is not None}
     try:
