@@ -2243,6 +2243,46 @@ Credenziali della demo: tenant `demo`, utente `mrossi`; piattaforma `admin`; pas
 - `docs/progress/DECISIONS.md`: ADR.
 - `packaging/README.md`: build, installazione, servizio, TUI, rilascio, sicurezza.
 
+## Ringraziamenti e crediti
+
+Yggdrasil PBX esiste grazie al lavoro di molti progetti aperti. Grazie a tutti loro e a chi li
+mantiene.
+
+| Progetto | A cosa serve qui | Licenza |
+|---|---|---|
+| [Asterisk](https://www.asterisk.org/) | il motore telefonico, supervisionato dal servizio e pilotato via ARI | GPL-2.0 (con eccezioni) |
+| [RustPython](https://github.com/RustPython/RustPython) | l'interprete Python degli script, in `muspell` | MIT |
+| [CPython](https://www.python.org/) (libreria standard) | i sorgenti Python congelati dentro `muspell` | PSF License 2.0 |
+| [QuickJS-NG](https://github.com/quickjs-ng/quickjs) e [rquickjs](https://github.com/DelSkayn/rquickjs) | l'interprete JavaScript degli script | MIT |
+| [malachite](https://github.com/mhogrefe/malachite) | numeri grandi di RustPython, collegato staticamente in `muspell` | LGPL-3.0 |
+| [mt19937](https://github.com/RustPython/mt19937) | generatore di numeri casuali di RustPython | BSD a tre clausole |
+| [Landlock](https://landlock.io/) e seccomp (kernel Linux), con i crate [landlock](https://github.com/landlock-lsm/rust-landlock) e [seccompiler](https://github.com/rust-vmm/seccompiler) | l'isolamento dei processi `muspell` | GPL-2.0 (kernel); MIT o Apache-2.0 (crate) |
+| [Leptos](https://leptos.dev/) | il pannello web | MIT |
+| [rust-ui](https://rust-ui.com/) | i componenti del pannello | MIT |
+| [ratatui](https://ratatui.rs/) e crossterm | la TUI di amministrazione | MIT |
+| [axum](https://github.com/tokio-rs/axum) e [tokio](https://tokio.rs/) | server HTTP e runtime asincrono | MIT |
+| [MongoDB](https://www.mongodb.com/) e il suo [driver Rust](https://github.com/mongodb/mongo-rust-driver) | i dati di piattaforma e dei tenant | SSPL (server); Apache-2.0 (driver) |
+| [utoipa](https://github.com/juhaku/utoipa) | la specifica OpenAPI della v1 | MIT o Apache-2.0 |
+| [Scalar](https://github.com/scalar/scalar) | la documentazione interattiva dell'API (`/api/v1/docs`) | MIT |
+| [JsSIP](https://jssip.net/) | il telefono nel browser | MIT |
+| [SIPp](https://sipp.sourceforge.net/) | i test end-to-end di telefonia | GPL-2.0 |
+| [Symphonia](https://github.com/pdeljanov/Symphonia) | decodifica degli audio WAV e MP3 | MPL-2.0 |
+| [rubato](https://github.com/HEnquist/rubato) | ricampionamento degli audio | MIT |
+| [age](https://github.com/str4d/rage) | cifratura dei backup | MIT o Apache-2.0 |
+| [rustls](https://github.com/rustls/rustls), [reqwest](https://github.com/seanmonstar/reqwest) e [lettre](https://lettre.rs/) | TLS, client HTTP e invio delle email | Apache-2.0 o MIT |
+| [serde](https://serde.rs/), [jiff](https://github.com/BurntSushi/jiff), [minijinja](https://github.com/mitsuhiko/minijinja), [regex](https://github.com/rust-lang/regex) e [argon2](https://github.com/RustCrypto/password-hashes) | serializzazione, date, template, espressioni regolari e hash delle password | MIT o Apache-2.0 |
+
+L'elenco non è completo: ogni crate del grafo di dipendenze ha la sua licenza, riportata nel
+`Cargo.lock` e nei suoi sorgenti. Le licenze e gli avvisi dei componenti che richiedono di
+essere riprodotti nelle distribuzioni binarie (`malachite`, `mt19937`, la libreria standard di
+Python) sono in `licenses/THIRD-PARTY.md`, insieme ai testi `LGPL-3.0`, `GPL-3.0` e `PSF-LICENSE`,
+dentro ogni tarball di release e nella cartella di ogni versione installata (sorgenti in
+[`packaging/licenses/`](packaging/licenses/)).
+
+**malachite (LGPL-3.0).** È collegato staticamente in `muspell`. Il sorgente completo di Yggdrasil,
+con `Cargo.lock`, è pubblico: chi vuole sostituire `malachite` con una versione modificata può
+ricostruire `muspell` e il tarball con `packaging/build-release.sh`.
+
 ## Licenza
 
 [MIT](LICENSE).

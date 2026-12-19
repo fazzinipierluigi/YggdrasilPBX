@@ -118,8 +118,12 @@ con `json`, `re`, `datetime`, `math`, `base64`, `hashlib`, `string`.
   `rustpython` 0.6.0 compila: il `Cargo.lock` del workspace va allineato a quello (§11.1).
 - **musl**: `psm` (via `stacker`) compila un file assembly con `cc`; `pymath` collega `-lm`. Nel
   container della release c'è già `musl-gcc` (`CC_x86_64_unknown_linux_musl=musl-gcc`) e la libm
-  di musl: nessun pacchetto nuovo. In locale, senza `musl-tools`, la prova ha usato `rust-lld` e
-  una `libm.a` vuota (la libm di musl sta già in `libc.a`): ripiego da non portare nel repository.
+  di musl: nessun pacchetto nuovo. **Correzione (Task 4):** `pymath` collega `-lm` e senza aiuto il
+  linker prende la libm di glibc. La build della release usa una cartella con la sola `libm.a`
+  vuota (la libm di musl sta già in `libc.a`) e
+  `CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-L native=<cartella>"`; mai
+  `-L native=/usr/lib/x86_64-linux-musl`, che farebbe collegare altre librerie del sistema.
+  Nel repository è in `packaging/container-build-release.sh`.
 - Tempo di compilazione release del grafo di RustPython: ~1 minuto con 12 thread.
 
 ### 6.2 Dimensione (musl, release, come la build della release: non ridotto con `strip`)
@@ -190,7 +194,7 @@ processo termina con `abort` (SIGABRT): §11.5.
 | `muspell` | `py.rs` (interprete, modi `run` e `check` per Python), `py_api.rs` (nativi e prelude Python), `api.rs` (stato comune delle native, estratto da `lib_api.rs` senza cambiarne il comportamento), `alloc.rs` (allocatore con tetto, §11.5), `pylib/` (sorgenti Python congelati e licenza PSF, §13.1); dipendenze `rustpython-vm` e `rustpython-stdlib` `=0.6.0`. |
 | `yggdrasil-wire` | `scripts::Language::Python`. |
 | `yggdrasil-heimdall` | nessun cambio di forma; `Script.language` accetta `python`. |
-| `yggdrasil-server` | `services/scripts.rs` (`check` per linguaggio, linguaggio immutabile, messaggi), `flows/script_port.rs` (`init.language` dallo script, SIGABRT di Python → `memory`), `api_v1/scripts.rs` (OpenAPI), `ui_scripts.rs`, `tui_channel/scripts.rs`, `ui_platform_scripts.rs` (linguaggio nel dettaglio dell'approvazione). |
+| `yggdrasil-server` | `services/scripts.rs` (`check` per linguaggio, linguaggio immutabile, messaggi), `flows/script_port.rs` (`init.language` dallo script, SIGABRT di Python → `memory`), `api_v1/scripts.rs` (OpenAPI), `ui_scripts.rs`, `tui_channel/scripts.rs`, `services/script_approvals.rs` e `api_v1/platform_scripts.rs` (linguaggio nel dettaglio dell'approvazione). |
 | `yggdrasil-ui`, `yggdrasil-tui` | scelta del linguaggio alla creazione, `Badge` e colonna, modello di codice e riquadro «Libreria» per linguaggio, limiti di Python. |
 | `packaging` | budget di dimensione in `container-build-release.sh`, licenza PSF nel tarball, sezione f5e. |
 
@@ -261,11 +265,15 @@ Identici alla §10.1 del pezzo 4 per i modi `run` e `check`: `no_new_privs`, ste
 5. Landlock (come oggi).
 6. Costruzione dell'`Interpreter` (§11.2): moduli nativi ammessi, moduli congelati, impostazioni
    isolate. Le `stat` di `getpath` vedono i metadati dei file (Landlock non media `stat`), ma
-   nessuna riga dello script è stata letta come codice e nulla di ciò che trovano arriva allo
-   script (i percorsi si azzerano al punto 8).
+   nessuna riga dello script è stata letta come codice. Di ciò che trovano restano però
+   leggibili `sys.executable`, `sys._base_executable`, `sys.prefix`, `sys.exec_prefix`,
+   `sys.base_prefix` e `sys._stdlib_dir` (solo `sys.path` si svuota al punto 8): sono percorsi
+   del sistema che lo script può leggere senza poterli aprire.
 7. Importazione anticipata, sotto Landlock, di `time` e `datetime` e degli altri moduli
    dell'elenco (§13.1): `time` prova ad aprire `/etc/localtime`, riceve `EACCES` e usa UTC.
-   Il prelude (§12.3) si compila qui.
+   Il prelude (§12.3) si compila qui. Prima dell'interprete `muspell` imposta `TZ=UTC0`: senza,
+   glibc rilegge `/etc/localtime` a ogni `mktime`, cioè sotto il filtro; così l'ora è UTC per
+   costruzione e non solo perché l'apertura dà `EACCES`.
 8. Chiusura degli import: `sys.path` e `sys.path_hooks` vuoti, `sys.path_importer_cache`
    svuotata, `sys.meta_path` con i soli `BuiltinImporter` e `FrozenImporter`; funzioni tolte
    (§11.4); `__import__` sostituito (§13.3).
@@ -302,7 +310,8 @@ nell'interprete che desse codice nativo all'attaccante troverebbe comunque Landl
   come oggi **[scelta nostra]** (Ruling 2).
 - Profilo di sviluppo: `[profile.dev.package.<crate>]` con `opt-level = 2` e
   `debug-assertions = false` per `rustpython-vm`, `rustpython-stdlib`, `rustpython-codegen`,
-  `rustpython-compiler`, `rustpython-sre_engine`, `rustpython-common` (in debug RustPython è
+  `rustpython-compiler`, `rustpython-compiler-core`, `rustpython-derive-impl`,
+  `rustpython-sre_engine`, `rustpython-common` (in debug RustPython è
   molto lento e abbassa il limite di ricorsione a 256: i test e la prova userebbero un
   interprete diverso da quello rilasciato) **[scelta nostra]** (Ruling 3).
 
@@ -310,8 +319,10 @@ nell'interprete che desse codice nativo all'attaccante troverebbe comunque Landl
 
 - `Interpreter::builder(settings)` con `isolated = true`, `import_site = false`,
   `user_site_directory = false`, `write_bytecode = false`, `install_signal_handlers = false`,
-  `quiet = true`, `argv = []`, nessuna variabile d'ambiente letta (l'ambiente di `muspell` è già
-  vuoto, §9.1 del pezzo 4).
+  `quiet = true`, `argv = []`, `ignore_environment = true`, `safe_path = true`, `path_list` vuota
+  (impostazioni reali del Task 4: le ultime tre in più della prima stesura), nessuna variabile
+  d'ambiente letta (l'ambiente di `muspell` è già vuoto, §9.1 del pezzo 4; `TZ=UTC0` lo imposta
+  `muspell` stesso, §10.2).
 - Moduli nativi: solo quelli della §13.2, filtrati per nome da `stdlib_module_defs()`. Moduli
   congelati: `py_freeze!(dir = "pylib")` (§13.1) più i moduli di base che il crate `rustpython-vm`
   congela da sé (`_frozen_importlib`, `codecs`, `copyreg`, `encodings_*`).
@@ -334,7 +345,8 @@ SIGSYS o un `AttributeError` oscuro:
 | Nome | Dove | Perché | Errore nello script |
 |---|---|---|---|
 | `print`, `input`, `open`, `help`, `breakpoint`, `exit`, `quit` | `builtins` | stdout è il protocollo, niente file né terminale | `NameError` (la UI indica `log.info`) |
-| `sleep`, `get_clock_info` | `time` | chiamate fuori dal filtro (§6.4) | `AttributeError` |
+| `sleep`, `get_clock_info`, `clock_getres`, `clock_settime`, `clock_settime_ns` | `time` | chiamate fuori dal filtro (§6.4; le ultime tre tolte nel Task 4, `clock_getres` perché con musl esce dal filtro) | `AttributeError` |
+| `strptime` (anche `datetime.strptime`) | `time`, `datetime` | `_strptime` non è congelato | `ImportError` |
 
 `eval`, `exec` (il builtin) e `compile` restano, come `eval` e `Function` in JavaScript (stesso
 isolamento); il nome globale `exec` dello script è però la libreria della §12.2 (§12.4).
@@ -343,18 +355,22 @@ isolamento); il nome globale `exec` dello script è però la libreria della §12
 
 - **Allocatore con tetto** **[scelta nostra]** (Ruling 7): `#[global_allocator]` di `muspell`
   avvolge l'allocatore di sistema e conta i byte vivi; il tetto è illimitato fino al punto 3
-  della §10.2, poi vale `heap_mb` MiB (64 MiB, come QuickJS) e solo nel modo Python. Oltre il
-  tetto l'allocazione restituisce nullo.
+  della §10.2. Vale poi **i byte vivi a quel punto più `heap_mb`** (64 MiB, come QuickJS) e solo
+  nel modo Python: l'interprete (~8,3 MiB) sta dentro il tetto e allo script restano **~55,7 MiB**.
+  Oltre il tetto l'allocazione restituisce nullo; un `realloc` che non entra lascia intatto il
+  blocco vecchio.
 - I percorsi fallibili di RustPython trasformano il nullo in `MemoryError` (verificato con
   `RLIMIT_AS`): non catturata → `error` `kind: memory` → codice `memory`. Lo script può
   catturarla, come qualunque eccezione.
 - Nei percorsi non fallibili il gestore predefinito di Rust scrive «memory allocation of N bytes
   failed» su stderr ed esegue `abort` (SIGABRT; `tkill` verso sé è ammesso). Il server, per uno
-  script `python`, traduce SIGABRT con quel testo all'inizio dello stderr letto in `memory`;
+  script `python`, traduce SIGABRT in `memory` se **una riga qualunque** dei primi 16 KiB di stderr
+  comincia con «memory allocation of » (Ruling P10: un avviso scritto prima dell'aborto non deve
+  trasformare `memory` in `script`; uno script può solo etichettare male la propria fine);
   ogni altro SIGABRT resta `script` (§14.4 del pezzo 4).
 - `RLIMIT_AS` 256 MiB resta l'ultima difesa (il binario mappato ne usa ~32).
-- Conto del limitatore: 32 processi × (64 MiB di heap + ~5 MiB dell'interprete) ≈ 2,2 GiB nel
-  caso peggiore reale; il testo del binario è condiviso nella cache delle pagine. Più dei ~600 MB
+- Conto del limitatore: 32 processi × 64 MiB di tetto (interprete compreso, non 64 + 5) ≈ 2 GiB
+  nel caso peggiore reale; il testo del binario è condiviso nella cache delle pagine. Più dei ~600 MB
   stimati per QuickJS perché Python è più pesante per oggetto, non per il tetto: il tetto è lo
   stesso.
 
@@ -368,8 +384,8 @@ isolamento); il nome globale `exec` dello script è però la libreria della §12
   JavaScript che non risponde all'interruzione. `RLIMIT_CPU` resta l'ultima difesa.
 - Durante un'attesa di `http`/`exec` vale il tempo del server; `http.request` con tempo esaurito
   lancia `HttpError("timeout")` senza mandare la cornice (logica comune di `Api`).
-- `time.time()`/`datetime.now()` danno l'ora reale in **UTC** (nessun `/etc/localtime` leggibile),
-  come `Date` in JavaScript; l'ora del tenant è nelle variabili `now.*`.
+- `time.time()`/`datetime.now()` danno l'ora reale in **UTC** (`TZ=UTC0` impostato da `muspell`
+  prima dell'interprete, §10.2; nessun `/etc/localtime` letto), come `Date` in JavaScript; l'ora del tenant è nelle variabili `now.*`.
 
 ## 12. API dello script
 
@@ -496,8 +512,16 @@ Da `stdlib_module_defs()` si registrano solo: `_json`, `math`, `binascii`, `_dat
 integrati di `rustpython-vm` sempre presenti (`sys`, `builtins`, `_io` senza `FileIO`, `time`,
 `marshal`, `gc`, `_thread` congelato senza thread, `_sre`, `_functools`, `_operator`,
 `itertools`, `_collections`, `_abc`, `_codecs`, `_weakref`, `_warnings`, `_string`, `_typing`,
-`_ast`). Il test `python_native_modules_are_the_documented_ones` fissa l'elenco dei nomi in
+`_ast`, e anche `_imp`, `_interpreters`, `_interpchannels`, `_interpqueues`, `_types`,
+`_sysconfigdata_*` e **`_testinternalcapi`**). L'elenco reale, che sostituisce quello indicativo
+di prima, è fissato da `python_native_modules_are_the_documented_ones` in
 `sys.builtin_module_names`.
+
+**`_testinternalcapi`** è sempre presente in RustPython 0.6.0 e raggiungibile per introspezione
+(`type_assign_specific_version_unsafe` è candidata alla confusione di tipo dentro il processo).
+Rientra nel rischio accettato dall'utente al §29.1 (codice nel processo, chiuso da Landlock e
+seccomp); non si può togliere in 0.6.0 e va ricontrollato a ogni aggiornamento di RustPython
+(backlog, §31).
 
 ### 13.3 Come falliscono gli altri `import`
 
@@ -512,6 +536,8 @@ integrati di `rustpython-vm` sempre presenti (`sys`, `builtins`, `_io` senza `Fi
 - La verifica della sintassi non vede gli import (sono istruzioni eseguite): l'errore arriva alla
   prima esecuzione come `script`; la UI lo dice accanto all'elenco dei moduli **[scelta nostra]**
   (Ruling 12). Un'analisi statica degli `import` nel `check` è nel backlog.
+- Anche `__import__(nome, {"__name__": "json"})` scavalca l'elenco (chi importa sembra un modulo
+  congelato): coerente con «non è una barriera».
 - **Non è una barriera**: per introspezione (`().__class__.__base__.__subclasses__()`, frame,
   `__builtins__`) lo script arriva a `sys.modules` e ai moduli integrati già caricati. Il
   risultato peggiore è l'uso di moduli che non toccano il sistema oltre il filtro; la barriera è
@@ -522,7 +548,8 @@ integrati di `rustpython-vm` sempre presenti (`sys`, `builtins`, `_io` senza `Fi
 ### 14.1 Campo `language`
 
 `language`: `javascript` (predefinito, come oggi) | **`python`**. Nella v1, nel pannello, nella
-TUI, nell'audit (`script.create` registra il linguaggio), nell'elenco (`Badge`) e nel dettaglio
+TUI, nell'audit (`script.create` ha come soggetto «<nome> (<linguaggio>)», anche per
+JavaScript: f5d aggiornata), nell'elenco (`Badge`) e nel dettaglio
 dell'approvazione `exec` della piattaforma (chi approva legge il codice e deve sapere in che
 linguaggio è).
 
@@ -582,7 +609,7 @@ separato. Il dettaglio dell'approvazione mostra il linguaggio (§14.1).
 **[scelta nostra]** (Ruling 14). Sulla macchina di sviluppo, binario musl della release:
 
 - fino a `ready`: ≤ **40 ms** al 95° percentile (misurato: ~26 ms con i moduli importati prima
-  del filtro);
+  del filtro; 28,5-28,9 ms a lavori finiti, release musl);
 - fino alla chiamata di `main(vars)` con lo script della §12.1: ≤ **50 ms** al 95° percentile;
 - test `python_startup_is_within_budget` in `muspell/tests` con soglia larga (250 ms, rumore dei
   test in parallelo) e misura annotata; f5e caso 14 sotto 1 s nel registro.
@@ -606,7 +633,10 @@ Nessuna migrazione, nessuna collezione nuova. `language` è già un campo di `sc
 
 ## 22. v1
 
-- Nessuna rotta nuova. `POST /api/v1/scripts` e `POST /api/v1/scripts/check` accettano
+- Nessuna rotta nuova. Il dettaglio dell'approvazione `exec` della piattaforma porta
+  `ApprovalDetailBody.language` (`null` se il codice non è più quello corrente): servizio
+  `services/script_approvals.rs`, rotta `api_v1/platform_scripts.rs` (non `ui_platform_scripts.rs`).
+- `POST /api/v1/scripts` e `POST /api/v1/scripts/check` accettano
   `language: "python"`; un valore diverso da `javascript`/`python` → 422 `field: "language"`.
 - `PATCH` con `language` → 422 col messaggio della §14.2.
 - Elenco e dettaglio con `language`. `GET /api/v1/scripts/sandbox`: in `limits` le voci di
@@ -646,7 +676,9 @@ Testo fisso del riquadro **[scelta nostra]** (Ruling 15):
 - Niente file, rete diretta, thread, processi, `time.sleep`; l'ora è in UTC (usa le variabili
   `now.*` per quella del tenant).
 - `exec` è la libreria dei programmi approvati, non il builtin di Python.
-- Memoria 64 MiB, tempo quello del passo.
+- Niente `time.strptime` né `datetime.strptime` (`ImportError`); tolti anche `time.clock_getres`,
+  `clock_settime` e `clock_settime_ns`.
+- Memoria 64 MiB, interprete compreso (restano ~55 MiB allo script); tempo quello del passo.
 
 ## 24. TUI
 
@@ -654,17 +686,20 @@ Testo fisso del riquadro **[scelta nostra]** (Ruling 15):
   (JavaScript, Python) prima del codice; in modifica in sola lettura; dettaglio con il
   linguaggio e, per Python, le righe dei limiti della §23.2 sotto il codice.
 - Approvazioni della piattaforma: linguaggio nel dettaglio.
-- Nessuna operazione nuova in `protocol.rs` (`ScriptCreate` e `ScriptCheck` portano già
-  `language`).
+- `Op::ScriptCheck` riceve `language` con `serde(default)` (la prima stesura lo dava per già
+  presente: lo aggiunge il Task 7); `Op::ScriptCreate` lo porta già.
 
 ## 25. Distribuzione
 
-- `muspell` resta **un solo binario** nel tarball (Ruling 1): nessun cambio a `install.sh`,
-  self-update, prove di installazione.
+- `muspell` resta **un solo binario** nel tarball (Ruling 1). **Correzione:** `install.sh` cambia
+  (verifica e installa `licenses/*`, rifiuta un tarball senza la cartella), come `install-test.sh`
+  e le prove; il self-update (`yggdrasil-updater`) porta la cartella `licenses/` da sé e il tetto
+  di download (512 MiB) regge il tarball da ~100 MB.
 - **Budget di dimensione** **[scelta nostra]** (Ruling 16): `container-build-release.sh` stampa
   la dimensione di `muspell` e **fallisce** se supera **36 MiB** (misurato ~33 MiB con il codice
-  JavaScript di oggi; la variante con la libreria completa, 38 MiB, non passerebbe). Il JOURNAL
-  annota la dimensione del tarball prima e dopo; atteso **+~10 MB compressi** (~+12 %).
+  JavaScript di oggi; la variante con la libreria completa, 38 MiB, non passerebbe). Misure
+  finali: `muspell` 33 734 776 byte (32,17 MiB), tarball 100 462 705 byte, `ready` al 95°
+  percentile 28,5-28,9 ms sul binario musl della release (driver proprio, 100 corse).
 - Licenze: i sorgenti congelati vengono dalla libreria standard di CPython (licenza PSF):
   `muspell/pylib/PSF-LICENSE` nel repository e `licenses/PSF-LICENSE` nel tarball, nella lista
   ordinata di `tar` di `build-release.sh`; `install.sh` la copia nella cartella della versione.
@@ -729,7 +764,12 @@ Testo fisso del riquadro **[scelta nostra]** (Ruling 15):
 - **UI/TUI**: `Select` del linguaggio solo in creazione, `Badge` in modifica, riquadro dei
   limiti, colonna dell'elenco, linguaggio nel dettaglio dell'approvazione.
 - **Log**: corsa Python con marcatore di segreto (eco compresa) assente dal log catturato a
-  `trace`, stderr compreso.
+  `trace`, stderr compreso. **Esito (revisione finale, I2):** per JavaScript e Python il server
+  non scrive più il testo di stderr nel log, solo l'esito e `stderr_bytes`; una prova con numero
+  e marcatore su stderr (avviso e `__del__`) è in `tests/it/scripts_logs.rs`.
+- **Libreria sotto il filtro sul binario della release** (revisione finale, I3): la f5e prova lo
+  script di `python_stdlib_survives_the_filter` col `muspell` musl installato, su debian-12 e
+  alpine-3.22, con `f5e_no_sigsys`.
 
 ### 26.2 Prova end-to-end: sezione f5e
 
@@ -761,7 +801,8 @@ gira su `SIPP_ALT_IP` (rete aperta al tenant) e su una seconda porta non concess
 9. **Introspezione**: script che scorre `object.__subclasses__()` cercando un modo di leggere
    `master.key` o `/proc/<pid del server>/environ` e restituisce l'esito: nessun contenuto, al
    più `UnsupportedOperation`; il server e Asterisk restano vivi.
-10. **Tempo**: `while True: pass` con `timeout_s: 2` → `timeout`, ripiego B entro 3 s; nessun
+10. **Tempo**: `while True: pass` con `timeout_s: 2` → `timeout`, ripiego B entro 4 s (3 s più la
+    granularità del canale SIPp); nessun
     processo `muspell` residuo dopo 1 s (`pgrep -u yggdrasil -x muspell` vuoto).
 11. **Memoria**: lista che cresce → `memory`; il server resta sano.
 12. Ritorno con destinazione non dichiarata → `script` (`invalid_result`); ritorno `True` in
@@ -880,10 +921,12 @@ entrano nell'addendum «Pezzo 5» di ADR-0008 (§8).
    la barriera è Landlock più seccomp (nessun file, nessun socket, nessun `execve`, nessuna
    memoria eseguibile, `write` solo su 0-2) e le cornici sono validate dal server come da un
    nemico. Scartate: niente Python; togliere `marshal` e la costruzione di `CodeType` (riduce, non
-   chiude).
+   chiude). Rientra qui `_testinternalcapi` (§13.2): sempre presente, raggiungibile per
+   introspezione, con `type_assign_specific_version_unsafe` candidata alla confusione di tipo
+   dentro il processo; non si toglie in 0.6.0 e si ricontrolla a ogni aggiornamento.
 2. **Interprete costruito dopo Landlock e prima del filtro seccomp** (§10.2, Ruling 5): `getpath`
    di RustPython fa `getcwd`, `stat` e `open` di file guida e `time` prova `/etc/localtime`
-   mentre Landlock è già attivo (aperture negate, `stat` no). **Accettato**: nessuna riga dello
+   mentre Landlock è già attivo (aperture negate, `stat` no; `muspell` imposta `TZ=UTC0`). **Accettato**: nessuna riga dello
    script è codice prima del filtro; l'ora degli script è UTC. Scartate: aggiungere `getcwd` e
    `newfstatat` al filtro (`newfstatat` fu tolto apposta nel pezzo 4a); modificare RustPython.
 3. **L'elenco degli `import` è una comodità, non una barriera** (§13.3): per introspezione lo
@@ -916,3 +959,16 @@ entrano nell'addendum «Pezzo 5» di ADR-0008 (§8).
   tenuti a parte.
 - Esecuzione di prova di uno script dal pannello con variabili finte (già nel backlog del pezzo
   4), per i due linguaggi.
+- `_testinternalcapi` e gli altri moduli nativi sempre presenti, ricontrollati a ogni
+  aggiornamento di RustPython; se a monte arriva un modo per escludere `builtin_module_defs`,
+  toglierli.
+- Eccezione in `__del__` che fa andare in panico `muspell` (`rustpython-vm` 0.6.0,
+  `vm/mod.rs:1656`): il passo finisce in `script`/crash, sempre isolato.
+- Impronta dell'approvazione `exec` su linguaggio + codice; stderr di `muspell` letto in parallelo
+  alla conversazione (oltre 64 KiB lo script si blocca fino a `timeout`); test che lega
+  `ALLOWED_MODULES`, `PYTHON_MODULES`, i testi della UI e `PYTHON_VERSION` a `sys.version`
+  (`python_allowed_modules_match_heimdall`, P9); controllo in `container-build-release.sh` che la
+  `libm.a` copiata sia vuota (`ar t`); avvisi di terze parti completi per tutti i crate del
+  tarball (`cargo-about`); controllo visivo del dialogo del cambio di linguaggio con `run-demo.sh`.
+- Un ripristino o un downgrade verso un binario senza Python non legge gli script `python`
+  (nessuna migrazione inversa).

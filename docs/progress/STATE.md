@@ -1,14 +1,17 @@
 # STATE
 
-Aggiornato: 2026-12-19 (Fase 5 in corso: **pezzo 4b — `ExecGrant` chiuso** sul branch
-`feat/phase5-exec-grant`: gli script lanciano programmi esterni con `exec.run(nome, args, { stdin })`
-solo se l'amministratore della piattaforma ha approvato la richiesta per quel codice (percorso, regole
-degli argomenti, `read_paths`), in un lanciatore `muspell exec` isolato (Landlock di sola esecuzione e
-lettura, seccomp a lista negata con `EPERM`, rlimit, niente rete né file scrivibili); raccolta
-`script_exec_approvals` nel database di controllo, 5 rotte v1 della piattaforma, pagina e schermata
-«Approvazioni degli script», controllo 19 esteso, prova f5d casi 23-34. Suite `--all` 5952 test verdi
-(2 saltati); giro completo su debian-12 7628 verifiche OK, 0 FALLITO; alpine-3.22 7629 verifiche OK, 0 FALLITO al secondo giro (il primo si era fermato su un controllo di telefonia instabile, il PAI dell'INVITE del trunk con registrazione, codice non toccato dal pezzo).
-**Prossima azione: Fase 5, pezzo 5 — Python.** Prima: pezzi 1-3 chiusi il 2026-12-17, 4a il 2026-12-18)
+Aggiornato: 2026-12-19 (Fase 5 in corso: **pezzo 5 — Python chiuso** sul branch
+`feat/phase5-python`: gli script si scrivono anche in Python 3.14 (RustPython 0.6.0) dentro lo stesso
+binario `muspell`, un interprete per processo costruito dopo Landlock e prima di seccomp, con
+`TZ=UTC0`, allocatore con tetto, elenco chiuso di 14 moduli (comodità, non barriera) e la stessa API
+`log`/`http`/`exec`/`vars` di JavaScript; linguaggio scelto alla creazione e immutabile, visibile nel
+pannello, nella TUI, nella v1 e nell'approvazione `exec`; licenze LGPL-3.0 (malachite), GPL-3.0 e
+`THIRD-PARTY.md` nel tarball; prova f5e. `muspell` 32,17 MiB (budget 36), `ready` p95 28,5-28,9 ms
+sulla release; f5e 608 OK su debian-12 e 611 su alpine-3.22. Suite `--all` ALL_TODO; giri completi
+con tutte le sezioni: debian-12 DEB_TODO, alpine-3.22 ALP_TODO.
+**Prossima azione: Fase 5, pezzo 6 — driver dei database.** Finito il pezzo 6 la Fase 5 è chiusa e
+si fa **una pausa per sentire l'utente**, come da sua richiesta. Prima: pezzi 1-3 chiusi il
+2026-12-17, 4a il 2026-12-18, 4b e 5 il 2026-12-19)
 
 ## Fase corrente
 Fase 5 — Instradamento dinamico e Attuatori: **in corso** (scomposizione in
@@ -26,8 +29,11 @@ del 2026-12-17, «Fase 5, pezzo 2»). Pezzo 3 (instradamento dinamico; spec
 del 2026-12-18, «Fase 5, pezzo 4a»). Pezzo 4b (`ExecGrant`; spec
 `docs/superpowers/specs/2026-12-17-phase5-muspell-js-design.md`, §16 e §31, piano
 `docs/superpowers/plans/2026-12-18-phase5-exec-grant.md`, addendum «Pezzo 4b» dell'ADR-0008) chiuso
-sul branch `feat/phase5-exec-grant` (JOURNAL del 2026-12-19, «Fase 5, pezzo 4b»). Restano 5 (Python)
-e 6 (driver dei database).
+sul branch `feat/phase5-exec-grant` (JOURNAL del 2026-12-19, «Fase 5, pezzo 4b»). Pezzo 5 (Python;
+spec `docs/superpowers/specs/2026-12-19-phase5-python-design.md`, piano
+`docs/superpowers/plans/2026-12-19-phase5-python.md`, addendum «Pezzo 5» dell'ADR-0008) chiuso sul
+branch `feat/phase5-python` (JOURNAL del 2026-12-19, «Fase 5, pezzo 5»). Resta il 6 (driver dei
+database); poi pausa con l'utente.
 
 Fase 4 — API/WebSocket/Web CTI: **in corso** (scomposizione in
 `docs/superpowers/specs/2026-12-08-phase4-decomposition.md`). Pezzo 7a (configurazione del

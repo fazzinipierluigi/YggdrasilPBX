@@ -5817,3 +5817,92 @@ note. Prossima azione: **Fase 5, in attesa dell'utente**, e la prova visiva sopr
   - prova su un kernel con Landlock < 6 (VM Debian 12 col kernel di serie): i container condividono il
     kernel dell'host e non vedono I1 né la parte `truncate` di C1;
   - minori parcheggiati nel registro dei task 1, 3, 4, 5, 6 e 7 (`.superpowers/sdd/2026-12-18-phase5-exec-grant/progress.md`).
+
+## 2026-12-19 — Fase 5, pezzo 5: Python con RustPython in `muspell`
+
+- **Cosa:** uno script può essere scritto in Python 3.14 (RustPython 0.6.0) oltre che in JavaScript.
+  Lo stesso binario `muspell` ospita un interprete per processo, costruito **dopo Landlock e prima
+  di seccomp**; il codice dello script gira solo dopo il filtro, che resta identico a quello di
+  JavaScript. Libreria standard congelata in `muspell/pylib/` (elenco chiuso di 14 moduli: `json`,
+  `re`, `datetime`, `time`, `math`, `base64`, `binascii`, `hashlib`, `string`, `struct`,
+  `collections`, `functools`, `itertools`, `operator`), moduli nativi registrati per nome e importati
+  prima del filtro; `Api` comune estratta da `lib_api.rs`; API dello script uguale a quella di
+  JavaScript (`vars`, `log`, `http`, `exec`, `outputs`, `destinations`) con eccezioni `HttpError` ed
+  `ExecError`; allocatore con tetto (`alloc.rs`). Campo `language` (`javascript` | `python`)
+  scelto in creazione e **immutabile** (l'approvazione `exec` resta legata ai byte del codice),
+  controllo della sintassi per linguaggio, passo `script` e registro con il linguaggio; pannello
+  (`Select` solo in creazione, `Badge`, riquadro dei limiti, dialogo del cambio di modello), TUI
+  (colonna e campo «Linguaggio»), v1 (`ApprovalDetailBody.language`, `python_modules` e
+  `python_version` nei limiti), audit `script.create` col soggetto «<nome> (<linguaggio>)»; build
+  musl con la `libm.a` vuota, budget di 36 MiB per `muspell`, licenze nel tarball; addendum «Pezzo 5»
+  dell'ADR-0008; prova f5e (17 casi della §26.2).
+- **Decisioni dell'utente (§29 della spec), tutte con l'opzione raccomandata:** (1) superficie del
+  codice non fidato più grande accettata come per JavaScript (+31,8 MB al binario, +12,6 % al
+  tarball; un difetto dell'interprete darebbe codice nativo nel processo, chiuso da Landlock e
+  seccomp); (2) interprete costruito dopo Landlock e prima di seccomp (`getcwd`, `stat`, `open` di
+  `getpath` e di `time`); (3) l'elenco degli `import` è una comodità e non una barriera (per
+  introspezione si raggiungono solo moduli già nel binario). **LGPL-3.0 di `malachite`**
+  (`malachite-*` 0.12.0, collegato staticamente e obbligatorio in RustPython 0.6.0): decisione
+  «**avvisi + sorgente pubblico**» (2026-12-19). Il tarball porta `licenses/LGPL-3.0`,
+  `licenses/GPL-3.0` e `licenses/THIRD-PARTY.md` (malachite con versioni, `mt19937` con l'avviso BSD,
+  paragrafo sul ricollegamento: il sorgente MIT completo con `Cargo.lock` è su GitHub).
+- **Decisioni del controllore (Ruling):**
+  - build musl: `pymath` collega `-lm` e prendeva la libm di glibc; la release usa una cartella con
+    la sola `libm.a` vuota e `CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-L native=…"`;
+  - `Cargo.lock` allineato a quello pubblicato di RustPython 0.6.0 (una risoluzione fresca non
+    compila); `py_freeze!` con `dir = "../pylib"`;
+  - `TZ=UTC0` prima dell'interprete (glibc rilegge `/etc/localtime` a ogni `mktime`): l'ora resta
+    UTC; tolti anche `time.clock_getres`, `clock_settime`, `clock_settime_ns`; `strptime` dà
+    `ImportError` (`_strptime` non congelato);
+  - memoria: tetto = byte vivi a `set_cap` più `heap_mb`, interprete compreso (~8,3 MiB, restano
+    ~55,7 MiB allo script); SIGABRT con «memory allocation of » su **qualunque riga** dei primi 16
+    KiB di stderr → `memory` (P10), solo per Python;
+  - elenco reale dei moduli nativi fissato dal test (`_imp`, `_interpreters`, `_interpchannels`,
+    `_interpqueues`, `_types`, `_sysconfigdata_*`, `_testinternalcapi`); `_testinternalcapi` è
+    raggiungibile per introspezione e rientra nel rischio accettato al punto 1;
+  - `Op::ScriptCheck.language` con `serde(default)`; nella TUI il cambio di linguaggio in creazione
+    non ha dialogo (sostituisce il modello solo se il codice è ancora il modello); dialogo del
+    pannello senza «Annulla» (chiudere = tieni il codice);
+  - soggetto dell'audit di `script.create` «<nome> (<linguaggio>)» anche per JavaScript (f5d
+    aggiornata); `install.sh` rifiuta un tarball senza `licenses/`.
+- **Revisione finale (0 Critical, 3 Important, 11 Minor) e correzioni:**
+  - **I1** (`95c1212d`): `malachite` (LGPL-3.0) e `mt19937` collegati nel binario senza testo né
+    avviso; aggiunti `LGPL-3.0`, `GPL-3.0` e `THIRD-PARTY.md` al tarball e a `install.sh`, spec §25
+    e ADR corretti (la spec diceva «RustPython è MIT» senza vedere il grafo);
+  - **I2** (`2f8ea2fb`): lo stderr di Python può contenere testo scelto dallo script (`__del__`,
+    avvisi con le variabili della chiamata) e finiva nel log a `debug`; ora per JavaScript e Python
+    il log ha solo l'esito e `stderr_bytes`, con prova in `scripts_logs.rs` (cattura a `trace`);
+  - **I3** (`608fd47b`): la libreria sotto il filtro non era mai provata col `muspell` musl
+    installato (musl differisce proprio sul tempo); aggiunto in f5e lo script di
+    `python_stdlib_survives_the_filter`, con `f5e_no_sigsys`, su debian-12 e alpine-3.22.
+  Altri difetti trovati dalle revisioni dei task: `ApprovalDetailBody` della v1 senza `language`
+  (Task 8), `NaN`, `timeout` infinito, intestazioni non stringa e mutabili nella libreria `http`
+  (Task 5), `libm` di glibc nel collegamento musl (Task 4).
+- **Misure:** `muspell` release 33 734 776 B = **32,17 MiB** sotto il budget di 36 MiB (era 2,0
+  MiB); tarball 100 462 705 B; avvio fino a `ready` al 95° percentile **28,5-28,9 ms** sul binario
+  musl della release (driver proprio, 100 corse, budget 40 ms); prima cornice `http` 35,2 ms in
+  sviluppo. Prove: f5e **608 verifiche OK su debian-12 e 611 su alpine-3.22**, 0 FALLITO; suite
+  `--all` ALL_TODO; giri completi con tutte le sezioni: debian-12 DEB_TODO, alpine-3.22 ALP_TODO.
+- **Backlog della Fase 11:**
+  - un `__del__` che lancia un'eccezione fa andare in panico `muspell` (`rustpython-vm` 0.6.0,
+    `vm/mod.rs:1656`): il passo finisce in `script`/crash, sempre isolato;
+  - `_testinternalcapi` e gli altri moduli nativi da ricontrollare a ogni aggiornamento di
+    RustPython (se a monte arriva un modo per escludere `builtin_module_defs`, toglierli);
+  - impronta dell'approvazione `exec` su linguaggio + codice (minor 9); stderr di `muspell` letto in
+    parallelo alla conversazione (oltre 64 KiB lo script si blocca fino a `timeout`, minor 10);
+  - test che lega `ALLOWED_MODULES`, `PYTHON_MODULES`, i testi della UI e `PYTHON_VERSION` a
+    `sys.version` (`python_allowed_modules_match_heimdall`, P9, minor 5);
+  - controllo in `container-build-release.sh` che la `libm.a` copiata sia vuota (`ar t`);
+  - avvisi di terze parti completi per tutti i crate (MIT, Apache, BSD, MPL) con uno strumento tipo
+    `cargo-about` e un controllo in build;
+  - minori della revisione finale: `f5e_no_sigsys` solo al caso 8 (1), `fileio` solo fra le
+    sottoclassi dirette di `object` e `dettagli` non controllato (2), commento di testa f5e con
+    `/etc/hosts` (3), prova che `licenses/PSF-LICENSE` installata sia uguale a quella del tarball
+    (4), `python_modules`/`python_version` senza `serde(default)` in `ScriptLimitsView` (8),
+    ripristino o downgrade verso un binario senza Python che non legge gli script `python` (11);
+  - controllo visivo del dialogo del cambio di linguaggio con `run-demo.sh`; le voci della §31 della
+    spec (moduli in più, analisi statica degli `import`, interruzione cooperativa, `time.sleep`
+    mediato, riduzione dei nativi, `strip`, prova dal pannello);
+  - **pagina «Crediti» nel sito docsify**, con i ringraziamenti e le licenze di ogni progetto su cui
+    si regge Yggdrasil (richiesta dell'utente; il README ha già la sezione «Ringraziamenti e crediti»);
+  - minori parcheggiati nel registro (`.superpowers/sdd/2026-12-19-phase5-python/progress.md`).
