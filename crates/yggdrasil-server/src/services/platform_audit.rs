@@ -101,6 +101,12 @@ pub const SCRIPT_EXEC_APPROVE: &str = "script_exec.approve";
 pub const SCRIPT_EXEC_REFUSE: &str = "script_exec.refuse";
 pub const SCRIPT_EXEC_REVOKE: &str = "script_exec.revoke";
 
+/// Lista della piattaforma per i database degli script sostituita (Fase 5,
+/// pezzo 6, spec dei database §14.2); il soggetto è l'elenco nuovo, ogni
+/// voce con le porte e i tenant (`127.0.0.1/32 3306 [acme]; 10.20.0.0/24
+/// 5432,1433 [tutti]`), o `nessuna`.
+pub const SCRIPT_DB_NETWORKS_SET: &str = "script_db.networks.set";
+
 /// Una voce del registro.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlatformAuditEntry {

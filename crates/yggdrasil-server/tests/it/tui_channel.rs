@@ -8446,6 +8446,65 @@ async fn webhook_networks_ops_are_platform_only() {
     service.shutdown().await;
 }
 
+/// La lista dei database degli script è della piattaforma (pezzo 6, §27):
+/// un tenant è negato, la piattaforma legge e sostituisce l'elenco intero,
+/// e un rifiuto arriva sul campo con il testo nostro.
+#[tokio::test]
+async fn tui_script_db_networks_ops() {
+    use yggdrasil_wire::security::ScriptDbNetworkRow;
+    let (_mongo, service) = seeded().await;
+    let networks = vec![ScriptDbNetworkRow {
+        network: "127.0.0.1/32".to_string(),
+        ports: vec![3306],
+        tenants: Some(vec!["acme".to_string()]),
+    }];
+    let ops = [
+        Op::ScriptDbNetworksGet,
+        Op::ScriptDbNetworksSet {
+            networks: networks.clone(),
+        },
+    ];
+    let mut admin = login_as(&service, "acme", "admin").await;
+    for op in &ops {
+        assert!(op.is_platform());
+        assert_eq!(admin.call(op.clone()).await, denied(), "{op:?}");
+    }
+    let (mut root, _) = Client::connect(&service.socket).await;
+    let login = root.login(None, "root", "password123").await;
+    assert!(matches!(login, ServerMsg::LoginOk { .. }), "{login:?}");
+    assert_eq!(
+        root.call(Op::ScriptDbNetworksGet).await,
+        Ok(serde_json::json!([]))
+    );
+    let saved = root
+        .call(Op::ScriptDbNetworksSet { networks })
+        .await
+        .unwrap();
+    assert_eq!(
+        saved,
+        serde_json::json!([{"network": "127.0.0.1/32", "ports": [3306], "tenants": ["acme"]}])
+    );
+    assert_eq!(root.call(Op::ScriptDbNetworksGet).await, Ok(saved));
+    // Una rete pubblica: errore sul campo con il testo nostro.
+    let error = root
+        .call(Op::ScriptDbNetworksSet {
+            networks: vec![ScriptDbNetworkRow {
+                network: "8.8.8.0/24".to_string(),
+                ports: vec![5432],
+                tenants: None,
+            }],
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(error.field.as_deref(), Some("networks"), "{error:?}");
+    assert_eq!(
+        error.message,
+        yggdrasil_ui::webhooks::DB_NETWORK_CLASS_TEMPLATE.replacen("{}", "8.8.8.0/24", 1),
+        "{error:?}"
+    );
+    service.shutdown().await;
+}
+
 // --- Token personali (Fase 4, pezzo 10) --------------------------------------
 
 pub(crate) fn my_token_input(label: &str) -> ui::NewPersonalTokenInput {

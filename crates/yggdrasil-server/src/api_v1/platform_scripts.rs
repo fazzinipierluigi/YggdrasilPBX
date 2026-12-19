@@ -8,6 +8,11 @@
 //!
 //! Regole, conflitti e audit sono di [`crate::services::script_approvals`];
 //! qui si traducono i corpi (con `deny_unknown_fields`) e le date in RFC 3339.
+//!
+//! Qui anche le rotte 13 e 14 del pezzo 6 (spec dei database §14, §25): la
+//! lista della piattaforma degli indirizzi non pubblici ammessi per i
+//! database degli script, letta e sostituita per intero; regole e audit sono
+//! di [`crate::services::script_db_networks`].
 
 use super::error::ErrorBody;
 use super::extract::{V1Json, V1Platform, V1Query};
@@ -16,15 +21,17 @@ use super::scripts::ScriptLanguageBody;
 use super::{ApiError, V1Route};
 use crate::ClientAddr;
 use crate::services::script_approvals as service;
+use crate::services::script_db_networks as db_networks;
 use crate::tenant::AppState;
 use axum::Json;
 use axum::extract::{Extension, Path, State};
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use utoipa::{IntoParams, OpenApi, ToSchema};
 use yggdrasil_wire::Timestamp;
 use yggdrasil_wire::scripts::{ApprovalStatus, ExecApprovalDetail, ExecApprovalView, Language};
+use yggdrasil_wire::security::ScriptDbNetworkRow;
 
 /// Rotte del modulo.
 pub const ROUTES: &[V1Route] = &[
@@ -53,6 +60,16 @@ pub const ROUTES: &[V1Route] = &[
         path: "/api/v1/platform/script-approvals/{id}/revoke",
         handler: || post(revoke),
     },
+    V1Route {
+        method: "GET",
+        path: "/api/v1/platform/script-db-networks",
+        handler: || get(get_db_networks),
+    },
+    V1Route {
+        method: "PUT",
+        path: "/api/v1/platform/script-db-networks",
+        handler: || put(put_db_networks),
+    },
 ];
 
 platform!("GET /api/v1/platform/script-approvals");
@@ -60,12 +77,29 @@ platform!("GET /api/v1/platform/script-approvals/{id}");
 platform!("POST /api/v1/platform/script-approvals/{id}/approve");
 platform!("POST /api/v1/platform/script-approvals/{id}/refuse");
 platform!("POST /api/v1/platform/script-approvals/{id}/revoke");
+platform!("GET /api/v1/platform/script-db-networks");
+platform!("PUT /api/v1/platform/script-db-networks");
 
 /// Documento OpenAPI del modulo.
 #[derive(OpenApi)]
 #[openapi(
-    paths(list, get_one, approve, refuse, revoke),
-    components(schemas(ApprovalBody, ApprovalDetailBody, DecisionBody, ScriptLanguageBody))
+    paths(
+        list,
+        get_one,
+        approve,
+        refuse,
+        revoke,
+        get_db_networks,
+        put_db_networks
+    ),
+    components(schemas(
+        ApprovalBody,
+        ApprovalDetailBody,
+        DecisionBody,
+        ScriptLanguageBody,
+        ScriptDbNetworksBody,
+        ScriptDbNetworkBody
+    ))
 )]
 pub struct Doc;
 
@@ -363,4 +397,99 @@ pub async fn revoke(
     Ok(Json(
         service::revoke(&state, &ctx, &id, body.note).await?.into(),
     ))
+}
+
+/// Una voce della lista della piattaforma per i database degli script.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ScriptDbNetworkBody {
+    /// Rete CIDR tutta interna (privata, CGNAT, documentazione), tutta nel
+    /// loopback (`127.0.0.0/8`, `::1`) o tutta nel link-local
+    /// (`169.254.0.0/16`, `fe80::/10`); mai pubblica né negli altri
+    /// indirizzi vietati. I bit dell'host si azzerano.
+    pub network: String,
+    /// Da 1 a 10 porte, obbligatorie: l'ammissione vale solo per queste.
+    pub ports: Vec<u16>,
+    /// Slug dei tenant che possono usarla; `null` per tutti. Un elenco non
+    /// vuoto di tenant esistenti.
+    #[serde(default)]
+    pub tenants: Option<Vec<String>>,
+}
+
+/// La lista intera (al più 50 voci). Vale solo per i database degli script:
+/// le reti aperte ai webhook valgono già anche per i database; una voce che
+/// comprende il MongoDB del centralino si rifiuta.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ScriptDbNetworksBody {
+    pub networks: Vec<ScriptDbNetworkBody>,
+}
+
+fn db_networks_body(rows: Vec<ScriptDbNetworkRow>) -> ScriptDbNetworksBody {
+    ScriptDbNetworksBody {
+        networks: rows
+            .into_iter()
+            .map(|row| ScriptDbNetworkBody {
+                network: row.network,
+                ports: row.ports,
+                tenants: row.tenants,
+            })
+            .collect(),
+    }
+}
+
+/// Gli indirizzi non pubblici ammessi per i database degli script
+/// (predefinito: nessuno).
+#[utoipa::path(
+    get, path = "/api/v1/platform/script-db-networks", tag = "platform",
+    responses(
+        (status = 200, body = ScriptDbNetworksBody),
+        (status = 401, body = ErrorBody),
+        (status = 500, body = ErrorBody),
+    ),
+    security(("platform_session" = []))
+)]
+pub async fn get_db_networks(
+    State(state): State<AppState>,
+    _platform: V1Platform,
+) -> Result<Json<ScriptDbNetworksBody>, ApiError> {
+    Ok(Json(db_networks_body(
+        db_networks::script_db_networks(&state).await?,
+    )))
+}
+
+/// Sostituisce la lista intera; vale dalla connessione successiva. Un
+/// elenco vuoto toglie ogni ammissione. 200 con la lista riletta; 422 per
+/// una voce non valida, anche «comprende il MongoDB del centralino».
+#[utoipa::path(
+    put, path = "/api/v1/platform/script-db-networks", tag = "platform",
+    request_body = ScriptDbNetworksBody,
+    responses(
+        (status = 200, body = ScriptDbNetworksBody),
+        (status = 400, body = ErrorBody),
+        (status = 401, body = ErrorBody),
+        (status = 403, body = ErrorBody),
+        (status = 422, body = ErrorBody),
+        (status = 500, body = ErrorBody),
+    ),
+    security(("platform_session" = []))
+)]
+pub async fn put_db_networks(
+    State(state): State<AppState>,
+    platform: V1Platform,
+    client: Option<Extension<ClientAddr>>,
+    V1Json(body): V1Json<ScriptDbNetworksBody>,
+) -> Result<Json<ScriptDbNetworksBody>, ApiError> {
+    let ctx = platform.ctx_for_write(client.as_ref().map(|Extension(client)| client))?;
+    let rows = body
+        .networks
+        .into_iter()
+        .map(|entry| ScriptDbNetworkRow {
+            network: entry.network,
+            ports: entry.ports,
+            tenants: entry.tenants,
+        })
+        .collect();
+    let saved = db_networks::set_script_db_networks(&state, &ctx, rows).await?;
+    Ok(Json(db_networks_body(saved)))
 }

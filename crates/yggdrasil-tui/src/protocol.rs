@@ -1054,6 +1054,16 @@ pub enum Op {
     PlatformWebhookNetworksSet {
         networks: Vec<WebhookNetworkRow>,
     },
+    /// Indirizzi non pubblici ammessi per i database degli script
+    /// (piattaforma, Fase 5, pezzo 6). Sul filo con il prefisso
+    /// `platform_`, come ogni operazione della piattaforma.
+    #[serde(rename = "platform_script_db_networks_get")]
+    ScriptDbNetworksGet,
+    /// Sostituisce la lista intera; risponde con quella riletta.
+    #[serde(rename = "platform_script_db_networks_set")]
+    ScriptDbNetworksSet {
+        networks: Vec<yggdrasil_wire::security::ScriptDbNetworkRow>,
+    },
     // Approvazioni degli script (Fase 5, pezzo 4b, spec degli script
     // §16.3): le stesse funzioni del pannello (`PlatformScriptsBackend`),
     // solo per la sessione della piattaforma. Nessuna esegue un programma.
@@ -1609,6 +1619,8 @@ impl Op {
             Self::WebhookDeliveryRetry { .. } => "webhook_delivery_retry",
             Self::PlatformWebhookNetworksGet => "platform_webhook_networks_get",
             Self::PlatformWebhookNetworksSet { .. } => "platform_webhook_networks_set",
+            Self::ScriptDbNetworksGet => "platform_script_db_networks_get",
+            Self::ScriptDbNetworksSet { .. } => "platform_script_db_networks_set",
             Self::PlatformScriptApprovals { .. } => "platform_script_approvals",
             Self::PlatformScriptApproval { .. } => "platform_script_approval",
             Self::PlatformScriptApprove { .. } => "platform_script_approve",
@@ -1669,6 +1681,8 @@ impl Op {
             | Self::PlatformSecurityCheck
             | Self::PlatformWebhookNetworksGet
             | Self::PlatformWebhookNetworksSet { .. }
+            | Self::ScriptDbNetworksGet
+            | Self::ScriptDbNetworksSet { .. }
             | Self::PlatformScriptApprovals { .. }
             | Self::PlatformScriptApproval { .. }
             | Self::PlatformScriptApprove { .. }
@@ -2934,6 +2948,14 @@ mod tests {
                     tenants: None,
                 }],
             },
+            Op::ScriptDbNetworksGet,
+            Op::ScriptDbNetworksSet {
+                networks: vec![yggdrasil_wire::security::ScriptDbNetworkRow {
+                    network: s(),
+                    ports: vec![5432],
+                    tenants: None,
+                }],
+            },
             Op::PlatformScriptApprovals {
                 tab: s(),
                 after: s(),
@@ -3063,7 +3085,7 @@ mod tests {
     #[test]
     fn op_name_is_the_wire_tag_for_every_variant() {
         let ops = all_ops();
-        assert_eq!(ops.len(), 283);
+        assert_eq!(ops.len(), 285);
         let mut names = std::collections::HashSet::new();
         for op in ops {
             let wire = serde_json::to_value(&op).unwrap();
@@ -3496,7 +3518,11 @@ mod tests {
     fn script_approval_ops_are_platform_only() {
         let ops: Vec<Op> = all_ops()
             .into_iter()
-            .filter(|op| op.name().starts_with("platform_script_"))
+            // La lista dei database degli script (pezzo 6) ha lo stesso
+            // prefisso ma non è un'approvazione.
+            .filter(|op| {
+                op.name().starts_with("platform_script_") && !op.name().contains("db_networks")
+            })
             .collect();
         let names: Vec<&str> = ops.iter().map(Op::name).collect();
         assert_eq!(

@@ -432,6 +432,10 @@ fn tui_reply(op: &Op) -> Reply {
         Op::WebhookDeliveries { .. } => Decode(decodes::<DeliveriesPage>),
         Op::PlatformWebhookNetworksGet => Decode(decodes::<Vec<WebhookNetworkRow>>),
         Op::PlatformWebhookNetworksSet { .. } => NoPayload,
+        Op::ScriptDbNetworksGet => {
+            Decode(decodes::<Vec<yggdrasil_wire::security::ScriptDbNetworkRow>>)
+        }
+        Op::ScriptDbNetworksSet { .. } => NoPayload,
         // Approvazioni degli script: elenco e scheda della sezione, le tre
         // decisioni solo con l'esito.
         Op::PlatformScriptApprovals { .. } => Decode(decodes::<List<ScriptApprovals>>),
@@ -2445,6 +2449,19 @@ async fn tenant_people(c: &mut Contract, admin: &mut Client, root: &mut Client, 
     )
     .await;
     c.run(root, Op::PlatformWebhookNetworksGet).await;
+    // Lista dei database degli script (pezzo 6): sostituita e riletta.
+    c.run(
+        root,
+        Op::ScriptDbNetworksSet {
+            networks: vec![yggdrasil_wire::security::ScriptDbNetworkRow {
+                network: "127.0.0.1/32".into(),
+                ports: vec![3306],
+                tenants: None,
+            }],
+        },
+    )
+    .await;
+    c.run(root, Op::ScriptDbNetworksGet).await;
     let url = format!("http://ricevitore.test:{}/hooks/pbx", addr.port());
     let created = c
         .run(

@@ -53,6 +53,7 @@ pub mod roles;
 pub mod routes;
 pub mod schedules;
 pub mod script_approvals;
+pub mod script_db_networks;
 pub mod scripts;
 pub mod secretary;
 pub mod security;

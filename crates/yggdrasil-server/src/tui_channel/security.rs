@@ -108,6 +108,10 @@ pub(super) async fn run(op: Op) -> Result<Value, ManageError> {
         Op::PlatformWebhookNetworksSet { networks } => {
             json((b.ui_security_webhook_networks_set)(networks).await?)
         }
+        Op::ScriptDbNetworksGet => json((b.ui_script_db_networks)().await?),
+        Op::ScriptDbNetworksSet { networks } => {
+            json((b.ui_set_script_db_networks)(networks).await?)
+        }
         // Le altre operazioni non passano di qui.
         _ => Err(ManageError::general(
             yggdrasil_ui::server::SERVICE_UNAVAILABLE,

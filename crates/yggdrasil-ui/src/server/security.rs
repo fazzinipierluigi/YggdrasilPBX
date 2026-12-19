@@ -21,7 +21,9 @@ pub struct NetworkRow {
     pub note: String,
 }
 
-pub use yggdrasil_wire::security::{ImplicitRow, RuleSettings, WebhookNetworkRow};
+pub use yggdrasil_wire::security::{
+    ImplicitRow, RuleSettings, ScriptDbNetworkRow, WebhookNetworkRow,
+};
 
 /// Chi può usare i quattro servizi: `tutti` o `solo_fidate`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -284,6 +286,25 @@ pub async fn ui_security_webhook_networks_set(
     (security_backend()?.ui_security_webhook_networks_set)(rows).await
 }
 
+/// Indirizzi non pubblici ammessi per i database degli script (Fase 5,
+/// pezzo 6). Accesso dichiarato: sessione di piattaforma.
+#[server(prefix = "/api", endpoint = "ui_script_db_networks")]
+pub async fn ui_script_db_networks() -> Result<Vec<ScriptDbNetworkRow>, ManageError> {
+    (security_backend()?.ui_script_db_networks)().await
+}
+
+/// Sostituisce la lista intera dei database degli script; `networks` come
+/// `127.0.0.1/32 3306=acme;10.20.0.0/24 5432,1433`
+/// ([`crate::webhooks::db_networks_field`]). Risponde con la lista riletta.
+/// Accesso dichiarato: sessione di piattaforma.
+#[server(prefix = "/api", endpoint = "ui_set_script_db_networks")]
+pub async fn ui_set_script_db_networks(
+    #[server(default)] networks: String,
+) -> Result<Vec<ScriptDbNetworkRow>, ManageError> {
+    let rows = crate::webhooks::db_networks_of(&networks)?;
+    (security_backend()?.ui_set_script_db_networks)(rows).await
+}
+
 /// Esegue di nuovo il controllo dell'hardening («Ricontrolla»). Accesso
 /// dichiarato: sessione di piattaforma.
 #[server(prefix = "/api", endpoint = "platform_security_check")]
@@ -298,7 +319,7 @@ pub use backend::{SecurityBackend, security_backend};
 mod backend {
     use super::{
         AccessView, BanInput, BansView, CheckRow, EventView, NetworkInput, NetworksView,
-        SettingsForm, WebhookNetworkRow,
+        ScriptDbNetworkRow, SettingsForm, WebhookNetworkRow,
     };
     use crate::server::manage::{ManageError, ManageFuture};
 
@@ -325,6 +346,11 @@ mod backend {
         /// Sostituisce l'elenco intero; risponde con quello riletto.
         pub ui_security_webhook_networks_set:
             fn(Vec<WebhookNetworkRow>) -> ManageFuture<Vec<WebhookNetworkRow>>,
+        /// Lista dei database degli script (Fase 5, pezzo 6).
+        pub ui_script_db_networks: fn() -> ManageFuture<Vec<ScriptDbNetworkRow>>,
+        /// Sostituisce la lista intera; risponde con quella riletta.
+        pub ui_set_script_db_networks:
+            fn(Vec<ScriptDbNetworkRow>) -> ManageFuture<Vec<ScriptDbNetworkRow>>,
     }
 
     /// Backend di `ManageBackend`; se questo manca dal contesto, un errore
