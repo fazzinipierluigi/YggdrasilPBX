@@ -2262,6 +2262,10 @@ mantiene.
 | [ratatui](https://ratatui.rs/) e crossterm | la TUI di amministrazione | MIT |
 | [axum](https://github.com/tokio-rs/axum) e [tokio](https://tokio.rs/) | server HTTP e runtime asincrono | MIT |
 | [MongoDB](https://www.mongodb.com/) e il suo [driver Rust](https://github.com/mongodb/mongo-rust-driver) | i dati di piattaforma e dei tenant | SSPL (server); Apache-2.0 (driver) |
+| [tokio-postgres](https://github.com/rust-postgres/rust-postgres) | il driver PostgreSQL dei database degli script | MIT o Apache-2.0 |
+| [mysql_async](https://github.com/blackbeam/mysql_async) | il driver MySQL e MariaDB dei database degli script | MIT o Apache-2.0 |
+| [tiberius](https://github.com/prisma/tiberius) | il driver SQL Server dei database degli script | MIT o Apache-2.0 |
+| [fast-socks5](https://github.com/dizda/fast-socks5) | il client SOCKS5 del driver MongoDB, verso il ponte controllato dei database degli script | MIT |
 | [utoipa](https://github.com/juhaku/utoipa) | la specifica OpenAPI della v1 | MIT o Apache-2.0 |
 | [Scalar](https://github.com/scalar/scalar) | la documentazione interattiva dell'API (`/api/v1/docs`) | MIT |
 | [JsSIP](https://jssip.net/) | il telefono nel browser | MIT |
