@@ -32,8 +32,22 @@ rustup target add x86_64-unknown-linux-musl
 # muspell (esecutore isolato degli script, ADR-0008) incorpora QuickJS-NG,
 # compilato in C da rquickjs-sys con cc: per il target musl serve musl-gcc
 # (pacchetto musl-tools), altrimenti cc cerca x86_64-linux-musl-gcc.
+#
+# muspell incorpora anche RustPython (Fase 5, pezzo 5): `pymath` dichiara
+# `#[link(name = "m")]` e il linker, che per il target musl usa la `libc.a`
+# della toolchain (self-contained) ma cerca `-lm` nei percorsi di sistema,
+# troverebbe la `libm.a` di glibc («undefined reference to errno»). In musl la
+# libm sta già in `libc.a` e la `libm.a` del pacchetto musl-dev è vuota: una
+# cartella che contiene solo quella soddisfa `-lm` senza portare altro. Mai
+# `-L native=/usr/lib/x86_64-linux-musl`: da lì arriverebbe anche la `libc.a`
+# di Debian al posto di quella della toolchain (verificato con la mappa del
+# linker, docs/progress/tasks/2026-12-19-prova-python.md).
+musl_libm=/tmp/musl-libm
+mkdir -p "$musl_libm"
+cp /usr/lib/x86_64-linux-musl/libm.a "$musl_libm/libm.a"
 cd /src
 CC_x86_64_unknown_linux_musl=musl-gcc \
+CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-L native=$musl_libm" \
 CARGO_TARGET_DIR=/out/cache/target cargo build --release --locked \
     --target x86_64-unknown-linux-musl \
     -p yggdrasil-server --bin yggdrasil \
