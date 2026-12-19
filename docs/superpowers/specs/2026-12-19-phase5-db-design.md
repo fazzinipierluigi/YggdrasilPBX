@@ -418,6 +418,13 @@ Il server decide la modalità effettiva dalla stringa **e** dalla classe dell'in
 - verso un indirizzo **interno o locale ammesso**: vale la stringa (un database in LAN con
   certificato autofirmato o senza TLS è la norma). `prefer`/`preferred` diventano «TLS se il
   server lo offre», come nei driver.
+- **SQL Server** (Ruling del Task 9): tiberius non sa verificare la catena senza verificare anche
+  il nome, e `trust_cert()` (nessuna verifica) è vietato. Con TLS la verifica è quindi sempre
+  completa, catena e nome dell'host vero: `trust_server_certificate=true` e una richiesta
+  equivalente a `verify-ca` diventano verifica completa anche verso un interno. Un SQL Server in
+  LAN con certificato autofirmato si raggiunge solo con `encrypt=false` (in chiaro), ammesso solo
+  verso un indirizzo interno o locale. La guida dell'operatore lo dirà accanto agli esempi di
+  stringa.
 
 ### 12.4 Validazione nel portafoglio
 
@@ -710,7 +717,7 @@ linguaggio) **[scelta nostra]** (Ruling 14):
 | intero oltre ±(2⁵³−1) (`bigint`, `unsigned bigint`) | testo decimale | `int` |
 | `real`, `double`, `float` finito | numero | `float` |
 | `NaN`, `±Infinity` | testo `"NaN"`, `"Infinity"`, `"-Infinity"` | `float` |
-| `numeric`, `decimal`, `money` | testo decimale esatto (`"12.30"`); `money` di PostgreSQL con 2 decimali (limite noto con un `lc_monetary` a 0 o 3 decimali: leggere `money::numeric`) | `decimal` |
+| `numeric`, `decimal`, `money` | testo decimale esatto (`"12.30"`); `money` di PostgreSQL con 2 decimali (limite noto con un `lc_monetary` a 0 o 3 decimali: leggere `money::numeric`); `money` e `smallmoney` di SQL Server con 4 decimali, esatti fino a ±2⁵⁰/10⁴ (circa 112 miliardi: il driver li dà come `f64`), oltre `DbError("unsupported_type")` con il nome della colonna (leggere `CAST(col AS decimal(19,4))`) | `decimal` |
 | testo, `char`, `enum`, `xml` | testo | `text` |
 | `uuid`, `uniqueidentifier` | testo minuscolo con trattini | `uuid` |
 | `date` | `"YYYY-MM-DD"`; `±infinity` di PostgreSQL come testo `"infinity"`, `"-infinity"` (anche per `timestamp` e `timestamptz`) | `date` |

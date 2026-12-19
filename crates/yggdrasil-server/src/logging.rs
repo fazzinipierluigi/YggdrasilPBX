@@ -371,6 +371,52 @@ mod tests {
     }
 
     #[test]
+    fn driver_text_never_reaches_the_log() {
+        use tracing_subscriber::Layer as _;
+        use tracing_subscriber::layer::SubscriberExt as _;
+
+        for (target, driver) in [
+            ("tiberius", true),
+            ("tiberius::tds::stream::token", true),
+            ("tiberius_x", false),
+            ("tiberiusx", false),
+            ("yggdrasil_server::scripts::db::mssql", false),
+        ] {
+            assert_eq!(is_driver_target(target), driver, "{target}");
+        }
+        let buffer = SharedBuffer::default();
+        let (layer, handle) = build_bootstrap_layer_with_writer(
+            buffer.clone(),
+            tracing::level_filters::LevelFilter::TRACE,
+        );
+        let subscriber =
+            tracing_subscriber::registry().with(layer.with_filter(without_driver_text()));
+        let _guard = tracing::subscriber::set_default(subscriber);
+        tracing::error!(target: "tiberius::tds", "Login failed for user 'segreto'");
+        tracing::trace!(target: "tiberius", "riga del driver");
+        tracing::warn!(target: "yggdrasil_server::scripts::db", "nostro avviso");
+        // Il filtro vale anche dopo il passaggio al file (è fuori dal layer
+        // ricaricabile).
+        let base = tempfile::tempdir().unwrap();
+        let path = base.path().join("yggdrasil.log");
+        let file_writer = ReopenableFileWriter::open(&path).unwrap();
+        handle
+            .switch_to_file(file_writer, tracing::level_filters::LevelFilter::TRACE)
+            .unwrap();
+        tracing::error!(target: "tiberius::tds", "Login failed for user 'segreto'");
+        tracing::warn!(target: "yggdrasil_server::scripts::db", "avviso nel file");
+        let text = buffer.contents();
+        assert!(text.contains("nostro avviso"), "{text}");
+        assert!(
+            !text.contains("segreto") && !text.contains("riga del driver"),
+            "{text}"
+        );
+        let file = std::fs::read_to_string(&path).unwrap();
+        assert!(file.contains("avviso nel file"), "{file}");
+        assert!(!file.contains("segreto"), "{file}");
+    }
+
+    #[test]
     fn switch_to_file_moves_subsequent_writes_and_applies_the_new_level() {
         use tracing_subscriber::layer::SubscriberExt as _;
 

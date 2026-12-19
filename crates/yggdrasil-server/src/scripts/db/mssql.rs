@@ -108,7 +108,8 @@ const CLIENT_NAME: &str = "yggdrasil";
 /// Errori del motore per l'autenticazione: 18456 login fallito, 18452
 /// login non fidato, 18486 conto bloccato, 18487 e 18488 password scaduta
 /// o da cambiare, 4060 database della stringa non aperto per l'utente.
-const AUTH_ERRORS: [u32; 6] = [18456, 18452, 18486, 18487, 18488, 4060];
+/// 18470 conto disabilitato, 18457 e 18458 nome o password non validi.
+const AUTH_ERRORS: [u32; 9] = [18456, 18452, 18486, 18487, 18488, 4060, 18470, 18457, 18458];
 /// «Transaction count after EXECUTE indicates a mismatching number of
 /// BEGIN and COMMIT statements»: l'enunciato ha aperto o chiuso una
 /// transazione.
@@ -188,9 +189,25 @@ const TRANSACTION_WORDS: [&str; 9] = [
     "GO",
 ];
 /// Parole vietate in più in `query`: SQL dinamico e procedure (`EXEC`), i
-/// blocchi `BEGIN`, e le istruzioni con effetti fuori transazione o verso
-/// altri server.
-const QUERY_WORDS: [&str; 14] = [
+/// blocchi `BEGIN`, le istruzioni con effetti fuori transazione o verso
+/// altri server, e (difesa in profondità: il `ROLLBACK` non basta se un
+/// aggiramento chiude la transazione) le scritture, il DDL, i permessi,
+/// `SELECT … INTO`, `USE` e `SET` (stato della sessione).
+const QUERY_WORDS: [&str; 28] = [
+    "INSERT",
+    "UPDATE",
+    "DELETE",
+    "MERGE",
+    "TRUNCATE",
+    "CREATE",
+    "ALTER",
+    "DROP",
+    "GRANT",
+    "REVOKE",
+    "DENY",
+    "INTO",
+    "USE",
+    "SET",
     "BEGIN",
     "EXEC",
     "EXECUTE",
@@ -239,15 +256,63 @@ fn keyword_check_bypassed() -> bool {
     }
 }
 
-/// Le parole del testo intero, in maiuscolo: sequenze ASCII di lettere,
-/// cifre e `_`; ogni altro carattere (anche dentro stringhe, commenti e
-/// identificatori fra parentesi) separa. Più severo del lexer: nessuna
-/// parola si nasconde in un commento o in un carattere che il server
-/// leggerebbe come spazio.
-fn all_words(sql: &str) -> impl Iterator<Item = String> + '_ {
-    sql.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-        .filter(|word| !word.is_empty())
-        .map(str::to_ascii_uppercase)
+/// Un pezzo del testo per il controllo delle parole.
+#[derive(Debug, PartialEq)]
+enum Token {
+    /// Sequenza ASCII di lettere, cifre e `_` che comincia con una lettera
+    /// o `_`, in maiuscolo: una parola (o un identificatore) intera.
+    Word(String),
+    /// Sequenza di lettere, cifre e `_` dentro un letterale numerico
+    /// (comincia con una cifra; `.` e il segno dell'esponente la
+    /// continuano e la dividono), in maiuscolo. Il lexer di T-SQL chiude il
+    /// numero al primo carattere che non lo continua e comincia lì una
+    /// parola nuova (`1COMMIT` è `1` più `COMMIT`, `0x1ROLLBACK` è `0x1`
+    /// più `ROLLBACK`, `1e1KILL` è `1e1` più `KILL`): una parola vietata
+    /// alla fine del pezzo si rifiuta, dovunque il server chiuda il numero.
+    Glued(String),
+}
+
+/// I pezzi del testo intero: ogni carattere fuori da lettere, cifre e `_`
+/// ASCII (anche dentro stringhe, commenti e identificatori fra parentesi)
+/// separa, salvo `.` e il segno dell'esponente dentro un numero. Più
+/// severo del lexer: nessuna parola si nasconde in un commento, in un
+/// carattere che il server leggerebbe come spazio o dietro un numero.
+fn tokens(sql: &str) -> Vec<Token> {
+    let bytes = sql.as_bytes();
+    let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let mut found = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        if !word(bytes[at]) {
+            at += 1;
+            continue;
+        }
+        let start = at;
+        if bytes[at].is_ascii_digit() {
+            while at < bytes.len() {
+                let b = bytes[at];
+                let sign =
+                    matches!(b, b'+' | b'-') && at > start && matches!(bytes[at - 1], b'e' | b'E');
+                if word(b) || b == b'.' || sign {
+                    at += 1;
+                } else {
+                    break;
+                }
+            }
+            found.extend(
+                sql[start..at]
+                    .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                    .filter(|piece| !piece.is_empty())
+                    .map(|piece| Token::Glued(piece.to_ascii_uppercase())),
+            );
+        } else {
+            while at < bytes.len() && word(bytes[at]) {
+                at += 1;
+            }
+            found.push(Token::Word(sql[start..at].to_ascii_uppercase()));
+        }
+    }
+    found
 }
 
 /// La prima parola dell'enunciato in maiuscolo, saltando spazio, `\t`,
@@ -303,7 +368,11 @@ fn leading_word(sql: &str) -> Option<String> {
 }
 
 fn has_any(sql: &str, lists: &[&[&str]]) -> bool {
-    all_words(sql).any(|word| lists.iter().any(|list| list.contains(&word.as_str())))
+    let words = || lists.iter().flat_map(|list| list.iter());
+    tokens(sql).iter().any(|token| match token {
+        Token::Word(word) => words().any(|w| w == word),
+        Token::Glued(piece) => words().any(|w| piece.ends_with(w)),
+    })
 }
 
 /// L'enunciato di `query` (§18.1): comincia con `SELECT` o `WITH` e non
@@ -433,15 +502,21 @@ fn numeric_text(value: i128, scale: u8) -> String {
     format!("{sign}{int}.{frac}")
 }
 
-/// `money` e `smallmoney` con le loro 4 cifre decimali. Il driver li
-/// consegna come `f64` (valore / 10⁴): esatti fino a ±2⁵³ / 10⁴ (circa
-/// 900 miliardi); oltre, limite noto del driver.
+/// Il massimo intero scalato di `money` che torna esatto dal `f64` del
+/// driver: 2⁵⁰ (errore di `n / 10⁴ · 10⁴` al più |n| · 2⁻⁵² ≤ 0,25).
+const MONEY_EXACT: f64 = 1_125_899_906_842_624.0;
+
+/// `money` e `smallmoney` con le loro 4 cifre decimali (§17.1, testo
+/// esatto). Il driver li consegna come `f64` (intero scalato / 10⁴):
+/// esatti fino a ±2⁵⁰ / 10⁴ (circa 112 miliardi), oltre `Err`
+/// (`unsupported_type` con il nome della colonna: leggere
+/// `CAST(col AS decimal(19,4))`), mai un valore alterato.
 fn money_text(v: f64) -> Result<String, ()> {
     if !v.is_finite() {
         return Err(());
     }
     let scaled = (v * 1e4).round();
-    if scaled.abs() > 1e19 {
+    if scaled.abs() > MONEY_EXACT {
         return Err(());
     }
     Ok(numeric_text(scaled as i128, 4))
@@ -824,30 +899,44 @@ impl MsConn {
             self.close();
             return read;
         }
+        if let Err(fail) = &read
+            && matches!(fail.code, DbCode::Network | DbCode::Tls | DbCode::Timeout)
+        {
+            self.close();
+            return read;
+        }
+        // Difesa in profondità: prima del `ROLLBACK` la transazione dev'essere
+        // ancora quella fissata, anche dopo un errore del server.
         let outcome = async {
-            let same = match &read {
-                Ok(_) => tran_state(client, TRAN_STATE, &budget).await? == pinned,
-                Err(_) => true,
-            };
+            let state = tran_state(client, TRAN_STATE, &budget).await?;
             run(client, "IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION", &budget).await?;
-            Ok::<bool, DbFail>(same && pinned.0 == 1)
+            Ok::<bool, DbFail>(state == pinned && pinned.0 == 1)
         }
         .await;
-        match outcome {
-            Ok(true) => match read {
-                Err(fail) => Err(self.after_failure(fail).await),
-                ok => ok,
-            },
-            Ok(false) => {
-                tracing::warn!("database: una query ha chiuso o cambiato la sua transazione");
+        match (outcome, read) {
+            (Ok(true), Err(fail)) => Err(self.after_failure(fail).await),
+            (Ok(true), ok) => ok,
+            (Ok(false), read) => {
+                // Dopo un errore con `XACT_ABORT ON` il server ha già
+                // annullato (il conto è 0): niente di confermato, ma la
+                // connessione si chiude comunque (fail closed) e vale
+                // l'errore del server.
                 self.close();
-                Err(DbFail::invalid(TRANSACTION_CHANGED.to_string()))
+                match read {
+                    Err(fail) => Err(fail),
+                    Ok(_) => {
+                        tracing::warn!(
+                            "database: una query ha chiuso o cambiato la sua transazione"
+                        );
+                        Err(DbFail::invalid(TRANSACTION_CHANGED.to_string()))
+                    }
+                }
             }
-            Err(fail) => {
-                // Annullamento non riuscito: la connessione si chiude e la
-                // chiusura della sessione annulla la transazione.
+            (Err(fail), read) => {
+                // Controllo o annullamento non riuscito: la connessione si
+                // chiude e la chiusura della sessione annulla la transazione.
                 self.close();
-                Err(fail)
+                Err(read.err().unwrap_or(fail))
             }
         }
     }
@@ -1142,8 +1231,10 @@ mod tests {
             "  with x AS (SELECT 1 AS a) SELECT * FROM x",
             "/* a /* b */ c */ -- riga\nselect 1",
             ";;\r\n\tSELECT @@TRANCOUNT",
-            "SELECT 1 AS a; INSERT INTO t VALUES (1)",
             "SELECT 1; WAITFOR DELAY '00:00:01'",
+            // Parole intere che contengono parole vietate.
+            "SELECT commit_date, begin_at, transactions, t1commit, x2kill FROM t",
+            "SELECT 1e5, 0x1F, 1.5, .5, $1, 12 AS n",
         ] {
             assert!(check_query(sql).is_ok(), "{sql:?}");
         }
@@ -1176,6 +1267,34 @@ mod tests {
             "(SELECT 1)",
             "INSERT INTO t VALUES (1)",
             "",
+            // Scritture, DDL, permessi e stato della sessione (§18.1, difesa
+            // in profondità).
+            "SELECT 1 AS a; INSERT INTO t VALUES (1)",
+            "SELECT a INTO t2 FROM t",
+            "SELECT 1; UPDATE t SET a = 1",
+            "SELECT 1; DELETE FROM t",
+            "SELECT 1; MERGE t USING s ON 1 = 1 WHEN MATCHED THEN DELETE;",
+            "SELECT 1; TRUNCATE TABLE t",
+            "SELECT 1; CREATE TABLE x (a int)",
+            "SELECT 1; DROP TABLE t",
+            "SELECT 1; ALTER TABLE t ADD b int",
+            "SELECT 1; GRANT SELECT ON t TO u",
+            "SELECT 1; USE master",
+            "SELECT 1; SET LANGUAGE us_english",
+            // Parola vietata attaccata a un numero: il lexer chiude il
+            // numero e comincia una parola nuova.
+            "SELECT 1COMMIT",
+            "SELECT 1COMMIT INSERT INTO t VALUES (9)",
+            "SELECT 0x1ROLLBACK DELETE FROM t",
+            "SELECT 1KILL 52",
+            "SELECT 1e1COMMIT",
+            "SELECT 1e+1COMMIT",
+            "SELECT 1.e5COMMIT",
+            "SELECT $1COMMIT",
+            "SELECT .5COMMIT",
+            "SELECT 1.5SHUTDOWN",
+            "SELECT 1CHECKPOINT",
+            "SELECT 1BEGIN TRAN",
         ] {
             let fail = check_query(sql).unwrap_err();
             assert_eq!(fail.code, DbCode::InvalidRequest, "{sql:?}");
@@ -1200,6 +1319,12 @@ mod tests {
             "EXEC('COM' + 'MIT')\nCOMMIT",
             "--x\rCOMMIT\nUPDATE t SET a = 1",
             "UPDATE t SET a = 1\nGO",
+            "UPDATE t SET a = 1COMMIT",
+            "INSERT INTO t VALUES (0x1ROLLBACK)",
+            "UPDATE t SET a = 1e1COMMIT",
+            "UPDATE t SET a = $1COMMIT",
+            "UPDATE t SET a = .5COMMIT",
+            "UPDATE t SET a = 1SAVE TRAN s",
         ] {
             let fail = check_statement(sql).unwrap_err();
             assert_eq!(
@@ -1262,6 +1387,16 @@ mod tests {
                 UNRECOGNIZED,
             ),
             (
+                vec!["DELETE t", "UPDATE t SET a = 1COMMIT"],
+                1,
+                TRANSACTION_CONTROL,
+            ),
+            (
+                vec!["INSERT INTO t VALUES (0x1EXEC p)"],
+                0,
+                NOT_A_BATCH_WRITE,
+            ),
+            (
                 vec!["DELETE t", "--x\rINSERT INTO t VALUES (1)"],
                 1,
                 UNRECOGNIZED,
@@ -1280,6 +1415,32 @@ mod tests {
         assert_eq!(numeric_text(42, 0), "42");
         assert_eq!(money_text(12.3).unwrap(), "12.3000");
         assert_eq!(money_text(-0.0001).unwrap(), "-0.0001");
+        // Come il driver: intero scalato in `f64` / 10⁴. Esatto fino a 2⁵⁰,
+        // oltre errore (mai un valore alterato).
+        let driver = |n: i64| n as f64 / 1e4;
+        let mut n: i64 = 1;
+        let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
+        for _ in 0..200_000 {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            for m in [n, (seed >> 14) as i64, -((seed >> 14) as i64)] {
+                assert_eq!(
+                    money_text(driver(m)).unwrap(),
+                    numeric_text(i128::from(m), 4),
+                    "{m}"
+                );
+            }
+            n = (n * 3 + 7) % (1 << 50);
+        }
+        assert_eq!(
+            money_text(driver(1 << 50)).unwrap(),
+            numeric_text(1 << 50, 4)
+        );
+        assert!(money_text(driver((1 << 50) + 1)).is_err());
+        assert!(money_text(driver(-(1 << 50) - 1)).is_err());
+        assert!(money_text(driver(i64::MAX)).is_err());
+        assert!(money_text(driver(i64::MIN)).is_err());
         assert_eq!(time_of(372_000_000, 4).unwrap(), "10:20:00");
         assert_eq!(time_of(123_456_789, 7).unwrap(), "00:00:12.345678");
         assert!(time_of(864_000_000_000, 7).is_err());

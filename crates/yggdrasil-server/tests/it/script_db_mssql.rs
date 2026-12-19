@@ -684,7 +684,9 @@ async fn mssql_types_column_by_column() {
 
 #[tokio::test]
 async fn mssql_query_always_rolls_back() {
-    // Review Focus 4: ciò che una `query` scrive si annulla; dopo un errore a
+    // Review Focus 4: una `query` non scrive (le scritture si rifiutano;
+    // che il `ROLLBACK` annulli ciò che passa lo prova
+    // `mssql_transaction_changed_is_caught_downstream`); dopo un errore a
     // metà, un tempo scaduto e un'uscita anticipata nessuna transazione resta
     // aperta (la `query` seguente trova `@@TRANCOUNT` = 1, la sua).
     let ms = Ms::new();
@@ -697,14 +699,14 @@ async fn mssql_query_always_rolls_back() {
     let level = r#"() => db.query("crm", "SELECT @@TRANCOUNT AS n")"#;
     let ops = format!(
         r#"
-      () => db.query("crm", "SELECT 1 AS a; INSERT INTO t VALUES (1)"),
+      () => db.query("crm", "SELECT 1COMMIT INSERT INTO t VALUES (9)"),
       () => db.query("crm", "INSERT INTO t VALUES (2)"),
       {level},
       () => db.query("crm", "SELECT 10 / (3 - n) AS x FROM grande WHERE n < 6 ORDER BY n"),
       {level},
       () => db.query("crm", "SELECT n FROM grande ORDER BY n", [], {{ max_rows: 2 }}),
       {level},
-      () => db.query("crm", "SELECT 1 AS a; INSERT INTO t VALUES (3); WAITFOR DELAY '00:00:10'",
+      () => db.query("crm", "SELECT 1 AS a; WAITFOR DELAY '00:00:10'",
                      [], {{ timeout_ms: 500 }}),
       {level},
     "#
@@ -726,7 +728,7 @@ async fn mssql_query_always_rolls_back() {
     assert_eq!(
         codes(&r),
         [
-            "ok",
+            "invalid_request",
             "invalid_request",
             "ok",
             "database",
@@ -738,7 +740,6 @@ async fn mssql_query_always_rolls_back() {
         ],
         "{r}"
     );
-    assert_eq!(r[0]["ok"]["rows"], json!([{ "a": 1 }]));
     assert_eq!(r[3]["sqlstate"], "8134");
     assert_eq!(r[5]["ok"]["rows"], json!([{ "n": 1 }, { "n": 2 }]));
     assert_eq!(r[5]["ok"]["truncated"], json!(true));
@@ -833,6 +834,39 @@ async fn mssql_statement_closing_transaction_is_invalid_request() {
     assert_eq!(codes(&r), expected, "{r}");
     assert_eq!(r[10]["index"], 1);
     assert_eq!(r[11]["index"], 1);
+
+    // Parola vietata attaccata a un numero (il lexer chiude il numero e
+    // comincia una parola nuova).
+    let ops = r#"
+      () => db.query("crm", "SELECT 0x1ROLLBACK DELETE FROM t"),
+      () => db.query("crm", "SELECT 1KILL 52"),
+      () => db.query("crm", "SELECT 1e1COMMIT"),
+      () => db.query("crm", "SELECT $1COMMIT"),
+      () => db.query("crm", "SELECT .5COMMIT"),
+      () => db.execute("crm", "UPDATE t SET id = 1COMMIT INSERT INTO t VALUES (11)"),
+      () => db.execute("crm", "INSERT INTO t VALUES (0x1ROLLBACK)"),
+      () => db.execute("crm", "UPDATE t SET id = $1COMMIT"),
+      () => db.batch("crm", [
+        { sql: "INSERT INTO t VALUES (12)", params: [] },
+        { sql: "UPDATE t SET id = 1COMMIT INSERT INTO t VALUES (13)", params: [] },
+      ]),
+      () => db.batch("crm", [
+        { sql: "INSERT INTO t VALUES (1e1EXEC p_x)", params: [] },
+      ]),
+    "#;
+    let run = prepare(
+        &ms,
+        &js(ops, ALL),
+        Opts {
+            audit: audit.clone(),
+            ..Opts::default()
+        },
+    )
+    .await;
+    let (r, _) = run.results().await;
+    assert_eq!(codes(&r), vec!["invalid_request"; 10], "{r}");
+    assert_eq!(r[8]["index"], 1);
+    assert_eq!(r[9]["index"], 0);
     // Rifiutati prima dell'audit: solo l'ultima scrittura è nell'audit.
     assert_eq!(audit.entries.lock().unwrap().len(), 1);
     assert_eq!(ms.rows_of("t"), "99");
@@ -848,6 +882,7 @@ async fn mssql_transaction_changed_is_caught_downstream() {
     // Ogni rifiuto chiude la connessione: quattro aperture in tutto
     // (`MAX_SCRIPT_DB_CONNECTS`).
     let ops = r#"
+      () => db.query("crm", "SELECT 1 AS a; INSERT INTO t VALUES (9)"),
       () => db.query("crm", "SELECT 1 AS a; COMMIT"),
       () => db.execute("crm", "BEGIN TRAN; INSERT INTO t VALUES (1)"),
       () => db.batch("crm", [
@@ -862,6 +897,7 @@ async fn mssql_transaction_changed_is_caught_downstream() {
     assert_eq!(
         codes(&r),
         [
+            "ok",
             "invalid_request",
             "invalid_request",
             "invalid_request",
@@ -869,12 +905,82 @@ async fn mssql_transaction_changed_is_caught_downstream() {
         ],
         "{r}"
     );
-    assert_eq!(r[2]["index"], 1);
-    assert_eq!(r[3]["ok"]["rows"], json!([{ "n": 1 }]));
-    // La riga 1 è annullata; il `COMMIT` infilato nel `batch` conferma 2 e 3
+    assert_eq!(r[3]["index"], 1);
+    assert_eq!(r[4]["ok"]["rows"], json!([{ "n": 1 }]));
+    // La riga 9 della `query` e la riga 1 sono annullate; il `COMMIT` infilato nel `batch` conferma 2 e 3
     // prima che il controllo a valle lo veda (per questo le parole si
     // rifiutano prima), la 4 non parte.
     assert_eq!(ms.rows_of("t"), "2,3");
+}
+
+/// Il server legge `1COMMIT` come `1` più `COMMIT` (per questo il
+/// controllo delle parole divide i numeri come il lexer): con il controllo
+/// saltato la `query` chiude la sua transazione e l'`INSERT` seguente va in
+/// autocommit. La difesa a valle se ne accorge (errore 266 o transazione
+/// cambiata) e chiude la connessione, ma la riga è scritta.
+#[tokio::test]
+async fn mssql_glued_keyword_is_read_by_server() {
+    yggdrasil_server::scripts::db::bypass_mssql_keyword_check(true);
+    let ms = Ms::new();
+    ms.setup("CREATE TABLE t (id int);");
+    let ops = r#"
+      () => db.query("crm", "SELECT 1COMMIT INSERT INTO t VALUES (9)"),
+      () => db.query("crm", "SELECT @@TRANCOUNT AS n"),
+    "#;
+    let run = prepare(&ms, &js(ops, ALL), Opts::default()).await;
+    let (r, _) = run.results().await;
+    assert_eq!(codes(&r), ["invalid_request", "ok"], "{r}");
+    assert!(
+        r[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("transazione chiusa o cambiata"),
+        "{r}"
+    );
+    assert_eq!(r[1]["ok"]["rows"], json!([{ "n": 1 }]));
+    assert_eq!(ms.rows_of("t"), "9");
+}
+
+/// Python: scrittura con parametri ed errore del server con `sqlstate`.
+#[tokio::test]
+async fn mssql_python_write_and_error() {
+    let ms = Ms::new();
+    ms.setup("CREATE TABLE t (id int PRIMARY KEY, nome nvarchar(20));");
+    let code = r#"import json
+
+def main(vars):
+    w = db.execute("crm", "INSERT INTO t (id, nome) VALUES (@P1, @P2)", [1, "Rossi"])
+    b = db.batch("crm", [{"sql": "INSERT INTO t (id) VALUES (@P1)", "params": [2]},
+                         {"sql": "UPDATE t SET nome = @P1 WHERE id = @P2", "params": ["Verdi", 2]}])
+    try:
+        db.execute("crm", "INSERT INTO t (id) VALUES (@P1)", [1])
+        dup = "no"
+    except DbError as e:
+        dup = e.code + ":" + str(e.sqlstate)
+    try:
+        db.query("crm", "SELECT 1COMMIT")
+        ro = "no"
+    except DbError as e:
+        ro = e.code
+    r = db.query("crm", "SELECT id, nome FROM t ORDER BY id")
+    return {"vars": {"r": json.dumps({"w": w.affected, "b": b.affected, "dup": dup,
+                                      "ro": ro, "rows": r.rows})}}
+"#;
+    let run = prepare(
+        &ms,
+        code,
+        Opts {
+            language: Language::Python,
+            ..Opts::default()
+        },
+    )
+    .await;
+    let (r, _) = run.results().await;
+    assert_eq!(
+        r,
+        json!({ "w": 1, "b": [1, 1], "dup": "database:2627", "ro": "invalid_request",
+                "rows": [{ "id": 1, "nome": "Rossi" }, { "id": 2, "nome": "Verdi" }] })
+    );
 }
 
 // ------------------------------------------------------- tempo e caduta ----
