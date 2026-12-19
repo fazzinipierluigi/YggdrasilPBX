@@ -5739,3 +5739,81 @@ note. Prossima azione: **Fase 5, in attesa dell'utente**, e la prova visiva sopr
   muspell`; binari di sola lettura per l'utente di servizio; testo di QuickJS ripulito per i soli
   errori di sintassi; 413 nell'OpenAPI delle rotte `V1Json`; campo multilinea della TUI per
   colonne (CJK); host IDN in Unicode; porta scelta una volta a inizio sessione.
+
+## 2026-12-19 — Fase 5, pezzo 4b: `ExecGrant`, programmi approvati dalla piattaforma
+
+- **Cosa:** uno script lancia un programma con `exec.run(nome, args, { stdin })` solo se
+  l'amministratore della piattaforma ha approvato la richiesta per **quel** codice e **quella**
+  richiesta (percorso, regole degli argomenti, `read_paths`). Il programma gira nel lanciatore
+  separato `muspell exec`: `O_PATH` con controllo di `dev` e `ino`, rlimit, Landlock di sola
+  esecuzione e lettura, seccomp a lista negata con `EPERM`, niente rete né file scrivibili,
+  `execveat`. Raccolta `script_exec_approvals` nel database di controllo (`SANDBOX_MIGRATIONS` 1) con
+  ciclo degli stati (in attesa, approvata, rifiutata, revocata, sostituita, ritirata);
+  `yggdrasil-heimdall` con `exec_rules` (validazione, ancoraggio delle regex, `request_sha256`) ed
+  `exec_approvals`; controlli sul file del programma nel server (`realpath`, antenati e collegamenti di
+  root, ELF con `PT_INTERP`, `#!`, impronte); 5 rotte v1 della piattaforma, pagina «Approvazioni degli
+  script» (schede, badge dei pendenti) e schermata della TUI con il campo «Programmi» a blocchi, `Card`
+  «Programmi» nell'editor degli script; controllo 19 esteso; addendum «Pezzo 4b» dell'ADR-0008; prova
+  f5d casi 23-34.
+- **Decisioni (spec §16 e §31, la §16.6 prevale sulla §29):** l'amministratore vede il codice quando
+  approva; l'approvazione non dipende dall'impronta del file del programma; senza approvazione `exec`
+  risponde `not_granted`.
+- **Decisioni del controllore (Ruling):** profilo seccomp `exec` a lista negata più stretto della
+  spec (`pidfd_*`, x32 con `EPERM` a mano, `setpriority` e `ioprio_set` solo sul proprio processo,
+  `socketpair` solo `AF_UNIX` a flusso, `CLONE_PARENT` negato); convenzione per gli script `#!`
+  (`exec` = interprete ELF, `script` = programma richiesto, `argv0` come scritto); ogni collegamento
+  risolto (percorso, `PT_INTERP`, `#!`) deve essere di root e gli antenati non scrivibili da altri;
+  `read_path` rosso saltato in esecuzione (con debug) e non `exec_missing`; lettura
+  dell'approvazione fallita: `not_granted` con avviso (fallisce chiuso); il server decide dalle
+  cornici e non dal codice d'uscita; il gruppo del processo muore prima della raccolta del capo; 400
+  per query errate e 422 per i corpi nella v1; caratteri di controllo nel `reason` rifiutati; su
+  alpine `/bin/ls` è busybox, lo stesso file dell'interprete approvato, quindi l'exec vietato si prova
+  con `/sbin/apk`; `data_dir` di Asterisk configurabile fuori da `/var/lib/yggdrasil` non vietato,
+  al backlog.
+- **Difetti trovati dalle revisioni e corretti:** parentesi sbilanciate che rompevano l'ancoraggio
+  `(x)|(y)`; `socketpair` `DGRAM` che raggiungeva `/dev/log`; regole Landlock non legate al `PathRef`;
+  collegamenti nel percorso non controllati come di root; figlio in background sopravvissuto alla
+  raccolta del capo; `approve` su record già sostituito che dava `not_pending`; errore exec mostrato
+  col testo di host e credenziali; `reason` con a capo che bloccava il modulo. Revisione finale (1
+  Critical, 2 Important, 9 Minor), ondata di correzioni in tre giri:
+  - **C1** (`640f23c6`): il profilo `exec` non negava le chiamate che cambiano i metadati dei file
+    (`chmod`, `chown`, xattr, `utime`, `truncate`, `ftruncate`, più `ioctl` `FS_IOC_SETFLAGS`,
+    `FS_IOC_FSSETXATTR`, verity e cifratura): con Landlock ABI < 3 il kernel controlla il proprietario
+    e non il modo d'apertura, quindi bastava un descrittore in sola lettura (`chmod` di `master.key`,
+    setuid sul binario del server). Negate con `EPERM`, anche `setxattrat` e `removexattrat` con i
+    numeri del kernel.
+  - **I1** (`e230b5f6`): `fcntl` `F_SETOWN`, `F_SETOWN_EX` e `F_SETSIG` e `ioctl` `FIOSETOWN` e
+    `SIOCSPGRP` mandavano segnali al server aggirando le regole di `kill`; negati.
+  - **I2** (`3d278049`): `/srv/yggdrasil-import` mancava dalle cartelle vietate ai `read_paths`
+    (importazioni di tutti i tenant); aggiunta, con giro su `packaging/` per le altre cartelle dei dati.
+  - Secondo giro (`a2dfa429`): `open` e `openat` con `O_RDONLY|O_TRUNC` troncavano il file senza
+    Landlock ABI 3; negati solo in sola lettura (le shell aprono `2>/dev/null` con
+    `O_WRONLY|O_CREAT|O_TRUNC`, e il solo file scrivibile è `/dev/null`); `openat2` risponde `ENOSYS`
+    così la libc ripiega su `openat`; `EXT4_IOC_SETVERSION` negato.
+  - Terzo giro (`418b8cb8`): `O_TRUNC` con modo d'accesso 3 troncava davvero (9 byte a 0); ora
+    `ReadOnlyTrunc` ha due `MaskedEq`, per i modi 0 e 3, e dà `EPERM`.
+- **Prove:** suite `--all` 5952 test verdi (2 saltati); giri completi con tutte le sezioni: debian-12
+  7628 verifiche OK, 0 FALLITO; alpine-3.22 ALPINE_TODO. Prova f5d: casi 23-34 verdi (715 verifiche su
+  debian-12 e 717 su alpine-3.22 prima dell'ondata di correzioni), con `f5d-exec-pulizia` in
+  `install-test.sh` per cancellare le approvazioni del caso 34.
+- **Backlog della Fase 11:**
+  - `data_dir` di Asterisk configurabile fuori da `/var/lib/yggdrasil` non vietato: vietare a runtime
+    le cartelle della configurazione effettiva nei controlli di `scripts/program.rs`;
+  - voci `exec` del registro non esposte da `ScriptRunRow` nella v1;
+  - un cgroup per ogni `exec` (`pids.max`, `cgroup.kill`): copre la fork bomb sull'uid del server e i
+    nipoti orfani alla morte violenta del server (m3);
+  - altre chiamate da valutare nel profilo `exec`: `F_SETLEASE` e `flock`, `inotify_add_watch`,
+    `mq_open` e IPC SysV, `syslog`, API di montaggio nuova;
+  - m1 rifiutare i `read_paths` che coprono la cartella del programma o dello script `#!` (TOCTOU
+    residuo); m2 `Execute` sul caricatore equivale a eseguire qualunque ELF leggibile, da scrivere
+    nell'ADR insieme alle applet di busybox; m4 ADR da completare (x32, `socketpair`, `CLONE_PARENT`,
+    `setpriority`, `/dev/urandom`, convenzione `#!`); m5 `sync_requests` dopo il ripristino di un solo
+    tenant e avviso sulle approvazioni tornate dal backup completo; m6 scheda «Rifiutate» limitata a 200
+    con ordine per `_id` (paginare per `decided_at` decrescente); m7 testo `CODE_STALE` da rendere
+    neutro e istantanea del codice approvato nel record; m8 messaggi della nota obbligatoria da
+    allineare fra v1, pannello e TUI; m9 id dello script nel soggetto dell'audit;
+  - `code_sha256` da ricalcolare a inizio passo; N+1 sul database di controllo nell'elenco degli
+    script (una query con `$in`); quarto `exec` di un passo senza voce nel registro;
+  - prova su un kernel con Landlock < 6 (VM Debian 12 col kernel di serie): i container condividono il
+    kernel dell'host e non vedono I1 né la parte `truncate` di C1;
+  - minori parcheggiati nel registro dei task 1, 3, 4, 5, 6 e 7 (`.superpowers/sdd/2026-12-18-phase5-exec-grant/progress.md`).
