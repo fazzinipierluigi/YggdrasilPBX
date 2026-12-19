@@ -698,10 +698,10 @@ linguaggio) **[scelta nostra]** (Ruling 14):
 | intero oltre ±(2⁵³−1) (`bigint`, `unsigned bigint`) | testo decimale | `int` |
 | `real`, `double`, `float` finito | numero | `float` |
 | `NaN`, `±Infinity` | testo `"NaN"`, `"Infinity"`, `"-Infinity"` | `float` |
-| `numeric`, `decimal`, `money` | testo decimale esatto (`"12.30"`) | `decimal` |
+| `numeric`, `decimal`, `money` | testo decimale esatto (`"12.30"`); `money` di PostgreSQL con 2 decimali (limite noto con un `lc_monetary` a 0 o 3 decimali: leggere `money::numeric`) | `decimal` |
 | testo, `char`, `enum`, `xml` | testo | `text` |
 | `uuid`, `uniqueidentifier` | testo minuscolo con trattini | `uuid` |
-| `date` | `"YYYY-MM-DD"` | `date` |
+| `date` | `"YYYY-MM-DD"`; `±infinity` di PostgreSQL come testo `"infinity"`, `"-infinity"` (anche per `timestamp` e `timestamptz`) | `date` |
 | `time` | `"HH:MM:SS[.ffffff]"` | `time` |
 | `timestamp`, `datetime`, `datetime2` (senza fuso) | `"YYYY-MM-DDTHH:MM:SS[.ffffff]"` | `datetime` |
 | `timestamptz`, `datetimeoffset`, `TIMESTAMP` di MySQL | RFC 3339 in UTC con `Z` | `datetime_tz` |
@@ -749,6 +749,10 @@ un'analisi del testo SQL:
   fuori transazione (sequenze, procedure estese), dichiarati nella UI. Un enunciato che chiude da
   sé la transazione → `invalid_request`.
 - MongoDB: `find` e `count` leggono per costruzione.
+
+Limite noto: la sola lettura vale per la sessione. Un'estensione che apre un'altra connessione
+(`dblink_exec` di PostgreSQL, i server collegati di SQL Server) scrive da `query` senza audit.
+Difesa: l'utente del database con i soli permessi necessari (§18.2), detto nella UI.
 
 ### 18.2 Cosa è una scrittura
 
@@ -805,7 +809,7 @@ Server e codice di MongoDB come testo), `index` (solo `batch`). `str(e)`/`e.mess
 | `code` | Quando |
 |---|---|
 | `not_granted` | nome del permesso sconosciuto; host della stringa non coperto da `hosts`/`network`; operazione SQL su un permesso MongoDB o il contrario; membro di replica set non elencato |
-| `invalid_request` | argomenti di tipo sbagliato; parametro non convertibile; operatore MongoDB vietato; colonne con lo stesso nome; più insiemi di risultati in `query` |
+| `invalid_request` | argomenti di tipo sbagliato; parametro non convertibile; operatore MongoDB vietato; colonne con lo stesso nome; più insiemi di risultati in `query`; più enunciati in un'operazione (PostgreSQL) |
 | `limit` | operazioni, aperture, parametri, enunciati, documenti oltre i limiti |
 | `timeout` | tempo dell'operazione o del passo |
 | `blocked` | indirizzo non ammesso (§11.2), MongoDB del centralino |
@@ -835,12 +839,22 @@ Server e codice di MongoDB come testo), `index` (solo `batch`). `str(e)`/`e.mess
 ### 20.3 Maschera
 
 Il `DbMediator` aggiunge alla maschera della corsa (la stessa di `Mediator`, `mask_secrets`) la
-stringa di connessione intera, la password (com'è e percent-decodificata) e l'utente di ogni
-permesso usato nella corsa. Passano per la maschera: messaggi d'errore, **valori testuali delle
-righe e dei documenti** prima di `db_reply`, righe di `log`, `vars` restituite. Un database
-ostile che rimanda la password in una riga (MySQL e SQL Server la ricevono durante
-l'autenticazione) non la consegna allo script. Limite noto, come per HTTP (ADR-0008): un'eco
-trasformata in altro modo non si riconosce.
+stringa di connessione intera e la password (com'è e percent-decodificata) di ogni permesso usato
+nella corsa; l'utente va in una maschera **dei soli testi**. Le regole:
+
+- **Testi** (messaggi d'errore, righe di `log`, `sql` e `message` del registro): ogni occorrenza
+  di stringa, password **e utente** diventa `***`, in ogni forma di `mask_secrets`.
+- **Dati** (valori testuali e chiavi delle righe e dei documenti, prima di `db_reply`): diventa
+  `***` solo un valore **uguale per intero** a una credenziale della corsa (stringa, password, una
+  credenziale HTTP). Mai sottostringhe: una cella che contiene la password, o l'utente (`app` in
+  `whatsapp`, `current_user`), arriva allo script com'è. I dati restituiti allo script non si
+  alterano in silenzio: uno script che legge e riscrive non corrompe il database del cliente.
+- `vars` restituite: come per HTTP (credenziali, non l'utente).
+
+Un database ostile che rimanda la password da sola in una riga (MySQL e SQL Server la ricevono
+durante l'autenticazione) non la consegna allo script. Limite noto, come per HTTP (ADR-0008): la
+password dentro un testo più lungo, o un'eco trasformata in altro modo, arriva allo script (ma
+non nei messaggi d'errore né nei `log`).
 
 ## 21. Audit delle scritture
 

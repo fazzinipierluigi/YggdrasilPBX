@@ -171,8 +171,9 @@ struct GrantState {
 /// Il database di una corsa (§11, §18-§22 della spec dei database): conta
 /// operazioni, aperture e byte; apre le connessioni alla prima operazione
 /// di ogni permesso e le tiene per la corsa; aggiunge alla maschera della
-/// corsa stringa, password e utente (P6); scrive l'audit prima di ogni
-/// scrittura; applica i limiti durante la lettura; chiude tutto alla
+/// corsa stringa e password, e l'utente nei soli testi (P6, §20.3); scrive
+/// l'audit prima di ogni scrittura; applica i limiti durante la lettura;
+/// chiude tutto alla
 /// caduta (anche per uccisione del passo), annullando sul server
 /// l'operazione in corso. `Debug` senza stringhe né valori.
 pub struct DbMediator {
@@ -308,16 +309,27 @@ fn raw_password(value: &str) -> Option<&str> {
     userinfo.split_once(':').map(|(_, password)| password)
 }
 
-/// Ogni testo di un valore (chiavi comprese) passato per la maschera.
+/// Un testo dei dati che coincide per intero con una credenziale della
+/// corsa diventa `***`; ogni altro resta com'è (§20.3: mai sottostringhe nei
+/// dati, che lo script può riscrivere nel database).
+fn masked_cell(text: String, mask: &Mediator<'_>) -> String {
+    if mask.is_secret(&text) {
+        "***".to_string()
+    } else {
+        text
+    }
+}
+
+/// Ogni testo di un valore (chiavi comprese) passato per [`masked_cell`].
 fn mask_value(value: Value, mask: &Mediator<'_>) -> Value {
     match value {
-        Value::String(text) => Value::String(mask.mask(&text)),
+        Value::String(text) => Value::String(masked_cell(text, mask)),
         Value::Array(items) => {
             Value::Array(items.into_iter().map(|v| mask_value(v, mask)).collect())
         }
         Value::Object(map) => Value::Object(
             map.into_iter()
-                .map(|(key, v)| (mask.mask(&key), mask_value(v, mask)))
+                .map(|(key, v)| (masked_cell(key, mask), mask_value(v, mask)))
                 .collect::<Map<String, Value>>(),
         ),
         other => other,
@@ -373,7 +385,8 @@ impl DbMediator {
             op: req.op().to_string(),
             verb,
             sha,
-            sql: (!text.is_empty()).then(|| truncate_bytes(&mask.mask(&text), MAX_LOGGED_DB_SQL)),
+            sql: (!text.is_empty())
+                .then(|| truncate_bytes(&mask.mask_text(&text), MAX_LOGGED_DB_SQL)),
             params: param_count(&req),
             rows: None,
             affected: None,
@@ -394,9 +407,14 @@ impl DbMediator {
             Ok(value) => Ok(value),
             Err(fail) => {
                 let message = match fail.code {
-                    DbCode::Database | DbCode::InvalidRequest | DbCode::UnsupportedType => fail
-                        .message
-                        .map(|m| mask.mask(&m).chars().take(MAX_DB_MESSAGE_CHARS).collect()),
+                    DbCode::Database | DbCode::InvalidRequest | DbCode::UnsupportedType => {
+                        fail.message.map(|m| {
+                            mask.mask_text(&m)
+                                .chars()
+                                .take(MAX_DB_MESSAGE_CHARS)
+                                .collect()
+                        })
+                    }
                     _ => None,
                 };
                 let sqlstate = if fail.code == DbCode::Database {
@@ -458,7 +476,11 @@ impl DbMediator {
         let result = match outcome {
             Ok(result) => result,
             Err(_) => {
-                self.abort(grant).await;
+                // Annullamento sul server e chiusura: `close` lancia
+                // l'annullamento in un task a parte, che non dipende dal
+                // futuro del passo (può cadere subito dopo, I1 della
+                // revisione). La prossima operazione riapre, contata.
+                self.drop_conn(grant);
                 return Err(DbCode::Timeout.into());
             }
         };
@@ -477,19 +499,6 @@ impl DbMediator {
         self.run_bytes += bytes;
         record.bytes = u32::try_from(bytes).unwrap_or(u32::MAX);
         Ok(value)
-    }
-
-    /// Dopo un tempo scaduto: annulla sul server l'operazione in corso e
-    /// chiude la connessione (la prossima operazione la riapre, contata).
-    async fn abort(&mut self, grant: &str) {
-        if let Some(state) = self.states.iter_mut().find(|s| s.name == grant)
-            && let Some(mut conn) = state.conn.take()
-        {
-            match &mut conn {
-                Conn::Pg(pg) => pg.cancel_if_busy().await,
-            }
-            conn.close();
-        }
     }
 
     fn drop_conn(&mut self, grant: &str) {
@@ -526,8 +535,9 @@ impl DbMediator {
         if let Some(password) = &uri.password {
             mask.add_masked(password.clone());
         }
+        // L'utente solo nei testi: nei dati resta com'è (§20.3).
         if let Some(user) = &uri.username {
-            mask.add_masked(Zeroizing::new(user.clone()));
+            mask.add_masked_in_text(Zeroizing::new(user.clone()));
         }
         if !db_hosts_covered(grant, &uri, &self.ctx.network) {
             return Err(DbCode::NotGranted.into());

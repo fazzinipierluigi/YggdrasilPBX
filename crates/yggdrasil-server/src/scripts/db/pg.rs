@@ -345,6 +345,9 @@ fn fail_of(error: &tokio_postgres::Error, budget: &WireBudget) -> DbFail {
             DbCode::Timeout
         } else if state.starts_with("08") {
             DbCode::Network
+        } else if state == "42601" && db.message().contains("multiple commands") {
+            // Più enunciati in un'operazione (§20.1): forma della richiesta.
+            return DbFail::invalid("un solo enunciato per operazione".to_string());
         } else {
             return DbFail {
                 code: DbCode::Database,
@@ -737,6 +740,14 @@ fn decode(ty: &Type, raw: &[u8]) -> Decoded {
             }
         }
         ColType::Uuid => Value::String(from::<uuid::Uuid>(ty, raw)?.to_string()),
+        ColType::Date if raw == i32::MAX.to_be_bytes() => Value::String("infinity".into()),
+        ColType::Date if raw == i32::MIN.to_be_bytes() => Value::String("-infinity".into()),
+        ColType::Datetime | ColType::DatetimeTz if raw == i64::MAX.to_be_bytes() => {
+            Value::String("infinity".into())
+        }
+        ColType::Datetime | ColType::DatetimeTz if raw == i64::MIN.to_be_bytes() => {
+            Value::String("-infinity".into())
+        }
         ColType::Date => Value::String(date_of(from(ty, raw)?)),
         ColType::Time => Value::String(time_of(from(ty, raw)?)),
         ColType::Datetime => {
@@ -795,11 +806,19 @@ fn decode_array(element: &Type, raw: &[u8]) -> Decoded {
         lengths.push(usize::try_from(cursor.int()?).map_err(|_| ())?);
         let _lower = cursor.int()?;
     }
+    // Dimensioni scelte dal server: prodotto controllato, e ogni elemento
+    // occupa almeno i 4 byte della sua lunghezza (M2 della revisione).
     let total: usize = if dims == 0 {
         0
     } else {
-        lengths.iter().product()
+        lengths
+            .iter()
+            .try_fold(1usize, |acc, &n| acc.checked_mul(n))
+            .ok_or(())?
     };
+    if total > raw.len() / 4 {
+        return Err(());
+    }
     let mut items = Vec::with_capacity(total.min(raw.len()));
     for _ in 0..total {
         let len = cursor.int()?;
@@ -919,6 +938,9 @@ impl PgConn {
         let mut config = tokio_postgres::Config::new();
         config.user(user).ssl_mode(mode);
         if let Some(password) = &uri.password {
+            // Limite noto del driver: `Config` copia la password in un
+            // `Vec<u8>` che non si azzera; la `Config` cade subito dopo
+            // l'apertura.
             config.password(password.as_bytes());
         }
         if let Some(database) = uri.database.as_deref().filter(|d| !d.is_empty()) {
@@ -1106,19 +1128,11 @@ impl PgConn {
         Ok(affected)
     }
 
-    /// Se un'operazione era in corso, la annulla sul server
-    /// (`cancel_query_raw` su un secondo flusso verso gli stessi indirizzi
-    /// controllati), al più [`CANCEL_WAIT`].
-    pub(crate) async fn cancel_if_busy(&mut self) {
-        if self.busy {
-            self.busy = false;
-            cancel_on(self.cancel.clone(), self.target.clone(), self.tls.clone()).await;
-        }
-    }
-
     /// Chiude la connessione: se un'operazione era in corso la annulla sul
-    /// server in un task a parte (la caduta non può attendere), poi ferma il
-    /// task della connessione, che chiude il flusso.
+    /// server in un task a parte (`cancel_query_raw` su un secondo flusso
+    /// verso gli stessi indirizzi controllati, al più [`CANCEL_WAIT`]: né la
+    /// caduta né il tempo scaduto possono attendere), poi ferma il task della
+    /// connessione, che chiude il flusso.
     pub(crate) fn close(&mut self) {
         if self.busy
             && let Ok(runtime) = tokio::runtime::Handle::try_current()
@@ -1229,5 +1243,22 @@ mod tests {
             json!([1, null, 3])
         );
         assert_eq!(money_text(-1230), "-12.30");
+
+        // Dimensioni ostili: prodotto oltre `usize` o più elementi dei byte
+        // ricevuti → errore, mai panico né allocazioni enormi.
+        let mut hostile = Vec::new();
+        for word in [6i32, 0, 23] {
+            hostile.extend_from_slice(&word.to_be_bytes());
+        }
+        for _ in 0..6 {
+            hostile.extend_from_slice(&i32::MAX.to_be_bytes());
+            hostile.extend_from_slice(&1i32.to_be_bytes());
+        }
+        assert!(decode(&Type::INT4_ARRAY, &hostile).is_err());
+        let mut short = Vec::new();
+        for word in [1i32, 0, 23, 1000, 1] {
+            short.extend_from_slice(&word.to_be_bytes());
+        }
+        assert!(decode(&Type::INT4_ARRAY, &short).is_err());
     }
 }

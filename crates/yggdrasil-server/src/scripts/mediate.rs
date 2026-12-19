@@ -91,10 +91,21 @@ pub(crate) struct Mediator<'a> {
     secrets: &'a dyn SecretPort,
     /// `secret_id` → valore, per ogni credenziale usata nella corsa.
     resolved: Vec<(String, SecretValue)>,
+    /// Valori mascherati solo nei testi (messaggi d'errore, `log`, registro),
+    /// mai nei dati: l'utente dei permessi di database (P6, §20.3).
+    text_only: Vec<SecretValue>,
     sent: usize,
     /// La richiesta in attesa (secret o rete) con il suo inizio: se il
     /// passo scade, va nel registro come `timeout` ([`Mediator::interrupted`]).
     pending: Option<(Instant, ScriptHttpRecord)>,
+}
+
+fn database_secret(value: Zeroizing<String>) -> SecretValue {
+    SecretValue {
+        kind: SecretKind::Database,
+        username: None,
+        value,
+    }
 }
 
 /// Esito di una richiesta per lo script: risposta mascherata o codice.
@@ -113,6 +124,7 @@ impl<'a> Mediator<'a> {
             script,
             secrets,
             resolved: Vec::new(),
+            text_only: Vec::new(),
             sent: 0,
             pending: None,
         }
@@ -147,22 +159,47 @@ impl<'a> Mediator<'a> {
         mask_secrets(text, self.resolved.iter().map(|(_, secret)| secret))
     }
 
+    /// Come [`Mediator::mask`], più i valori mascherati solo nei testi
+    /// ([`Mediator::add_masked_in_text`]): per messaggi d'errore, righe di
+    /// `log` e registro, mai per i dati.
+    pub(crate) fn mask_text(&self, text: &str) -> String {
+        mask_secrets(
+            text,
+            self.resolved
+                .iter()
+                .map(|(_, secret)| secret)
+                .chain(&self.text_only),
+        )
+    }
+
+    /// Il testo coincide per intero con una credenziale risolta nella
+    /// corsa? Per i valori delle righe dei database (§20.3): una cella
+    /// uguale alla password diventa `***`, una che la contiene resta com'è
+    /// (i dati restituiti allo script non si alterano in silenzio).
+    pub(crate) fn is_secret(&self, text: &str) -> bool {
+        !text.is_empty() && self.resolved.iter().any(|(_, s)| *s.value == *text)
+    }
+
     /// Aggiunge `value` alla maschera della corsa (P6 del piano dei
-    /// database): stringa di connessione, password (com'è e
-    /// percent-decodificata) e utente di ogni permesso di database usato. Un
-    /// valore vuoto o già presente non si aggiunge.
+    /// database): stringa di connessione e password (com'è e
+    /// percent-decodificata) di ogni permesso di database usato. Un valore
+    /// vuoto o già presente non si aggiunge.
     pub(crate) fn add_masked(&mut self, value: Zeroizing<String>) {
         if value.is_empty() || self.resolved.iter().any(|(_, s)| *s.value == *value) {
             return;
         }
-        self.resolved.push((
-            String::new(),
-            SecretValue {
-                kind: SecretKind::Database,
-                username: None,
-                value,
-            },
-        ));
+        self.resolved.push((String::new(), database_secret(value)));
+    }
+
+    /// Aggiunge `value` alla maschera dei soli testi (messaggi d'errore,
+    /// `log`, registro): l'utente di ogni permesso di database usato, che
+    /// nei dati resta com'è (`current_user`, una colonna `whatsapp` con
+    /// l'utente `app`).
+    pub(crate) fn add_masked_in_text(&mut self, value: Zeroizing<String>) {
+        if value.is_empty() || self.text_only.iter().any(|s| *s.value == *value) {
+            return;
+        }
+        self.text_only.push(database_secret(value));
     }
 
     /// Media la richiesta (vedi il commento del modulo). `remaining` è il

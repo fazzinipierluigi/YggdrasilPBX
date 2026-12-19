@@ -641,6 +641,7 @@ async fn pg_types_column_by_column() {
       () => db.query("crm", "SELECT '1 day'::interval AS durata"),
       () => db.query("crm", "SELECT 1 AS a, 2 AS a"),
       () => db.query("crm", "SELECT 1, 2"),
+      () => db.query("crm", "SELECT 'infinity'::date AS d, '-infinity'::timestamp AS ts, 'infinity'::timestamptz AS tz, ARRAY['-infinity'::date] AS a"),
     "#;
     let run = prepare(&pg, &js(ops, ALL), Opts::default()).await;
     let (r, _) = run.results().await;
@@ -654,6 +655,11 @@ async fn pg_types_column_by_column() {
             .contains("colonne con lo stesso nome: usa un alias")
     );
     assert_eq!(r[2]["ok"]["rows"], json!([{ "col1": 1, "col2": 2 }]));
+    // `±infinity` come testo, nella forma del server (come per i `float`).
+    assert_eq!(
+        r[3]["ok"]["rows"],
+        json!([{ "d": "infinity", "ts": "-infinity", "tz": "infinity", "a": ["-infinity"] }])
+    );
 }
 
 #[tokio::test]
@@ -698,6 +704,7 @@ async fn pg_query_write_is_read_only() {
       () => db.query("crm", "INSERT INTO t VALUES (1) RETURNING id"),
       () => db.query("crm", "SELECT scrivi()"),
       () => db.query("crm", "SELECT count(*) AS n FROM t"),
+      () => db.query("crm", "SELECT 1; INSERT INTO t VALUES (2)"),
     "#;
     let audit = Arc::new(RecAudit::default());
     let run = prepare(
@@ -710,7 +717,10 @@ async fn pg_query_write_is_read_only() {
     )
     .await;
     let (r, _) = run.results().await;
-    assert_eq!(codes(&r), ["read_only", "read_only", "ok"]);
+    assert_eq!(
+        codes(&r),
+        ["read_only", "read_only", "ok", "invalid_request"]
+    );
     assert_eq!(r[2]["ok"]["rows"], json!([{ "n": 0 }]));
     assert_eq!(pg.count("t"), 0);
     // Le letture non vanno nell'audit.
@@ -1021,6 +1031,48 @@ async fn pg_timeout_cancels_query() {
 }
 
 #[tokio::test]
+async fn db_step_deadline_cancels_on_server() {
+    // `timeout_ms` oltre il tempo del passo: scade prima il tempo del
+    // mediatore (rimasto − 100 ms) e subito dopo il passo. L'annullamento
+    // parte comunque sul server, per una lettura e per una scrittura.
+    let pg = Pg::new();
+    pg.setup("CREATE TABLE t (id int)");
+    let read = r#"function main(vars) {
+  db.query("crm", "SELECT pg_sleep(30)", [], { timeout_ms: 30000 });
+  return { vars: {} };
+}"#;
+    let write = r#"function main(vars) {
+  db.execute("crm", "INSERT INTO t SELECT 1 FROM pg_sleep(30)", [], { timeout_ms: 30000 });
+  return { vars: {} };
+}"#;
+    for code in [read, write] {
+        let run = prepare(&pg, code, Opts::default()).await;
+        let started = Instant::now();
+        let outcome = run
+            .port
+            .run(request(&run.script), Duration::from_secs(2))
+            .await;
+        assert!(outcome.is_err(), "la corsa doveva scadere");
+        assert!(started.elapsed() < Duration::from_secs(4));
+        let idle = || {
+            psql(
+                "postgres",
+                &format!(
+                    "SELECT count(*) FROM pg_stat_activity WHERE usename = '{}' \
+                     AND query LIKE '%pg_sleep%' AND state = 'active'",
+                    pg.role
+                ),
+            ) == "0"
+        };
+        assert!(
+            wait_for(idle, Duration::from_secs(1)).await,
+            "pg_sleep ancora attiva dopo lo scadere del passo"
+        );
+    }
+    assert_eq!(pg.count("t"), 0);
+}
+
+#[tokio::test]
 async fn db_connections_closed_on_mediator_drop() {
     let pg = Pg::new();
     let code = r#"function main(vars) {
@@ -1043,6 +1095,9 @@ async fn db_connections_closed_on_mediator_drop() {
 
 #[tokio::test]
 async fn db_echo_password_is_masked() {
+    // §20.3: password e stringa mascherate ovunque nei testi; nei dati solo
+    // una cella uguale per intero; l'utente solo nei testi, mai nei dati.
+    let logs = capture_logs();
     let password = "Pw@:/%x-eco-7b21";
     let pg = Pg::with_password(password);
     pg.setup(&format!(
@@ -1050,22 +1105,46 @@ async fn db_echo_password_is_masked() {
          INSERT INTO eco VALUES ('{password}'), ('{}'), ('prima {password} dopo')",
         encode(password)
     ));
+    // Le `vars` restituite passano per la maschera della rete: le prove
+    // sui dati si fanno dentro lo script (lunghezze e confronti).
     let ops = r#"
       () => db.query("crm", "SELECT testo FROM eco"),
       () => db.query("crm", "SELECT current_user AS chi"),
-      () => db.query("crm", "SELECT 1 FROM tabella_" + "inesistente"),
+      () => {
+        const u = db.query("crm", "SELECT current_user AS chi").rows[0].chi;
+        log.info("utente " + u);
+        return db.query("crm", "SELECT $1::text::int AS n", [u]);
+      },
+      () => {
+        const t = db.query("crm", "SELECT testo FROM eco").rows[2].testo;
+        log.info("riga " + t);
+        return db.query("crm", "SELECT $1::text::int AS n", [t]);
+      },
     "#;
-    let run = prepare(&pg, &js(ops, ALL), Opts::default()).await;
+    let keep = "(x) => x.rows.map((r) => Object.values(r)[0].length)";
+    let run = prepare(&pg, &js(ops, keep), Opts::default()).await;
     let (r, outcome) = run.results().await;
-    assert_eq!(
-        r[0]["ok"]["rows"],
-        json!([{ "testo": "***" }, { "testo": "***" }, { "testo": "prima *** dopo" }])
-    );
-    assert_eq!(r[1]["ok"]["rows"], json!([{ "chi": "***" }]));
+    // Uguale alla password (com'è e codificata) → `***`; la riga che la
+    // contiene resta intera: 6 + 16 + 5 caratteri.
+    assert_eq!(r[0]["ok"], json!([3, 3, 27]));
+    // `current_user` arriva allo script com'è.
+    assert_eq!(r[1]["ok"], json!([pg.role.len()]));
+    // Nei messaggi d'errore utente e password sono mascherati.
+    assert_eq!(codes(&r)[2..], ["database", "database"]);
+    let m2 = r[2]["message"].as_str().unwrap();
+    assert!(m2.contains("\"***\"") && !m2.contains(&pg.role), "{m2}");
+    let m3 = r[3]["message"].as_str().unwrap();
+    assert!(m3.contains("prima *** dopo"), "{m3}");
+    // Registro (messaggi, `log` dello script) e log del server: né
+    // password né utente.
     let text = serde_json::to_string(&outcome.record).unwrap();
-    assert!(!text.contains(password));
-    assert!(!text.contains(&encode(password)));
-    assert!(!text.contains(&pg.role), "{text}");
+    assert!(text.contains("utente ***"), "{text}");
+    assert!(text.contains("riga prima *** dopo"), "{text}");
+    let log = logs.text();
+    for secret in [password, encode(password).as_str(), pg.role.as_str()] {
+        assert!(!text.contains(secret), "{secret} nel registro: {text}");
+        assert!(!log.contains(secret), "{secret} nel log");
+    }
 }
 
 #[tokio::test]

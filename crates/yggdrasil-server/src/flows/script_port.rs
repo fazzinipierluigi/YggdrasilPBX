@@ -744,7 +744,7 @@ async fn converse(
                     };
                     record.logs.push(ScriptLogRecord {
                         level: level.to_string(),
-                        text: truncate_chars(&mediator.mask(&text), MAX_SCRIPT_LOG_CHARS),
+                        text: truncate_chars(&mediator.mask_text(&text), MAX_SCRIPT_LOG_CHARS),
                     });
                 }
             }
@@ -772,8 +772,8 @@ async fn converse(
                     }
                 };
                 let hidden = matches!(kind, ErrorKind::Sandbox);
-                let message =
-                    (!hidden).then(|| truncate_chars(&mediator.mask(&message), MAX_ERROR_CHARS));
+                let message = (!hidden)
+                    .then(|| truncate_chars(&mediator.mask_text(&message), MAX_ERROR_CHARS));
                 fail(record, code, name, message, line);
                 return End::Failed(code);
             }
