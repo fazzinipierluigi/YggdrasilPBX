@@ -651,10 +651,12 @@ fn fake_muspell(bin: &Path, data: &Path) -> PathBuf {
     let exec = frame(&json!({ "t": "exec", "id": 1, "grant": "eco", "args": ["--varco", "1"] }));
     let result = frame(&json!({ "t": "result", "vars": {}, "destination": null }));
     let b = bin.display();
+    // Lo stdin passa dal descrittore 3: dash dà /dev/null ai comandi in
+    // background anche con `<&0`, e `cat` non vedeva nulla.
     let text = format!(
         "#!/bin/sh\nulimit -c 0\ncase \"$1\" in\n\
 probe)\nif [ -e '{b}/flip' ]; then exit 1; fi\n/usr/bin/head -c 4 >/dev/null\n{probe}\nkill -s SYS $$\n;;\n\
-run)\n/usr/bin/cat > '{b}/out' <&0 2>/dev/null &\n{ready}\n: > '{b}/started'\n\
+run)\nexec 3<&0\n/usr/bin/cat > '{b}/out' <&3 2>/dev/null &\n{ready}\n: > '{b}/started'\n\
 i=0\nuntil [ -e '{b}/go' ] || [ $i -ge 200 ]; do /usr/bin/sleep 0.05; i=$((i+1)); done\n{exec}\n\
 i=0\nuntil /usr/bin/grep -qa exec_reply '{b}/out' || [ $i -ge 160 ]; do /usr/bin/sleep 0.05; i=$((i+1)); done\n{result}\n;;\n\
 exec)\necho exec >> '{b}/mark'\nexit 1\n;;\nesac\n"

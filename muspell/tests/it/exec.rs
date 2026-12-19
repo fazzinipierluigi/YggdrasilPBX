@@ -223,7 +223,8 @@ fn no_exec_of_other_programs() {
     assert_ne!(exit.code, Some(0), "{exit:?}");
 }
 
-/// bash ha `/dev/tcp` (→ `socket` con `EPERM`), dash no (→ «No such file»):
+/// bash ha `/dev/tcp` (→ `socket` con `EPERM`), dash no (→ «No such file»
+/// o «Directory nonexistent», secondo la versione):
 /// la rete negata è provata in unità da `exec_denies_socket_ptrace_pidfd`.
 #[test]
 fn no_network() {
@@ -232,7 +233,8 @@ fn no_network() {
         [
             "Permission denied",
             "Operation not permitted",
-            "No such file"
+            "No such file",
+            "Directory nonexistent"
         ]
         .iter()
         .any(|m| exit.stderr.contains(m)),
