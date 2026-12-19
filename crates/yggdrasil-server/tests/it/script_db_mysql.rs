@@ -683,12 +683,16 @@ async fn mysql_types_column_by_column() {
 // ---------------------------------------------------------- sola lettura ----
 
 /// Tabella `t` e procedure che scrivono: `scrivi` dopo un `COMMIT`, `aperta`
-/// in una transazione in scrittura esplicita (vale più della sessione).
+/// in una transazione in scrittura esplicita (vale più della sessione),
+/// `furba` in autocommit dopo aver rimesso la sessione in scrittura (il
+/// `ROLLBACK` non la annulla: la ferma solo la lista delle parole).
 const WRITERS: &str = "CREATE TABLE t (id int);\n\
      DELIMITER //\n\
      CREATE PROCEDURE scrivi() BEGIN COMMIT; INSERT INTO t VALUES (99); END //\n\
      CREATE PROCEDURE aperta() BEGIN START TRANSACTION READ WRITE; \
        INSERT INTO t VALUES (96); END //\n\
+     CREATE PROCEDURE furba() BEGIN COMMIT; SET SESSION TRANSACTION READ WRITE; \
+       INSERT INTO t VALUES (98); END //\n\
      DELIMITER ;\n";
 
 #[tokio::test]
@@ -704,6 +708,9 @@ async fn mysql_query_write_is_read_only() {
           () => db.query("crm", "/*!50000 CALL aperta() */ SELECT 1"),
           () => db.query("crm", "\x0BCALL aperta()"),
           () => db.query("crm", "--\x01x\nCALL aperta()"),
+          () => db.query("crm", "CALL furba()"),
+          () => db.query("crm", "#\rSELECT\nCALL furba()"),
+          () => db.query("crm", "-- x\rSELECT\nCALL furba()"),
           () => db.query("crm", "SET SESSION TRANSACTION READ WRITE"),
           () => db.query("crm", "SELECT 1; INSERT INTO t VALUES (2)"),
           () => db.query("crm", "SELECT ? AS a, :b AS b", [1, 2]),
@@ -731,6 +738,9 @@ async fn mysql_query_write_is_read_only() {
                 "invalid_request",
                 "invalid_request",
                 "invalid_request",
+                "invalid_request",
+                "invalid_request",
+                "invalid_request",
                 "database",
                 "invalid_request",
                 "ok"
@@ -744,8 +754,8 @@ async fn mysql_query_write_is_read_only() {
                 .contains("query ammette solo letture"),
             "{r}"
         );
-        assert!(r[9]["message"].as_str().unwrap().contains(":nome"), "{r}");
-        assert_eq!(r[10]["ok"]["rows"], json!([{ "n": 0 }]));
+        assert!(r[12]["message"].as_str().unwrap().contains(":nome"), "{r}");
+        assert_eq!(r[13]["ok"]["rows"], json!([{ "n": 0 }]));
         // Nessuna scrittura; le parole rifiutate non aprono connessioni.
         assert_eq!(my.rows_of("t"), "", "{engine:?}");
         assert_eq!(
@@ -755,7 +765,7 @@ async fn mysql_query_write_is_read_only() {
             ),
             "0"
         );
-        assert_eq!(outcome.record.db.len(), 11);
+        assert_eq!(outcome.record.db.len(), 14);
         // Le letture non vanno nell'audit.
         assert!(audit.entries.lock().unwrap().is_empty());
     }
@@ -816,6 +826,8 @@ async fn mysql_transaction_control_is_refused() {
       () => db.execute("crm", "\x0BCOMMIT"),
       () => db.execute("crm", "--\x01x\nCOMMIT"),
       () => db.execute("crm", "SET completion_type = 1"),
+      () => db.batch("crm", [{ sql: "INSERT INTO t VALUES (30)", params: [] },
+                             { sql: "#\rINSERT\nCOMMIT", params: [] }]),
       () => db.batch("crm", [{ sql: "INSERT INTO t VALUES (10)", params: [] },
                              { sql: "CALL ricomincia()", params: [] },
                              { sql: "INSERT INTO t VALUES (11)", params: [] }]),
@@ -851,6 +863,7 @@ async fn mysql_transaction_control_is_refused() {
             "invalid_request",
             "invalid_request",
             "invalid_request",
+            "invalid_request",
             "ok"
         ],
         "{r}"
@@ -859,6 +872,7 @@ async fn mysql_transaction_control_is_refused() {
     // La procedura del `batch` sfugge al controllo della parola (`CALL`) e
     // chiude la transazione: il controllo dopo l'enunciato lo vede, il resto
     // non parte. La riga 10 l'ha già confermata la procedura (limite noto).
+    assert_eq!(r[16]["index"], 1);
     assert_eq!(r[15]["index"], 1);
     assert!(
         r[0]["message"]
@@ -872,7 +886,7 @@ async fn mysql_transaction_control_is_refused() {
     assert_eq!(my.rows_of("t"), "4,10");
     // Nell'audit solo le scritture arrivate al server dopo i controlli.
     assert_eq!(audit.entries.lock().unwrap().len(), 3);
-    assert_eq!(outcome.record.db.len(), 17);
+    assert_eq!(outcome.record.db.len(), 18);
 }
 
 // ------------------------------------------------------- tempo e caduta ----

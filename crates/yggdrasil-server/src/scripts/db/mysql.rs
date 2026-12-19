@@ -637,7 +637,7 @@ fn is_space(b: u8) -> bool {
 /// Le prime `n` parole dell'enunciato in maiuscolo, saltando spazi (come il
 /// lexer di MySQL), `;` (enunciati vuoti) e commenti (`#`, `/* */` e `--`
 /// seguito da uno spazio o da un carattere di controllo; quelli di riga
-/// finiscono a `\n` o `\r`). Una parola è una sequenza di lettere, cifre,
+/// finiscono solo a `\n`). Una parola è una sequenza di lettere, cifre,
 /// `_`, `@` e `.`; altro carattere ferma la lettura (e i chiamanti
 /// rifiutano un enunciato senza parole).
 fn leading_words(sql: &str, n: usize) -> Vec<String> {
@@ -659,10 +659,9 @@ fn leading_words(sql: &str, n: usize) -> Vec<String> {
                     .get(2)
                     .is_none_or(|b| is_space(*b) || b.is_ascii_control()))
         {
-            // Il commento di riga finisce a `\n` o a `\r`.
-            at = sql[at..]
-                .find(['\n', '\r'])
-                .map_or(bytes.len(), |end| at + end + 1);
+            // Il commento di riga finisce solo a `\n` (o alla fine), come
+            // in `MY_LEX_COMMENT`: un `\r` resta dentro il commento.
+            at = sql[at..].find('\n').map_or(bytes.len(), |end| at + end + 1);
         } else {
             let len = rest
                 .iter()
@@ -1286,8 +1285,8 @@ mod tests {
             "SET STATEMENT max_statement_time=1 FOR COMMIT",
             ";COMMIT",
             " ; ;begin",
-            "-- x\rROLLBACK",
-            "#x\rCOMMIT",
+            "#\rINSERT\nCOMMIT",
+            "-- \rINSERT\nBEGIN",
             "\x0BCOMMIT",
             "\x0C\tBEGIN",
             "--\x01x\nCOMMIT",
@@ -1315,7 +1314,15 @@ mod tests {
         ] {
             assert!(check_statement(sql).is_ok(), "{sql}");
         }
-        for sql in ["--1\nDELETE FROM t", "\u{a0}COMMIT", "", "(SELECT 1)"] {
+        // Per il server `\r` non chiude il commento di riga: tutto commento.
+        for sql in [
+            "--1\nDELETE FROM t",
+            "\u{a0}COMMIT",
+            "",
+            "(SELECT 1)",
+            "-- x\rROLLBACK",
+            "#x\rCOMMIT",
+        ] {
             let fail = check_statement(sql).unwrap_err();
             assert_eq!(fail.message.as_deref(), Some(UNRECOGNIZED), "{sql:?}");
         }
@@ -1350,6 +1357,8 @@ mod tests {
             "",
             "\x0BCALL p()",
             "--\x01\nCALL p()",
+            "#\rSELECT\nCALL p()",
+            "-- \rSELECT\nCALL p()",
         ] {
             let fail = check_query(sql).unwrap_err();
             assert_eq!(fail.message.as_deref(), Some(NOT_A_READ), "{sql:?}");
