@@ -147,7 +147,10 @@
 #        yggdrasil (runuser), avvia vmphone.py (container dei telefoni e del
 #        provider) e due whreceiver.py (container alt); ferma e riavvia il
 #        servizio per il ripristino a freddo e rimette a posto i PID di
-#        riferimento
+#        riferimento; dal pezzo 4b installa come root /usr/local/bin/f5d-prog
+#        e il collegamento /usr/local/bin/f5d-fuori (casi 23-34) e pulisce le
+#        approvazioni con mongosh (operazione f5d-exec-pulizia di
+#        recordings_js in install-test.sh)
 #   19b: 17 (sums_before)
 # Stato che una sezione saltata lascerebbe e che altre danno per scontato:
 # skip_prepare (oggi: la 16m toglie il trunk "reg" della 16c, che la 16r
@@ -14172,7 +14175,7 @@ check "OpenAPI 3.1 con la versione del pacchetto ($YGGDRASIL_VERSION)" \
 # platform/firmware) le sezioni 16o-16s e 16v e quelle del pezzo 8b (sicurezza,
 # backup, SIP TLS: /api/v1/platform/security, platform/backup,
 # platform/sip-tls): qui restano fuori dal confronto.
-f4a_routes=$(v_get f4a openapi '"|".join(sorted(m.upper() + " " + p for p, ops in d["paths"].items() for m in ops if m in ("get", "post", "put", "patch", "delete") and not p.startswith(("/api/v1/applications", "/api/v1/credential", "/api/v1/contacts", "/api/v1/me/contacts", "/api/v1/me/settings", "/api/v1/cdr", "/api/v1/calls", "/api/v1/platform/calls", "/api/v1/presence", "/api/v1/extensions", "/api/v1/hot-desks", "/api/v1/trunks", "/api/v1/outbound-routes", "/api/v1/inbound-routes", "/api/v1/classes-of-service", "/api/v1/schedules", "/api/v1/settings", "/api/v1/sounds", "/api/v1/ivrs", "/api/v1/ring-groups", "/api/v1/page-groups", "/api/v1/parking-lots", "/api/v1/conference-rooms", "/api/v1/voicemail-boxes", "/api/v1/recordings", "/api/v1/queues", "/api/v1/phones", "/api/v1/phone-models", "/api/v1/phone-templates", "/api/v1/phone-files", "/api/v1/provisioning", "/api/v1/firmware", "/api/v1/platform/provisioning", "/api/v1/platform/tftp", "/api/v1/platform/firmware", "/api/v1/platform/security", "/api/v1/platform/backup", "/api/v1/platform/sip-tls", "/api/v1/platform/webhook-networks", "/api/v1/me/tokens", "/api/v1/personal-tokens", "/api/v1/vault", "/api/v1/actuators", "/api/v1/dynamic-routes", "/api/v1/scripts")) and p not in ("/api/v1/events", "/api/v1/events/types")))')
+f4a_routes=$(v_get f4a openapi '"|".join(sorted(m.upper() + " " + p for p, ops in d["paths"].items() for m in ops if m in ("get", "post", "put", "patch", "delete") and not p.startswith(("/api/v1/applications", "/api/v1/credential", "/api/v1/contacts", "/api/v1/me/contacts", "/api/v1/me/settings", "/api/v1/cdr", "/api/v1/calls", "/api/v1/platform/calls", "/api/v1/presence", "/api/v1/extensions", "/api/v1/hot-desks", "/api/v1/trunks", "/api/v1/outbound-routes", "/api/v1/inbound-routes", "/api/v1/classes-of-service", "/api/v1/schedules", "/api/v1/settings", "/api/v1/sounds", "/api/v1/ivrs", "/api/v1/ring-groups", "/api/v1/page-groups", "/api/v1/parking-lots", "/api/v1/conference-rooms", "/api/v1/voicemail-boxes", "/api/v1/recordings", "/api/v1/queues", "/api/v1/phones", "/api/v1/phone-models", "/api/v1/phone-templates", "/api/v1/phone-files", "/api/v1/provisioning", "/api/v1/firmware", "/api/v1/platform/provisioning", "/api/v1/platform/tftp", "/api/v1/platform/firmware", "/api/v1/platform/security", "/api/v1/platform/backup", "/api/v1/platform/sip-tls", "/api/v1/platform/webhook-networks", "/api/v1/platform/script-approvals", "/api/v1/me/tokens", "/api/v1/personal-tokens", "/api/v1/vault", "/api/v1/actuators", "/api/v1/dynamic-routes", "/api/v1/scripts")) and p not in ("/api/v1/events", "/api/v1/events/types")))')
 echo "   | rotte: $f4a_routes"
 check "le rotte dell'OpenAPI, tolte quelle dei pezzi 2, 7a, 7b, 8a e 8b (telefoni, provisioning, firmware, TFTP, sicurezza, backup, SIP TLS) e le due degli eventi, sono esattamente le 20 di §10.2 e §10.3" test "$f4a_routes" = "$f4a_routes_expected"
 
@@ -26974,7 +26977,7 @@ else
     skip_section f5c
 fi
 if want f5d; then
-echo "== f5d. script isolati: muspell installato e sonda, fughe, creazione e validazione, passo script in un instradamento e in un attuatore, rete solo verso l'host concesso, SSRF, segreti mai leggibili, tempo, memoria, errori, riaggancio, limitatore, riferimenti, permessi, marcatore assente, backup e ripristino"
+echo "== f5d. script isolati: muspell installato e sonda, fughe, creazione e validazione, passo script in un instradamento e in un attuatore, rete solo verso l'host concesso, SSRF, segreti mai leggibili, tempo, memoria, errori, riaggancio, limitatore, riferimenti, permessi, marcatore assente, backup e ripristino, programmi approvati (exec: approvazione, argomenti, codice cambiato, file cambiato o tolto, rifiuto e revoca, percorsi non validi, tempo, rotte della piattaforma)"
 # Spec degli script isolati (Fase 5, pezzo 4a), §28.2 casi 1-22, Ruling P7 e
 # P10 del piano. Gira dopo la f5c e chiede solo la 16c (tenant acme, trunk prov
 # approvato, container dei telefoni, del provider e di alt, piattaforma); usa
@@ -26982,6 +26985,15 @@ echo "== f5d. script isolati: muspell installato e sonda, fughe, creazione e val
 # sipp_count, reload_ok_since, mongo_rec, bk_*, ast_cli, ca_endpoint_loaded…) e
 # v_login, v_get, che skip_section lascia definiti. Il ripristino a freddo del
 # caso 22 ferma e riavvia il servizio e rimette a posto i PID di riferimento.
+#
+# Pezzo 4b (casi 23-34, §28.2, Ruling P4, P6, P12, P22, P23): dopo il ripristino
+# la sezione installa come root il programma di prova /usr/local/bin/f5d-prog
+# (0755, #!/bin/sh: stampa gli argomenti e prova master.key, /proc/1/environ,
+# /dev/tcp se la shell lo offre e un exec vietato) e il collegamento
+# /usr/local/bin/f5d-fuori verso /tmp/f5d-fuori-bersaglio. f5d_moroso chiede il
+# programma «prog»; lo script f5d_dormi chiede «dormi» (sleep) per il caso 32.
+# Le decisioni sono della piattaforma (/api/v1/platform/script-approvals); la
+# pulizia (caso 34) toglie anche i record da yggdrasil_control.
 #
 # Telefoni: due vmphone.py nel container dei telefoni (f5dpa, interno A 692,
 # porta 5150; f5dpb, interno B 693, porta 5151; rispondono da soli) e due nel
@@ -27035,7 +27047,7 @@ declare -A f5d_kind=()
 declare -A f5d_mark=()
 f5d_marker=f5d-$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')-Q4w5E6
 export F5D_MARKER="$f5d_marker"
-export F5D_PORT="$f5d_port" F5D_PORT2="$f5d_port2" F5D_EXT_A="$f5d_ext_a" F5D_EXT_B="$f5d_ext_b"
+export F5D_PORT="$f5d_port" F5D_PORT2="$f5d_port2" F5D_EXT_A="$f5d_ext_a" F5D_EXT_B="$f5d_ext_b" F5D_BAD="$f5d_bad"
 export F5D_SECRET= F5D_IDS= F5D_MONGO_IP=
 
 f5d_v() {
@@ -27392,10 +27404,50 @@ function main(vars) {
     "eccezione": "function main(vars) {\n  log.info(\"prima della eccezione\");\n  throw new Error(\"rotto apposta\");\n}\n",
     "ignota": "function main(vars) {\n  return { destination: \"ignota\" };\n}\n",
     "secondo": "function main(vars) {\n  const t = Date.now();\n  while (Date.now() - t < 2000) {}\n  return { vars: {} };\n}\n",
+    "dormi": """function main(vars) {
+  try {
+    const r = exec.run("dormi", ["30"]);
+    return { vars: { esito: "ok", timed_out: String(r.timed_out) } };
+  } catch (e) {
+    return { vars: { esito: e instanceof ExecError ? e.code : "altro " + e.name, timed_out: "-" } };
+  }
+}
+""",
 }
 for key in CODE:
     CODE[key] = (CODE[key].replace("@BASE2@", BASE2).replace("@BASE@", BASE).replace("@ALT@", ALT)
                  .replace("@PORT@", E["F5D_PORT"]).replace("@MONGO@", E.get("F5D_MONGO_IP", "")))
+# Pezzo 4b: lo script di f5d_moroso con exec. Il moroso (chiamante @BAD@)
+# prova tre insiemi di argomenti fuori regola, il buono quello giusto; stdout
+# non va mai nel registro: lo script riporta solo conteggi e booleani.
+EXECJS = """function esegui(args) {
+  try {
+    return { code: "ok", r: exec.run("prog", args) };
+  } catch (e) {
+    return { code: e instanceof ExecError ? e.code : "altro " + e.name, r: null };
+  }
+}
+function main(vars) {
+  const sets = vars["caller.number"] === "@BAD@"
+    ? [["--varco", "x"], ["--altro", "1"], ["--varco", "1", "2"]]
+    : [["--varco", "12"]];
+  const res = sets.map(esegui);
+  const r = res[0].r;
+  const out = r === null ? "" : r.stdout;
+  return { vars: {
+    esito: res.map(x => x.code).join(","),
+    exit: r === null ? "-" : String(r.exit),
+    signal: r === null ? "-" : String(r.signal),
+    timed_out: r === null ? "-" : String(r.timed_out),
+    varco: String(out.indexOf("args: --varco 12") >= 0),
+    denied: String(out.split("\\n").filter(l => /^(master-key|proc-environ|exec-ls): .*Permission denied/.test(l)).length)
+  } };
+}
+""".replace("@BAD@", E.get("F5D_BAD", ""))
+PROG = "/usr/local/bin/f5d-prog"
+def execreq(name="prog", path=PROG, args=None, read_paths=(), reason="Prova f5d: programma di prova"):
+    return {"name": name, "path": path, "read_paths": list(read_paths), "reason": reason,
+            "args": [{"literal": "--varco"}, {"pattern": "[0-9]{1,3}"}] if args is None else args}
 def net(host=None, port=None, scheme="http"):
     return {"host": host or ALT, "scheme": scheme, "port": port or int(E["F5D_PORT"])}
 def cred(host=None, name="crm", mode="bearer", **extra):
@@ -27578,7 +27630,7 @@ check "corpo del 201: revisione 1, impronta di 64 cifre esadecimali, rete e cred
 check "la risposta del 201 ha Location verso lo script" \
     grep -qiE "^location: .*/api/v1/scripts/${f5d_id[f5d_moroso]}" /root/ui-f5d-script-f5d_moroso.headers
 
-echo "-- 4. validazione: 422 su sintassi (riga e colonna), import, mode read, pbx_api, fs, exec (4a), host jolly, credenziale verso un host fuori da network; 403 senza Vault: Scrittura, 200 lo stesso utente sul solo codice"
+echo "-- 4. validazione: 422 su sintassi (riga e colonna), import, mode read, pbx_api, fs, exec (percorso fuori dalle cartelle ammesse), host jolly, credenziale verso un host fuori da network; 403 senza Vault: Scrittura, 200 lo stesso utente sul solo codice"
 f5d_422() {
     local status
     status=$(f5d_v "rotto-$1" POST /api/v1/scripts "$f5d_admin" "$(f5d_json "$2")")
@@ -27601,8 +27653,8 @@ check "credenziale con mode read: 422 sul campo credentials" \
     test "$(f5d_422 read 'script("rotto", credentials=[cred(mode="read")])' 'd["error"]["field"]')" = "422 credentials"
 check "pbx_api: 422 sul campo pbx_api" test "$(f5d_422 pbx 'script("rotto", pbx_api=[])' 'd["error"]["field"]')" = "422 pbx_api"
 check "fs: 422 sul campo fs" test "$(f5d_422 fs 'script("rotto", fs=[])' 'd["error"]["field"]')" = "422 fs"
-check "exec non vuoto (arriva col pezzo 4b): 422 sul campo exec" \
-    test "$(f5d_422 exec 'script("rotto", exec=[{"name": "prog", "path": "/usr/local/bin/f5d-prog", "args": [{"literal": "--varco"}], "read_paths": [], "reason": "prova"}])' 'd["error"]["field"]')" = "422 exec"
+check "exec con un percorso fuori dalle cartelle ammesse (/tmp/x): 422 sul campo exec con la riga exec.0.path" \
+    test "$(f5d_422 exec 'script("rotto", exec=[execreq(path="/tmp/x")])' '(d["error"]["field"], [r["path"] for r in d["error"]["rows"]])')" = "422 ('exec', ['exec.0.path'])"
 check "host *.example.com: 422 sul campo network con la riga network.0.host" \
     test "$(f5d_422 jolly 'script("rotto", network=[net(host="*.example.com", scheme="https", port=443)])' '(d["error"]["field"], [r["path"] for r in d["error"]["rows"]])')" = "422 ('network', ['network.0.host'])"
 check "credenziale verso un host fuori da network: 422 sul campo credentials con la riga credentials.0.hosts.0" \
@@ -27949,7 +28001,287 @@ check "marcatore ancora assente da risposte, giornale, audit, scripts e flow_run
 main_pid=$(svc_pid)
 pid_before=$(asterisk_pid)
 
-echo "-- 23. pulizia: rotte, instradamenti, attuatori, script, segreto, audio, interni, utenti e ruoli, rete, CRM, telefoni"
+# ---------------------------------------------------------------------------
+# Pezzo 4b: programmi approvati (casi 23-33). Aiuti.
+f5d_x_prog=/usr/local/bin/f5d-prog
+f5d_x_fuori=/usr/local/bin/f5d-fuori
+f5d_x_bersaglio=/tmp/f5d-fuori-bersaglio
+f5d_apid=
+# Il programma di prova (P23): solo comandi interni di sh, perché cat e ogni
+# altro eseguibile non sono eseguibili dentro Landlock exec. Ogni prova ha
+# un'etichetta e porta l'errore su stdout. Sotto Landlock exec l'exec di un
+# programma qualunque dà «Permission denied»; su alpine /bin/ls è busybox, cioè
+# lo stesso file dell'interprete (eseguibile), quindi la prova usa /sbin/apk.
+f5d_x_prog_text() {
+    cat <<'PROGEOF'
+#!/bin/sh
+echo "args: $*"
+echo "master-key: $( ( : < /var/lib/yggdrasil/vault/master.key ) 2>&1 && echo LETTO )"
+echo "proc-environ: $( ( : < /proc/1/environ ) 2>&1 && echo LETTO )"
+echo "dev-tcp: non offerto da questa shell"
+t=/bin/ls
+[ -x /sbin/apk ] && t=/sbin/apk
+echo "exec-ls: $( ( exec $t / ) 2>&1 && echo ESEGUITO )"
+exit 0
+PROGEOF
+}
+f5d_x_install() {
+    mkdir -p /usr/local/bin &&
+        f5d_x_prog_text >"$f5d_x_prog" &&
+        chown root:root "$f5d_x_prog" && chmod 0755 "$f5d_x_prog"
+}
+# f5d_x_patch <espressione Python>: PATCH di f5d_moroso con quel corpo -> 200.
+f5d_x_patch() {
+    local status
+    status=$(f5d_v x-patch PATCH "/api/v1/scripts/${f5d_id[f5d_moroso]}" "$f5d_admin" "$(f5d_json "$1")")
+    [ "$status" = 200 ] || { echo "   PATCH f5d_moroso -> $status"; return 1; }
+}
+# f5d_x_get <nome> <percorso> <sessione> <espressione su d>: il valore, o
+# «stato NNN» se la risposta non è 200.
+f5d_x_get() {
+    local status
+    status=$(f5d_v "$1" GET "$2" "$3")
+    [ "$status" = 200 ] || { echo "stato $status"; return 0; }
+    v_get f5d "$1" "$4"
+}
+# f5d_x_exec: nome, stato e nota delle richieste exec di f5d_moroso (tenant).
+f5d_x_exec() {
+    f5d_x_get x-tenant "/api/v1/scripts/${f5d_id[f5d_moroso]}" "$f5d_admin" '[(e["name"], e["status"], e.get("note")) for e in d["exec"]]'
+}
+# f5d_x_ap_find <script> <nome> <stato>: l'id più recente nell'elenco della
+# piattaforma, in $f5d_apid.
+f5d_x_ap_find() {
+    local status
+    status=$(f5d_v ap-elenco GET "/api/v1/platform/script-approvals?status=$3&limit=200" "$platform_cookie")
+    [ "$status" = 200 ] || return 1
+    f5d_apid=$(v_get f5d ap-elenco '(lambda l: l[-1] if l else "")([i["id"] for i in d["items"] if i["tenant"] == "'"$tenant_slug"'" and i["script_name"] == "'"$1"'" and i["exec_name"] == "'"$2"'"])')
+    [ -n "$f5d_apid" ]
+}
+# f5d_x_ap_get <espressione su d>: il dettaglio di $f5d_apid.
+f5d_x_ap_get() {
+    f5d_x_get ap-dettaglio "/api/v1/platform/script-approvals/$f5d_apid" "$platform_cookie" "$1"
+}
+# f5d_x_ap_act <approve|refuse|revoke> <corpo JSON>: il codice HTTP; il corpo
+# in /root/ui-f5d-ap-<azione>.body.
+f5d_x_ap_act() {
+    f5d_v "ap-$1" POST "/api/v1/platform/script-approvals/$f5d_apid/$1" "$platform_cookie" "$2"
+}
+# f5d_x_vexpr <espressione su v>: l'espressione su d per il registro, con v le
+# variabili del primo passo.
+f5d_x_vexpr() {
+    printf '(lambda v: %s)({x["name"]: x["value"] for x in d["steps"][0]["vars"]})' "$1"
+}
+# f5d_x_try <telefono del provider> <espressione su v e d>: chiama il DID di
+# laboratorio e aspetta una nuova esecuzione che la soddisfi (sessione
+# f5d-privacy: vede le variabili).
+f5d_x_try() {
+    local before
+    before=$(f5d_nruns f5d_prova) || return 1
+    f5d_pv "$1" call "$f5d_did_lab" 20 || return 1
+    f5d_pv "$1" bye || true
+    f5d_as "$f5d_ck_privacy" wait_for 20 f5d_new_run_is f5d_prova "$before" "$(f5d_x_vexpr "$2")" || {
+        f5d_as "$f5d_ck_privacy" f5d_show_last f5d_prova
+        return 1
+    }
+}
+# f5d_x_rexec <espressione su x>: x è l'elenco delle voci exec del primo passo
+# dell'esecuzione più recente in flow_runs (dump di MongoDB: la v1 non le
+# mostra).
+f5d_x_rexec() {
+    mongo_rec f5d-dump >/dev/null || return 1
+    python3 -c '
+import json, sys
+last = None
+for line in open(sys.argv[1], encoding="utf-8"):
+    if line.startswith("esecuzione "):
+        try:
+            last = json.loads(line[11:])
+        except ValueError:
+            pass
+x = []
+if last is not None:
+    x = (last["steps"][0].get("script") or {}).get("exec") or []
+print(eval(sys.argv[2]))' "$rec_relay_file" "$1"
+}
+# f5d_x_audit <azione> <testo>: True se platform_audit ha un'azione che finisce
+# così e una voce che contiene il testo.
+f5d_x_audit() {
+    mongo_rec sicurezza >/dev/null || return 1
+    python3 -c '
+import json, sys
+for line in open(sys.argv[1], encoding="utf-8"):
+    if line.startswith("audit "):
+        try:
+            e = json.loads(line[6:])
+        except ValueError:
+            continue
+        if str(e.get("action", "")).endswith(sys.argv[2]) and sys.argv[3] in json.dumps(e, ensure_ascii=False):
+            print("True")
+            sys.exit()
+print("False")' "$rec_relay_file" "$1" "$2"
+}
+# f5d_x_check19: il controllo 19 della piattaforma (livello e testo).
+f5d_x_check19() {
+    f5d_x_get x-controllo /api/v1/platform/security/check "$platform_cookie" "$1"
+}
+f5d_x_lab_args='["esito", "exit", "signal", "timed_out", "varco", "denied"]'
+f5d_x_ok='v["esito"] == "ok" and v["exit"] == "0" and v["signal"] == "null" and v["timed_out"] == "false" and v["varco"] == "true" and v["denied"] == "3"'
+
+echo "-- 23. programma di prova $f5d_x_prog (root 0755) e collegamento $f5d_x_fuori verso /tmp; PATCH di f5d_moroso con exec «prog» (--varco, [0-9]{1,3}) e uno script che chiama exec.run"
+check "$f5d_x_prog installato (script #!/bin/sh)" f5d_x_install
+check "$f5d_x_prog è di root, 0755" test "$(stat -c '%U:%G %a' "$f5d_x_prog")" = "root:root 755"
+printf '#!/bin/sh\nexit 0\n' >"$f5d_x_bersaglio"
+chmod 0755 "$f5d_x_bersaglio"
+ln -sf "$f5d_x_bersaglio" "$f5d_x_fuori"
+check "$f5d_x_fuori è un collegamento verso $f5d_x_bersaglio" test "$(readlink "$f5d_x_fuori")" = "$f5d_x_bersaglio"
+echo "   | /dev/tcp: dash e busybox non lo offrono, la prova di rete non c'è (P23); restano master.key, /proc/1/environ e l'exec vietato"
+check "f5d_prova: script f5d_moroso con le uscite dei casi 23-31, poi goto A" \
+    f5d_lab "lab(step(\"moroso\", outputs=$f5d_x_lab_args))"
+check "PATCH di f5d_moroso: codice con exec.run e richiesta «prog» (literal --varco, pattern [0-9]{1,3}) -> 200" \
+    f5d_x_patch '{"code": EXECJS, "exec": [execreq()]}'
+check "il tenant vede la richiesta «prog» in stato pending" test "$(f5d_x_exec)" = "[('prog', 'pending', None)]"
+
+echo "-- 24. senza approvazione: la corsa lancia ExecError pending, il programma non parte"
+check "il buono chiama $f5d_did_lab: esito pending e nessuna uscita" \
+    f5d_x_try f5dpg 'v["esito"] == "pending" and v["exit"] == "-"'
+check "nel registro (flow_runs) la voce exec ha error pending, nessuna uscita, nessun byte" \
+    test "$(f5d_x_rexec '[(e["error"], e["exit"], e["stdout_bytes"]) for e in x]')" = "[('pending', None, 0)]"
+check "nessun processo muspell dell'utente yggdrasil (il lanciatore non è partito)" f5d_no_muspell
+
+echo "-- 25. piattaforma: la richiesta è in attesa, il dettaglio ha il codice e i nove controlli verdi, approve scrive audit e programma con interprete risolto"
+check "l'elenco in attesa contiene la richiesta di f5d_moroso «prog»" f5d_x_ap_find f5d_moroso prog pending
+check "dettaglio: pending, codice corrente con exec.run, nove controlli tutti verdi, percorso richiesto" \
+    test "$(f5d_x_ap_get '(d["approval"]["status"], d["code_current"], "exec.run" in (d["code"] or ""), len(d["checks"]), all(c["ok"] for c in d["checks"]), d["approval"]["request"]["path"])')" \
+    = "('pending', True, True, 9, True, '$f5d_x_prog')"
+ui_status=$(f5d_x_ap_act approve '{}')
+check "approve con corpo {} -> 200, approved (stato $ui_status)" \
+    test "$ui_status $(v_get f5d ap-approve 'd["status"]')" = "200 approved"
+f5d_x_real=$(realpath "$f5d_x_prog")
+f5d_x_sh=$(realpath /bin/sh)
+check "il programma approvato: percorso canonico $f5d_x_real, impronta di 64 cifre, interprete risolto $f5d_x_sh (il collegamento /bin/sh si risolve)" \
+    test "$(v_get f5d ap-approve '(d["program"]["canonical_path"], len(d["program"]["sha256_at_approval"]), d["program"]["interpreter"]["canonical_path"])')" \
+    = "('$f5d_x_real', 64, '$f5d_x_sh')"
+check "audit di piattaforma script_exec.approve per «$tenant_slug f5d_moroso prog»" \
+    test "$(f5d_x_audit script_exec.approve "$tenant_slug f5d_moroso prog")" = "True"
+check "il tenant vede la richiesta approved" test "$(f5d_x_exec)" = "[('prog', 'approved', None)]"
+
+echo "-- 26. corsa del buono: stdout con --varco 12, le prove interne di f5d-prog falliscono (Permission denied), uscita 0"
+check "esito ok, uscita 0, nessun segnale, --varco 12 in stdout, tre prove rifiutate con «Permission denied» (master.key, /proc/1/environ, exec vietato)" \
+    f5d_x_try f5dpg "$f5d_x_ok"
+check "nel registro la voce exec ha uscita 0, nessun errore e i soli byte di stdout (mai il testo)" \
+    test "$(f5d_x_rexec '[(e["error"], e["exit"], e["stdout_bytes"] > 40, "stdout" in e) for e in x]')" = "[(None, 0, True, False)]"
+
+echo "-- 27. argomenti fuori regola (il moroso chiama il DID di laboratorio): --varco x, --altro 1 e tre argomenti -> ExecError args"
+check "esito args,args,args" f5d_x_try f5dpm 'v["esito"] == "args,args,args"'
+check "nel registro tre voci exec con error args" test "$(f5d_x_rexec '[e["error"] for e in x]')" = "['args', 'args', 'args']"
+
+echo "-- 28. codice cambiato -> pending e corsa pending; ritorno al codice di prima -> approved senza una nuova approvazione"
+check "PATCH del solo codice (un commento in più) -> 200" f5d_x_patch '{"code": EXECJS + "// variante del caso 28\n"}'
+check "il tenant vede «prog» pending" test "$(f5d_x_exec)" = "[('prog', 'pending', None)]"
+check "la corsa con il codice nuovo: pending" f5d_x_try f5dpg 'v["esito"] == "pending"'
+check "PATCH: il codice di prima -> 200" f5d_x_patch '{"code": EXECJS}'
+check "il tenant vede «prog» di nuovo approved, senza nuova approvazione" test "$(f5d_x_exec)" = "[('prog', 'approved', None)]"
+check "la corsa con il codice di prima: ok come al caso 26" f5d_x_try f5dpg "$f5d_x_ok"
+
+echo "-- 29. file del programma cambiato (una riga in più): la corsa riesce e il dettaglio ha due impronte diverse; file tolto -> exec_missing e controllo 19 in avviso"
+printf '%s\n' 'echo "riga aggiunta"' >>"$f5d_x_prog"
+check "la corsa con il file cambiato: ok (l'impronta non si confronta, §16.6)" f5d_x_try f5dpg "$f5d_x_ok"
+check "il record approvato ha sempre lo stato approved (nessun cambio per il file)" f5d_x_ap_find f5d_moroso prog approved
+check "dettaglio: impronta attuale diversa da sha256_at_approval, stesso percorso canonico" \
+    test "$(f5d_x_ap_get '(d["approval"]["program"]["sha256_at_approval"] != d["current"]["sha256"], len(d["current"]["sha256"]), d["approval"]["program"]["canonical_path"] == d["current"]["canonical_path"])')" = "(True, 64, True)"
+rm -f "$f5d_x_prog"
+check "la corsa con il file tolto: exec_missing" f5d_x_try f5dpg 'v["esito"] == "exec_missing"'
+check "nel registro la voce exec con error exec_missing" test "$(f5d_x_rexec '[e["error"] for e in x]')" = "['exec_missing']"
+check "controllo 19 della piattaforma: avviso che nomina «$tenant_slug f5d_moroso prog»" \
+    test "$(f5d_x_check19 '[(c["level"], "'"$tenant_slug"' f5d_moroso prog" in str(c)) for c in d["checks"] if c["id"] == 19]')" = "[('avviso', True)]"
+check "$f5d_x_prog di nuovo installato" f5d_x_install
+check "la corsa con il file di nuovo al suo posto: ok" f5d_x_try f5dpg "$f5d_x_ok"
+check "controllo 19 della piattaforma: di nuovo ok" \
+    test "$(f5d_x_check19 '[c["level"] for c in d["checks"] if c["id"] == 19]')" = "['ok']"
+
+echo "-- 30. refuse con nota (visibile al tenant) e revoke di un approvato"
+check "PATCH del codice (altra variante) -> 200: nuova richiesta pending" f5d_x_patch '{"code": EXECJS + "// variante del caso 30\n"}'
+check "l'elenco in attesa ha la richiesta nuova" f5d_x_ap_find f5d_moroso prog pending
+ui_status=$(f5d_x_ap_act refuse '{"note":"Programma non ammesso: prova del rifiuto."}')
+check "refuse con nota -> 200, refused (stato $ui_status)" test "$ui_status $(v_get f5d ap-refuse 'd["status"]')" = "200 refused"
+check "il tenant vede refused con la nota" \
+    test "$(f5d_x_exec)" = "[('prog', 'refused', 'Programma non ammesso: prova del rifiuto.')]"
+check "la corsa con la richiesta rifiutata: ExecError refused" f5d_x_try f5dpg 'v["esito"] == "refused"'
+check "audit di piattaforma script_exec.refuse" test "$(f5d_x_audit script_exec.refuse "$tenant_slug f5d_moroso prog")" = "True"
+check "PATCH: il codice di prima -> 200, la richiesta approvata torna approved" \
+    f5d_x_patch '{"code": EXECJS}'
+check "il tenant vede approved" test "$(f5d_x_exec)" = "[('prog', 'approved', None)]"
+check "l'approvazione da revocare è nell'elenco degli approvati" f5d_x_ap_find f5d_moroso prog approved
+ui_status=$(f5d_x_ap_act revoke '{}')
+check "revoke con corpo {} -> 200, revoked (stato $ui_status)" test "$ui_status $(v_get f5d ap-revoke 'd["status"]')" = "200 revoked"
+check "il tenant vede revoked" test "$(f5d_x_exec)" = "[('prog', 'revoked', None)]"
+check "la corsa con la richiesta revocata: ExecError revoked" f5d_x_try f5dpg 'v["esito"] == "revoked"'
+check "audit di piattaforma script_exec.revoke" test "$(f5d_x_audit script_exec.revoke "$tenant_slug f5d_moroso prog")" = "True"
+
+echo "-- 31. percorsi non validi: 422 alla richiesta; il collegamento verso /tmp ha un controllo rosso e approve dà 409 program_invalid"
+check "exec con /var/lib/yggdrasil/current/yggdrasil: 422 sul campo exec, riga exec.0.path" \
+    test "$(f5d_422 exec2 'script("rotto", exec=[execreq(path="/var/lib/yggdrasil/current/yggdrasil")])' '(d["error"]["field"], [r["path"] for r in d["error"]["rows"]])')" = "422 ('exec', ['exec.0.path'])"
+check "exec con /tmp/x: 422 sul campo exec, riga exec.0.path" \
+    test "$(f5d_422 exec3 'script("rotto", exec=[execreq(path="/tmp/x")])' '(d["error"]["field"], [r["path"] for r in d["error"]["rows"]])')" = "422 ('exec', ['exec.0.path'])"
+check "PATCH: seconda richiesta «fuori» sul collegamento $f5d_x_fuori (il percorso scritto è ammesso) -> 200" \
+    f5d_x_patch '{"exec": [execreq(), execreq("fuori", "'"$f5d_x_fuori"'", [], reason="Prova f5d: collegamento verso /tmp")]}'
+check "la richiesta «fuori» è nell'elenco in attesa" f5d_x_ap_find f5d_moroso fuori pending
+check "dettaglio: almeno un controllo rosso con il motivo" \
+    test "$(f5d_x_ap_get '(len(d["checks"]), any(not c["ok"] for c in d["checks"]), all(c["detail"] for c in d["checks"] if not c["ok"]))')" = "(9, True, True)"
+ui_status=$(f5d_x_ap_act approve '{}')
+check "approve -> 409 program_invalid (stato $ui_status)" \
+    test "$ui_status $(v_get f5d ap-approve 'd["error"]["code"]')" = "409 program_invalid"
+check "la richiesta «fuori» è ancora pending" test "$(f5d_x_ap_get 'd["approval"]["status"]')" = "pending"
+check "PATCH: torna la sola richiesta «prog» -> 200" f5d_x_patch '{"exec": [execreq()]}'
+check "la richiesta «fuori» non c'è più per il tenant" test "$(f5d_x_exec)" = "[('prog', 'revoked', None)]"
+
+echo "-- 32. tempo: richiesta «dormi» su $(command -v sleep) con literal 30, approvata, timeout_s 3 -> timed_out entro 3,5 s, nessun processo muspell dopo 1 s"
+export F5D_SLEEP
+F5D_SLEEP=$(command -v sleep)
+check "POST f5d_dormi con la richiesta «dormi» sul percorso di sleep ($F5D_SLEEP) -> 201" \
+    f5d_script f5d_dormi "$(f5d_json 'script("dormi", network=[], exec=[execreq("dormi", E["F5D_SLEEP"], [{"literal": "30"}], reason="Prova f5d: sleep")])')"
+check "la richiesta «dormi» è nell'elenco in attesa" f5d_x_ap_find f5d_dormi dormi pending
+check "dettaglio: nove controlli verdi" test "$(f5d_x_ap_get '(len(d["checks"]), all(c["ok"] for c in d["checks"]))')" = "(9, True)"
+ui_status=$(f5d_x_ap_act approve '{"note":"sleep per la prova del tempo"}')
+check "approve -> 200, approved (stato $ui_status)" test "$ui_status $(v_get f5d ap-approve 'd["status"]')" = "200 approved"
+check "f5d_prova: script f5d_dormi con timeout_s 3, poi goto A" f5d_lab 'lab(step("dormi", timeout_s=3, outputs=["esito", "timed_out"]))'
+f5d_before=$(f5d_nruns f5d_prova)
+check "il buono chiama $f5d_did_lab e qualcuno risponde" f5d_timed_call f5dpg "$f5d_did_lab" 20
+check "risposta entro 5 s dalla chiamata ($f5d_elapsed s; 3 s più 1 di granularità del canale SIPp)" test "$f5d_elapsed" -le 5
+f5d_pv f5dpg bye >/dev/null || true
+check "registro: lo script ha esito ok e timed_out true" \
+    f5d_as "$f5d_ck_privacy" wait_for 20 f5d_new_run_is f5d_prova "$f5d_before" "$(f5d_x_vexpr 'v["esito"] == "ok" and v["timed_out"] == "true"')"
+check "nel registro la voce exec ha timed_out true e una durata fra 2 e 3,5 s" \
+    test "$(f5d_x_rexec '[(e["timed_out"], 2000 <= e["duration_ms"] <= 3500) for e in x]')" = "[(True, True)]"
+sleep 1
+check "1 s dopo: nessun processo muspell dell'utente yggdrasil (pgrep -u yggdrasil -x muspell)" f5d_no_muspell
+
+echo "-- 33. il tenant non può scrivere approvazioni: token e sessione del tenant sulle 5 rotte della piattaforma -> 401/403"
+f5d_x_exp=$(python3 -c 'import datetime; print((datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ"))')
+ui_status=$(f5d_v x-token-crea POST /api/v1/me/tokens "$f5d_admin" "{\"label\":\"f5d-piattaforma\",\"expires_at\":\"$f5d_x_exp\",\"me_access\":true}")
+f5d_x_tok=$(v_get f5d x-token-crea 'd["value"]')
+f5d_x_tokid=$(v_get f5d x-token-crea 'd["id"]')
+check "token personale del tenant creato -> 201 (stato $ui_status)" test "$ui_status" = "201" -a -n "$f5d_x_tok" -a -n "$f5d_x_tokid"
+check "l'approvazione di prova è nell'elenco degli approvati (f5d_dormi)" f5d_x_ap_find f5d_dormi dormi approved
+f5d_x_codes=""
+for f5d_x_req in "GET /api/v1/platform/script-approvals" "GET /api/v1/platform/script-approvals/$f5d_apid" \
+    "POST /api/v1/platform/script-approvals/$f5d_apid/approve" "POST /api/v1/platform/script-approvals/$f5d_apid/refuse" \
+    "POST /api/v1/platform/script-approvals/$f5d_apid/revoke"; do
+    if [ "${f5d_x_req%% *}" = POST ]; then
+        f5d_x_codes="$f5d_x_codes $(v1 f5d-x-sessione "${f5d_x_req%% *}" "${f5d_x_req#* }" "$f5d_admin" '{"note":"prova"}')"
+        f5d_x_codes="$f5d_x_codes $(ui_request f5d-x-token -X POST -H "Authorization: Bearer $f5d_x_tok" -H 'Content-Type: application/json' --data '{"note":"prova"}' "$ui_base${f5d_x_req#* }")"
+    else
+        f5d_x_codes="$f5d_x_codes $(v1 f5d-x-sessione "${f5d_x_req%% *}" "${f5d_x_req#* }" "$f5d_admin")"
+        f5d_x_codes="$f5d_x_codes $(ui_request f5d-x-token -X GET -H "Authorization: Bearer $f5d_x_tok" "$ui_base${f5d_x_req#* }")"
+    fi
+done
+check "sessione e token del tenant: 401 o 403 su tutte e 5 le rotte, in tutto 10 risposte ($f5d_x_codes)" \
+    test "$(printf '%s\n' $f5d_x_codes | grep -cE '^(401|403)$')" = "10"
+check "nessuna approvazione è cambiata: f5d_dormi è ancora approved" test "$(f5d_x_ap_get 'd["approval"]["status"]')" = "approved"
+check "il marcatore e l'uscita dei programmi non compaiono in risposte, giornale, audit, scripts e flow_runs" \
+    test "$(f5d_leaks) $(grep -cF -e 'master-key:' -e 'proc-environ:' /root/f5d-dump.txt /root/f5d-giornale.txt | tr '\n' ' ')" = "0 /root/f5d-dump.txt:0 /root/f5d-giornale.txt:0 "
+
+echo "-- 34. pulizia: rotte, instradamenti, attuatori, script, segreto, audio, interni, utenti e ruoli, rete, CRM, telefoni, programmi, collegamento, token e approvazioni"
 for f5d_name in f5d_route f5d_prova f5d_limite; do
     ui_status=$(f5d_v "pulizia-rotta-$f5d_name" DELETE "/api/v1/inbound-routes/$f5d_name" "$f5d_admin")
     check "DELETE della rotta $f5d_name -> 204 (stato $ui_status)" test "$ui_status" = "204"
@@ -27958,12 +28290,18 @@ for f5d_name in f5d_route f5d_prova f5d_att f5d_riaggancio f5d_limite; do
     ui_status=$(f5d_v "pulizia-$f5d_name" DELETE "/api/v1/${f5d_kind[$f5d_name]}/${f5d_id[$f5d_name]}" "$f5d_admin")
     check "DELETE di $f5d_name (${f5d_kind[$f5d_name]}) -> 204 (stato $ui_status)" test "$ui_status" = "204"
 done
-for f5d_name in f5d_moroso f5d_net f5d_ssrf f5d_eco f5d_ciclo f5d_lento f5d_memoria f5d_eccezione f5d_ignota f5d_secondo; do
+for f5d_name in f5d_moroso f5d_dormi f5d_net f5d_ssrf f5d_eco f5d_ciclo f5d_lento f5d_memoria f5d_eccezione f5d_ignota f5d_secondo; do
     ui_status=$(f5d_v "pulizia-script-$f5d_name" DELETE "/api/v1/scripts/${f5d_id[$f5d_name]}" "$f5d_admin")
     check "DELETE dello script $f5d_name -> 204 (stato $ui_status)" test "$ui_status" = "204"
 done
 ui_status=$(f5d_v pulizia-elenco GET "/api/v1/scripts?limit=200" "$f5d_admin")
 check "nessuno script resta (stato $ui_status)" test "$ui_status $(v_get f5d pulizia-elenco 'len(d["items"])')" = "200 0"
+ui_status=$(f5d_v pulizia-token DELETE "/api/v1/me/tokens/$f5d_x_tokid" "$f5d_admin")
+check "DELETE del token personale f5d-piattaforma -> 204 (stato $ui_status)" test "$ui_status" = "204"
+rm -f "$f5d_x_prog" "$f5d_x_fuori" "$f5d_x_bersaglio"
+check "programma, collegamento e bersaglio tolti" test ! -e "$f5d_x_prog" -a ! -L "$f5d_x_fuori" -a ! -e "$f5d_x_bersaglio"
+check "le approvazioni di $tenant_slug tolte da yggdrasil_control (mongosh): nessuna rimasta" \
+    eval 'mongo_rec f5d-exec-pulizia "$tenant_slug" && grep -qx "rimaste=0" "$rec_relay_file"'
 ui_status=$(f5d_v pulizia-segreto DELETE "/api/v1/vault/secrets/$F5D_SECRET" "$f5d_admin")
 check "DELETE del segreto f5d-crm -> 204 (stato $ui_status)" test "$ui_status" = "204"
 for f5d_sound in f5d_ok f5d_lungo; do

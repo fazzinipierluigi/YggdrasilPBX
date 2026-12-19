@@ -671,6 +671,9 @@ print("tenant-beta-creato");
 # - f5d-dump (f5d, script isolati): le collezioni scripts e flow_runs e l audit
 #   di acme, un documento EJSON per riga ("script ", "esecuzione ", "voce "),
 #   dopo una riga di conteggi;
+# - f5d-exec-pulizia <tenant> (f5d, programmi approvati): toglie da
+#   yggdrasil_control le approvazioni script_exec_approvals del tenant (nessuna
+#   rotta le cancella) e scrive "rimaste=<quante>";
 # - fm-copia <numero> (16i): la copia dello stato «attivo» del follow-me
 #   (follow_me.active_copy) dell'interno di acme, "copia=true" o
 #   "copia=false" ("copia=assente" senza follow-me): la v1 dà lo stato di
@@ -1003,6 +1006,10 @@ if (op === "utenti") {
     script.forEach(e => print("script " + EJSON.stringify(e)));
     esecuzioni.forEach(e => print("esecuzione " + EJSON.stringify(e)));
     audit.forEach(e => print("voce " + EJSON.stringify(e)));
+} else if (op === "f5d-exec-pulizia") {
+    const approvals = conn.getDB("yggdrasil_control").script_exec_approvals;
+    approvals.deleteMany({tenant: arg});
+    print("rimaste=" + approvals.countDocuments({tenant: arg}));
 } else if (op === "elimina") {
     // Backup (16n): cancella tutte le collezioni del database <arg>, indici
     // compresi (il ruolo dell applicazione non ha dropDatabase, ma può
