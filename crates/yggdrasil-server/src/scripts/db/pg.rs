@@ -45,6 +45,7 @@ use tokio::task::JoinHandle;
 use tokio_postgres::config::SslMode;
 use tokio_postgres::tls::{ChannelBinding, NoTls, TlsConnect, TlsStream};
 use tokio_postgres::{CancelToken, Client, Row};
+use yggdrasil_sandbox::proto::DbRequest;
 
 use super::DbFail;
 use super::connect::{CheckedTarget, ConnectCtx, DbCode, TlsPlan, WireBudget, open_stream};
@@ -57,6 +58,108 @@ use crate::webhooks::net::DestinationPolicy;
 
 /// Tempo massimo per mandare un annullamento dopo un tempo scaduto.
 const CANCEL_WAIT: Duration = Duration::from_secs(1);
+
+// ------------------------------------------------- controllo transazioni ----
+
+/// Il testo dopo spazi, commenti (`-- …` fino a fine riga, `/* … */`
+/// annidati come in PostgreSQL) e parentesi aperte.
+fn skip_noise(mut sql: &str) -> &str {
+    loop {
+        let trimmed = sql.trim_start_matches(|c: char| c.is_whitespace() || c == '(');
+        if let Some(rest) = trimmed.strip_prefix("--") {
+            sql = rest.split_once('\n').map_or("", |(_, after)| after);
+        } else if trimmed.starts_with("/*") {
+            sql = after_block_comment(trimmed);
+        } else {
+            return trimmed;
+        }
+    }
+}
+
+/// Il testo dopo il commento `/* … */` in testa a `text`, con i commenti
+/// annidati; vuoto se il commento non si chiude.
+fn after_block_comment(text: &str) -> &str {
+    let bytes = text.as_bytes();
+    let mut depth = 0usize;
+    let mut at = 0;
+    while at + 1 < bytes.len() {
+        match (bytes[at], bytes[at + 1]) {
+            (b'/', b'*') => {
+                depth += 1;
+                at += 2;
+            }
+            (b'*', b'/') => {
+                depth -= 1;
+                at += 2;
+                if depth == 0 {
+                    return &text[at..];
+                }
+            }
+            _ => at += 1,
+        }
+    }
+    ""
+}
+
+/// La prima parola (lettere ASCII e `_`) dopo il rumore, in maiuscolo, e
+/// il resto del testo.
+fn next_word(sql: &str) -> (String, &str) {
+    let text = skip_noise(sql);
+    let end = text
+        .find(|c: char| !(c.is_ascii_alphabetic() || c == '_'))
+        .unwrap_or(text.len());
+    (text[..end].to_ascii_uppercase(), &text[end..])
+}
+
+/// Gli enunciati di controllo delle transazioni, rifiutati in `execute` e
+/// in `batch` prima di arrivare al server (le transazioni interattive sono
+/// fuori dalla spec, §18.1): `BEGIN`, `START`, `COMMIT`, `END`, `ROLLBACK`,
+/// `ABORT`, `SAVEPOINT`, `RELEASE`, `PREPARE TRANSACTION` (`COMMIT
+/// PREPARED` e `ROLLBACK PREPARED` cominciano con un verbo già vietato),
+/// `SET TRANSACTION`, `SET SESSION CHARACTERISTICS`.
+pub(crate) fn is_transaction_control(sql: &str) -> bool {
+    let (first, rest) = next_word(sql);
+    match first.as_str() {
+        "BEGIN" | "START" | "COMMIT" | "END" | "ROLLBACK" | "ABORT" | "SAVEPOINT" | "RELEASE" => {
+            true
+        }
+        "PREPARE" => next_word(rest).0 == "TRANSACTION",
+        "SET" => {
+            let (second, rest) = next_word(rest);
+            second == "TRANSACTION"
+                || (second == "SESSION" && next_word(rest).0 == "CHARACTERISTICS")
+        }
+        _ => false,
+    }
+}
+
+/// [`is_transaction_control`] per `execute` e per ogni enunciato di
+/// `batch` (con l'indice), prima dell'apertura e dell'audit.
+pub(crate) fn refuse_transaction_control_in(req: &DbRequest) -> Result<(), DbFail> {
+    match req {
+        DbRequest::Execute { sql, .. } => refuse_transaction_control(sql),
+        DbRequest::Batch { statements } => {
+            for (index, statement) in statements.iter().enumerate() {
+                refuse_transaction_control(&statement.sql).map_err(|mut fail| {
+                    fail.index = u32::try_from(index).ok();
+                    fail
+                })?;
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+fn refuse_transaction_control(sql: &str) -> Result<(), DbFail> {
+    if is_transaction_control(sql) {
+        Err(DbFail::invalid(
+            "controllo delle transazioni non ammesso: usa batch".to_string(),
+        ))
+    } else {
+        Ok(())
+    }
+}
 
 // ------------------------------------------------------------------ TLS ----
 
@@ -1072,6 +1175,7 @@ impl PgConn {
         sql: &str,
         params: &[Value],
     ) -> Result<(tokio_postgres::Statement, PgParamList), DbFail> {
+        refuse_transaction_control(sql)?;
         let budget = self.budget.clone();
         self.busy = true;
         let statement = self.client.prepare(sql).await;
@@ -1090,7 +1194,9 @@ impl PgConn {
         self.busy = true;
         let result = self.client.execute_raw(statement, params.0.iter()).await;
         self.busy = false;
-        result.map_err(|e| fail_of(&e, &self.budget))
+        let affected = result.map_err(|e| fail_of(&e, &self.budget));
+        self.ensure_no_transaction(&affected).await?;
+        affected
     }
 
     /// `batch` (§16.5): una transazione, `ROLLBACK` al primo errore con
@@ -1099,10 +1205,59 @@ impl PgConn {
         &mut self,
         statements: &[(&str, &[Value])],
     ) -> Result<Vec<u64>, DbFail> {
+        // Il mediatore rifiuta già il controllo delle transazioni; qui di
+        // nuovo, per ogni chiamante.
+        for (index, (sql, _)) in statements.iter().enumerate() {
+            refuse_transaction_control(sql).map_err(|mut fail| {
+                fail.index = u32::try_from(index).ok();
+                fail
+            })?;
+        }
         self.busy = true;
         let result = self.batch_inner(statements).await;
         self.busy = false;
+        self.ensure_no_transaction(&result).await?;
         result
+    }
+
+    /// Difesa in profondità dopo ogni scrittura: la sessione non deve
+    /// restare in un blocco di transazione. Il driver non espone lo stato di
+    /// `ReadyForQuery`: fuori da un blocco ogni enunciato è il primo della
+    /// sua transazione e `now()` coincide con `statement_timestamp()`. Un
+    /// blocco aperto (o abortito, l'interrogazione fallisce) → `ROLLBACK`,
+    /// connessione chiusa, `invalid_request`.
+    /// Dopo un errore di rete, TLS o tempo la connessione si chiude comunque
+    /// e quell'errore resta.
+    async fn ensure_no_transaction<T>(
+        &mut self,
+        outcome: &Result<T, DbFail>,
+    ) -> Result<(), DbFail> {
+        if let Err(fail) = outcome
+            && matches!(fail.code, DbCode::Network | DbCode::Tls | DbCode::Timeout)
+        {
+            return Ok(());
+        }
+        self.busy = true;
+        let open = self
+            .client
+            .simple_query("SELECT now() <> statement_timestamp()")
+            .await
+            .map(|messages| {
+                messages.iter().any(|m| match m {
+                    tokio_postgres::SimpleQueryMessage::Row(row) => row.get(0) != Some("f"),
+                    _ => false,
+                })
+            })
+            .unwrap_or(true);
+        self.busy = false;
+        if !open {
+            return Ok(());
+        }
+        let _ = self.client.batch_execute("ROLLBACK").await;
+        self.close();
+        Err(DbFail::invalid(
+            "transazione lasciata aperta: annullata e connessione chiusa".to_string(),
+        ))
     }
 
     async fn batch_inner(&mut self, statements: &[(&str, &[Value])]) -> Result<Vec<u64>, DbFail> {
@@ -1220,6 +1375,49 @@ mod tests {
         );
         let fail = convert_params(&[Type::INT4], &[]).unwrap_err();
         assert_eq!(fail.code, DbCode::InvalidRequest);
+    }
+
+    #[test]
+    fn transaction_control_is_recognised() {
+        for sql in [
+            "BEGIN",
+            "begin",
+            "  Begin work",
+            "START TRANSACTION",
+            "commit",
+            "END",
+            "rollback",
+            "ABORT",
+            "savepoint s",
+            "RELEASE SAVEPOINT s",
+            "PREPARE TRANSACTION 'x'",
+            "prepare /* c */ transaction 'x'",
+            "COMMIT PREPARED 'x'",
+            "ROLLBACK PREPARED 'x'",
+            "SET TRANSACTION READ WRITE",
+            "set session characteristics as transaction read write",
+            "-- nota\nBEGIN",
+            "/* a /* b */ c */ COMMIT",
+            "((begin",
+            "/*x*/set/*y*/transaction isolation level serializable",
+            "\t\nCoMmIt;",
+        ] {
+            assert!(is_transaction_control(sql), "{sql}");
+        }
+        for sql in [
+            "UPDATE t SET id = 1",
+            "/* BEGIN */ UPDATE t SET id = 1",
+            "/* a /* BEGIN */ */ SELECT 1",
+            "-- BEGIN\nINSERT INTO t VALUES (1)",
+            "PREPARE p AS SELECT 1",
+            "SET search_path = public",
+            "SET SESSION search_path = public",
+            "beginning",
+            "",
+            "/* aperto",
+        ] {
+            assert!(!is_transaction_control(sql), "{sql}");
+        }
     }
 
     #[test]

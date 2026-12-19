@@ -683,6 +683,14 @@ Al suo posto `db.batch`: fino a **16** enunciati SQL eseguiti nel server **in un
 dell'enunciato fallito (`DbError.index`). MongoDB: niente transazioni (richiedono un replica set
 e sessioni); ogni scrittura è atomica sul singolo documento.
 
+PostgreSQL, come la §18.1: in `execute` e in ogni enunciato di `batch` il controllo delle
+transazioni (`BEGIN`, `START`, `COMMIT`, `END`, `ROLLBACK`, `ABORT`, `SAVEPOINT`, `RELEASE`,
+`PREPARE TRANSACTION`, `COMMIT`/`ROLLBACK PREPARED`, `SET TRANSACTION`, `SET SESSION
+CHARACTERISTICS`; dopo spazi, commenti anche annidati e parentesi, maiuscole o minuscole) →
+`invalid_request` prima di aprire la connessione e dell'audit; un enunciato per chiamata (il
+protocollo esteso rifiuta il resto); dopo ogni scrittura, se la sessione resta in un blocco di
+transazione, `ROLLBACK`, connessione chiusa e `invalid_request`.
+
 ## 17. Tipi
 
 ### 17.1 Da SQL a JSON

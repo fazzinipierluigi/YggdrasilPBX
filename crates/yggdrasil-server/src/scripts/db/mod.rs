@@ -568,6 +568,9 @@ impl DbMediator {
             // MySQL/MariaDB, SQL Server e MongoDB arrivano con i Task 8-10.
             return Err(DbCode::NotGranted.into());
         }
+        // Controllo delle transazioni rifiutato prima dell'apertura e
+        // dell'audit: nulla arriva al server.
+        pg::refuse_transaction_control_in(req)?;
         // Apertura alla prima operazione del permesso (o dopo una chiusura).
         if self.states[at].conn.is_none() {
             self.connects += 1;

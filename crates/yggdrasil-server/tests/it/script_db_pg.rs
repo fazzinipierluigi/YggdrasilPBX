@@ -727,6 +727,88 @@ async fn pg_query_write_is_read_only() {
     assert!(audit.entries.lock().unwrap().is_empty());
 }
 
+#[tokio::test]
+async fn pg_transaction_control_refused() {
+    // Le transazioni interattive sono fuori dalla spec (§18.1): ogni
+    // enunciato di controllo è rifiutato in `execute` e in `batch` prima di
+    // arrivare al server, anche dopo commenti, parentesi e in minuscolo.
+    let pg = Pg::new();
+    pg.setup("CREATE TABLE t (id int); INSERT INTO t VALUES (1)");
+    let refused = [
+        "BEGIN",
+        "begin",
+        "START TRANSACTION",
+        "COMMIT",
+        "end",
+        "ROLLBACK",
+        "abort",
+        "SAVEPOINT s",
+        "release savepoint s",
+        "PREPARE TRANSACTION 'x'",
+        "COMMIT PREPARED 'x'",
+        "ROLLBACK PREPARED 'x'",
+        "SET TRANSACTION READ WRITE",
+        "set session characteristics as transaction read write",
+        "-- nota\nBEGIN",
+        "/* a /* b */ c */ commit",
+        "(BEGIN",
+        "/*x*/set/*y*/transaction isolation level serializable",
+    ];
+    let mut ops = Vec::new();
+    for sql in refused {
+        let sql = serde_json::to_string(sql).unwrap();
+        ops.push(format!("() => db.execute(\"crm\", {sql})"));
+        ops.push(format!(
+            "() => db.batch(\"crm\", [{{ sql: \"UPDATE t SET id = 2\", params: [] }}, {{ sql: {sql}, params: [] }}])"
+        ));
+    }
+    // Un solo enunciato per chiamata: il protocollo esteso rifiuta il resto.
+    ops.push(r#"() => db.execute("crm", "UPDATE t SET id = 3; COMMIT")"#.to_string());
+    ops.push(r#"() => db.execute("crm", "UPDATE t SET id = id + 10")"#.to_string());
+    // Al più 20 operazioni per corsa: più corse; esito compatto
+    // (`codice:indice`) perché `r` stia sotto i 4 KiB.
+    let audit = Arc::new(RecAudit::default());
+    let mut got: Vec<String> = Vec::new();
+    for chunk in ops.chunks(18) {
+        let code = format!(
+            r#"const OPS = [{}];
+function main(vars) {{
+  const out = OPS.map((op) => {{
+    try {{ return "ok:" + JSON.stringify(op()); }}
+    catch (e) {{
+      if (e.code === undefined) throw e;
+      return e.code + ":" + e.index + (e.message.includes("controllo delle transazioni") ? ":tx" : "");
+    }}
+  }});
+  return {{ vars: {{ r: JSON.stringify(out) }} }};
+}}"#,
+            chunk.join(",\n")
+        );
+        let run = prepare(
+            &pg,
+            &code,
+            Opts {
+                audit: audit.clone(),
+                ..Opts::default()
+            },
+        )
+        .await;
+        let (r, _) = run.results().await;
+        got.extend(serde_json::from_value::<Vec<String>>(r).unwrap());
+    }
+    for (i, sql) in refused.iter().enumerate() {
+        assert_eq!(got[2 * i], "invalid_request:null:tx", "{sql}");
+        assert_eq!(got[2 * i + 1], "invalid_request:1:tx", "{sql}");
+    }
+    let n = refused.len() * 2;
+    assert_eq!(got[n], "invalid_request:null", "{}", got[n]);
+    assert_eq!(got[n + 1], r#"ok:{"affected":1}"#);
+    // Nulla dei rifiutati è arrivato al server: niente audit, una sola
+    // scrittura (l'ultima), fuori da ogni transazione.
+    assert_eq!(audit.entries.lock().unwrap().len(), 1);
+    assert_eq!(psql(pg.db(), "SELECT id FROM t"), "11");
+}
+
 // ---------------------------------------------------------------- audit ----
 
 #[tokio::test(flavor = "multi_thread")]
