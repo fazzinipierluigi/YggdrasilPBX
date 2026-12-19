@@ -74,6 +74,11 @@ pub fn network_line(grant: &NetworkGrant) -> String {
     let scheme = match grant.scheme {
         Scheme::Https => "https",
         Scheme::Http => "http",
+        // Schemi dei database (pezzo 6): il modulo li gestisce con il Task 12.
+        Scheme::Postgres => "postgres",
+        Scheme::Mysql => "mysql",
+        Scheme::Mssql => "mssql",
+        Scheme::Mongodb => "mongodb",
     };
     match grant.port {
         Some(port) => format!("{scheme} {} {port}", grant.host),
@@ -402,12 +407,9 @@ fn numbered_lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
         .filter(|(_, line)| !line.is_empty())
 }
 
-/// La porta che vale per un permesso di rete (443 o 80 se manca).
+/// La porta che vale per un permesso di rete (quella dello schema se manca).
 fn effective_port(grant: &NetworkGrant) -> u16 {
-    grant.port.unwrap_or(match grant.scheme {
-        Scheme::Https => 443,
-        Scheme::Http => 80,
-    })
+    grant.port.unwrap_or(grant.scheme.default_port())
 }
 
 fn same_host(a: &NetworkGrant, b: &NetworkGrant) -> bool {
@@ -625,6 +627,8 @@ pub fn op(save: &ScriptSave, form: &Form) -> Result<Op, ManageError> {
                 network,
                 credentials: credentials.unwrap_or_default(),
                 exec: programs,
+                // I permessi di database arrivano nella TUI con il Task 12.
+                databases: Vec::new(),
             },
         },
         Some(id) => Op::ScriptUpdate {
@@ -636,6 +640,8 @@ pub fn op(save: &ScriptSave, form: &Form) -> Result<Op, ManageError> {
                 network: Some(network),
                 credentials,
                 exec: (programs != save.programs).then_some(programs),
+                // Assente: i permessi di database restano com'erano.
+                databases: None,
             },
         },
     })

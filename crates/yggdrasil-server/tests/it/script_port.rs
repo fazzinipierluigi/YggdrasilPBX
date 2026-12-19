@@ -79,6 +79,7 @@ pub(crate) async fn probed(program: PathBuf, dir: &Path) -> ScriptsShared {
     ScriptsShared {
         sandbox,
         limiter: ScriptLimiter::default(),
+        ..Default::default()
     }
 }
 
@@ -187,6 +188,7 @@ pub(crate) fn script(
         network,
         credentials,
         exec: Vec::new(),
+        databases: vec![],
         unchecked: false,
         created_at: now,
         updated_at: now,
@@ -243,6 +245,10 @@ pub(crate) fn request(script: &Script, outputs: &[&str]) -> ScriptRun {
         vars: [("caller.number".to_string(), "3990001122".to_string())].into(),
         outputs: outputs.iter().map(|o| (*o).to_string()).collect(),
         destinations: Vec::new(),
+        origin: yggdrasil_heimdall::ports::ScriptOrigin::Actuator {
+            name: "a1".to_string(),
+            run_id: "6760a1b2c3d4e5f607182930".to_string(),
+        },
     }
 }
 
@@ -1217,6 +1223,7 @@ async fn unavailable_sandbox_never_spawns() {
         let shared = ScriptsShared {
             sandbox,
             limiter: ScriptLimiter::default(),
+            ..Default::default()
         };
         let failure = run(&port(&shared, &s), &s, &[], STEP).await.unwrap_err();
         assert_eq!(failure.code, StepErrorCode::Sandbox);

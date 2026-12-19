@@ -585,6 +585,11 @@ fn scheme_code(scheme: Scheme) -> &'static str {
     match scheme {
         Scheme::Https => "https",
         Scheme::Http => "http",
+        // Schemi dei database (pezzo 6): la scheda li mostra con il Task 11.
+        Scheme::Postgres => "postgres",
+        Scheme::Mysql => "mysql",
+        Scheme::Mssql => "mssql",
+        Scheme::Mongodb => "mongodb",
     }
 }
 
@@ -768,6 +773,9 @@ fn ScriptEditor(
                                 Vec::new()
                             },
                             exec,
+                            // I permessi di database arrivano nel pannello con
+                            // il Task 11 del piano.
+                            databases: Vec::new(),
                         };
                         // Uno `ScriptInput` si scrive sempre in JSON.
                         let payload = serde_json::to_string(&input).unwrap_or_default();
@@ -781,6 +789,8 @@ fn ScriptEditor(
                             network: Some(network),
                             credentials: can_use_secrets.then_some(credentials),
                             exec: Some(exec),
+                            // Assente: i permessi di database restano com'erano.
+                            databases: None,
                         };
                         // Uno `ScriptPatchInput` si scrive sempre in JSON.
                         let payload = serde_json::to_string(&patch).unwrap_or_default();

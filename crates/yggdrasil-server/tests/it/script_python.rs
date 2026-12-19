@@ -887,6 +887,10 @@ async fn assert_stderr_not_logged(
         vars: [("caller.number".to_string(), VAR_MARK.to_string())].into(),
         outputs: Vec::new(),
         destinations: Vec::new(),
+        origin: yggdrasil_heimdall::ports::ScriptOrigin::Actuator {
+            name: "a1".to_string(),
+            run_id: "6760a1b2c3d4e5f607182930".to_string(),
+        },
     };
     let failure = port.run(request, STEP).await.unwrap_err();
     assert_eq!(failure.code, StepErrorCode::Script, "{:?}", failure.record);

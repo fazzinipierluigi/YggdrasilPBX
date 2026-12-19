@@ -818,6 +818,7 @@ async fn fixture() -> Fixture {
     state.scripts = yggdrasil_server::scripts::ScriptsShared {
         sandbox,
         limiter: Default::default(),
+        ..Default::default()
     };
     state.sip_tls = Arc::new(SipTlsShared {
         interval: Duration::from_millis(100),
@@ -2867,6 +2868,7 @@ async fn tenant_people(c: &mut Contract, admin: &mut Client, root: &mut Client, 
                     code: script_code.to_string(),
                     network: Vec::new(),
                     credentials: Vec::new(),
+                    databases: Vec::new(),
                     exec: Vec::new(),
                 },
             },
@@ -3284,6 +3286,7 @@ async fn platform(c: &mut Contract, admin: &mut Client, root: &mut Client, f: &F
         code: "function main(vars) { return { vars: {} }; }".to_string(),
         network: Vec::new(),
         credentials: Vec::new(),
+        databases: Vec::new(),
         exec: vec![yggdrasil_wire::scripts::ExecGrant {
             name: "prog".to_string(),
             path: "/usr/bin/echo".to_string(),

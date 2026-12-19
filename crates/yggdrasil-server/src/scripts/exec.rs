@@ -243,6 +243,7 @@ pub async fn launch(
         destinations: Vec::new(),
         http_grants: Vec::new(),
         exec_grants: Vec::new(),
+        db_grants: Vec::new(),
         exec: Some(spec),
     });
     let handshake = tokio::time::timeout_at(deadline.into(), handshake(&mut child, &init)).await;

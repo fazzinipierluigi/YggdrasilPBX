@@ -84,6 +84,7 @@ impl ScriptPort for UnavailableScripts {
                     http: Vec::new(),
                     exec: Vec::new(),
                     logs: Vec::new(),
+                    db: Vec::new(),
                     error: Some(ScriptErrorRecord {
                         kind: "sandbox".to_string(),
                         message: None,
@@ -307,6 +308,7 @@ async fn session(
             };
             let input = RunInput {
                 flow: flow.clone(),
+                run_id,
                 compiled,
                 total: Duration::from_secs(u64::from(total_s)),
                 predefined,

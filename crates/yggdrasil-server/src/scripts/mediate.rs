@@ -357,10 +357,7 @@ pub(crate) fn normal_host(host: &str) -> Option<String> {
 
 /// Porta di un permesso: quella scritta o la predefinita dello schema.
 fn grant_port(grant: &NetworkGrant) -> u16 {
-    grant.port.unwrap_or(match grant.scheme {
-        Scheme::Https => 443,
-        Scheme::Http => 80,
-    })
+    grant.port.unwrap_or(grant.scheme.default_port())
 }
 
 /// L'URL di una richiesta, normalizzato.

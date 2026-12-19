@@ -3025,6 +3025,7 @@ mod tests {
                     network: Vec::new(),
                     credentials: Vec::new(),
                     exec: Vec::new(),
+                    databases: Vec::new(),
                 },
             },
             Op::ScriptUpdate {

@@ -152,6 +152,7 @@ async fn logged_run(fx: &Fixture, body: String, with_body: bool) -> FlowRun {
     let flow = flow_ref(ObjectId::new());
     let input = RunInput {
         flow: flow.clone(),
+        run_id: ObjectId::new(),
         compiled: compile(&steps, Mode::Actuator).unwrap(),
         total: Duration::from_secs(30),
         predefined: Predefined {

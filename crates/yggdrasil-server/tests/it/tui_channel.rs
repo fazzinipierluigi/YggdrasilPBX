@@ -9739,6 +9739,7 @@ async fn seeded_with_scripts(isolated: bool) -> (common::TestMongo, Service) {
         state.scripts = ScriptsShared {
             sandbox,
             limiter: ScriptLimiter::default(),
+            ..Default::default()
         };
     }
     let state = state.with_secret_references(std::sync::Arc::new(
@@ -9789,6 +9790,7 @@ fn script_input(name: &str, code: &str) -> yggdrasil_wire::scripts::ScriptInput 
         code: code.to_string(),
         network: Vec::new(),
         credentials: Vec::new(),
+        databases: Vec::new(),
         exec: Vec::new(),
     }
 }

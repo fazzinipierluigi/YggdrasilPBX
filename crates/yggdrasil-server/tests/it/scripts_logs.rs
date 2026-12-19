@@ -101,6 +101,7 @@ fn script(code: &str, port: u16) -> Script {
             hosts: vec!["svc.test".to_string()],
         }],
         exec: Vec::new(),
+        databases: vec![],
         unchecked: false,
         created_at: now,
         updated_at: now,
@@ -129,6 +130,7 @@ async fn shared_for(program: PathBuf, dir: &std::path::Path) -> ScriptsShared {
     ScriptsShared {
         sandbox,
         limiter: ScriptLimiter::default(),
+        ..Default::default()
     }
 }
 
@@ -166,6 +168,10 @@ fn request(script: &Script, outputs: &[&str]) -> ScriptRun {
         vars: BTreeMap::from([("caller.number".to_string(), NUMBER_MARK.to_string())]),
         outputs: outputs.iter().map(|o| (*o).to_string()).collect(),
         destinations: Vec::new(),
+        origin: yggdrasil_heimdall::ports::ScriptOrigin::Actuator {
+            name: "a1".to_string(),
+            run_id: "6760a1b2c3d4e5f607182930".to_string(),
+        },
     }
 }
 

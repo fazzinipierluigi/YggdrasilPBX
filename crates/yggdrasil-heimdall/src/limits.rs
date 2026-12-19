@@ -158,6 +158,52 @@ pub const PYTHON_VERSION: &str = "3.14 (RustPython 0.6.0)";
 /// poi il server uccide il gruppo.
 pub const SCRIPT_EXIT_GRACE_MS: u64 = 200;
 
+// Database degli script (spec `2026-12-19-phase5-db-design.md`, §19, e
+// Valori del piano): chi le cambia cambia anche la spec e
+// `script_db_limits_are_the_documented_ones`.
+
+/// Permessi di database di uno script.
+pub const MAX_SCRIPT_DB_GRANTS: usize = 4;
+/// Host di un permesso di database.
+pub const MAX_DB_GRANT_HOSTS: usize = 10;
+/// Operazioni `db` per corsa (`init.limits.max_db`).
+pub const MAX_SCRIPT_DB_OPS: usize = 20;
+/// Aperture di connessione per corsa: una per permesso, più le riaperture
+/// dopo un tempo scaduto.
+pub const MAX_SCRIPT_DB_CONNECTS: usize = 4;
+/// Righe per operazione se lo script non lo dice.
+pub const DEFAULT_DB_ROWS: usize = 100;
+/// Righe per operazione, al più: oltre, `truncated`.
+pub const MAX_DB_ROWS: usize = 1000;
+/// Byte della risposta allo script per operazione (JSON mascherato): oltre,
+/// `too_large`.
+pub const MAX_DB_RESPONSE_BYTES: usize = 256 * 1024;
+/// Byte di risposta allo script per corsa.
+pub const MAX_DB_RUN_BYTES: usize = 1024 * 1024;
+/// Byte ricevuti dal database per operazione (contatore dei flussi nostri).
+pub const MAX_DB_WIRE_BYTES: usize = 4 * 1024 * 1024;
+/// Testo SQL di un enunciato, in byte.
+pub const MAX_DB_SQL_BYTES: usize = 16 * 1024;
+/// Parametri di un enunciato.
+pub const MAX_DB_PARAMS: usize = 100;
+/// Parametri di un enunciato in tutto, in byte (anche il testo di uno solo).
+pub const MAX_DB_PARAMS_BYTES: usize = 64 * 1024;
+/// Enunciati di un `batch`.
+pub const MAX_DB_BATCH: usize = 16;
+/// Documenti di un `insert`.
+pub const MAX_DB_INSERT_DOCS: usize = 100;
+/// Filtro, modifica o documento di MongoDB, in byte.
+pub const MAX_DB_DOC_BYTES: usize = 64 * 1024;
+/// Tempo di un'operazione se lo script non lo dice, in millisecondi; al più
+/// il tempo rimasto del passo meno [`SCRIPT_INTERRUPT_MARGIN_MS`].
+pub const DEFAULT_DB_TIMEOUT_MS: u64 = 5000;
+/// Tempo di connessione, in secondi, dentro il tempo dell'operazione.
+pub const DB_CONNECT_TIMEOUT_S: u64 = 3;
+/// Voci `db` nel registro di una corsa (una per operazione).
+pub const MAX_LOGGED_DB_OPS: usize = 20;
+/// Testo SQL (o filtro) mascherato nel registro, in byte.
+pub const MAX_LOGGED_DB_SQL: usize = 1024;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -232,6 +278,34 @@ mod tests {
         );
         assert_eq!(PYTHON_MODULES.len(), 14);
         assert_eq!(PYTHON_VERSION, "3.14 (RustPython 0.6.0)");
+    }
+
+    /// Limiti dei database degli script (spec dei database, §19, e Valori
+    /// del piano).
+    #[test]
+    fn script_db_limits_are_the_documented_ones() {
+        assert_eq!(MAX_SCRIPT_DB_GRANTS, 4);
+        assert_eq!(MAX_DB_GRANT_HOSTS, 10);
+        assert_eq!(MAX_SCRIPT_DB_OPS, 20);
+        assert_eq!(MAX_SCRIPT_DB_CONNECTS, 4);
+        assert_eq!(DEFAULT_DB_ROWS, 100);
+        assert_eq!(MAX_DB_ROWS, 1000);
+        assert_eq!(MAX_DB_RESPONSE_BYTES, 262_144);
+        assert_eq!(MAX_DB_RUN_BYTES, 1_048_576);
+        assert_eq!(MAX_DB_WIRE_BYTES, 4_194_304);
+        assert_eq!(MAX_DB_SQL_BYTES, 16_384);
+        assert_eq!(MAX_DB_PARAMS, 100);
+        assert_eq!(MAX_DB_PARAMS_BYTES, 65_536);
+        assert_eq!(MAX_DB_BATCH, 16);
+        assert_eq!(MAX_DB_INSERT_DOCS, 100);
+        assert_eq!(MAX_DB_DOC_BYTES, 65_536);
+        assert_eq!(DEFAULT_DB_TIMEOUT_MS, 5000);
+        assert_eq!(DB_CONNECT_TIMEOUT_S, 3);
+        assert_eq!(MAX_LOGGED_DB_OPS, 20);
+        assert_eq!(MAX_LOGGED_DB_SQL, 1024);
+        // Come HTTP (§19): stessa risposta per operazione.
+        assert_eq!(MAX_DB_RESPONSE_BYTES, MAX_SCRIPT_RESPONSE_BODY);
+        assert_eq!(MAX_LOGGED_DB_OPS, MAX_SCRIPT_DB_OPS);
     }
 
     /// Il predefinito di `timeout_s` letto da `yggdrasil-wire` è quello del

@@ -337,6 +337,7 @@ async fn gather_scripts_skips_a_bad_tenant() {
         network: Vec::new(),
         credentials: Vec::new(),
         exec: Vec::new(),
+        databases: vec![],
         unchecked: false,
     };
     let db = mongo.tenant(&TenantSlug::parse("acme").unwrap());

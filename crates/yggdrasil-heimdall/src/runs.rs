@@ -13,6 +13,7 @@ use mongodb::options::{FindOptions, IndexOptions};
 use mongodb::{Database, IndexModel};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
+use std::fmt;
 use std::time::Duration;
 use yggdrasil_db::{DbError, MigrationSet, MigrationStep};
 use yggdrasil_wire::destination::Destination;
@@ -215,8 +216,83 @@ pub struct ScriptErrorRecord {
     pub line: Option<u32>,
 }
 
+/// Un'operazione `db` di uno script (pezzo 6, spec
+/// `2026-12-19-phase5-db-design.md` §22): mai i valori dei parametri, mai
+/// righe o documenti. `sql` (testo mascherato, o il filtro di MongoDB in
+/// Extended JSON) e `message` si scrivono e si mostrano solo con
+/// `PersonalData: Lettura`. `Debug` scritto a mano: senza `sql` né
+/// `message`.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScriptDbRecord {
+    /// Nome del permesso di database.
+    pub grant: String,
+    /// `postgres`, `mysql`, `mssql`, `mongodb`.
+    pub engine: String,
+    /// `query`, `execute`, `batch`, `find`, `count`, `insert`, `update`,
+    /// `delete`.
+    pub op: String,
+    /// Prima parola dell'SQL in maiuscolo (verbi di `batch` uniti da `+`), o
+    /// la collezione per MongoDB.
+    #[serde(default)]
+    pub verb: String,
+    /// 12 caratteri esadecimali dell'impronta del testo (o del filtro e della
+    /// modifica), come nell'audit.
+    #[serde(default)]
+    pub sha: String,
+    /// Testo mascherato, al più [`crate::limits::MAX_LOGGED_DB_SQL`] byte.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sql: Option<String>,
+    /// Numero dei parametri.
+    #[serde(default)]
+    pub params: u32,
+    /// Righe o documenti restituiti (`query`, `find`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rows: Option<u32>,
+    /// Righe o documenti toccati (scritture).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub affected: Option<i64>,
+    /// Esito di `count`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<i64>,
+    #[serde(default)]
+    pub truncated: bool,
+    /// Byte della risposta allo script.
+    #[serde(default)]
+    pub bytes: u32,
+    pub duration_ms: i64,
+    /// Codice di `DbError` se l'operazione è fallita.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// Messaggio mascherato del database, solo con `PersonalData`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+impl fmt::Debug for ScriptDbRecord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ScriptDbRecord")
+            .field("grant", &self.grant)
+            .field("engine", &self.engine)
+            .field("op", &self.op)
+            .field("verb", &self.verb)
+            .field("sha", &self.sha)
+            .field("sql", &self.sql.is_some())
+            .field("params", &self.params)
+            .field("rows", &self.rows)
+            .field("affected", &self.affected)
+            .field("count", &self.count)
+            .field("truncated", &self.truncated)
+            .field("bytes", &self.bytes)
+            .field("duration_ms", &self.duration_ms)
+            .field("error", &self.error)
+            .field("message", &self.message.is_some())
+            .finish()
+    }
+}
+
 /// La voce `script` di un passo (§19): nome e revisione al momento della
-/// corsa, impronta corta del codice, richieste, programmi, log ed errore.
+/// corsa, impronta corta del codice, richieste, programmi, operazioni sui
+/// database, log ed errore.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScriptRecord {
     pub id: String,
@@ -234,6 +310,10 @@ pub struct ScriptRecord {
     pub logs: Vec<ScriptLogRecord>,
     #[serde(default)]
     pub error: Option<ScriptErrorRecord>,
+    /// Operazioni sui database (pezzo 6, §22): campo nuovo facoltativo,
+    /// nessuna migrazione; al più [`crate::limits::MAX_LOGGED_DB_OPS`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub db: Vec<ScriptDbRecord>,
 }
 
 /// Il documento di `flow_runs`.
@@ -318,6 +398,14 @@ fn clamp_script(script: &mut ScriptRecord, budget: &mut usize) {
     }
     for url in script.http.iter_mut().filter_map(|h| h.url.as_mut()) {
         spend(url, budget);
+    }
+    for entry in &mut script.db {
+        for text in [entry.sql.as_mut(), entry.message.as_mut()]
+            .into_iter()
+            .flatten()
+        {
+            spend(text, budget);
+        }
     }
     let mut kept = 0;
     for line in &mut script.logs {
@@ -678,6 +766,7 @@ mod tests {
                     message: Some(wide.clone()),
                     line: Some(1),
                 }),
+                db: Vec::new(),
             }),
         }
     }
@@ -943,6 +1032,7 @@ mod tests {
                 message: Some("x is not defined".into()),
                 line: Some(3),
             }),
+            db: vec![db_record()],
         };
         let document = bson::to_document(&step(Some(record.clone()))).unwrap();
         let script = document.get_document("script").unwrap();
@@ -971,5 +1061,75 @@ mod tests {
         document.remove("error");
         let old: ScriptExecRecord = bson::from_document(document).unwrap();
         assert_eq!(old.error, None);
+    }
+
+    fn db_record() -> ScriptDbRecord {
+        ScriptDbRecord {
+            grant: "crm".into(),
+            engine: "postgres".into(),
+            op: "execute".into(),
+            verb: "UPDATE".into(),
+            sha: "0123456789ab".into(),
+            sql: Some("UPDATE clienti SET scaduto = $1 WHERE telefono = '0612000800'".into()),
+            params: 1,
+            rows: None,
+            affected: Some(3),
+            count: None,
+            truncated: false,
+            bytes: 40,
+            duration_ms: 12,
+            error: Some("database".into()),
+            message: Some("violazione su 0612000800".into()),
+        }
+    }
+
+    /// Un registro scritto prima del pezzo 6 (senza `db`) si legge con la
+    /// lista vuota, e una lista vuota non si scrive.
+    #[test]
+    fn script_record_db_defaults_empty() {
+        let document = doc! { "id": "x", "name": "s", "revision": 1, "sha": "abc" };
+        let record: ScriptRecord = bson::from_document(document).unwrap();
+        assert!(record.db.is_empty());
+        let written = bson::to_document(&record).unwrap();
+        assert!(!written.contains_key("db"), "{written}");
+        let mut with_db = record;
+        with_db.db = vec![db_record()];
+        let written = bson::to_document(&with_db).unwrap();
+        let entry = written.get_array("db").unwrap()[0].as_document().unwrap();
+        assert_eq!(entry.get_str("verb"), Ok("UPDATE"));
+        assert_eq!(entry.get_i64("affected"), Ok(3));
+        assert!(!entry.contains_key("rows") && !entry.contains_key("count"));
+        let back: ScriptRecord = bson::from_document(written).unwrap();
+        assert_eq!(back, with_db);
+        // Una voce minima (solo i campi obbligatori) si legge.
+        let entry: ScriptDbRecord = bson::from_document(
+            doc! { "grant": "crm", "engine": "mongodb", "op": "find", "duration_ms": 1_i64 },
+        )
+        .unwrap();
+        assert_eq!(entry.sql, None);
+        assert!(!entry.truncated);
+    }
+
+    #[test]
+    fn script_db_record_debug_hides_sql() {
+        let text = format!("{:?}", db_record());
+        for hidden in ["clienti", "0612000800", "violazione", "SET scaduto"] {
+            assert!(!text.contains(hidden), "{hidden} in {text}");
+        }
+        assert!(text.contains("UPDATE") && text.contains("crm"), "{text}");
+        let record = ScriptRecord {
+            id: "x".into(),
+            name: "s".into(),
+            revision: 1,
+            language: Language::Javascript,
+            sha: "abc".into(),
+            http: vec![],
+            exec: vec![],
+            logs: vec![],
+            error: None,
+            db: vec![db_record()],
+        };
+        let text = format!("{record:?}");
+        assert!(!text.contains("0612000800"), "{text}");
     }
 }

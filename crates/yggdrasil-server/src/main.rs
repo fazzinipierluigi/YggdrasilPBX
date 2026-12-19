@@ -560,6 +560,10 @@ async fn service_main() {
             vault.key_path().to_path_buf(),
         ),
         limiter: Default::default(),
+        // Lista dei database e MongoDB del centralino: vuote fino al Task 5
+        // del piano dei database.
+        db_networks: Default::default(),
+        own_mongo: Default::default(),
     };
 
     let state = yggdrasil_server::AppState {

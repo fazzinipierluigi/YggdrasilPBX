@@ -6,6 +6,7 @@
 //! stdout del figlio, sempre in pipe: con `RLIMIT_FSIZE` 0 uno stdout su file
 //! regolare ucciderebbe il figlio con SIGXFSZ).
 
+mod db;
 mod escape;
 mod exec;
 mod js;
@@ -124,11 +125,13 @@ pub fn init(mode: Mode, code: &str) -> Init {
             max_http: 10,
             max_exec: 4,
             max_log_lines: 50,
+            max_db: 20,
         },
         outputs: Vec::new(),
         destinations: Vec::new(),
         http_grants: Vec::new(),
         exec_grants: Vec::new(),
+        db_grants: Vec::new(),
         exec: None,
     }
 }

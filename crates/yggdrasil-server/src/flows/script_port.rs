@@ -60,8 +60,8 @@ use yggdrasil_heimdall::scripts::{Script, find_script};
 use yggdrasil_sandbox::client::{ClientError, ExitInfo, ScriptChild};
 use yggdrasil_sandbox::frame::FrameError;
 use yggdrasil_sandbox::proto::{
-    ChildMsg, ErrorKind, ExecResponse, Init, LogLevel, Mode, PROTOCOL_VERSION, ReplyError,
-    ServerMsg,
+    ChildMsg, DbReplyError, ErrorKind, ExecResponse, Init, LogLevel, Mode, PROTOCOL_VERSION,
+    ReplyError, ServerMsg,
 };
 use yggdrasil_wire::scripts::Language as ScriptLanguage;
 
@@ -175,6 +175,7 @@ impl ServerScripts {
             exec: Vec::new(),
             logs: Vec::new(),
             error: None,
+            db: Vec::new(),
         };
         let mut requests = 0usize;
         let result = self
@@ -495,6 +496,7 @@ async fn converse(
         destinations: request.destinations.clone(),
         http_grants: script.credentials.iter().map(|c| c.name.clone()).collect(),
         exec_grants: script.exec.iter().map(|e| e.name.clone()).collect(),
+        db_grants: script.databases.iter().map(|d| d.name.clone()).collect(),
         exec: None,
     });
     if child.send(&init).await.is_err() {
@@ -645,6 +647,24 @@ async fn converse(
                         }
                     }
                     Err(_) => return End::Broken,
+                }
+            }
+            // Database degli script (pezzo 6): fino al `DbMediator` (Task 7 del
+            // piano) ogni operazione riceve `not_granted`, senza toccare
+            // alcun database.
+            ChildMsg::Db { id, .. } => {
+                let reply = ServerMsg::DbReply {
+                    id,
+                    ok: None,
+                    err: Some(DbReplyError {
+                        code: "not_granted".to_string(),
+                        message: None,
+                        sqlstate: None,
+                        index: None,
+                    }),
+                };
+                if child.send(&reply).await.is_err() {
+                    return End::Broken;
                 }
             }
             ChildMsg::Log { level, text } => {

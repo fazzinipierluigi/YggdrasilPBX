@@ -66,6 +66,7 @@ async fn new_script(db: &mongodb::Database, name: &str) -> ObjectId {
         network: Vec::new(),
         credentials: Vec::new(),
         exec: Vec::new(),
+        databases: vec![],
         unchecked: false,
     };
     create_script(db, &draft, "test").await.unwrap().id

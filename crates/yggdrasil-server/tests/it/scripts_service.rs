@@ -89,6 +89,7 @@ async fn probed(master_key: PathBuf) -> ScriptsShared {
     ScriptsShared {
         sandbox,
         limiter: ScriptLimiter::default(),
+        ..Default::default()
     }
 }
 
@@ -324,6 +325,35 @@ async fn syntax_error_has_line_and_column() {
     ));
 }
 
+/// Fino al Task 4 del piano dei database una lista `databases` non vuota
+/// non si salva (422 su `databases`); quella vuota sì, e una modifica senza
+/// il campo lascia lo script com'è.
+#[tokio::test]
+async fn databases_rejected_until_task_4() {
+    let sx = sfx(true).await;
+    let grants = json!([{"name": "anagrafe", "secret_id": "6760a1b2c3d4e5f607182933",
+                         "hosts": ["crm.example.com"]}]);
+    let mut body = json!({"name": "con_db", "code": CODE, "databases": grants});
+    let error = sx.create(input(body.clone()), true).await.unwrap_err();
+    let ServiceError::Invalid { field, message } = &error else {
+        panic!("atteso Invalid: {error:?}");
+    };
+    assert_eq!(*field, "databases");
+    assert!(message.contains("disponibile con il pezzo 6"), "{message}");
+    body["databases"] = json!([]);
+    let ok = sx.create(input(body), false).await.unwrap();
+    assert!(matches!(
+        sx.update(&ok.id, json!({"databases": grants}), true).await,
+        Err(ServiceError::Invalid {
+            field: "databases",
+            ..
+        })
+    ));
+    sx.update(&ok.id, json!({"description": "senza database"}), false)
+        .await
+        .unwrap();
+}
+
 #[tokio::test]
 async fn sandbox_unavailable_saves_with_problem() {
     let sx = sfx(false).await;
@@ -359,6 +389,7 @@ async fn limiter_full_saves_not_checked() {
         scripts: ScriptsShared {
             sandbox: sx.state.scripts.sandbox.clone(),
             limiter: ScriptLimiter::new(32, 0),
+            ..Default::default()
         },
         ..sx.state.clone()
     };
@@ -836,6 +867,7 @@ fn script_run(kind: &str, id: &str, number: &str, name: &str) -> FlowRun {
                 revision: 3,
                 language: Language::Javascript,
                 sha: "0123456789ab".to_string(),
+                db: Vec::new(),
                 http: vec![ScriptHttpRecord {
                     method: "GET".to_string(),
                     url: Some("https://crm.example.com/clienti/+393331234567".to_string()),

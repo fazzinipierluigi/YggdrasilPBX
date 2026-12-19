@@ -55,6 +55,7 @@ pub(crate) async fn env(isolated: bool) -> Env {
         ScriptsShared {
             sandbox,
             limiter: ScriptLimiter::default(),
+            ..Default::default()
         }
     } else {
         ScriptsShared::default()
@@ -299,6 +300,7 @@ async fn crud_and_codes() {
             network: Vec::new(),
             credentials: Vec::new(),
             exec: Vec::new(),
+            databases: vec![],
             unchecked: false,
             created_at: now,
             updated_at: now,

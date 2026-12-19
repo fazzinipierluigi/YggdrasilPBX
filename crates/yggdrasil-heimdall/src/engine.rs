@@ -15,13 +15,14 @@ use crate::limits::{MAX_LOGGED_BODY, MAX_RESPONSE_BYTES};
 use crate::mask::mask_secret;
 use crate::pointer::extract;
 use crate::ports::{
-    CallError, CallPort, HttpPort, ScriptFailure, ScriptPort, ScriptRun, SecretPort,
+    CallError, CallPort, HttpPort, ScriptFailure, ScriptOrigin, ScriptPort, ScriptRun, SecretPort,
 };
 use crate::runs::{
     FlowRef, HttpRecord, ScriptRecord, StepRecord, StepResult, VarRecord, truncate_bytes,
 };
 use crate::vars::{PREDEFINED_NAMES, Predefined, SetNote, Vars};
 use futures::future::BoxFuture;
+use mongodb::bson::oid::ObjectId;
 use std::collections::BTreeMap;
 use std::time::Duration;
 use tokio::time::Instant;
@@ -32,6 +33,9 @@ use yggdrasil_wire::flow::Terminator;
 /// Tutto ciò che serve a una esecuzione.
 pub struct RunInput {
     pub flow: FlowRef,
+    /// Id del documento di `flow_runs` dell'esecuzione: con `flow` fa
+    /// l'origine delle corse degli script ([`ScriptOrigin`]).
+    pub run_id: ObjectId,
     pub compiled: CompiledFlow,
     /// Tempo complessivo (`limits.total_s`).
     pub total: Duration,
@@ -82,6 +86,8 @@ struct Exec<'a> {
     http: &'a dyn HttpPort,
     secrets: &'a dyn SecretPort,
     scripts: &'a dyn ScriptPort,
+    /// Origine delle corse degli script di questa esecuzione.
+    origin: ScriptOrigin,
     vars: Vars,
     records: Vec<StepRecord>,
     start: Instant,
@@ -100,6 +106,7 @@ pub async fn run(
 ) -> (RunEnd, Vec<StepRecord>) {
     let RunInput {
         flow,
+        run_id,
         compiled,
         total,
         predefined,
@@ -111,6 +118,7 @@ pub async fn run(
         http,
         secrets,
         scripts,
+        origin: ScriptOrigin::from_flow(&flow, &run_id),
         vars: Vars::new(predefined),
         records: Vec::new(),
         start: Instant::now(),
@@ -330,6 +338,7 @@ impl<'a> Exec<'a> {
             vars: self.all_vars(),
             outputs: step.outputs.to_vec(),
             destinations: step.destinations.iter().map(|(k, _)| k.clone()).collect(),
+            origin: self.origin.clone(),
         };
         let outcome =
             match tokio::time::timeout(step.timeout, self.scripts.run(request, step.timeout)).await
@@ -802,6 +811,7 @@ mod tests {
                 number: "600".into(),
                 name: "Cancello".into(),
             },
+            run_id: ObjectId::parse_str(RUN_ID).unwrap(),
             compiled: compile(&steps, Mode::Actuator).unwrap(),
             total: Duration::from_secs(total_s),
             predefined: Predefined {
@@ -1259,6 +1269,7 @@ mod tests {
     }
 
     const SCRIPT_ID: &str = "6761a1b2c3d4e5f607182931";
+    const RUN_ID: &str = "6760a1b2c3d4e5f607182930";
 
     fn script_record() -> ScriptRecord {
         ScriptRecord {
@@ -1274,6 +1285,7 @@ mod tests {
                 text: "chiamato".into(),
             }],
             error: None,
+            db: vec![],
         }
     }
 
@@ -1405,6 +1417,11 @@ mod tests {
         );
         assert_eq!(request.vars.get("prima").map(String::as_str), Some("1"));
         assert!(!request.vars.contains_key("moroso"));
+        // L'origine viene dal flusso e dall'id dell'esecuzione (P8).
+        assert_eq!(
+            request.origin.audit_text(),
+            format!("actuator Cancello run {RUN_ID}")
+        );
     }
 
     /// Una destinazione scelta termina come un `goto`, col percorso del

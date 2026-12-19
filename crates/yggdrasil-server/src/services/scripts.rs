@@ -32,9 +32,12 @@ use yggdrasil_heimdall::error::StepIssue;
 use yggdrasil_heimdall::exec_approvals as approvals_store;
 use yggdrasil_heimdall::exec_rules::{request_sha256, validate_requests};
 use yggdrasil_heimdall::limits::{
-    DEFAULT_SCRIPT_TIMEOUT_S, MAX_CREDENTIAL_HOSTS, MAX_SCRIPT_CODE_BYTES,
-    MAX_SCRIPT_CREDENTIAL_GRANTS, MAX_SCRIPT_DESTINATIONS, MAX_SCRIPT_EXEC_GRANTS,
-    MAX_SCRIPT_HTTP_REQUESTS, MAX_SCRIPT_LOG_CHARS, MAX_SCRIPT_LOG_LINES,
+    DB_CONNECT_TIMEOUT_S, DEFAULT_DB_ROWS, DEFAULT_DB_TIMEOUT_MS, DEFAULT_SCRIPT_TIMEOUT_S,
+    MAX_CREDENTIAL_HOSTS, MAX_DB_BATCH, MAX_DB_DOC_BYTES, MAX_DB_GRANT_HOSTS, MAX_DB_INSERT_DOCS,
+    MAX_DB_PARAMS, MAX_DB_PARAMS_BYTES, MAX_DB_RESPONSE_BYTES, MAX_DB_ROWS, MAX_DB_RUN_BYTES,
+    MAX_DB_SQL_BYTES, MAX_DB_WIRE_BYTES, MAX_SCRIPT_CODE_BYTES, MAX_SCRIPT_CREDENTIAL_GRANTS,
+    MAX_SCRIPT_DB_CONNECTS, MAX_SCRIPT_DB_GRANTS, MAX_SCRIPT_DB_OPS, MAX_SCRIPT_DESTINATIONS,
+    MAX_SCRIPT_EXEC_GRANTS, MAX_SCRIPT_HTTP_REQUESTS, MAX_SCRIPT_LOG_CHARS, MAX_SCRIPT_LOG_LINES,
     MAX_SCRIPT_NETWORK_GRANTS, MAX_SCRIPT_OUTPUTS, MAX_SCRIPT_PROCESSES_PER_TENANT,
     MAX_SCRIPT_PROCESSES_PLATFORM, MAX_SCRIPT_REQUEST_BODY, MAX_SCRIPT_RESPONSE_BODY,
     MAX_SCRIPT_RESULT_BYTES, MAX_SCRIPTS_PER_TENANT, PYTHON_MODULES, PYTHON_VERSION,
@@ -60,9 +63,9 @@ use crate::webhooks::net::{AddressClass, classify};
 use yggdrasil_ui::scripts::{language_code, language_of};
 
 pub use yggdrasil_wire::scripts::{
-    ApprovalStatus, ArgRule, CredentialGrant, CredentialMode, ExecGrant, ExecGrantView,
-    GrantStatus, Language, NetworkGrant, SandboxView, Scheme, ScriptDetail, ScriptInput,
-    ScriptLimitsView, ScriptPatchInput, ScriptSummary,
+    ApprovalStatus, ArgRule, CredentialGrant, CredentialMode, DatabaseGrant, DbEngine, ExecGrant,
+    ExecGrantView, GrantStatus, Language, NetworkGrant, SandboxView, Scheme, ScriptDbLimitsView,
+    ScriptDetail, ScriptInput, ScriptLimitsView, ScriptPatchInput, ScriptSummary,
 };
 
 /// Il tipo dei riferimenti a un segreto che vengono da uno script (vault,
@@ -274,10 +277,7 @@ fn host_issue(host: &str) -> Option<&'static str> {
 }
 
 fn effective_port(grant: &NetworkGrant) -> u16 {
-    grant.port.unwrap_or(match grant.scheme {
-        Scheme::Https => 443,
-        Scheme::Http => 80,
-    })
+    grant.port.unwrap_or(grant.scheme.default_port())
 }
 
 fn network_rows(network: &[NetworkGrant]) -> Vec<StepIssue> {
@@ -381,6 +381,15 @@ fn validate_draft(draft: &ScriptDraft) -> Result<(), ServiceError> {
         ));
     }
     validate_code(&draft.code)?;
+    // Database negli script (pezzo 6): la forma c'è, la validazione dei
+    // permessi arriva con il Task 4 del piano; fino ad allora una lista non
+    // vuota non si salva.
+    if !draft.databases.is_empty() {
+        return Err(ServiceError::invalid(
+            "databases",
+            "I permessi di database: disponibile con il pezzo 6.",
+        ));
+    }
     let exec_rows: Vec<StepIssue> = validate_requests(&draft.exec)
         .into_iter()
         .map(|issue| row(issue.path, issue.message))
@@ -568,6 +577,7 @@ async fn check_dialogue(child: &mut ScriptChild, language: Language, code: &str)
         destinations: Vec::new(),
         http_grants: Vec::new(),
         exec_grants: Vec::new(),
+        db_grants: Vec::new(),
         exec: None,
     });
     if child.send(&init).await.is_err() {
@@ -689,8 +699,51 @@ fn limits_view() -> ScriptLimitsView {
         max_processes_per_tenant: n(MAX_SCRIPT_PROCESSES_PER_TENANT),
         python_modules: PYTHON_MODULES.iter().map(|m| (*m).to_owned()).collect(),
         python_version: PYTHON_VERSION.to_owned(),
+        db: db_limits_view(),
     }
 }
+
+/// Limiti, motori e regole di TLS dei database degli script (§19, §11.2,
+/// §12.3 della spec dei database).
+fn db_limits_view() -> ScriptDbLimitsView {
+    let n = |value: usize| u32::try_from(value).unwrap_or(u32::MAX);
+    let n64 = |value: u64| u32::try_from(value).unwrap_or(u32::MAX);
+    ScriptDbLimitsView {
+        max_grants: n(MAX_SCRIPT_DB_GRANTS),
+        max_grant_hosts: n(MAX_DB_GRANT_HOSTS),
+        max_ops: n(MAX_SCRIPT_DB_OPS),
+        max_connects: n(MAX_SCRIPT_DB_CONNECTS),
+        default_rows: n(DEFAULT_DB_ROWS),
+        max_rows: n(MAX_DB_ROWS),
+        max_response_bytes: n(MAX_DB_RESPONSE_BYTES),
+        max_run_bytes: n(MAX_DB_RUN_BYTES),
+        max_wire_bytes: n(MAX_DB_WIRE_BYTES),
+        max_sql_bytes: n(MAX_DB_SQL_BYTES),
+        max_params: n(MAX_DB_PARAMS),
+        max_params_bytes: n(MAX_DB_PARAMS_BYTES),
+        max_batch: n(MAX_DB_BATCH),
+        max_insert_docs: n(MAX_DB_INSERT_DOCS),
+        max_doc_bytes: n(MAX_DB_DOC_BYTES),
+        default_timeout_ms: n64(DEFAULT_DB_TIMEOUT_MS),
+        connect_timeout_s: n64(DB_CONNECT_TIMEOUT_S),
+        engines: DbEngine::ALL.to_vec(),
+        tls_rules: DB_TLS_RULES.iter().map(|rule| (*rule).to_owned()).collect(),
+    }
+}
+
+/// Regole di rete e di TLS dei database degli script, come le mostra
+/// `GET /api/v1/scripts/sandbox` (§11.2, §11.5, §12.3 della spec dei
+/// database).
+const DB_TLS_RULES: &[&str] = &[
+    "Verso un indirizzo pubblico: TLS con verifica di certificato e nome, sempre; \
+     una stringa che chiede meno riceve «insecure» prima di mandare un byte.",
+    "Verso un indirizzo interno o locale ammesso: vale la stringa di connessione \
+     (anche senza TLS o con certificato autofirmato).",
+    "Indirizzi interni: solo nelle reti aperte al tenant per i webhook o nella lista \
+     dei database della piattaforma, con la porta.",
+    "Loopback e link-local: solo nella lista dei database della piattaforma, con la porta.",
+    "Il MongoDB del centralino non è mai raggiungibile dagli script.",
+];
 
 /// Stato dell'isolamento (esito dell'ultima sonda) e limiti (§22).
 pub fn sandbox(state: &AppState) -> SandboxView {
@@ -1092,6 +1145,7 @@ pub async fn create(
         network: input.network,
         credentials: input.credentials,
         exec: input.exec,
+        databases: input.databases,
         unchecked: false,
     };
     validate_draft(&draft)?;
@@ -1144,6 +1198,9 @@ fn changed_fields(before: &Script, after: &Script) -> Vec<String> {
     if before.exec != after.exec {
         changed.push("exec".to_string());
     }
+    if before.databases != after.databases {
+        changed.push("databases".to_string());
+    }
     changed
 }
 
@@ -1151,7 +1208,9 @@ fn changed_fields(before: &Script, after: &Script) -> Vec<String> {
 /// (confronto per valore della lista intera), oppure un permesso di
 /// `network` cambiato, aggiunto o tolto su un host che una credenziale cita.
 fn needs_vault_write(before: &Script, after: &ScriptDraft) -> bool {
-    if after.credentials != before.credentials {
+    // Permessi di database come le credenziali (§13.3 della spec dei
+    // database).
+    if after.credentials != before.credentials || after.databases != before.databases {
         return true;
     }
     // Sugli host citati da una credenziale conta la terna (schema, host,
@@ -1197,6 +1256,7 @@ pub async fn update(
             .credentials
             .unwrap_or_else(|| before.credentials.clone()),
         exec: patch.exec.unwrap_or_else(|| before.exec.clone()),
+        databases: patch.databases.unwrap_or_else(|| before.databases.clone()),
         unchecked: before.unchecked,
     };
     if !may_use_secrets && needs_vault_write(&before, &draft) {
@@ -1366,6 +1426,7 @@ mod tests {
             network: vec![grant("a.example"), grant("b.example")],
             credentials: vec![credential.clone()],
             exec: vec![],
+            databases: vec![],
             unchecked: false,
             created_at: mongodb::bson::DateTime::now(),
             updated_at: mongodb::bson::DateTime::now(),
@@ -1379,6 +1440,7 @@ mod tests {
             network,
             credentials,
             exec: vec![],
+            databases: vec![],
             unchecked: false,
         };
         let same = draft(before.network.clone(), vec![credential.clone()]);
@@ -1395,5 +1457,14 @@ mod tests {
             &before,
             &draft(before.network.clone(), vec![])
         ));
+        // Un permesso di database cambiato chiede `Vault: Scrittura` come le
+        // credenziali (§13.3 della spec dei database).
+        let mut with_db = same.clone();
+        with_db.databases = vec![DatabaseGrant {
+            name: "anagrafe".into(),
+            secret_id: "s".into(),
+            hosts: vec!["a.example".into()],
+        }];
+        assert!(needs_vault_write(&before, &with_db));
     }
 }

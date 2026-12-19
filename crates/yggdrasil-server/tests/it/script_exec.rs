@@ -54,7 +54,11 @@ async fn probed_with(program: PathBuf, dir: &Path, limiter: ScriptLimiter) -> Sc
     let sandbox = SandboxState::new(program, dir.join("vault/master.key"));
     let status = sandbox.probe_now().await;
     assert!(status.available, "sonda non riuscita: {status:?}");
-    ScriptsShared { sandbox, limiter }
+    ScriptsShared {
+        sandbox,
+        limiter,
+        ..Default::default()
+    }
 }
 
 async fn probed(dir: &Path) -> ScriptsShared {
@@ -164,6 +168,7 @@ fn script(code: &str, exec: Vec<ExecGrant>) -> Script {
         network: Vec::new(),
         credentials: Vec::new(),
         exec,
+        databases: vec![],
         unchecked: false,
         created_at: now,
         updated_at: now,
@@ -217,6 +222,10 @@ async fn run(
         vars: Default::default(),
         outputs: vec!["r".to_string()],
         destinations: Vec::new(),
+        origin: yggdrasil_heimdall::ports::ScriptOrigin::Actuator {
+            name: "a1".to_string(),
+            run_id: "6760a1b2c3d4e5f607182930".to_string(),
+        },
     };
     port(shared, script, approvals).run(request, timeout).await
 }
