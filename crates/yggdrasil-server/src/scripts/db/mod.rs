@@ -13,12 +13,13 @@
 //! mediatore di una corsa ([`DbMediator`]), il parser delle stringhe di
 //! connessione ([`uri`]), gli indirizzi del MongoDB del centralino
 //! ([`own_mongo`]), la connessione controllata ([`connect`]), PostgreSQL
-//! ([`pg`]), i valori ([`value`]) e l'audit delle scritture ([`audit`]); gli
-//! altri motori arrivano con i task seguenti del piano (`mysql`, `mssql`,
-//! `mongo`, `bridge`, P4).
+//! ([`pg`]), MySQL e MariaDB ([`mysql`]), SQL Server ([`mssql`]), i valori
+//! ([`value`]) e l'audit delle scritture ([`audit`]); gli altri arrivano con
+//! i task seguenti del piano (`mongo`, `bridge`, P4).
 
 pub mod audit;
 pub mod connect;
+pub(crate) mod mssql;
 pub(crate) mod mysql;
 pub mod own_mongo;
 pub(crate) mod pg;
@@ -46,6 +47,7 @@ use zeroize::Zeroizing;
 
 use self::audit::{AuditTarget, AuditWrite, DbAuditSink};
 use self::connect::{ConnectCtx, DbCode, resolve_checked};
+use self::mssql::{MsConn, RouteScope};
 use self::mysql::MyConn;
 use self::pg::PgConn;
 use self::uri::DbUri;
@@ -153,6 +155,7 @@ impl fmt::Debug for DbRunContext {
 pub(crate) enum Conn {
     Pg(PgConn),
     My(MyConn),
+    Ms(MsConn),
 }
 
 impl Conn {
@@ -160,6 +163,7 @@ impl Conn {
         match self {
             Conn::Pg(conn) => conn.close(),
             Conn::My(conn) => conn.close(),
+            Conn::Ms(conn) => conn.close(),
         }
     }
 }
@@ -328,6 +332,10 @@ pub use self::pg::bypass_transaction_keyword_check;
 /// Solo per i test della difesa a valle di MySQL (`query` e `batch`).
 #[cfg(feature = "test-fixtures")]
 pub use self::mysql::bypass_mysql_keyword_check;
+
+/// Solo per i test della difesa a valle di SQL Server.
+#[cfg(feature = "test-fixtures")]
+pub use self::mssql::bypass_mssql_keyword_check;
 
 /// Un testo dei dati che coincide per intero con una credenziale della
 /// corsa diventa `***`; ogni altro resta com'è (§20.3: mai sottostringhe nei
@@ -590,8 +598,11 @@ impl DbMediator {
         if engine == DbEngine::Mysql {
             return self.perform_mysql(at, req, until, record).await;
         }
+        if engine == DbEngine::Mssql {
+            return self.perform_mssql(index, at, req, until, record).await;
+        }
         if engine != DbEngine::Postgres {
-            // SQL Server e MongoDB arrivano con i Task 9-10.
+            // MongoDB arriva con il Task 10.
             return Err(DbCode::NotGranted.into());
         }
         // Controllo delle transazioni rifiutato prima dell'apertura e
@@ -755,6 +766,98 @@ impl DbMediator {
                 write_audit(ctx, &state.name, uri, req.op(), record).await?;
                 self.writes += 1;
                 let affected = conn.batch(&list, until).await?;
+                record.affected = i64::try_from(affected.iter().sum::<u64>()).ok();
+                Ok(json!({ "affected": affected }))
+            }
+            _ => Err(DbCode::NotGranted.into()),
+        }
+    }
+
+    /// Un'operazione SQL su SQL Server: parole controllate prima
+    /// dell'apertura e dell'audit, apertura alla prima operazione del
+    /// permesso (o dopo una chiusura), contata, con il reindirizzamento
+    /// deciso sul permesso `grant_index`; audit prima di ogni scrittura.
+    async fn perform_mssql(
+        &mut self,
+        grant_index: usize,
+        at: usize,
+        req: &DbRequest,
+        until: Instant,
+        record: &mut ScriptDbRecord,
+    ) -> Result<Value, DbFail> {
+        match req {
+            DbRequest::Query { sql, .. } => mssql::check_query(sql)?,
+            DbRequest::Execute { sql, .. } => mssql::check_statement(sql)?,
+            DbRequest::Batch { statements } => {
+                mssql::check_batch(statements.iter().map(|s| s.sql.as_str()))?;
+            }
+            _ => {}
+        }
+        let open = matches!(&self.states[at].conn, Some(Conn::Ms(conn)) if conn.is_open());
+        if !open {
+            self.states[at].conn = None;
+            self.connects += 1;
+            if self.connects > MAX_SCRIPT_DB_CONNECTS {
+                return Err(DbCode::Limit.into());
+            }
+            let state = &self.states[at];
+            let (host, port) = state
+                .uri
+                .hosts
+                .first()
+                .cloned()
+                .ok_or(DbCode::InvalidSecret)?;
+            let target = resolve_checked(&host, port, &self.ctx.connect).await?;
+            let plan = target.tls_plan(state.uri.tls)?;
+            let scope = RouteScope {
+                grant: &self.ctx.grants[grant_index],
+                network: &self.ctx.network,
+            };
+            let conn =
+                MsConn::open(&target, &state.uri, plan, &self.ctx.connect, until, scope).await?;
+            self.states[at].conn = Some(Conn::Ms(conn));
+        }
+        let ctx = &self.ctx;
+        let state = &mut self.states[at];
+        let uri = &state.uri;
+        let Some(Conn::Ms(conn)) = state.conn.as_mut() else {
+            return Err(DbCode::Network.into());
+        };
+        conn.budget().reset();
+        match req {
+            DbRequest::Query {
+                sql,
+                params,
+                max_rows,
+            } => {
+                let max_rows = max_rows.map_or(DEFAULT_DB_ROWS, |n| n as usize);
+                let out = conn
+                    .query(sql, params, max_rows, MAX_DB_RESPONSE_BYTES)
+                    .await?;
+                record.rows = u32::try_from(out.rows.len()).ok();
+                record.truncated = out.truncated;
+                Ok(json!({
+                    "columns": out.columns,
+                    "rows": out.rows,
+                    "truncated": out.truncated,
+                }))
+            }
+            DbRequest::Execute { sql, params } => {
+                conn.prepare(sql).await?;
+                write_audit(ctx, &state.name, uri, req.op(), record).await?;
+                self.writes += 1;
+                let affected = conn.execute(sql, params).await?;
+                record.affected = i64::try_from(affected).ok();
+                Ok(json!({ "affected": affected }))
+            }
+            DbRequest::Batch { statements } => {
+                let list: Vec<(&str, &[Value])> = statements
+                    .iter()
+                    .map(|s| (s.sql.as_str(), s.params.as_slice()))
+                    .collect();
+                write_audit(ctx, &state.name, uri, req.op(), record).await?;
+                self.writes += 1;
+                let affected = conn.batch(&list).await?;
                 record.affected = i64::try_from(affected.iter().sum::<u64>()).ok();
                 Ok(json!({ "affected": affected }))
             }

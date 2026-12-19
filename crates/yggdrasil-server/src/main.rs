@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
+use tracing_subscriber::Layer as _;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use yggdrasil_asterisk_supervisor::load_config as load_asterisk_config;
@@ -219,7 +220,9 @@ fn redact_mongo_uri(uri: &str) -> String {
 /// risultati (`backup chiave` stampa solo l'identità).
 fn init_cli_logging() {
     let (layer, _handle) = yggdrasil_server::logging::build_bootstrap_layer();
-    tracing_subscriber::registry().with(layer).init();
+    tracing_subscriber::registry()
+        .with(layer.with_filter(yggdrasil_server::logging::without_driver_text()))
+        .init();
 }
 
 /// `main` sincrono: il processo figlio `render-template` non deve avviare i
@@ -263,7 +266,10 @@ async fn async_main(args: Vec<String>) -> ExitCode {
 
 async fn service_main() {
     let (bootstrap_layer, logging_handle) = yggdrasil_server::logging::build_bootstrap_layer();
-    tracing_subscriber::registry().with(bootstrap_layer).init();
+    // Nessun evento dei driver che ripetono testi del database (§20.2).
+    tracing_subscriber::registry()
+        .with(bootstrap_layer.with_filter(yggdrasil_server::logging::without_driver_text()))
+        .init();
 
     let config_path = config_path_from_args();
 

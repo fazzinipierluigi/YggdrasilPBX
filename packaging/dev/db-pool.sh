@@ -24,7 +24,9 @@
 # Il certificato di prova (CA propria, SAN DNS db.yggdrasil.test, nessun IP)
 # sta in $POOL_DIR/tls e lo usano MySQL (indirizzo letterale con il nome TLS
 # imposto) e PostgreSQL (TLS facoltativo: verify-full, verify-ca e require
-# del Task 7; le connessioni in chiaro restano ammesse).
+# del Task 7; le connessioni in chiaro restano ammesse). SQL Server usa un
+# certificato RSA della stessa CA e con lo stesso nome (mssql.pem), indicato
+# in mssql.conf (`network.tlscert`/`tlskey`) senza forzare la cifratura.
 #
 # Revisione dei container: un container con un'etichetta
 # org.yggdrasil.test-db-rev diversa da quella del motore (assente vale 1) si
@@ -49,11 +51,11 @@ IMAGE_mssql=mcr.microsoft.com/mssql/server:2022-CU27-ubuntu-22.04
 IMAGE_mongo=mongo:5.0.6
 
 # Revisioni per motore (vedi sopra): PostgreSQL 2 con il TLS; MySQL 3 con
-# il socket Unix in MYSQL_SOCKET (Task 8).
+# il socket Unix in MYSQL_SOCKET (Task 8); SQL Server 2 con il TLS (Task 9).
 REV_postgres=2
 REV_mysql=3
 REV_mariadb=1
-REV_mssql=1
+REV_mssql=2
 REV_mongo=1
 REV_LABEL=org.yggdrasil.test-db-rev
 
@@ -102,6 +104,7 @@ take_lock() {
 make_tls() {
     local dir=$POOL_DIR/tls
     if [ -s "$dir/server.pem" ]; then
+        make_mssql_tls
         return 0
     fi
     mkdir -p "$dir"
@@ -120,6 +123,22 @@ make_tls() {
     # Leggibili dall'utente del database nel container (chiave di prova).
     chmod 755 "$dir"
     chmod 644 "$dir"/*
+    make_mssql_tls
+}
+
+# Certificato RSA per SQL Server (stessa CA, stesso nome): SQL Server su
+# Linux vuole una chiave RSA.
+make_mssql_tls() {
+    local dir=$POOL_DIR/tls
+    if [ -s "$dir/mssql.pem" ]; then
+        return 0
+    fi
+    openssl req -newkey rsa:2048 -nodes \
+        -keyout "$dir/mssql.key" -out "$dir/mssql.csr" \
+        -subj "/CN=$TLS_NAME" 2>/dev/null
+    openssl x509 -req -in "$dir/mssql.csr" -CA "$dir/ca.pem" -CAkey "$dir/ca.key" \
+        -CAcreateserial -days 3650 -extfile "$dir/server.ext" -out "$dir/mssql.pem" 2>/dev/null
+    chmod 644 "$dir"/mssql.*
 }
 
 # Controllo di salute: un comando `sh -c` POSIX nel container.
@@ -203,11 +222,16 @@ run_container() {
                 "$image" --innodb-buffer-pool-size=64M --max-connections=200 >/dev/null
             ;;
         mssql)
+            # TLS sul certificato di prova, cifratura non forzata (i test
+            # provano anche `encrypt=false`).
+            make_tls
             docker run "${common[@]}" -p "127.0.0.1:$port:1433" \
                 --memory 2560m \
+                -v "$POOL_DIR/tls:/tls:ro" \
                 -e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD="$PASSWORD" \
                 -e MSSQL_MEMORY_LIMIT_MB=2048 -e MSSQL_PID=Developer \
-                "$image" >/dev/null
+                --entrypoint sh "$image" -c \
+                'printf "[network]\ntlscert = /tls/mssql.pem\ntlskey = /tls/mssql.key\ntlsprotocols = 1.2\nforceencryption = 0\n" > /var/opt/mssql/mssql.conf && exec /opt/mssql/bin/launch_sqlservr.sh /opt/mssql/bin/sqlservr' >/dev/null
             ;;
         mongo)
             # La porta interna è uguale a quella pubblicata: il membro si

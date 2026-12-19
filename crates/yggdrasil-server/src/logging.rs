@@ -146,6 +146,25 @@ where
     (layer, LoggingHandle { handle })
 }
 
+/// Filtro dei driver che scrivono nel log testi del database: `tiberius`
+/// (SQL Server) registra a `ERROR` il messaggio d'errore del server (che
+/// può ripetere valori, utente e password: «Login failed for user», chiave
+/// doppia) e a `TRACE` le righe lette. Nessun suo evento arriva al log
+/// (§20.2 e Riservatezza della spec dei database): i codici e i messaggi
+/// mascherati li scrive il mediatore.
+pub fn without_driver_text()
+-> tracing_subscriber::filter::FilterFn<fn(&tracing::Metadata<'_>) -> bool> {
+    fn allowed(meta: &tracing::Metadata<'_>) -> bool {
+        !is_driver_target(meta.target())
+    }
+    tracing_subscriber::filter::FilterFn::new(allowed as fn(&tracing::Metadata<'_>) -> bool)
+}
+
+/// Il bersaglio di un evento di un driver escluso dal log.
+pub fn is_driver_target(target: &str) -> bool {
+    target == "tiberius" || target.starts_with("tiberius::")
+}
+
 /// Costruisce il layer di bootstrap reale (su stderr) usato da `main.rs`
 /// prima che `config.toml` sia letto — vedi `spawn_sighup_reopen_task` e
 /// `LoggingHandle::switch_to_file` per la fase successiva.
