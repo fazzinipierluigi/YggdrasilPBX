@@ -292,13 +292,14 @@ fn network_rows(network: &[NetworkGrant]) -> Vec<StepIssue> {
             rows.push(row(format!("network.{index}.port"), "porta non valida"));
             continue;
         }
-        // I permessi di rete valgono solo per HTTP: gli host dei database
-        // stanno in `DatabaseGrant.hosts` (decisione della revisione del
-        // Task 2, definitiva).
+        // Fino al Task 4 del piano dei database: gli schemi dei database in
+        // `network` non si salvano finché non arrivano le regole della §13.1
+        // (host citati dai permessi di database, loopback ammesso solo dalla
+        // lista della piattaforma). Il Task 4 toglie questo rifiuto.
         if grant.scheme.is_database() {
             rows.push(row(
                 format!("network.{index}.scheme"),
-                "lo schema è https o http: gli host dei database vanno nei permessi di database",
+                "schemi dei database: disponibile con il pezzo 6",
             ));
             continue;
         }

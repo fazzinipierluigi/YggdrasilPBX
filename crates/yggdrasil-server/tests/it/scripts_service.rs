@@ -325,11 +325,11 @@ async fn syntax_error_has_line_and_column() {
     ));
 }
 
-/// Un permesso di rete con lo schema di un database non si salva mai: i
-/// permessi di rete sono per HTTP, gli host dei database stanno nei
-/// permessi di database (decisione della revisione del Task 2).
+/// Stato provvisorio fino al Task 4 del piano dei database: un permesso di
+/// rete con lo schema di un database non si salva ancora. Il Task 4 lo
+/// ammette con le regole della §13.1 e cambia questo test.
 #[tokio::test]
-async fn network_database_scheme_rejected() {
+async fn network_database_scheme_rejected_until_task_4() {
     let sx = sfx(true).await;
     for scheme in ["postgres", "mysql", "mssql", "mongodb"] {
         let body = json!({"name": "rete_db", "code": CODE, "network": [
@@ -342,7 +342,10 @@ async fn network_database_scheme_rejected() {
         assert_eq!(field, "network");
         assert_eq!(rows.len(), 1, "{rows:?}");
         assert_eq!(rows[0].path, "network.1.scheme");
-        assert!(rows[0].message.contains("permessi di database"), "{rows:?}");
+        assert!(
+            rows[0].message.contains("disponibile con il pezzo 6"),
+            "{rows:?}"
+        );
     }
     // Anche in modifica.
     let ok = sx.create(simple("solo_https", CODE), false).await.unwrap();

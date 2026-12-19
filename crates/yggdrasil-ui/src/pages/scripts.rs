@@ -581,6 +581,12 @@ impl CredRow {
     }
 }
 
+/// Lo schema dal nome del JSON, l'inverso di [`scheme_code`]: un permesso si
+/// rilegge sempre con lo schema che aveva, mai riscritto in `https`.
+fn scheme_of(code: &str) -> Option<Scheme> {
+    serde_json::from_value(serde_json::Value::String(code.to_string())).ok()
+}
+
 fn scheme_code(scheme: Scheme) -> &'static str {
     match scheme {
         Scheme::Https => "https",
@@ -612,13 +618,16 @@ fn network_of(rows: &[NetRow]) -> Result<Vec<NetworkGrant>, Vec<StepIssueRow>> {
             });
             continue;
         };
+        let Some(scheme) = scheme_of(&row.scheme.get_untracked()) else {
+            issues.push(StepIssueRow {
+                path: format!("network.{index}.scheme"),
+                message: "schema non valido".to_string(),
+            });
+            continue;
+        };
         grants.push(NetworkGrant {
             host: row.host.get_untracked().trim().to_string(),
-            scheme: if row.scheme.get_untracked() == "http" {
-                Scheme::Http
-            } else {
-                Scheme::Https
-            },
+            scheme,
             port,
         });
     }
@@ -1262,13 +1271,11 @@ fn NetworkCard(
             .into_iter()
             .map(|row| {
                 if row.locked || !can_write {
+                    // La riga viene da un permesso salvato: lo schema si
+                    // rilegge sempre; `https` solo per un testo impossibile.
                     let grant = NetworkGrant {
                         host: row.host.get_untracked(),
-                        scheme: if row.scheme.get_untracked() == "http" {
-                            Scheme::Http
-                        } else {
-                            Scheme::Https
-                        },
+                        scheme: scheme_of(&row.scheme.get_untracked()).unwrap_or(Scheme::Https),
                         port: row.port.get_untracked().trim().parse().ok(),
                     };
                     let note = if row.locked {
@@ -1921,6 +1928,24 @@ fn distinct_hosts(hosts: impl Iterator<Item = String>) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Ogni schema si rilegge com'è: una modifica dal pannello non riscrive in
+    /// `https` un permesso con lo schema di un database.
+    #[test]
+    fn scheme_codes_roundtrip() {
+        for scheme in [
+            Scheme::Https,
+            Scheme::Http,
+            Scheme::Postgres,
+            Scheme::Mysql,
+            Scheme::Mssql,
+            Scheme::Mongodb,
+        ] {
+            assert_eq!(scheme_of(scheme_code(scheme)), Some(scheme));
+        }
+        assert_eq!(scheme_of("ftp"), None);
+        assert_eq!(scheme_of("mariadb"), None);
+    }
 
     #[test]
     fn credential_hosts_listed_once() {
