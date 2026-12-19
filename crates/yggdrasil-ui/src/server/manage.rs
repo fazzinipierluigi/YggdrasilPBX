@@ -864,6 +864,7 @@ pub const MANAGE_MESSAGES: &[&str] = &[
     crate::dynamic_routes::IN_USE,
     // Script (Fase 5, pezzo 4a): testi condivisi con la TUI.
     crate::scripts::NOT_FOUND,
+    crate::scripts::INVALID_LANGUAGE,
     crate::scripts::INVALID_NAME,
     crate::scripts::DUPLICATE_NAME,
     crate::scripts::LIMIT_REACHED,

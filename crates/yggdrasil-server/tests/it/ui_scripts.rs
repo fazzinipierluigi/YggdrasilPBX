@@ -998,6 +998,7 @@ async fn run_detail_shows_script_entry_masked_without_personal_data() {
     }
     let script = &detail.json()["run"]["steps"][0]["script"];
     assert_eq!(script["name"], json!("crm_moroso"));
+    assert_eq!(script["language"], json!("javascript"));
     assert_eq!(script["http"][0]["url"], Value::Null);
     assert_eq!(script["logs"], Value::Null);
     assert_eq!(script["error"]["message"], Value::Null);
@@ -1007,6 +1008,8 @@ async fn run_detail_shows_script_entry_masked_without_personal_data() {
     for needle in [
         "ScriptRun",
         &texts::run_script_label("crm_moroso", 3),
+        "ScriptLanguage",
+        texts::LANGUAGE_JAVASCRIPT,
         &format!("href=\"/acme/admin/scripts/{script_id}\""),
         texts::RUN_LOGS_HIDDEN,
     ] {
@@ -1136,4 +1139,196 @@ async fn tenant_program_rows_roundtrip() {
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
     assert_eq!(reply.json()["id"], Value::Null, "{}", reply.body);
     assert_eq!(reply.json()["rows"][0]["path"], json!("exec.0.path"));
+}
+
+// ------------------------------------------------------------- Python ----
+
+const PYTHON_CODE: &str = "def main(vars):\n    return None\n";
+
+/// Uno script Python scritto direttamente nel database del tenant: la
+/// creazione dal servizio arriva con il Task 8.
+async fn python_script(fx: &Fixture, name: &str) -> String {
+    let draft = yggdrasil_heimdall::scripts::ScriptDraft {
+        name: name.to_string(),
+        description: "Prova di Python".to_string(),
+        language: yggdrasil_wire::scripts::Language::Python,
+        code: PYTHON_CODE.to_string(),
+        network: Vec::new(),
+        credentials: Vec::new(),
+        exec: Vec::new(),
+        unchecked: false,
+    };
+    yggdrasil_heimdall::scripts::create_script(&db(&fx.state), &draft, "test")
+        .await
+        .unwrap()
+        .id
+        .to_hex()
+}
+
+#[tokio::test]
+async fn list_shows_python_badge() {
+    let fx = fixture().await;
+    let admin = person(&fx.state, "admin", &["tenant-admin"]).await;
+    create(&fx, &admin, simple("in_js")).await;
+    python_script(&fx, "in_python").await;
+    let list = call(&fx, "ui_scripts_list", &form(&[("after", "")]), &admin).await;
+    assert_eq!(list.status, StatusCode::OK, "{}", list.body);
+    let items = list.json()["items"].clone();
+    assert_eq!(items[0]["name"], json!("in_js"));
+    assert_eq!(items[0]["language"], json!("javascript"));
+    assert_eq!(items[1]["name"], json!("in_python"));
+    assert_eq!(items[1]["language"], json!("python"));
+    let html = page(&fx, "/acme/admin/scripts", &admin).await;
+    assert_eq!(html.status, StatusCode::OK, "{}", html.body);
+    let python_badges = html
+        .body
+        .matches(&format!(">{}</", texts::LANGUAGE_PYTHON))
+        .count();
+    assert!(python_badges >= 1, "{}", html.body);
+    assert!(
+        html.body
+            .contains(&format!(">{}</", texts::LANGUAGE_JAVASCRIPT)),
+        "{}",
+        html.body
+    );
+}
+
+#[tokio::test]
+async fn new_script_has_language_select() {
+    let fx = fixture().await;
+    let admin = person(&fx.state, "admin", &["tenant-admin"]).await;
+    let html = page(&fx, "/acme/admin/scripts/new", &admin).await;
+    assert_eq!(html.status, StatusCode::OK, "{}", html.body);
+    let body = &html.body;
+    assert!(body.contains("id=\"script-language\""), "{body}");
+    assert!(body.contains(texts::LANGUAGE_LABEL), "{body}");
+    // Due opzioni, JavaScript scelta in partenza.
+    let start = body.find("id=\"script-language\"").unwrap();
+    let select = &body[start..body[start..].find("</select>").unwrap() + start];
+    assert_eq!(select.matches("<option").count(), 2, "{select}");
+    assert!(select.contains("value=\"javascript\""), "{select}");
+    assert!(select.contains("value=\"python\""), "{select}");
+    let javascript = select.find("value=\"javascript\"").unwrap();
+    let selected = select.find("selected").unwrap();
+    assert!(
+        javascript < selected && !select[javascript..selected].contains("value=\"python\""),
+        "{select}"
+    );
+}
+
+#[tokio::test]
+async fn edit_script_language_is_read_only() {
+    let fx = fixture().await;
+    let admin = person(&fx.state, "admin", &["tenant-admin"]).await;
+    let id = python_script(&fx, "in_python").await;
+    let got = call(&fx, "ui_script_get", &form(&[("id", &id)]), &admin).await;
+    assert_eq!(got.status, StatusCode::OK, "{}", got.body);
+    assert_eq!(got.json()["detail"]["language"], json!("python"));
+    let html = page(&fx, &format!("/acme/admin/scripts/{id}"), &admin).await;
+    assert_eq!(html.status, StatusCode::OK, "{}", html.body);
+    let body = &html.body;
+    assert!(!body.contains("id=\"script-language\""), "{body}");
+    assert!(!body.contains("data-language-switch"), "{body}");
+    let badge = body.find("LanguageBadge").expect("LanguageBadge");
+    assert!(body[badge..].contains(texts::LANGUAGE_PYTHON), "{body}");
+    assert!(body.contains("def main(vars)"), "{body}");
+    // Una modifica non porta il linguaggio.
+    let patch = call(
+        &fx,
+        "ui_script_update",
+        &update_body(&id, &json!({"language": "javascript"})),
+        &admin,
+    )
+    .await;
+    assert_eq!(
+        patch.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        patch.body
+    );
+}
+
+#[tokio::test]
+async fn python_library_card_lists_limits() {
+    let fx = fixture().await;
+    let admin = person(&fx.state, "admin", &["tenant-admin"]).await;
+    let id = python_script(&fx, "in_python").await;
+    let html = page(&fx, &format!("/acme/admin/scripts/{id}"), &admin).await;
+    assert_eq!(html.status, StatusCode::OK, "{}", html.body);
+    let body = &html.body;
+    assert!(body.contains(texts::PYTHON_LIMITS_TITLE), "{body}");
+    assert!(body.contains("PythonLimits"), "{body}");
+    // I 14 moduli sono quelli del server.
+    assert_eq!(
+        texts::PYTHON_MODULES.to_vec(),
+        yggdrasil_heimdall::limits::PYTHON_MODULES.to_vec()
+    );
+    assert_eq!(texts::PYTHON_MODULES.len(), 14);
+    for module in texts::PYTHON_MODULES {
+        assert!(body.contains(module), "{module}: {body}");
+    }
+    assert!(body.contains("Niente estensioni C"), "{body}");
+    assert!(
+        body.contains("per scrivere nel registro c&#x27;è log.info")
+            || body.contains("per scrivere nel registro c'è log.info"),
+        "{body}"
+    );
+    assert!(body.contains("UTC"), "{body}");
+    assert!(body.contains("Python 3.14 (RustPython 0.6.0)"), "{body}");
+    assert!(body.contains("Memoria 64 MiB"), "{body}");
+    // La libreria è quella di Python, non quella di JavaScript.
+    assert!(body.contains("http.request(url, method="), "{body}");
+    assert!(!body.contains(texts::LIBRARY[2]), "{body}");
+
+    // Uno script JavaScript non mostra i limiti di Python.
+    let js = create(&fx, &admin, simple("in_js")).await;
+    let html = page(&fx, &format!("/acme/admin/scripts/{js}"), &admin).await;
+    assert!(!html.body.contains("PythonLimits"), "{}", html.body);
+    assert!(html.body.contains(texts::LIBRARY[2]), "{}", html.body);
+}
+
+#[tokio::test]
+async fn switch_language_with_edited_code_asks() {
+    let fx = fixture().await;
+    let admin = person(&fx.state, "admin", &["tenant-admin"]).await;
+    let html = page(&fx, "/acme/admin/scripts/new", &admin).await;
+    assert_eq!(html.status, StatusCode::OK, "{}", html.body);
+    let body = &html.body;
+    // Il dialogo c'è già nella pagina, con le due scelte (P11).
+    for needle in [
+        "data-language-switch",
+        texts::SWITCH_TITLE,
+        texts::SWITCH_REPLACE,
+        texts::SWITCH_KEEP,
+        "Il codice scritto resta: non è codice JavaScript",
+    ] {
+        assert!(body.contains(needle), "{needle}: {body}");
+    }
+    // I modelli dei due linguaggi: la funzione d'appoggio `quote` e niente
+    // urllib in quello Python.
+    assert!(texts::TEMPLATE_PYTHON.contains("def quote("));
+    assert!(!texts::TEMPLATE_PYTHON.contains("urllib"));
+    assert!(texts::TEMPLATE_PYTHON.contains("def main(vars):"));
+    assert!(texts::TEMPLATE_JAVASCRIPT.contains("function main(vars)"));
+    assert!(
+        texts::switch_description(yggdrasil_wire::scripts::Language::Python)
+            .contains("Il codice scritto resta: non è codice Python")
+    );
+    // Verifica con il linguaggio: Python prima del Task 8 è un errore del
+    // campo `language`; un valore ignoto è il nostro testo.
+    let unknown = call(
+        &fx,
+        "ui_script_check",
+        &form(&[("code", CODE), ("language", "bash")]),
+        &admin,
+    )
+    .await;
+    assert_eq!(
+        unknown.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        unknown.body
+    );
+    assert_eq!(unknown.message(), texts::INVALID_LANGUAGE);
+    assert!(is_manage_message(&unknown.message()));
 }

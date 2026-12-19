@@ -605,3 +605,22 @@ async fn list_rows_carry_no_code() {
     );
     assert_eq!(page_json["items"][0]["path"], json!("/usr/bin/echo"));
 }
+
+#[tokio::test]
+async fn approval_detail_shows_language() {
+    let fx = fixture().await;
+    script(&fx, "apri", "/usr/bin/echo").await;
+    let id = only_pending(&fx).await;
+    // Il dettaglio porta il linguaggio dello script, con il codice.
+    let mut current = detail(&fx, &id).await;
+    assert_eq!(
+        current.language,
+        Some(yggdrasil_wire::scripts::Language::Javascript)
+    );
+    assert_eq!(texts::language_label(&current), Some("JavaScript"));
+    current.language = Some(yggdrasil_wire::scripts::Language::Python);
+    assert_eq!(texts::language_label(&current), Some("Python"));
+    // Senza il codice corrente nessun `Badge`.
+    current.code_current = false;
+    assert_eq!(texts::language_label(&current), None);
+}

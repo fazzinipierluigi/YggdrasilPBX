@@ -197,11 +197,18 @@ pub struct ScriptRunRow {
     pub id: String,
     pub name: String,
     pub revision: u32,
+    /// `javascript` o `python`.
+    #[serde(default = "default_script_language")]
+    pub language: String,
     /// Primi 12 caratteri esadecimali dell'impronta del codice.
     pub sha: String,
     pub http: Vec<ScriptHttpRow>,
     pub logs: Option<Vec<ScriptLogRow>>,
     pub error: Option<ScriptErrorRow>,
+}
+
+fn default_script_language() -> String {
+    "javascript".to_string()
 }
 
 /// Una richiesta HTTP di uno script.

@@ -67,6 +67,7 @@ fn row() -> ScriptRow {
         id: "s1".to_string(),
         name: "crm_moroso".to_string(),
         description: "Chiede al CRM se il chiamante è moroso".to_string(),
+        language: yggdrasil_wire::scripts::Language::Javascript,
         revision: 3,
         network_count: 2,
         credential_count: 1,

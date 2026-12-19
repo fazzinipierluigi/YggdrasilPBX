@@ -426,6 +426,7 @@ fn destination_text(kind: &str, number: &str) -> String {
 fn script_detail(script: &ScriptRunRow, tenant: &str) -> AnyView {
     let href = format!("/{tenant}/admin/scripts/{}", script.id);
     let label = script_texts::run_script_label(&script.name, script.revision);
+    let language = script_texts::run_language_label(&script.language);
     let requests = (!script.http.is_empty()).then(|| {
         let items = script
             .http
@@ -495,9 +496,14 @@ fn script_detail(script: &ScriptRunRow, tenant: &str) -> AnyView {
     });
     view! {
         <div class="flex flex-col gap-1" data-name="ScriptRun">
-            <a href=href rel="external" class="text-sm underline underline-offset-4">
-                {label}
-            </a>
+            <div class="flex flex-wrap items-center gap-2">
+                <a href=href rel="external" class="text-sm underline underline-offset-4">
+                    {label}
+                </a>
+                <Badge variant=BadgeVariant::Outline attr:data-name="ScriptLanguage">
+                    {language}
+                </Badge>
+            </div>
             {requests}
             {logs}
             {error}

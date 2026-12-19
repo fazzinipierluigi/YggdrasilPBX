@@ -16,7 +16,10 @@
 
 use crate::actuators as step_texts;
 use crate::components::ui::alert::{Alert, AlertDescription, AlertTitle};
-use crate::components::ui::alert_dialog::AlertDialogTrigger;
+use crate::components::ui::alert_dialog::{
+    AlertDialog, AlertDialogBody, AlertDialogClose, AlertDialogContent, AlertDialogDescription,
+    AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger,
+};
 use crate::components::ui::badge::{Badge, BadgeVariant};
 use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
 use crate::components::ui::checkbox::Checkbox;
@@ -42,6 +45,7 @@ use icons::{Plus, Trash2};
 use leptos::prelude::*;
 use leptos_router::hooks::use_query_map;
 use std::sync::Arc;
+use yggdrasil_wire::scripts::Language;
 
 /// Avviso dell'esito dall'URL (`?esito=…`).
 pub fn scripts_notice(outcome: Option<String>) -> Option<&'static str> {
@@ -203,8 +207,8 @@ fn ScriptsBody(view: ScriptsPage, tenant: String, notice: Option<&'static str>) 
             .into_any()
         }
         "language" => {
-            view! { <Badge variant=BadgeVariant::Outline>{texts::LANGUAGE_JAVASCRIPT}</Badge> }
-                .into_any()
+            let name = texts::language_name(row.language);
+            view! { <Badge variant=BadgeVariant::Outline>{name}</Badge> }.into_any()
         }
         "grants" => grant_badges(row),
         _ => {
@@ -670,7 +674,14 @@ fn ScriptEditor(
             .map(|d| d.description.clone())
             .unwrap_or_default(),
     );
-    let code = RwSignal::new(detail.as_ref().map(|d| d.code.clone()).unwrap_or_default());
+    let initial_language = detail.as_ref().map(|d| d.language).unwrap_or_default();
+    let language = RwSignal::new(initial_language);
+    let code = RwSignal::new(
+        detail
+            .as_ref()
+            .map(|d| d.code.clone())
+            .unwrap_or_else(|| texts::template(initial_language).to_string()),
+    );
     let original_credentials: Vec<CredentialGrant> = detail
         .as_ref()
         .map(|d| d.credentials.clone())
@@ -748,7 +759,7 @@ fn ScriptEditor(
                         let input = ScriptInput {
                             name,
                             description,
-                            language: Default::default(),
+                            language: language.get_untracked(),
                             code,
                             network,
                             credentials: if can_use_secrets {
@@ -806,7 +817,13 @@ fn ScriptEditor(
         .map_or_else(|| texts::NEW_SCRIPT.to_string(), |d| d.name.clone());
     let header_description = detail.as_ref().map_or_else(
         || texts::NEW_DESCRIPTION.to_string(),
-        |d| format!("{}, revisione {}", texts::LANGUAGE_JAVASCRIPT, d.revision),
+        |d| {
+            format!(
+                "{}, revisione {}",
+                texts::language_name(d.language),
+                d.revision
+            )
+        },
     );
     let delete = match (&detail, can_write) {
         (Some(detail), true) => {
@@ -929,6 +946,8 @@ fn ScriptEditor(
                         name=name
                         description=description
                         code=code
+                        language=language
+                        is_new=is_new
                         can_write=can_write
                         name_error=field("name")
                         description_error=field("description")
@@ -968,6 +987,8 @@ fn CodeTab(
     name: RwSignal<String>,
     description: RwSignal<String>,
     code: RwSignal<String>,
+    language: RwSignal<Language>,
+    is_new: bool,
     can_write: bool,
     name_error: Signal<Option<String>>,
     description_error: Signal<Option<String>>,
@@ -979,7 +1000,8 @@ fn CodeTab(
         Action::new(move |_: &()| {
             let tenant = tenant.clone();
             let code = code.get_untracked();
-            async move { ui_script_check(tenant, code).await }
+            let language = texts::language_code(language.get_untracked()).to_string();
+            async move { ui_script_check(tenant, code, Some(language)).await }
         })
     };
     let checking = check.pending();
@@ -1026,11 +1048,132 @@ fn CodeTab(
             "false"
         }
     };
-    let library = texts::LIBRARY
-        .iter()
-        .chain(texts::EXEC_LIBRARY.iter())
-        .map(|line| view! { <li>{*line}</li> })
-        .collect_view();
+    let library = move || {
+        let (lines, exec): (&[&str], &[&str]) = match language.get() {
+            Language::Javascript => (&texts::LIBRARY, &texts::EXEC_LIBRARY),
+            Language::Python => (&texts::PYTHON_LIBRARY, &texts::PYTHON_EXEC_LIBRARY),
+        };
+        lines
+            .iter()
+            .chain(exec.iter())
+            .map(|line| view! { <li>{*line}</li> })
+            .collect_view()
+    };
+    let note = move || match language.get() {
+        Language::Javascript => texts::CONSOLE_NOTE,
+        Language::Python => texts::PYTHON_NOTE,
+    };
+    let python_limits = move || {
+        (language.get() == Language::Python).then(|| {
+            let items = texts::python_limits()
+                .into_iter()
+                .map(|line| view! { <li>{line}</li> })
+                .collect_view();
+            view! {
+                <SectionCard title=texts::PYTHON_LIMITS_TITLE>
+                    <ul class="flex list-disc flex-col gap-1.5 pl-5 text-xs" data-name="PythonLimits">
+                        {items}
+                    </ul>
+                </SectionCard>
+            }
+        })
+    };
+    let selected = RwSignal::new(texts::language_code(language.get_untracked()).to_string());
+    let holder = NodeRef::<leptos::html::Div>::new();
+    // Cambiato il linguaggio, il codice ancora uguale al modello (o vuoto)
+    // passa al modello nuovo; altrimenti il dialogo chiede se sostituirlo
+    // (P11). Il linguaggio cambia subito: chiuso il dialogo senza scelta,
+    // il codice resta com'è.
+    Effect::new(move |_| {
+        let Some(target) = texts::language_of(&selected.get()) else {
+            return;
+        };
+        let current = language.get_untracked();
+        if target == current {
+            return;
+        }
+        language.set(target);
+        let untouched = code.with_untracked(|code| {
+            code.trim().is_empty() || code.as_str() == texts::template(current)
+        });
+        if untouched {
+            code.set(texts::template(target).to_string());
+        } else if let Some(trigger) = holder.get_untracked().and_then(|holder| {
+            use wasm_bindgen::JsCast;
+            holder
+                .query_selector("[data-language-switch]")
+                .ok()
+                .flatten()
+                .and_then(|trigger| trigger.dyn_into::<web_sys::HtmlElement>().ok())
+        }) {
+            trigger.click();
+        }
+    });
+    let language_field = if is_new && can_write {
+        view! {
+            <ChoiceRow
+                id="script-language"
+                label=texts::LANGUAGE_LABEL
+                hint=texts::LANGUAGE_HINT
+                options=texts::language_options()
+                value=selected
+            />
+        }
+        .into_any()
+    } else {
+        view! {
+            <Field class="gap-2">
+                <FieldLabel>{texts::LANGUAGE_LABEL}</FieldLabel>
+                <div>
+                    <Badge variant=BadgeVariant::Outline attr:data-name="LanguageBadge">
+                        {move || texts::language_name(language.get())}
+                    </Badge>
+                </div>
+                <FieldDescription class="text-xs">{texts::LANGUAGE_HINT}</FieldDescription>
+            </Field>
+        }
+        .into_any()
+    };
+    let switch_dialog = (is_new && can_write).then(|| {
+        view! {
+            <div node_ref=holder data-name="LanguageSwitch">
+                <AlertDialog>
+                    <AlertDialogTrigger
+                        class="hidden"
+                        attr:data-language-switch=""
+                        attr:tabindex="-1"
+                        attr:aria-hidden="true"
+                    >
+                        ""
+                    </AlertDialogTrigger>
+                    <AlertDialogContent class="max-w-lg">
+                        <AlertDialogBody>
+                            <AlertDialogHeader>
+                                <AlertDialogTitle>{texts::SWITCH_TITLE}</AlertDialogTitle>
+                                <AlertDialogDescription>
+                                    {move || texts::switch_description(language.get())}
+                                </AlertDialogDescription>
+                            </AlertDialogHeader>
+                            <AlertDialogFooter>
+                                <AlertDialogClose attr:data-name="KeepCode">
+                                    {texts::SWITCH_KEEP}
+                                </AlertDialogClose>
+                                <AlertDialogClose
+                                    variant=ButtonVariant::Destructive
+                                    attr:data-name="ReplaceCode"
+                                    on:click=move |_| {
+                                        code.set(texts::template(language.get_untracked()).to_string());
+                                    }
+                                >
+                                    {texts::SWITCH_REPLACE}
+                                </AlertDialogClose>
+                            </AlertDialogFooter>
+                        </AlertDialogBody>
+                    </AlertDialogContent>
+                </AlertDialog>
+            </div>
+        }
+    });
     view! {
         <div class="grid gap-4 xl:grid-cols-[minmax(0,1fr)_22rem]" data-name="CodeTab">
             <div class="flex min-w-0 flex-col gap-4">
@@ -1048,6 +1191,8 @@ fn CodeTab(
                     value=description
                     error=description_error
                 />
+                {language_field}
+                {switch_dialog}
                 <Field class="gap-2" attr:data-invalid=invalid>
                     <FieldLabel html_for="script-code">{texts::FIELD_CODE}</FieldLabel>
                     <Textarea
@@ -1059,7 +1204,9 @@ fn CodeTab(
                         attr:spellcheck="false"
                         attr:aria-invalid=invalid
                     />
-                    <FieldDescription class="text-xs">{texts::FIELD_CODE_HINT}</FieldDescription>
+                    <FieldDescription class="text-xs">
+                        {move || texts::code_hint(language.get())}
+                    </FieldDescription>
                     {move || code_error.get().map(|message| view! { <FieldError>{message}</FieldError> })}
                 </Field>
                 <div class="flex flex-wrap items-center gap-3">
@@ -1070,12 +1217,15 @@ fn CodeTab(
                 </div>
                 {check_result}
             </div>
-            <SectionCard title=texts::LIBRARY_TITLE description=texts::LIBRARY_DESCRIPTION>
-                <div class="flex flex-col gap-2" data-name="LibraryCard">
-                    <ul class="flex list-disc flex-col gap-1.5 pl-5 text-xs">{library}</ul>
-                    <p class="text-xs text-muted-foreground">{texts::CONSOLE_NOTE}</p>
-                </div>
-            </SectionCard>
+            <div class="flex min-w-0 flex-col gap-4">
+                <SectionCard title=texts::LIBRARY_TITLE description=texts::LIBRARY_DESCRIPTION>
+                    <div class="flex flex-col gap-2" data-name="LibraryCard">
+                        <ul class="flex list-disc flex-col gap-1.5 pl-5 text-xs">{library}</ul>
+                        <p class="text-xs text-muted-foreground">{note}</p>
+                    </div>
+                </SectionCard>
+                {python_limits}
+            </div>
         </div>
     }
     .into_any()

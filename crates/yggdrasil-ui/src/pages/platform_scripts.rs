@@ -435,11 +435,21 @@ fn DetailBody(
     let approval = detail.approval.clone();
     let request = approval.request.clone();
     let (at_approval, current) = texts::hash_pair(&detail);
+    let language = texts::language_label(&detail);
     let code = if let Some(code) = detail.code.clone().filter(|_| detail.code_current) {
         let code = RwSignal::new(code);
         view! {
             <Field class="gap-2">
-                <FieldLabel html_for="approval-code">{texts::SECTION_CODE}</FieldLabel>
+                <FieldLabel html_for="approval-code">
+                    {texts::SECTION_CODE}
+                    {language.map(|language| {
+                        view! {
+                            <Badge variant=BadgeVariant::Outline attr:data-name="ApprovalLanguage">
+                                {language}
+                            </Badge>
+                        }
+                    })}
+                </FieldLabel>
                 <Textarea
                     id="approval-code"
                     rows=16u32

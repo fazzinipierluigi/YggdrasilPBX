@@ -141,6 +141,15 @@ pub fn check_label(name: FileCheckName) -> &'static str {
     }
 }
 
+/// Il linguaggio dello script, accanto al suo codice: solo se il codice è
+/// ancora quello della richiesta.
+pub fn language_label(detail: &ExecApprovalDetail) -> Option<&'static str> {
+    detail
+        .language
+        .filter(|_| detail.code_current)
+        .map(crate::scripts::language_name)
+}
+
 /// Le due impronte da affiancare: quella all'approvazione e quella di
 /// adesso (solo per informazione).
 pub fn hash_pair(detail: &ExecApprovalDetail) -> (Option<String>, Option<String>) {
@@ -277,6 +286,7 @@ mod tests {
             approval,
             code: current.then(|| "function main() {}".to_string()),
             code_current: current,
+            language: current.then_some(yggdrasil_wire::scripts::Language::Javascript),
             checks: checks
                 .into_iter()
                 .map(|ok| FileCheck {

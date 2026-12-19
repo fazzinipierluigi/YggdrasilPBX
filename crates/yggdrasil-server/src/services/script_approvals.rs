@@ -21,7 +21,7 @@ use yggdrasil_heimdall::exec_rules::request_sha256;
 use yggdrasil_heimdall::scripts::find_script;
 use yggdrasil_wire::Timestamp;
 use yggdrasil_wire::scripts::{
-    ApprovalStatus, ExecApprovalDetail, ExecApprovalView, FileCheck, ProgramNow,
+    ApprovalStatus, ExecApprovalDetail, ExecApprovalView, FileCheck, Language, ProgramNow,
 };
 
 use super::actuators::parse_id;
@@ -122,7 +122,7 @@ async fn load(state: &AppState, id: &str) -> Result<ExecApproval, ServiceError> 
 async fn current_code(
     state: &AppState,
     record: &ExecApproval,
-) -> Result<Option<String>, ServiceError> {
+) -> Result<Option<(String, Language)>, ServiceError> {
     let Ok(slug) = TenantSlug::parse(&record.tenant) else {
         return Ok(None);
     };
@@ -140,7 +140,7 @@ async fn current_code(
         grant.name == record.exec_name && request_sha256(grant) == record.request_sha256
     });
     if script.code_sha256 == record.code_sha256 && same_request {
-        Ok(Some(script.code))
+        Ok(Some((script.code, script.language)))
     } else {
         Ok(None)
     }
@@ -238,7 +238,11 @@ pub async fn count_pending(state: &AppState) -> Result<u64, ServiceError> {
 /// `superseded` (P10).
 pub async fn get(state: &AppState, id: &str) -> Result<ExecApprovalDetail, ServiceError> {
     let mut record = load(state, id).await?;
-    let code = current_code(state, &record).await?;
+    let current_script = current_code(state, &record).await?;
+    let (code, language) = match current_script {
+        Some((code, language)) => (Some(code), Some(language)),
+        None => (None, None),
+    };
     if code.is_none() && record.status == ApprovalStatus::Pending {
         supersede(state, &record).await?;
         record = load(state, id).await?;
@@ -255,6 +259,7 @@ pub async fn get(state: &AppState, id: &str) -> Result<ExecApprovalDetail, Servi
         approval: view_of(record),
         code_current: code.is_some(),
         code,
+        language,
         checks: inspection.checks,
         current,
     })
