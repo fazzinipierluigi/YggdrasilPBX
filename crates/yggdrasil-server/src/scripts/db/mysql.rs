@@ -31,17 +31,34 @@
 //!   radice fidata per quel nome: mai più largo di `verify-ca`.
 //! - **Utente** sempre quello della stringa: senza, `invalid_secret` (mai il
 //!   predefinito del driver).
-//! - Sessione in UTC (`SET time_zone = '+00:00'`). `query` in sola lettura
-//!   imposta dal motore: `SET SESSION TRANSACTION READ ONLY` (così anche un
-//!   DDL, che chiude da sé la transazione, o una procedura che fa `COMMIT`
-//!   restano in sola lettura) e `START TRANSACTION READ ONLY` → enunciato →
-//!   controllo che la sessione sia ancora in sola lettura → `COMMIT`. Limite
-//!   noto: una procedura già presente nel database che fa `COMMIT`, rimette
-//!   la sessione in lettura e scrittura, scrive e torna in sola lettura non
-//!   si riconosce (crearla vuole un `execute`, che va nell'audit). Per la
-//!   sessione il tempo massimo del motore (`max_execution_time` di MySQL,
-//!   solo `SELECT`; `max_statement_time` di MariaDB) e `sql_select_limit` a
-//!   `max_rows + 1`.
+//! - Sessione in UTC (`SET time_zone = '+00:00'`). `query` comincia solo
+//!   con una parola di lettura (`SELECT`, `WITH`, `SHOW`, `DESCRIBE`/`DESC`,
+//!   `EXPLAIN`, `TABLE`, `VALUES`; niente `CALL`, niente commenti
+//!   eseguibili), prima di aprire la connessione. Poi sola lettura imposta
+//!   dal motore: `SET SESSION TRANSACTION READ ONLY`, `START TRANSACTION
+//!   READ ONLY` con un `SAVEPOINT` casuale → enunciato → controllo che la
+//!   sessione sia ancora in sola lettura e che il segnaposto ci sia →
+//!   sempre `ROLLBACK`, mai `COMMIT`. Una funzione chiamata da una `SELECT`
+//!   non può chiudere la transazione (MySQL lo vieta nelle funzioni e nei
+//!   trigger). Limite noto: `SELECT … INTO OUTFILE`/`DUMPFILE` scrive file
+//!   sul server se l'utente ha il privilegio `FILE` (come per gli altri
+//!   motori, l'utente della stringa va creato con i soli permessi
+//!   necessari). Per la sessione il tempo massimo del motore
+//!   (`max_execution_time` di MySQL, solo `SELECT`; `max_statement_time` di
+//!   MariaDB), `sql_select_limit` a `max_rows + 1` e `completion_type = 0`.
+//! - `execute` e `batch`: rifiutati prima di aprire la connessione il
+//!   controllo delle transazioni, `autocommit`, `completion_type`, i
+//!   commenti eseguibili e ogni enunciato che non comincia con una parola
+//!   (lexer come quello di MySQL per spazi e commenti). Limite noto: una
+//!   procedura (`CALL`) dentro un `batch` che fa `COMMIT` conferma gli
+//!   enunciati precedenti; il segnaposto lo rileva, il resto non parte, la
+//!   connessione si chiude e il `batch` fallisce con l'indice, ma
+//!   l'atomicità di quei passi è persa (sono comunque nell'audit).
+//! - `verify-ca`: la sonda interrompe un handshake dopo il TLS. MySQL e
+//!   MariaDB contano gli handshake interrotti per host
+//!   (`max_connect_errors`) e una connessione riuscita azzera il conto: con
+//!   una password sbagliata ripetuta molte volte il database può bloccare
+//!   l'indirizzo del centralino. Limite noto.
 //! - **Tempo scaduto o caduta**: la connessione si chiude e, se
 //!   un'operazione era partita e non è finita, un task a parte manda
 //!   `KILL QUERY <id>` su una seconda connessione verso lo stesso indirizzo
@@ -97,6 +114,10 @@ const READ_ONLY_ERROR: u16 = 1792;
 /// Tempo del motore finito: 3024 di MySQL, 1969 di MariaDB, 1317 enunciato
 /// interrotto (`KILL QUERY`).
 const TIMEOUT_ERRORS: [u16; 3] = [3024, 1969, 1317];
+/// `SAVEPOINT does not exist`: il segnaposto della transazione non c'è più.
+const SAVEPOINT_MISSING: u16 = 1305;
+/// Messaggio di `invalid_request` per i parametri con nome.
+const NAMED_PARAMS: &str = "parametri con nome (:nome) non ammessi: usa ?";
 
 // -------------------------------------------------------------- errori ----
 
@@ -128,6 +149,11 @@ fn fail_of(error: &mysql_async::Error) -> DbFail {
         mysql_async::Error::Driver(mysql_async::DriverError::NoClientSslFlagFromServer) => {
             DbFail::code(DbCode::Tls)
         }
+        // Il driver legge `:nome` come parametro con nome e lo riscrive in
+        // `?`: con parametri posizionali l'esecuzione fallisce qui.
+        mysql_async::Error::Driver(
+            mysql_async::DriverError::Params(_) | mysql_async::DriverError::MixedParams,
+        ) => DbFail::invalid(NAMED_PARAMS.to_string()),
         mysql_async::Error::Driver(mysql_async::DriverError::StmtParamsMismatch {
             required,
             supplied,
@@ -566,17 +592,61 @@ const TRANSACTION_CONTROL: &str =
 /// Messaggio di `invalid_request` per i commenti eseguibili.
 const EXECUTABLE_COMMENT: &str = "commenti eseguibili (/*! */) non ammessi";
 
-/// Le prime `n` parole dell'enunciato in maiuscolo, saltando spazi, `;`
-/// (enunciati vuoti) e commenti (`-- `, `#`, `/* */`; quelli di riga
-/// finiscono a `\n` o `\r`). Una parola è una sequenza di lettere,
-/// cifre, `_`, `@` e `.`; altro carattere ferma la lettura.
+/// Messaggio di `invalid_request` per un enunciato che non comincia con una
+/// parola.
+const UNRECOGNIZED: &str = "enunciato non riconosciuto: deve cominciare con una parola chiave";
+/// Le parole con cui può cominciare l'enunciato di `query`.
+const READ_WORDS: [&str; 8] = [
+    "SELECT", "WITH", "SHOW", "DESCRIBE", "DESC", "EXPLAIN", "TABLE", "VALUES",
+];
+/// Messaggio di `invalid_request` per una `query` che non è una lettura.
+const NOT_A_READ: &str = "query ammette solo letture (SELECT, WITH, SHOW, DESCRIBE, EXPLAIN, \
+                          TABLE, VALUES): per scrivere usa db.execute";
+
+/// Solo per i test della difesa a valle: salta il controllo delle parole
+/// (non quello dei commenti eseguibili), così un enunciato rifiutato arriva
+/// al server.
+#[cfg(feature = "test-fixtures")]
+static BYPASS_KEYWORD_CHECK: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Solo per i test (nextest: un processo per test): vedi
+/// [`BYPASS_KEYWORD_CHECK`].
+#[cfg(feature = "test-fixtures")]
+pub fn bypass_mysql_keyword_check(on: bool) {
+    BYPASS_KEYWORD_CHECK.store(on, std::sync::atomic::Ordering::SeqCst);
+}
+
+fn keyword_check_bypassed() -> bool {
+    #[cfg(feature = "test-fixtures")]
+    {
+        BYPASS_KEYWORD_CHECK.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    #[cfg(not(feature = "test-fixtures"))]
+    {
+        false
+    }
+}
+
+/// Spazio per il lexer di MySQL (`my_isspace`): spazio, `\t`, `\n`, `\v`,
+/// `\f`, `\r`.
+fn is_space(b: u8) -> bool {
+    matches!(b, b' ' | b'\t' | b'\n' | 0x0B | 0x0C | b'\r')
+}
+
+/// Le prime `n` parole dell'enunciato in maiuscolo, saltando spazi (come il
+/// lexer di MySQL), `;` (enunciati vuoti) e commenti (`#`, `/* */` e `--`
+/// seguito da uno spazio o da un carattere di controllo; quelli di riga
+/// finiscono a `\n` o `\r`). Una parola è una sequenza di lettere, cifre,
+/// `_`, `@` e `.`; altro carattere ferma la lettura (e i chiamanti
+/// rifiutano un enunciato senza parole).
 fn leading_words(sql: &str, n: usize) -> Vec<String> {
     let bytes = sql.as_bytes();
     let mut at = 0;
     let mut words = Vec::new();
     while at < bytes.len() && words.len() < n {
         let rest = &bytes[at..];
-        if rest[0].is_ascii_whitespace() || rest[0] == b';' {
+        if is_space(rest[0]) || rest[0] == b';' {
             // Spazi ed enunciati vuoti prima della parola (`;COMMIT`).
             at += 1;
         } else if rest.starts_with(b"/*") {
@@ -584,7 +654,10 @@ fn leading_words(sql: &str, n: usize) -> Vec<String> {
                 .find("*/")
                 .map_or(bytes.len(), |end| at + 2 + end + 2);
         } else if rest[0] == b'#'
-            || (rest.starts_with(b"--") && rest.get(2).is_none_or(|b| b.is_ascii_whitespace()))
+            || (rest.starts_with(b"--")
+                && rest
+                    .get(2)
+                    .is_none_or(|b| is_space(*b) || b.is_ascii_control()))
         {
             // Il commento di riga finisce a `\n` o a `\r`.
             at = sql[at..]
@@ -609,14 +682,16 @@ fn leading_words(sql: &str, n: usize) -> Vec<String> {
 /// da questo pezzo: nessuna transazione interattiva, §16.5) o porta un
 /// commento eseguibile (`/*! */`, `/*M! */`: testo che il motore esegue e
 /// che qui non si vedrebbe) → `invalid_request`.
-fn check_statement(sql: &str) -> Result<(), DbFail> {
-    let lower = sql.to_ascii_lowercase();
-    if lower.contains("/*!") || lower.contains("/*m!") {
-        return Err(DbFail::invalid(EXECUTABLE_COMMENT.to_string()));
+pub(crate) fn check_statement(sql: &str) -> Result<(), DbFail> {
+    let lower = refuse_executable(sql)?;
+    if keyword_check_bypassed() {
+        return Ok(());
     }
     let words = leading_words(sql, 3);
     let word = |i: usize| words.get(i).map_or("", String::as_str);
     let control = match word(0) {
+        // Primo carattere sconosciuto: fail closed.
+        "" => return Err(DbFail::invalid(UNRECOGNIZED.to_string())),
         "BEGIN" | "START" | "COMMIT" | "ROLLBACK" | "SAVEPOINT" | "RELEASE" | "XA" | "LOCK"
         | "UNLOCK" => true,
         "SET" => {
@@ -626,6 +701,8 @@ fn check_statement(sql: &str) -> Result<(), DbFail> {
                 // `SET STATEMENT … FOR <enunciato>` di MariaDB.
                 || word(1) == "STATEMENT"
                 || lower.contains("autocommit")
+                // `completion_type` cambia il significato del `COMMIT`.
+                || lower.contains("completion_type")
         }
         _ => false,
     };
@@ -633,6 +710,36 @@ fn check_statement(sql: &str) -> Result<(), DbFail> {
         return Err(DbFail::invalid(TRANSACTION_CONTROL.to_string()));
     }
     Ok(())
+}
+
+/// Un commento eseguibile (`/*! */`, `/*M! */`) ovunque nel testo →
+/// `invalid_request`; altrimenti il testo in minuscolo.
+fn refuse_executable(sql: &str) -> Result<String, DbFail> {
+    let lower = sql.to_ascii_lowercase();
+    if lower.contains("/*!") || lower.contains("/*m!") {
+        return Err(DbFail::invalid(EXECUTABLE_COMMENT.to_string()));
+    }
+    Ok(lower)
+}
+
+/// L'enunciato di `query` (§18.1): comincia con una parola di lettura
+/// ([`READ_WORDS`]), niente commenti eseguibili. `CALL` e ogni altra parola
+/// → `invalid_request`: una procedura può chiudere la transazione in sola
+/// lettura e aprirne una in scrittura.
+pub(crate) fn check_query(sql: &str) -> Result<(), DbFail> {
+    refuse_executable(sql)?;
+    if keyword_check_bypassed() {
+        return Ok(());
+    }
+    let words = leading_words(sql, 1);
+    if words
+        .first()
+        .is_some_and(|word| READ_WORDS.contains(&word.as_str()))
+    {
+        Ok(())
+    } else {
+        Err(DbFail::invalid(NOT_A_READ.to_string()))
+    }
 }
 
 /// [`check_statement`] per ogni enunciato di un `batch`, con l'indice: si
@@ -645,6 +752,34 @@ pub(crate) fn check_batch(statements: &[(&str, &[Value])]) -> Result<(), DbFail>
         })?;
     }
     Ok(())
+}
+
+/// Un segnaposto casuale per `SAVEPOINT`.
+fn new_marker() -> String {
+    format!("ygg_{:016x}", rand::random::<u64>())
+}
+
+/// Ancora la transazione con il segnaposto `marker`? Se un enunciato (una
+/// procedura) l'ha chiusa, il segnaposto non c'è più (1305); un altro
+/// errore è un errore.
+async fn same_transaction(conn: &mut mysql_async::Conn, marker: &str) -> Result<bool, DbFail> {
+    match conn
+        .query_drop(format!("RELEASE SAVEPOINT {marker}; SAVEPOINT {marker}"))
+        .await
+    {
+        Ok(()) => Ok(true),
+        Err(mysql_async::Error::Server(error)) if error.code == SAVEPOINT_MISSING => Ok(false),
+        Err(error) => Err(fail_of(&error)),
+    }
+}
+
+/// Come è finita un'operazione con una transazione.
+enum Ended {
+    /// Errore ordinario (transazione già annullata).
+    Fail(DbFail),
+    /// La transazione dell'operazione non è più quella aperta da noi
+    /// (indice dell'enunciato del `batch`, se c'è).
+    Broken(Option<u32>),
 }
 
 /// Il server dice che una transazione è aperta (stato dell'ultimo `OK`).
@@ -673,8 +808,8 @@ pub(crate) struct MyConn {
     id: u32,
     mariadb: bool,
     /// Un'operazione è partita e non è finita (futuro caduto a metà): alla
-    /// chiusura si annulla sul server. Si azzera solo alla fine regolare
-    /// dell'operazione, mai prima dell'annullamento.
+    /// chiusura si annulla sul server. Si azzera quando la risposta del
+    /// server è arrivata (anche d'errore), mai prima.
     in_flight: bool,
 }
 
@@ -782,10 +917,6 @@ impl MyConn {
         }
     }
 
-    fn conn(&mut self) -> Result<&mut mysql_async::Conn, DbFail> {
-        self.conn.as_mut().ok_or(DbFail::code(DbCode::Network))
-    }
-
     /// Le impostazioni di sessione di un'operazione: sola lettura o lettura
     /// e scrittura, tempo del motore, righe al più (solo `query`).
     fn session_sql(&self, read_only: bool, until: Instant, rows: Option<usize>) -> String {
@@ -800,13 +931,19 @@ impl MyConn {
             || "sql_select_limit = DEFAULT".to_string(),
             |n| format!("sql_select_limit = {n}"),
         );
-        format!("SET SESSION TRANSACTION {mode}; SET SESSION {limit}, SESSION {rows}")
+        format!(
+            "SET SESSION TRANSACTION {mode}; \
+             SET SESSION {limit}, SESSION {rows}, SESSION completion_type = 0"
+        )
     }
 
-    /// `query` (§18.1): sessione e transazione in sola lettura, enunciato
-    /// preparato, lettura fino a `max_rows + 1` righe, controllo che la
-    /// sessione sia ancora in sola lettura, `COMMIT`. `max_bytes` è il
-    /// tetto della risposta: oltre, `too_large`.
+    /// `query` (§18.1): solo le parole di lettura ([`check_query`]);
+    /// sessione e transazione in sola lettura con un segnaposto, enunciato
+    /// preparato, lettura fino a `max_rows + 1` righe, controllo del
+    /// segnaposto e sempre `ROLLBACK`, mai `COMMIT`: ciò che un enunciato
+    /// riuscisse a scrivere nella transazione si annulla. Segnaposto sparito
+    /// (transazione chiusa e riaperta) → chiusura e `read_only`.
+    /// `max_bytes` è il tetto della risposta: oltre, `too_large`.
     pub(crate) async fn query(
         &mut self,
         sql: &str,
@@ -815,21 +952,44 @@ impl MyConn {
         max_bytes: usize,
         until: Instant,
     ) -> Result<QueryOut, DbFail> {
-        self.in_flight = true;
+        check_query(sql)?;
+        let marker = new_marker();
         let session = format!(
-            "{}; START TRANSACTION READ ONLY",
+            "{}; START TRANSACTION READ ONLY; SAVEPOINT {marker}",
             self.session_sql(true, until, Some(max_rows + 1))
         );
         let mariadb = self.mariadb;
-        let conn = self.conn()?;
-        conn.query_drop(session).await.map_err(|e| fail_of(&e))?;
-        let result = read_rows(conn, sql, params, max_rows, max_bytes, mariadb).await;
-        let end = if result.is_ok() { "COMMIT" } else { "ROLLBACK" };
-        let closed = conn.query_drop(end).await.map_err(|e| fail_of(&e));
-        let out = result?;
-        closed?;
+        let conn = self.conn.as_mut().ok_or(DbFail::code(DbCode::Network))?;
+        self.in_flight = true;
+        let outcome = async {
+            conn.query_drop(session)
+                .await
+                .map_err(|e| Ended::Fail(fail_of(&e)))?;
+            let result = read_rows(conn, sql, params, max_rows, max_bytes, mariadb).await;
+            let same = match &result {
+                Ok(_) => same_transaction(conn, &marker).await,
+                Err(_) => Ok(true),
+            };
+            conn.query_drop("ROLLBACK")
+                .await
+                .map_err(|e| Ended::Fail(fail_of(&e)))?;
+            if !same.map_err(Ended::Fail)? {
+                return Err(Ended::Broken(None));
+            }
+            result.map_err(Ended::Fail)
+        }
+        .await;
+        // Risposta arrivata, anche se d'errore: nulla da annullare.
         self.in_flight = false;
-        Ok(out)
+        match outcome {
+            Ok(out) => Ok(out),
+            Err(Ended::Fail(fail)) => Err(fail),
+            Err(Ended::Broken(_)) => {
+                tracing::warn!("database: una query ha chiuso la transazione in sola lettura");
+                self.close();
+                Err(DbFail::code(DbCode::ReadOnly))
+            }
+        }
     }
 
     /// Enunciato preparato (sessione in lettura e scrittura) con i
@@ -842,14 +1002,18 @@ impl MyConn {
         until: Instant,
     ) -> Result<(Statement, MyParams), DbFail> {
         check_statement(sql)?;
-        self.in_flight = true;
         let session = self.session_sql(false, until, None);
-        let conn = self.conn()?;
-        conn.query_drop(session).await.map_err(|e| fail_of(&e))?;
-        let statement = conn.prep(sql).await.map_err(|e| fail_of(&e))?;
-        let converted = params_for(&statement, params)?;
+        let conn = self.conn.as_mut().ok_or(DbFail::code(DbCode::Network))?;
+        self.in_flight = true;
+        let result = async {
+            conn.query_drop(session).await.map_err(|e| fail_of(&e))?;
+            let statement = conn.prep(sql).await.map_err(|e| fail_of(&e))?;
+            let converted = params_for(&statement, params)?;
+            Ok((statement, converted))
+        }
+        .await;
         self.in_flight = false;
-        Ok((statement, converted))
+        result
     }
 
     /// `execute` di un enunciato già preparato (l'audit è già scritto).
@@ -860,15 +1024,13 @@ impl MyConn {
         statement: &Statement,
         params: MyParams,
     ) -> Result<u64, DbFail> {
+        let conn = self.conn.as_mut().ok_or(DbFail::code(DbCode::Network))?;
         self.in_flight = true;
-        let conn = self.conn()?;
-        conn.exec_drop(statement, params.0)
-            .await
-            .map_err(|e| fail_of(&e))?;
-        let affected = conn.affected_rows();
-        let open = in_transaction(conn);
+        let result = conn.exec_drop(statement, params.0).await;
         self.in_flight = false;
-        if open {
+        result.map_err(|e| fail_of(&e))?;
+        let affected = conn.affected_rows();
+        if in_transaction(conn) {
             return Err(self.left_open().await);
         }
         Ok(affected)
@@ -876,60 +1038,76 @@ impl MyConn {
 
     /// `batch` (§16.5): una transazione, `ROLLBACK` al primo errore con
     /// l'indice dell'enunciato. I controlli delle transazioni si rifiutano
-    /// tutti prima di mandare un byte.
+    /// tutti prima di mandare un byte; dopo ogni enunciato un segnaposto
+    /// controlla che la transazione sia ancora la stessa.
     pub(crate) async fn batch(
         &mut self,
         statements: &[(&str, &[Value])],
         until: Instant,
     ) -> Result<Vec<u64>, DbFail> {
         check_batch(statements)?;
-        self.in_flight = true;
         // Segnaposto della transazione del `batch`: se un enunciato (una
         // procedura) la chiude e ne apre un'altra, il segnaposto non c'è più.
-        let marker = format!("ygg_batch_{:016x}", rand::random::<u64>());
+        let marker = new_marker();
         let session = format!(
             "{}; START TRANSACTION; SAVEPOINT {marker}",
             self.session_sql(false, until, None)
         );
-        let check = format!("RELEASE SAVEPOINT {marker}; SAVEPOINT {marker}");
-        let conn = self.conn()?;
-        conn.query_drop(session).await.map_err(|e| fail_of(&e))?;
-        let mut affected = Vec::with_capacity(statements.len());
-        for (index, (sql, params)) in statements.iter().enumerate() {
-            let step = async {
-                let statement = conn.prep(*sql).await.map_err(|e| fail_of(&e))?;
-                let converted = params_for(&statement, params)?;
-                conn.exec_drop(&statement, converted.0)
-                    .await
-                    .map_err(|e| fail_of(&e))?;
-                Ok::<u64, DbFail>(conn.affected_rows())
-            };
-            match step.await {
-                Ok(n) => affected.push(n),
-                Err(mut fail) => {
-                    fail.index = u32::try_from(index).ok();
-                    conn.query_drop("ROLLBACK").await.map_err(|e| fail_of(&e))?;
-                    self.in_flight = false;
-                    return Err(fail);
+        let conn = self.conn.as_mut().ok_or(DbFail::code(DbCode::Network))?;
+        self.in_flight = true;
+        let outcome = async {
+            conn.query_drop(session)
+                .await
+                .map_err(|e| Ended::Fail(fail_of(&e)))?;
+            let mut affected = Vec::with_capacity(statements.len());
+            for (index, (sql, params)) in statements.iter().enumerate() {
+                let index = u32::try_from(index).ok();
+                let step = async {
+                    let statement = conn.prep(*sql).await.map_err(|e| fail_of(&e))?;
+                    let converted = params_for(&statement, params)?;
+                    conn.exec_drop(&statement, converted.0)
+                        .await
+                        .map_err(|e| fail_of(&e))?;
+                    Ok::<u64, DbFail>(conn.affected_rows())
+                };
+                match step.await {
+                    Ok(n) => affected.push(n),
+                    Err(mut fail) => {
+                        fail.index = index;
+                        conn.query_drop("ROLLBACK")
+                            .await
+                            .map_err(|e| Ended::Fail(fail_of(&e)))?;
+                        return Err(Ended::Fail(fail));
+                    }
+                }
+                // Ancora la stessa transazione? Altrimenti l'atomicità è
+                // rotta: annullamento, chiusura, `batch` fallito.
+                let same = in_transaction(conn)
+                    && same_transaction(conn, &marker).await.map_err(Ended::Fail)?;
+                if !same {
+                    return Err(Ended::Broken(index));
                 }
             }
-            // Ancora la stessa transazione? Altrimenti l'atomicità è rotta:
-            // annullamento, chiusura, `batch` fallito.
-            let same = in_transaction(conn) && conn.query_drop(check.as_str()).await.is_ok();
-            if !same {
-                self.in_flight = false;
+            conn.query_drop("COMMIT")
+                .await
+                .map_err(|e| Ended::Fail(fail_of(&e)))?;
+            if in_transaction(conn) {
+                return Err(Ended::Broken(None));
+            }
+            Ok(affected)
+        }
+        .await;
+        // Risposta arrivata, anche se d'errore: nulla da annullare.
+        self.in_flight = false;
+        match outcome {
+            Ok(affected) => Ok(affected),
+            Err(Ended::Fail(fail)) => Err(fail),
+            Err(Ended::Broken(index)) => {
                 let mut fail = self.left_open().await;
-                fail.index = u32::try_from(index).ok();
-                return Err(fail);
+                fail.index = index;
+                Err(fail)
             }
         }
-        conn.query_drop("COMMIT").await.map_err(|e| fail_of(&e))?;
-        let open = in_transaction(conn);
-        self.in_flight = false;
-        if open {
-            return Err(self.left_open().await);
-        }
-        Ok(affected)
     }
 
     /// Dopo una scrittura che ha lasciato aperta una transazione, o un
@@ -1110,6 +1288,11 @@ mod tests {
             " ; ;begin",
             "-- x\rROLLBACK",
             "#x\rCOMMIT",
+            "\x0BCOMMIT",
+            "\x0C\tBEGIN",
+            "--\x01x\nCOMMIT",
+            "--\x7F\nCOMMIT",
+            "SET completion_type = 1",
         ] {
             let fail = check_statement(sql).unwrap_err();
             assert_eq!(fail.code, DbCode::InvalidRequest, "{sql}");
@@ -1126,17 +1309,55 @@ mod tests {
         for sql in [
             "INSERT INTO t VALUES (1)",
             "UPDATE t SET a = 'BEGIN'",
-            "--1\nDELETE FROM t",
             "SET @x = 1",
             "CALL p()",
             "/* COMMIT */ DELETE FROM t",
         ] {
             assert!(check_statement(sql).is_ok(), "{sql}");
         }
+        for sql in ["--1\nDELETE FROM t", "\u{a0}COMMIT", "", "(SELECT 1)"] {
+            let fail = check_statement(sql).unwrap_err();
+            assert_eq!(fail.message.as_deref(), Some(UNRECOGNIZED), "{sql:?}");
+        }
         assert_eq!(
             leading_words("/* a */ -- b\n# c\n set  Session x", 3),
             ["SET", "SESSION", "X"]
         );
+    }
+
+    #[test]
+    fn query_accepts_only_reads() {
+        for sql in [
+            "SELECT 1",
+            "  with x AS (SELECT 1) SELECT * FROM x",
+            "SHOW TABLES",
+            "describe t",
+            "DESC t",
+            "EXPLAIN SELECT 1",
+            "TABLE t",
+            "VALUES ROW(1)",
+            "/* nota */ -- x\n\x0Bselect 1",
+        ] {
+            assert!(check_query(sql).is_ok(), "{sql:?}");
+        }
+        for sql in [
+            "CALL p()",
+            "INSERT INTO t VALUES (1)",
+            "SET SESSION TRANSACTION READ WRITE",
+            "KILL 1",
+            "DO 1",
+            "(SELECT 1)",
+            "",
+            "\x0BCALL p()",
+            "--\x01\nCALL p()",
+        ] {
+            let fail = check_query(sql).unwrap_err();
+            assert_eq!(fail.message.as_deref(), Some(NOT_A_READ), "{sql:?}");
+        }
+        for sql in ["SELECT /*!50000 1 */", "/*M! CALL p() */ SELECT 1"] {
+            let fail = check_query(sql).unwrap_err();
+            assert_eq!(fail.message.as_deref(), Some(EXECUTABLE_COMMENT), "{sql:?}");
+        }
     }
 
     #[test]

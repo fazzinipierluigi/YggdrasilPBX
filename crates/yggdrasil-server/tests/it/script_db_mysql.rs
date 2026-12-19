@@ -559,7 +559,7 @@ def main(vars):
     assert_eq!(
         r,
         json!({ "nome": "Bianchi", "affected": 1, "truncated": false,
-                "bad": "database:42S02", "ro": "read_only" })
+                "bad": "database:42S02", "ro": "invalid_request" })
     );
     assert_eq!(my.rows_of("chiamate"), "1");
 }
@@ -682,29 +682,33 @@ async fn mysql_types_column_by_column() {
 
 // ---------------------------------------------------------- sola lettura ----
 
+/// Tabella `t` e procedure che scrivono: `scrivi` dopo un `COMMIT`, `aperta`
+/// in una transazione in scrittura esplicita (vale più della sessione).
+const WRITERS: &str = "CREATE TABLE t (id int);\n\
+     DELIMITER //\n\
+     CREATE PROCEDURE scrivi() BEGIN COMMIT; INSERT INTO t VALUES (99); END //\n\
+     CREATE PROCEDURE aperta() BEGIN START TRANSACTION READ WRITE; \
+       INSERT INTO t VALUES (96); END //\n\
+     DELIMITER ;\n";
+
 #[tokio::test]
 async fn mysql_query_write_is_read_only() {
     for engine in [TestEngine::Mysql, TestEngine::Mariadb] {
         let my = My::new(engine);
-        my.setup(
-            "CREATE TABLE t (id int);\n\
-             DELIMITER //\n\
-             CREATE PROCEDURE scrivi() BEGIN COMMIT; INSERT INTO t VALUES (99); END //\n\
-             CREATE PROCEDURE furba() BEGIN COMMIT; SET SESSION TRANSACTION READ WRITE; \
-               INSERT INTO t VALUES (98); END //\n\
-             DELIMITER ;\n",
-        );
-        let ops = r#"
+        my.setup(WRITERS);
+        let ops = r##"
           () => db.query("crm", "INSERT INTO t VALUES (1)"),
           () => db.query("crm", "CREATE TABLE fuga (a int)"),
-          () => db.query("crm", "DROP TABLE t"),
           () => db.query("crm", "CALL scrivi()"),
-          () => db.query("crm", "SELECT 1; INSERT INTO t VALUES (2)"),
+          () => db.query("crm", "CALL aperta()"),
+          () => db.query("crm", "/*!50000 CALL aperta() */ SELECT 1"),
+          () => db.query("crm", "\x0BCALL aperta()"),
+          () => db.query("crm", "--\x01x\nCALL aperta()"),
           () => db.query("crm", "SET SESSION TRANSACTION READ WRITE"),
-          () => db.query("crm", "SELECT count(*) AS n FROM t"),
-          () => db.query("crm", "CALL furba()"),
-          () => db.query("crm", "SELECT count(*) AS n FROM t"),
-        "#;
+          () => db.query("crm", "SELECT 1; INSERT INTO t VALUES (2)"),
+          () => db.query("crm", "SELECT ? AS a, :b AS b", [1, 2]),
+          () => db.query("crm", "WITH x AS (SELECT 1) SELECT count(*) AS n FROM t"),
+        "##;
         let audit = Arc::new(RecAudit::default());
         let run = prepare(
             &my,
@@ -715,27 +719,35 @@ async fn mysql_query_write_is_read_only() {
             },
         )
         .await;
-        let (r, _) = run.results().await;
+        let (r, outcome) = run.results().await;
         assert_eq!(
             codes(&r),
             [
-                "read_only",
-                "read_only",
-                "read_only",
-                "read_only",
+                "invalid_request",
+                "invalid_request",
+                "invalid_request",
+                "invalid_request",
+                "invalid_request",
+                "invalid_request",
+                "invalid_request",
+                "invalid_request",
                 "database",
-                "read_only",
-                "ok",
-                "read_only",
+                "invalid_request",
                 "ok"
             ],
             "{engine:?}: {r}"
         );
-        assert_eq!(r[6]["ok"]["rows"], json!([{ "n": 0 }]));
-        // Nessuna scrittura dalle query, salvo la procedura che si rimette
-        // da sé in lettura e scrittura: riconosciuta (`read_only`), ma la
-        // riga è scritta (limite noto, nel commento del modulo).
-        assert_eq!(my.rows_of("t"), "98", "{engine:?}");
+        assert!(
+            r[3]["message"]
+                .as_str()
+                .unwrap()
+                .contains("query ammette solo letture"),
+            "{r}"
+        );
+        assert!(r[9]["message"].as_str().unwrap().contains(":nome"), "{r}");
+        assert_eq!(r[10]["ok"]["rows"], json!([{ "n": 0 }]));
+        // Nessuna scrittura; le parole rifiutate non aprono connessioni.
+        assert_eq!(my.rows_of("t"), "", "{engine:?}");
         assert_eq!(
             my.admin(
                 my.db(),
@@ -743,9 +755,38 @@ async fn mysql_query_write_is_read_only() {
             ),
             "0"
         );
+        assert_eq!(outcome.record.db.len(), 11);
         // Le letture non vanno nell'audit.
         assert!(audit.entries.lock().unwrap().is_empty());
     }
+}
+
+/// Difesa a valle di `query`, con il controllo delle parole saltato (solo
+/// nei test): ciò che un enunciato scrive si annulla sempre.
+#[tokio::test]
+async fn mysql_query_rolls_back_what_slips() {
+    yggdrasil_server::scripts::db::bypass_mysql_keyword_check(true);
+    for engine in [TestEngine::Mysql, TestEngine::Mariadb] {
+        let my = My::new(engine);
+        my.setup(WRITERS);
+        let ops = r#"
+          () => db.query("crm", "CALL aperta()"),
+          () => db.query("crm", "INSERT INTO t VALUES (1)"),
+          () => db.query("crm", "SELECT count(*) AS n FROM t"),
+        "#;
+        let run = prepare(&my, &js(ops, ALL), Opts::default()).await;
+        let (r, _) = run.results().await;
+        // La procedura chiude la transazione in sola lettura e ne apre una
+        // in scrittura: il segnaposto sparito lo dice, il `ROLLBACK` annulla.
+        assert_eq!(
+            codes(&r),
+            ["read_only", "read_only", "ok"],
+            "{engine:?}: {r}"
+        );
+        assert_eq!(r[2]["ok"]["rows"], json!([{ "n": 0 }]));
+        assert_eq!(my.rows_of("t"), "", "{engine:?}");
+    }
+    yggdrasil_server::scripts::db::bypass_mysql_keyword_check(false);
 }
 
 #[tokio::test]
@@ -772,6 +813,9 @@ async fn mysql_transaction_control_is_refused() {
       () => db.execute("crm", ";COMMIT"),
       () => db.execute("crm", "-- x\rROLLBACK"),
       () => db.execute("crm", "#x\rCOMMIT"),
+      () => db.execute("crm", "\x0BCOMMIT"),
+      () => db.execute("crm", "--\x01x\nCOMMIT"),
+      () => db.execute("crm", "SET completion_type = 1"),
       () => db.batch("crm", [{ sql: "INSERT INTO t VALUES (10)", params: [] },
                              { sql: "CALL ricomincia()", params: [] },
                              { sql: "INSERT INTO t VALUES (11)", params: [] }]),
@@ -804,6 +848,9 @@ async fn mysql_transaction_control_is_refused() {
             "invalid_request",
             "invalid_request",
             "invalid_request",
+            "invalid_request",
+            "invalid_request",
+            "invalid_request",
             "ok"
         ],
         "{r}"
@@ -812,7 +859,7 @@ async fn mysql_transaction_control_is_refused() {
     // La procedura del `batch` sfugge al controllo della parola (`CALL`) e
     // chiude la transazione: il controllo dopo l'enunciato lo vede, il resto
     // non parte. La riga 10 l'ha già confermata la procedura (limite noto).
-    assert_eq!(r[12]["index"], 1);
+    assert_eq!(r[15]["index"], 1);
     assert!(
         r[0]["message"]
             .as_str()
@@ -825,7 +872,7 @@ async fn mysql_transaction_control_is_refused() {
     assert_eq!(my.rows_of("t"), "4,10");
     // Nell'audit solo le scritture arrivate al server dopo i controlli.
     assert_eq!(audit.entries.lock().unwrap().len(), 3);
-    assert_eq!(outcome.record.db.len(), 14);
+    assert_eq!(outcome.record.db.len(), 17);
 }
 
 // ------------------------------------------------------- tempo e caduta ----

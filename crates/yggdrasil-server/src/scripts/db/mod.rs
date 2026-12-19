@@ -325,6 +325,10 @@ fn logged_sql(text: &str, mask: &Mediator<'_>) -> Option<String> {
 #[cfg(feature = "test-fixtures")]
 pub use self::pg::bypass_transaction_keyword_check;
 
+/// Solo per i test della difesa a valle di MySQL (`query` e `batch`).
+#[cfg(feature = "test-fixtures")]
+pub use self::mysql::bypass_mysql_keyword_check;
+
 /// Un testo dei dati che coincide per intero con una credenziale della
 /// corsa diventa `***`; ogni altro resta com'è (§20.3: mai sottostringhe nei
 /// dati, che lo script può riscrivere nel database).
@@ -676,6 +680,21 @@ impl DbMediator {
         until: Instant,
         record: &mut ScriptDbRecord,
     ) -> Result<Value, DbFail> {
+        // Parole rifiutate prima dell'apertura e dell'audit: nulla arriva al
+        // server.
+        match req {
+            DbRequest::Query { sql, .. } => mysql::check_query(sql)?,
+            DbRequest::Execute { sql, .. } => mysql::check_statement(sql)?,
+            DbRequest::Batch { statements } => {
+                for (index, statement) in statements.iter().enumerate() {
+                    mysql::check_statement(&statement.sql).map_err(|mut fail| {
+                        fail.index = u32::try_from(index).ok();
+                        fail
+                    })?;
+                }
+            }
+            _ => {}
+        }
         // Chiusa dopo una transazione rimasta aperta: si riapre, contata.
         let open = matches!(&self.states[at].conn, Some(Conn::My(conn)) if conn.is_open());
         if !open {
@@ -733,8 +752,6 @@ impl DbMediator {
                     .iter()
                     .map(|s| (s.sql.as_str(), s.params.as_slice()))
                     .collect();
-                // Controllo delle transazioni rifiutato prima dell'audit.
-                mysql::check_batch(&list)?;
                 write_audit(ctx, &state.name, uri, req.op(), record).await?;
                 self.writes += 1;
                 let affected = conn.batch(&list, until).await?;
