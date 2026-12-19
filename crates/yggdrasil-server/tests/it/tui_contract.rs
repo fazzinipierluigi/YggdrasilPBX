@@ -824,6 +824,9 @@ async fn fixture() -> Fixture {
         limiter: Default::default(),
         ..Default::default()
     };
+    // Il MongoDB del centralino già risolto, come dopo il primo giro
+    // dell'avvio: la lista dei database accetta voci.
+    yggdrasil_server::scripts::db::own_mongo::set(&state.scripts, Vec::new());
     state.sip_tls = Arc::new(SipTlsShared {
         interval: Duration::from_millis(100),
         restart_timeout: Duration::from_millis(300),

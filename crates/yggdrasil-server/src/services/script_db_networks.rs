@@ -44,6 +44,10 @@ pub const MAX_PORTS: usize = 10;
 pub const FIELD: &str = "networks";
 /// Testo del rifiuto di una voce che comprende il MongoDB del centralino.
 pub const OWN_MONGO_TEXT: &str = "comprende il MongoDB del centralino";
+/// Testo del rifiuto quando il MongoDB del centralino non è ancora noto
+/// (mai risolto): nessuna voce si accetta, chiuso per difetto.
+pub const OWN_MONGO_UNKNOWN_TEXT: &str =
+    "il MongoDB del centralino non è ancora noto: nessuna voce si accetta, riprova fra poco";
 
 #[derive(Serialize, Deserialize)]
 struct Stored {
@@ -97,18 +101,55 @@ pub async fn load(state: &AppState) {
     }
 }
 
-/// La lista salvata e gli indirizzi del MongoDB del centralino
-/// (`mongo_uri`, mai nel log), subito e ogni 5 minuti, fino a
-/// `state.shutdown`. La politica di destinazione è quella dei webhook (in
-/// produzione vuota).
+/// Un giro: la lista salvata e gli indirizzi del MongoDB del centralino
+/// (`mongo_uri`, mai nel log), con un tempo massimo sul ricalcolo. Risponde
+/// se l'insieme del MongoDB è risolto. La politica di destinazione è quella
+/// dei webhook (in produzione vuota).
+pub async fn refresh_once(state: &AppState, mongo_uri: &str) -> bool {
+    load(state).await;
+    let policy = state.services.webhooks().policy();
+    match tokio::time::timeout(
+        own_mongo::REFRESH_TIMEOUT,
+        own_mongo::refresh(&state.scripts, mongo_uri, &policy),
+    )
+    .await
+    {
+        Ok(resolved) => resolved,
+        Err(_) => {
+            tracing::warn!("MongoDB del centralino: ricalcolo oltre il tempo massimo");
+            own_mongo::resolved(&state.scripts)
+        }
+    }
+}
+
+/// Il primo giro, da aspettare prima di servire. Se l'insieme non si
+/// risolve si va avanti chiusi per difetto ([`own_mongo::check`] →
+/// `Unknown`) e [`run`] riprova ogni 10 secondi.
+pub async fn first_refresh(state: &AppState, mongo_uri: &str) {
+    if !refresh_once(state, mongo_uri).await {
+        tracing::warn!(
+            "MongoDB del centralino non risolto all'avvio: database degli script verso indirizzi non pubblici chiusi finché non si risolve"
+        );
+    }
+}
+
+/// I giri successivi a [`first_refresh`], fino a `state.shutdown`: ogni 5
+/// minuti con l'insieme risolto, ogni 10 secondi finché non lo è. Lo
+/// spegnimento interrompe anche un giro in corso.
 pub async fn run(state: AppState, mongo_uri: String) {
     loop {
-        load(&state).await;
-        let policy = state.services.webhooks().policy();
-        own_mongo::refresh(&state.scripts, &mongo_uri, &policy).await;
+        let wait = if own_mongo::resolved(&state.scripts) {
+            own_mongo::REFRESH_EVERY
+        } else {
+            own_mongo::RETRY_UNRESOLVED_EVERY
+        };
         tokio::select! {
             () = state.shutdown.cancelled() => break,
-            () = tokio::time::sleep(own_mongo::REFRESH_EVERY) => {}
+            () = tokio::time::sleep(wait) => {}
+        }
+        tokio::select! {
+            () = state.shutdown.cancelled() => break,
+            _ = refresh_once(&state, &mongo_uri) => {}
         }
     }
 }
@@ -174,6 +215,43 @@ fn last_address(network: &Cidr) -> IpAddr {
             IpAddr::V6(Ipv6Addr::from(u128::from(addr) | host))
         }
     }
+}
+
+/// Una rete IPv6 che contiene IPv4 (compatibile `::/96`, SIIT
+/// `::ffff:0:0:0/96`, NAT64 `64:ff9b::/96`, 6to4 `2002::/16`) diventa la
+/// rete IPv4 corrispondente, prima dei controlli di classe e del MongoDB del
+/// centralino; un prefisso più corto del blocco si rifiuta. La forma mappata
+/// (`::ffff:a.b.c.d`) la converte già `Cidr::parse`. `::` e `::1` restano
+/// IPv6.
+fn normalize_network(network: Cidr) -> Result<Cidr, ServiceError> {
+    let IpAddr::V6(v6) = network.addr() else {
+        return Ok(network);
+    };
+    if v6 == Ipv6Addr::UNSPECIFIED || v6 == Ipv6Addr::LOCALHOST {
+        return Ok(network);
+    }
+    let segments = v6.segments();
+    let block = if segments[..6] == [0; 6]
+        || segments[..6] == [0, 0, 0, 0, 0xffff, 0]
+        || segments[..6] == [0x64, 0xff9b, 0, 0, 0, 0]
+    {
+        96
+    } else if segments[0] == 0x2002 {
+        16
+    } else {
+        return Ok(network);
+    };
+    let prefix = network.prefix();
+    let embedded = crate::webhooks::net::embedded_v4(v6);
+    let (Some(v4), true) = (embedded, prefix >= block) else {
+        return Err(ServiceError::invalid(
+            FIELD,
+            format!("la rete {network} contiene indirizzi IPv4 in forma IPv6: scrivi la rete IPv4"),
+        ));
+    };
+    let v4_prefix = prefix.min(block + 32) - block;
+    Cidr::parse(&format!("{v4}/{v4_prefix}"))
+        .map_err(|_| ServiceError::invalid(FIELD, "una rete non è un CIDR valido"))
 }
 
 /// La rete sta tutta in una delle tre classi ammesse (§14.1): primo e ultimo
@@ -256,8 +334,9 @@ fn check_tenants(
 
 /// La voce comprende una coppia del MongoDB del centralino (§11.5).
 fn covers_own_mongo(entry: &ScriptDbNetwork, own: &[(IpAddr, u16)]) -> bool {
-    own.iter()
-        .any(|(ip, port)| entry.ports.contains(port) && entry.network.contains(*ip))
+    own.iter().any(|(ip, port)| {
+        entry.ports.contains(port) && entry.network.contains(own_mongo::normalize_ip(*ip))
+    })
 }
 
 /// Soggetto d'audit (Valori del piano): `rete porte tenant; …`, con le porte
@@ -292,11 +371,21 @@ static WRITE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// Convalida le righe: CIDR con i bit dell'host azzerati, classe ammessa,
 /// porte, tenant esistenti, nessuna voce ripetuta, al più 50, nessuna voce
 /// che comprende il MongoDB del centralino.
+///
+/// `own` è `None` finché il MongoDB del centralino non è mai stato risolto:
+/// allora si accetta solo la lista vuota (ogni voce ammette indirizzi
+/// interni, di loopback o link-local, dove il MongoDB potrebbe stare).
 fn validate(
     rows: Vec<ScriptDbNetworkRow>,
     known: &[String],
-    own: &[(IpAddr, u16)],
+    own: Option<&[(IpAddr, u16)]>,
 ) -> Result<Vec<ScriptDbNetwork>, ServiceError> {
+    let Some(own) = own else {
+        if rows.is_empty() {
+            return Ok(Vec::new());
+        }
+        return Err(ServiceError::invalid(FIELD, OWN_MONGO_UNKNOWN_TEXT));
+    };
     if rows.len() > MAX_ENTRIES {
         return Err(ServiceError::invalid(
             FIELD,
@@ -308,6 +397,7 @@ fn validate(
     for row in rows {
         let network = Cidr::parse(row.network.trim())
             .map_err(|_| ServiceError::invalid(FIELD, "una rete non è un CIDR valido"))?;
+        let network = normalize_network(network)?;
         check_class(&network)?;
         let ports = check_ports(&network, row.ports)?;
         let tenants = check_tenants(&network, row.tenants, known)?;
@@ -350,8 +440,8 @@ pub async fn set_script_db_networks(
     let known = yggdrasil_db::list_tenant_slugs(&state.mongo)
         .await
         .map_err(ServiceError::internal)?;
-    let own = own_mongo::current(&state.scripts);
-    let entries = validate(rows, &known, &own)?;
+    let own = own_mongo::resolved(&state.scripts).then(|| own_mongo::current(&state.scripts));
+    let entries = validate(rows, &known, own.as_deref().map(Vec::as_slice))?;
     {
         let _guard = WRITE_LOCK.lock().await;
         save_stored(&state.mongo.control(), &entries).await?;
@@ -366,11 +456,13 @@ pub async fn set_script_db_networks(
     )
     .await
     {
+        // Il dettaglio può portare il testo del driver: solo a `debug`.
         tracing::warn!(
-            "audit di piattaforma non scritto ({}, utente {}): {error:?}",
+            "audit di piattaforma non scritto ({}, utente {})",
             platform_audit::SCRIPT_DB_NETWORKS_SET,
             ctx.admin.0
         );
+        tracing::debug!("audit di piattaforma non scritto: {error:?}");
     }
     script_db_networks(state).await
 }
@@ -402,7 +494,7 @@ mod tests {
             "::ffff:127.0.0.1",
         ] {
             assert!(
-                validate(vec![row(ok, &[5432])], &[], &[]).is_ok(),
+                validate(vec![row(ok, &[5432])], &[], Some(&[])).is_ok(),
                 "{ok} va ammessa"
             );
         }
@@ -422,7 +514,7 @@ mod tests {
             "2606:4700::/32",
         ] {
             assert!(
-                validate(vec![row(bad, &[5432])], &[], &[]).is_err(),
+                validate(vec![row(bad, &[5432])], &[], Some(&[])).is_err(),
                 "{bad} va rifiutata"
             );
         }
@@ -440,7 +532,7 @@ mod tests {
                 row("10.20.0.0/24", &[5432, 1433]),
             ],
             &["acme".to_string(), "beta".to_string()],
-            &[],
+            Some(&[]),
         )
         .unwrap();
         assert_eq!(
@@ -454,12 +546,65 @@ mod tests {
     fn own_mongo_rejected_with_its_text() {
         let own = [(IpAddr::V4(Ipv4Addr::LOCALHOST), 27017)];
         let Err(ServiceError::Invalid { field, message }) =
-            validate(vec![row("127.0.0.0/8", &[27017])], &[], &own)
+            validate(vec![row("127.0.0.0/8", &[27017])], &[], Some(&own))
         else {
             panic!("atteso un rifiuto");
         };
         assert_eq!(field, FIELD);
         assert!(message.contains(OWN_MONGO_TEXT), "{message}");
-        assert!(validate(vec![row("127.0.0.0/8", &[27018])], &[], &own).is_ok());
+        assert!(validate(vec![row("127.0.0.0/8", &[27018])], &[], Some(&own)).is_ok());
+    }
+
+    #[test]
+    fn never_resolved_accepts_only_the_empty_list() {
+        assert_eq!(validate(Vec::new(), &[], None).ok(), Some(Vec::new()));
+        for network in ["10.0.0.0/8", "127.0.0.1", "169.254.0.0/16", "fd00::/8"] {
+            let Err(ServiceError::Invalid { message, .. }) =
+                validate(vec![row(network, &[5432])], &[], None)
+            else {
+                panic!("{network}: atteso un rifiuto");
+            };
+            assert_eq!(message, OWN_MONGO_UNKNOWN_TEXT);
+        }
+    }
+
+    #[test]
+    fn embedded_ipv4_networks_are_normalized() {
+        let own = [(IpAddr::V4(Ipv4Addr::new(10, 9, 9, 9)), 27017)];
+        // Ogni forma IPv6 che contiene 10.9.9.9 diventa la rete IPv4 e
+        // incontra il MongoDB del centralino.
+        for form in [
+            "::ffff:10.9.9.9",
+            "::a09:909/128",
+            "::ffff:0:a09:909/128",
+            "64:ff9b::a09:909/128",
+            "64:ff9b::a09:900/120",
+            "2002:a09:909::/48",
+            "2002:a09:900::/40",
+        ] {
+            let Err(ServiceError::Invalid { message, .. }) =
+                validate(vec![row(form, &[27017])], &[], Some(&own))
+            else {
+                panic!("{form}: atteso un rifiuto");
+            };
+            assert!(message.contains(OWN_MONGO_TEXT), "{form}: {message}");
+        }
+        let saved = validate(vec![row("64:ff9b::a14:0/112", &[5432])], &[], Some(&own)).unwrap();
+        assert_eq!(saved[0].network.to_string(), "10.20.0.0/16");
+        let saved = validate(vec![row("2002:7f00:1::/48", &[3306])], &[], Some(&own)).unwrap();
+        assert_eq!(saved[0].network.to_string(), "127.0.0.1/32");
+        // Un prefisso più corto del blocco, o una forma che contiene una
+        // rete pubblica o vietata, si rifiuta.
+        for bad in [
+            "64:ff9b::/64",
+            "2002::/15",
+            "::808:808/128",
+            "2002:808:808::/48",
+        ] {
+            assert!(
+                validate(vec![row(bad, &[5432])], &[], Some(&own)).is_err(),
+                "{bad}"
+            );
+        }
     }
 }

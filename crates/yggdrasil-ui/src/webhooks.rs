@@ -158,6 +158,7 @@ pub const DB_NETWORK_OWN_MONGO_TEMPLATE: &str =
 pub const DB_NETWORK_DUPLICATE_TEMPLATE: &str =
     "La rete {} è ripetuta con le stesse porte e gli stessi tenant";
 pub const DB_NETWORKS_LIMIT: &str = "Al più 50 voci per i database degli script";
+pub const DB_NETWORKS_OWN_MONGO_UNKNOWN: &str = "Il MongoDB del centralino non è ancora noto: per ora nessuna voce si accetta. Riprova fra poco";
 pub const INVALID_FILTER: &str = "Filtro non valido: scegli uno stato dell'elenco";
 pub const PING_RUNNING: &str = "Una prova di questo webhook è già in corso: attendi il risultato";
 pub const RETRY_NOT_ALLOWED: &str =
@@ -188,6 +189,7 @@ pub const MESSAGES: &[&str] = &[
     DB_NETWORK_OWN_MONGO_TEMPLATE,
     DB_NETWORK_DUPLICATE_TEMPLATE,
     DB_NETWORKS_LIMIT,
+    DB_NETWORKS_OWN_MONGO_UNKNOWN,
     INVALID_FILTER,
     PING_RUNNING,
     RETRY_NOT_ALLOWED,

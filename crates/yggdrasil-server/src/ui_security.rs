@@ -478,6 +478,12 @@ fn script_db_networks_error(error: ServiceError) -> ManageError {
     let ServiceError::Invalid { message, .. } = &error else {
         return fail(error, Entity::Settings);
     };
+    if message == crate::services::script_db_networks::OWN_MONGO_UNKNOWN_TEXT {
+        return with_status(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            ManageError::at("networks", texts::DB_NETWORKS_OWN_MONGO_UNKNOWN),
+        );
+    }
     let network = message
         .strip_prefix("la rete ")
         .and_then(|rest| rest.split_whitespace().next())

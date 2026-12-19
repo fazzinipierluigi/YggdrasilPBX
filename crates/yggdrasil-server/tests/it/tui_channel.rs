@@ -8453,6 +8453,7 @@ async fn webhook_networks_ops_are_platform_only() {
 async fn tui_script_db_networks_ops() {
     use yggdrasil_wire::security::ScriptDbNetworkRow;
     let (_mongo, service) = seeded().await;
+    yggdrasil_server::scripts::db::own_mongo::set(&service.state.scripts, Vec::new());
     let networks = vec![ScriptDbNetworkRow {
         network: "127.0.0.1/32".to_string(),
         ports: vec![3306],

@@ -825,6 +825,7 @@ pub const MANAGE_MESSAGES: &[&str] = &[
     crate::webhooks::DB_NETWORK_OWN_MONGO_TEMPLATE,
     crate::webhooks::DB_NETWORK_DUPLICATE_TEMPLATE,
     crate::webhooks::DB_NETWORKS_LIMIT,
+    crate::webhooks::DB_NETWORKS_OWN_MONGO_UNKNOWN,
     crate::webhooks::INVALID_FILTER,
     crate::webhooks::PING_RUNNING,
     crate::webhooks::RETRY_NOT_ALLOWED,

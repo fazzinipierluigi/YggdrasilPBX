@@ -565,6 +565,7 @@ async fn service_main() {
         // di `own_mongo` ogni 5 minuti).
         db_networks: Default::default(),
         own_mongo: Default::default(),
+        own_mongo_resolved: Default::default(),
     };
 
     let state = yggdrasil_server::AppState {
@@ -727,9 +728,11 @@ async fn service_main() {
     // consegne rimaste `pending`) e rilettura della cache, fino a
     // `shutdown_token`. Anche se Asterisk non risponde: la coda va svuotata.
     let webhooks = tokio::spawn(yggdrasil_server::webhooks::run(state.clone()));
-    // Database degli script: la lista della piattaforma letta all'avvio e
-    // gli indirizzi del MongoDB del centralino (dall'URI, mai nel log),
-    // subito e ogni 5 minuti, fino a `shutdown_token`.
+    // Database degli script: la lista della piattaforma e gli indirizzi del
+    // MongoDB del centralino (dall'URI, mai nel log), il primo giro prima
+    // di servire, poi ogni 5 minuti (ogni 10 secondi finché il MongoDB non
+    // è risolto), fino a `shutdown_token`.
+    yggdrasil_server::services::script_db_networks::first_refresh(&state, &mongo_uri).await;
     let script_db_networks = tokio::spawn(yggdrasil_server::services::script_db_networks::run(
         state.clone(),
         mongo_uri.clone(),

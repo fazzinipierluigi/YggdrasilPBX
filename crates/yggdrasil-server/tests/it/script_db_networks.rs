@@ -13,7 +13,9 @@ use serde_json::{Value, json};
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 use yggdrasil_server::api_v1::openapi;
+use yggdrasil_server::scripts::db::own_mongo;
 use yggdrasil_server::services::platform_audit;
+use yggdrasil_server::services::script_db_networks;
 use yggdrasil_telephony::security::Cidr;
 use yggdrasil_telephony::settings::PLATFORM_CONFIG_COLLECTION;
 
@@ -25,7 +27,16 @@ struct Env {
     platform: Auth,
 }
 
+/// Il MongoDB del centralino già risolto (senza coppie), come dopo il primo
+/// giro dell'avvio: la lista accetta voci.
 async fn env() -> Env {
+    let env = unresolved_env().await;
+    own_mongo::set(&env.cfx.state().scripts, Vec::new());
+    env
+}
+
+/// Il MongoDB del centralino mai risolto: chiuso per difetto.
+async fn unresolved_env() -> Env {
     let cfx = config_fixture().await;
     let router = cfx.router_with_client();
     let platform = Auth::Cookie(cfx.platform_cookie().await);
@@ -227,14 +238,21 @@ async fn platform_db_networks_validation() {
 #[tokio::test]
 async fn platform_db_networks_reject_own_mongo() {
     let env = env().await;
-    *env.cfx.state().scripts.own_mongo.write().unwrap() = Arc::new(vec![
-        (IpAddr::V4(Ipv4Addr::new(10, 9, 9, 9)), 27017),
-        (IpAddr::V4(Ipv4Addr::LOCALHOST), 27018),
-    ]);
+    own_mongo::set(
+        &env.cfx.state().scripts,
+        vec![
+            (IpAddr::V4(Ipv4Addr::new(10, 9, 9, 9)), 27017),
+            (IpAddr::V4(Ipv4Addr::LOCALHOST), 27018),
+        ],
+    );
     for body in [
         json!({"networks": [{"network": "10.9.9.0/24", "ports": [5432, 27017], "tenants": null}]}),
         json!({"networks": [{"network": "127.0.0.0/8", "ports": [27018], "tenants": ["acme"]}]}),
         json!({"networks": [{"network": "::ffff:127.0.0.1", "ports": [27018], "tenants": null}]}),
+        // Forme IPv6 che contengono l'IPv4 del MongoDB.
+        json!({"networks": [{"network": "::a09:909/128", "ports": [27017], "tenants": null}]}),
+        json!({"networks": [{"network": "64:ff9b::a09:900/120", "ports": [27017], "tenants": null}]}),
+        json!({"networks": [{"network": "2002:a09:909::/48", "ports": [27017], "tenants": null}]}),
     ] {
         let reply = env.put(body.clone()).await;
         assert_eq!(
@@ -355,4 +373,70 @@ async fn platform_db_networks_openapi() {
     for name in ["ScriptDbNetworksBody", "ScriptDbNetworkBody"] {
         assert!(schemas[name].is_object(), "schema {name}");
     }
+}
+
+#[tokio::test]
+async fn platform_db_networks_never_resolved_fails_closed() {
+    let env = unresolved_env().await;
+    assert!(!own_mongo::resolved(&env.cfx.state().scripts));
+    for network in ["10.0.0.0/8", "127.0.0.1", "169.254.0.0/16", "fd00::/8"] {
+        let reply = env
+            .put(json!({"networks": [{"network": network, "ports": [5432], "tenants": null}]}))
+            .await;
+        assert_eq!(
+            reply.status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{network}: {}",
+            reply.body
+        );
+        assert_eq!(reply.field(), Some("networks"));
+        assert_eq!(
+            reply.body["error"]["message"],
+            script_db_networks::OWN_MONGO_UNKNOWN_TEXT
+        );
+    }
+    // La lista vuota chiude e quindi si accetta.
+    let empty = env.put(json!({"networks": []})).await;
+    assert_eq!(empty.status, StatusCode::OK, "{}", empty.body);
+    // Ogni destinazione è `Unknown` finché il MongoDB non si risolve.
+    let scripts = &env.cfx.state().scripts;
+    assert_eq!(
+        own_mongo::check(scripts, IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1)), 5432),
+        own_mongo::OwnMongoCheck::Unknown
+    );
+    // Il primo giro con un URI risolvibile apre la lista.
+    assert!(script_db_networks::refresh_once(env.cfx.state(), "mongodb://10.9.9.9:27017/x").await);
+    assert_eq!(
+        own_mongo::check(scripts, IpAddr::V4(Ipv4Addr::new(10, 9, 9, 9)), 27017),
+        own_mongo::OwnMongoCheck::Own
+    );
+    let ok = env
+        .put(json!({"networks": [{"network": "10.0.0.0/8", "ports": [5432], "tenants": null}]}))
+        .await;
+    assert_eq!(ok.status, StatusCode::OK, "{}", ok.body);
+}
+
+/// `first_refresh` e `run`: il primo giro riempie la cache e `own_mongo`,
+/// `run` si ferma con lo spegnimento.
+#[tokio::test]
+async fn platform_db_networks_run_refreshes_and_stops() {
+    let env = unresolved_env().await;
+    let state = env.cfx.state().clone();
+    let uri = "mongodb://utente:segreto@10.9.9.9:27017,[fd00::9]:27018/x".to_string();
+    script_db_networks::first_refresh(&state, &uri).await;
+    assert!(own_mongo::resolved(&state.scripts));
+    assert_eq!(
+        *own_mongo::current(&state.scripts),
+        vec![
+            (IpAddr::V4(Ipv4Addr::new(10, 9, 9, 9)), 27017),
+            ("fd00::9".parse::<IpAddr>().unwrap(), 27018),
+        ]
+    );
+    let task = tokio::spawn(script_db_networks::run(state.clone(), uri));
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    state.shutdown.cancel();
+    tokio::time::timeout(std::time::Duration::from_secs(5), task)
+        .await
+        .expect("run si ferma con lo spegnimento")
+        .unwrap();
 }

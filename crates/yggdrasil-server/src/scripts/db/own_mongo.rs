@@ -5,29 +5,72 @@
 //! qualunque ammissione ci sia; la lista della piattaforma rifiuta al
 //! salvataggio una voce che ne comprende una.
 //!
+//! Chiuso per difetto: finché l'insieme non è stato risolto almeno una
+//! volta ([`ScriptsShared::own_mongo_resolved`]), [`check`] risponde
+//! [`OwnMongoCheck::Unknown`] e chi decide (la lista della piattaforma,
+//! l'ammissione dei database) rifiuta ogni indirizzo non pubblico.
+//!
+//! Gli indirizzi stanno in forma normale ([`normalize_ip`]): un IPv6 che
+//! contiene un IPv4 (mappato, compatibile, SIIT, NAT64, 6to4) diventa
+//! l'IPv4, così il confronto non si aggira cambiando forma.
+//!
 //! L'URI porta di norma utente e password: non finisce mai nel log, neanche
 //! in parte. Nel log a livello `debug` vanno solo il numero degli host e
 //! l'esito; un URI che non si legge lascia l'insieme com'era.
 
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv6Addr};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, PoisonError};
+use std::time::Duration;
 
 use mongodb::options::{ClientOptions, ServerAddress};
 
 use crate::scripts::ScriptsShared;
-use crate::webhooks::net::DestinationPolicy;
+use crate::webhooks::net::{DestinationPolicy, embedded_v4};
 
 /// Porta predefinita di MongoDB, se l'URI non la dice.
 pub const DEFAULT_PORT: u16 = 27017;
 
-/// Ogni quanto si ricalcola l'insieme (§11.5): un nome che cambia indirizzo
-/// vale al giro successivo.
-pub const REFRESH_EVERY: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+/// Ogni quanto si ricalcola l'insieme già risolto (§11.5): un nome che
+/// cambia indirizzo vale al giro successivo.
+pub const REFRESH_EVERY: Duration = Duration::from_secs(5 * 60);
+
+/// Ogni quanto si riprova finché l'insieme non è mai stato risolto.
+pub const RETRY_UNRESOLVED_EVERY: Duration = Duration::from_secs(10);
+
+/// Tempo massimo di un ricalcolo (lettura dell'URI con l'eventuale SRV e
+/// risoluzione dei nomi): un risolutore appeso non ferma l'avvio né lo
+/// spegnimento.
+pub const REFRESH_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Esito del confronto di una destinazione con il MongoDB del centralino.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OwnMongoCheck {
+    /// L'insieme non è mai stato risolto: un indirizzo non pubblico va
+    /// rifiutato (chiuso per difetto).
+    Unknown,
+    /// La coppia è del MongoDB del centralino: sempre `blocked`.
+    Own,
+    /// La coppia non è del MongoDB del centralino.
+    Clear,
+}
+
+/// Forma normale di un indirizzo per i confronti: l'IPv4 contenuto in un
+/// IPv6 (mappato, compatibile, SIIT, NAT64, 6to4), altrimenti com'è. `::` e
+/// `::1` restano IPv6: sono l'indirizzo nullo e il loopback, non IPv4
+/// compatibili.
+pub fn normalize_ip(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(v6) if v6 == Ipv6Addr::UNSPECIFIED || v6 == Ipv6Addr::LOCALHOST => ip,
+        IpAddr::V6(v6) => embedded_v4(v6).map_or(ip, IpAddr::V4),
+        IpAddr::V4(_) => ip,
+    }
+}
 
 /// Host e porte dell'URI, nell'ordine dell'URI. `mongodb+srv://` passa dal
 /// driver, che risolve il record SRV. Un socket Unix non conta: nessuno
-/// script raggiunge un socket Unix. Un URI che non si legge dà l'elenco
-/// vuoto; il motivo va nel log a `debug` senza l'URI.
+/// script raggiunge un socket Unix. `None` se l'URI non si legge; il motivo
+/// va nel log a `debug` senza l'URI.
 async fn hosts(uri: &str) -> Option<Vec<(String, u16)>> {
     match ClientOptions::parse(uri).await {
         Ok(options) => Some(
@@ -73,50 +116,126 @@ async fn resolve(host: &str, port: u16, policy: &DestinationPolicy) -> Vec<IpAdd
     }
 }
 
-/// Le coppie (indirizzo, porta) del MongoDB del centralino, senza doppioni.
-/// Vuoto se l'URI non si legge o nessun host si risolve.
-pub async fn addresses(uri: &str, policy: &DestinationPolicy) -> Vec<(IpAddr, u16)> {
-    let Some(hosts) = hosts(uri).await else {
-        return Vec::new();
-    };
+/// Esito di un calcolo: le coppie trovate, quanti host ha l'URI e se tutti
+/// si sono risolti.
+struct Resolution {
+    pairs: Vec<(IpAddr, u16)>,
+    hosts: usize,
+    complete: bool,
+}
+
+async fn resolution(uri: &str, policy: &DestinationPolicy) -> Option<Resolution> {
+    let hosts = hosts(uri).await?;
     let mut pairs = Vec::new();
-    for (host, port) in hosts {
-        for ip in resolve(&host, port, policy).await {
-            let ip = yggdrasil_telephony::security::canonical_ip(ip);
-            if !pairs.contains(&(ip, port)) {
-                pairs.push((ip, port));
+    let mut complete = true;
+    for (host, port) in &hosts {
+        let found = resolve(host, *port, policy).await;
+        if found.is_empty() {
+            complete = false;
+        }
+        for ip in found {
+            let ip = normalize_ip(ip);
+            if !pairs.contains(&(ip, *port)) {
+                pairs.push((ip, *port));
             }
         }
     }
-    pairs
+    Some(Resolution {
+        pairs,
+        hosts: hosts.len(),
+        complete,
+    })
 }
 
-/// Ricalcola l'insieme e lo sostituisce in `shared`. Un URI che non si legge
-/// o nessun indirizzo risolto lasciano l'insieme di prima: un guasto
-/// temporaneo del risolutore non riapre il MongoDB del centralino.
-pub async fn refresh(shared: &ScriptsShared, uri: &str, policy: &DestinationPolicy) {
-    let pairs = addresses(uri, policy).await;
-    if pairs.is_empty() {
+/// Le coppie (indirizzo, porta) del MongoDB del centralino, in forma
+/// normale e senza doppioni. Vuoto se l'URI non si legge o nessun host si
+/// risolve.
+pub async fn addresses(uri: &str, policy: &DestinationPolicy) -> Vec<(IpAddr, u16)> {
+    resolution(uri, policy)
+        .await
+        .map(|found| found.pairs)
+        .unwrap_or_default()
+}
+
+/// Ricalcola l'insieme in `shared` e risponde se l'insieme è risolto.
+///
+/// - URI illeggibile o nessun host TCP risolto: l'insieme resta com'era (un
+///   guasto del risolutore non riapre il MongoDB del centralino);
+/// - qualche host non risolto: l'insieme nuovo si unisce a quello di prima,
+///   così le coppie dell'host mancante restano bloccate;
+/// - tutti risolti: l'insieme si sostituisce;
+/// - URI con soli socket Unix: insieme vuoto ma risolto (nessuna coppia TCP
+///   da proteggere).
+pub async fn refresh(shared: &ScriptsShared, uri: &str, policy: &DestinationPolicy) -> bool {
+    let Some(found) = resolution(uri, policy).await else {
+        return resolved(shared);
+    };
+    if found.pairs.is_empty() && found.hosts > 0 {
         tracing::debug!("MongoDB del centralino: nessun indirizzo, insieme invariato");
-        return;
+        return resolved(shared);
+    }
+    let mut pairs = found.pairs;
+    if !found.complete {
+        for pair in current(shared).iter() {
+            if !pairs.contains(pair) {
+                pairs.push(*pair);
+            }
+        }
     }
     tracing::debug!(
         indirizzi = pairs.len(),
+        completo = found.complete,
         "MongoDB del centralino: insieme ricalcolato"
     );
+    set(shared, pairs);
+    true
+}
+
+/// Sostituisce l'insieme (in forma normale) e lo segna risolto. Lo usano
+/// [`refresh`] e i test.
+pub fn set(shared: &ScriptsShared, pairs: Vec<(IpAddr, u16)>) {
+    let mut normal: Vec<(IpAddr, u16)> = Vec::with_capacity(pairs.len());
+    for (ip, port) in pairs {
+        let pair = (normalize_ip(ip), port);
+        if !normal.contains(&pair) {
+            normal.push(pair);
+        }
+    }
     *shared
         .own_mongo
         .write()
-        .unwrap_or_else(PoisonError::into_inner) = Arc::new(pairs);
+        .unwrap_or_else(PoisonError::into_inner) = Arc::new(normal);
+    shared.own_mongo_resolved.store(true, Ordering::Release);
 }
 
-/// L'insieme corrente.
+/// L'insieme è stato risolto almeno una volta.
+pub fn resolved(shared: &ScriptsShared) -> bool {
+    shared.own_mongo_resolved.load(Ordering::Acquire)
+}
+
+/// L'insieme corrente (vuoto anche se mai risolto: vedi [`resolved`]).
 pub fn current(shared: &ScriptsShared) -> Arc<Vec<(IpAddr, u16)>> {
     shared
         .own_mongo
         .read()
         .unwrap_or_else(PoisonError::into_inner)
         .clone()
+}
+
+/// Confronta una destinazione con il MongoDB del centralino, con
+/// l'indirizzo in forma normale. Per l'ammissione dei database (Task 6):
+/// `Own` → `blocked` sempre; `Unknown` → `blocked` per ogni indirizzo non
+/// pubblico, comprese le reti aperte ai webhook.
+pub fn check(shared: &ScriptsShared, ip: IpAddr, port: u16) -> OwnMongoCheck {
+    if !resolved(shared) {
+        return OwnMongoCheck::Unknown;
+    }
+    let ip = normalize_ip(ip);
+    if current(shared).contains(&(ip, port)) {
+        OwnMongoCheck::Own
+    } else {
+        OwnMongoCheck::Clear
+    }
 }
 
 #[cfg(test)]
@@ -192,21 +311,62 @@ mod tests {
             ]
         );
 
-        // `refresh` sostituisce l'insieme; un URI illeggibile o senza
-        // indirizzi lo lascia com'era.
+        // Mai risolto: `Unknown` per ogni indirizzo; un URI illeggibile o
+        // senza indirizzi non lo risolve.
         let shared = ScriptsShared::default();
+        assert!(!resolved(&shared));
         assert!(current(&shared).is_empty());
-        refresh(&shared, uri, &policy()).await;
+        let local = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5));
+        assert_eq!(check(&shared, local, 27017), OwnMongoCheck::Unknown);
+        assert!(
+            !refresh(
+                &shared,
+                "mongodb://utente:Segreto-Marcatore@nessuno.test/x",
+                &policy()
+            )
+            .await
+        );
+        assert!(!refresh(&shared, "boh://utente:Segreto-Marcatore@x", &policy()).await);
+        assert_eq!(check(&shared, local, 27017), OwnMongoCheck::Unknown);
+
+        // `refresh` sostituisce l'insieme e lo segna risolto; un URI
+        // illeggibile o senza indirizzi lo lascia com'era.
+        assert!(refresh(&shared, uri, &policy()).await);
         assert_eq!(*current(&shared), pairs);
-        refresh(
-            &shared,
-            "mongodb://utente:Segreto-Marcatore@nessuno.test/x",
-            &policy(),
-        )
-        .await;
+        assert_eq!(check(&shared, local, 27017), OwnMongoCheck::Own);
+        assert_eq!(check(&shared, local, 27018), OwnMongoCheck::Clear);
+        assert!(
+            refresh(
+                &shared,
+                "mongodb://utente:Segreto-Marcatore@nessuno.test/x",
+                &policy(),
+            )
+            .await
+        );
         assert_eq!(*current(&shared), pairs);
-        refresh(&shared, "boh://utente:Segreto-Marcatore@x", &policy()).await;
+        assert!(refresh(&shared, "boh://utente:Segreto-Marcatore@x", &policy()).await);
         assert_eq!(*current(&shared), pairs);
+
+        // Un host non risolto: le coppie di prima restano, unite alle nuove.
+        assert!(
+            refresh(
+                &shared,
+                "mongodb://utente:Segreto-Marcatore@nessuno.test,10.1.1.1:27020/x",
+                &policy(),
+            )
+            .await
+        );
+        let merged = current(&shared);
+        assert!(merged.contains(&(IpAddr::V4(Ipv4Addr::new(10, 1, 1, 1)), 27020)));
+        for pair in &pairs {
+            assert!(merged.contains(pair), "{pair:?}");
+        }
+        // Tutti risolti: l'insieme si sostituisce.
+        assert!(refresh(&shared, "mongodb://10.1.1.1:27020/x", &policy()).await);
+        assert_eq!(
+            *current(&shared),
+            vec![(IpAddr::V4(Ipv4Addr::new(10, 1, 1, 1)), 27020)]
+        );
 
         // L'URI e le credenziali non finiscono mai nel log.
         let log = String::from_utf8_lossy(
@@ -220,6 +380,48 @@ mod tests {
         assert!(log.contains("MongoDB del centralino"), "{log}");
         for secret in ["Segreto-Marcatore", "yggdrasil:", "utente", "mongo-a.test"] {
             assert!(!log.contains(secret), "{secret} nel log: {log}");
+        }
+    }
+
+    #[test]
+    fn embedded_ipv4_is_normalized() {
+        let v4 = IpAddr::V4(Ipv4Addr::new(10, 9, 9, 9));
+        for form in [
+            "::ffff:10.9.9.9",
+            "::10.9.9.9",
+            "::ffff:0:10.9.9.9",
+            "64:ff9b::10.9.9.9",
+            "2002:a09:909::1",
+        ] {
+            let ip: IpAddr = form.parse().unwrap_or_else(|_| panic!("{form}"));
+            assert_eq!(normalize_ip(ip), v4, "{form}");
+        }
+        assert_eq!(
+            normalize_ip(IpAddr::V6(Ipv6Addr::LOCALHOST)),
+            IpAddr::V6(Ipv6Addr::LOCALHOST)
+        );
+        assert_eq!(
+            normalize_ip(IpAddr::V6(Ipv6Addr::UNSPECIFIED)),
+            IpAddr::V6(Ipv6Addr::UNSPECIFIED)
+        );
+        let fd: IpAddr = "fd00::6".parse().unwrap_or_else(|_| panic!("fd00::6"));
+        assert_eq!(normalize_ip(fd), fd);
+
+        // `set` e `check` confrontano la forma normale.
+        let shared = ScriptsShared::default();
+        set(
+            &shared,
+            vec![("::ffff:10.9.9.9".parse().unwrap_or(v4), 27017)],
+        );
+        assert_eq!(*current(&shared), vec![(v4, 27017)]);
+        for form in [
+            "10.9.9.9",
+            "::10.9.9.9",
+            "64:ff9b::a09:909",
+            "2002:a09:909::",
+        ] {
+            let ip: IpAddr = form.parse().unwrap_or_else(|_| panic!("{form}"));
+            assert_eq!(check(&shared, ip, 27017), OwnMongoCheck::Own, "{form}");
         }
     }
 }
