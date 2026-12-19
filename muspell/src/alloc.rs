@@ -47,6 +47,11 @@ impl CappedAlloc {
     }
 
     /// Prenota `size` byte nel conto; `false` (conto invariato) oltre il tetto.
+    ///
+    /// Aggiunge prima e controlla dopo: con più thread una prenotazione poi
+    /// ritirata potrebbe far rifiutare per errore un'altra allocazione vicina
+    /// al tetto (il conto finale resta giusto). In `muspell` non succede: il
+    /// filtro seccomp vieta i thread e il tetto si fissa prima del codice.
     fn reserve(&self, size: usize) -> bool {
         let before = self.live.fetch_add(size, Ordering::Relaxed);
         if before.saturating_add(size) > self.cap.load(Ordering::Relaxed) {
@@ -126,13 +131,11 @@ unsafe impl GlobalAlloc for CappedAlloc {
 }
 
 /// Fissa il tetto dell'allocatore globale in byte.
-#[expect(dead_code, reason = "usato dal modo Python del Task 4")]
 pub fn set_cap(bytes: usize) {
     crate::ALLOC.set_cap(bytes);
 }
 
 /// Byte vivi dell'allocatore globale.
-#[expect(dead_code, reason = "usato dal modo Python del Task 4")]
 pub fn live() -> usize {
     crate::ALLOC.live()
 }

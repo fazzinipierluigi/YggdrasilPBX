@@ -11,9 +11,10 @@
 //!   §16.5, P5, P11): ordine e regole in [`launch`].
 //!
 //! Ordine dell'isolamento (§10.2), uguale per `run`, `check` e `probe`: `prctl` e chiusura
-//! dei descrittori → lettura di `init` → `setrlimit` → Landlock
-//! `restrict_self` → runtime QuickJS → filtro seccomp → `ready` → solo dopo
-//! compilazione o esecuzione del codice. Landlock, seccomp, `rlimit` e `prctl`
+//! dei descrittori → lettura di `init` → (Python: tetto dell'allocatore) →
+//! `setrlimit` → Landlock `restrict_self` → runtime QuickJS o interprete
+//! Python con i moduli ammessi e la chiusura degli import ([`py`]) → filtro
+//! seccomp → `ready` → solo dopo compilazione o esecuzione del codice. Landlock, seccomp, `rlimit` e `prctl`
 //! vengono da `yggdrasil_sandbox::apply`: un solo profilo per tutto il
 //! progetto. Se uno dei passi fallisce lo script non gira (§31.1): nessuna
 //! opzione lo forza.
@@ -38,7 +39,6 @@ mod js;
 mod launch;
 mod lib_api;
 mod probe;
-#[expect(dead_code, reason = "usato dal modo Python del Task 4")]
 mod py;
 
 use std::ffi::OsString;
@@ -110,9 +110,13 @@ fn isolated(mode: Mode, attempt: Option<probe::Attempt>) -> i32 {
         Ok(init) => init,
         Err(code) => return code,
     };
-    if init.language == Language::Python {
-        // Fino al Task 4 il ramo Python non esiste.
-        return fail_sandbox("linguaggio non ancora disponibile");
+    let python = init.language == Language::Python && mode != Mode::Probe;
+    if python {
+        // Tetto dell'allocatore (§11.5): `heap_mb` MiB oltre i byte già vivi
+        // (buffer di `init`, stato del processo), così lo script ha davvero
+        // `heap_mb` MiB, interprete compreso. JavaScript non lo tocca.
+        let heap = (init.limits.heap_mb as usize).saturating_mul(1024 * 1024);
+        alloc::set_cap(alloc::live().saturating_add(heap));
     }
     let started = Instant::now();
     if let Err(e) = apply::set_run_rlimits(timeout_s(init.deadline_ms)) {
@@ -124,6 +128,7 @@ fn isolated(mode: Mode, attempt: Option<probe::Attempt>) -> i32 {
     };
     match mode {
         Mode::Probe => probe::run(&init, abi, attempt),
+        _ if python => py::run(init, abi, started),
         _ => js::run(init, abi, started),
     }
 }
