@@ -31,6 +31,8 @@
 //! `error` di tipo `exec_missing`, 127 se `execveat` fallisce dopo `ready`
 //! ([`launch::EXIT_EXEC_FAILED`]); se riesce, l'uscita è quella del programma.
 
+mod alloc;
+mod api;
 mod io;
 mod js;
 mod launch;
@@ -46,6 +48,11 @@ use yggdrasil_sandbox::apply;
 use yggdrasil_sandbox::proto::{
     ChildMsg, ErrorKind, Init, Language, Mode, PROTOCOL_VERSION, ProbeOpen, ServerMsg,
 };
+
+/// Allocatore del processo: senza tetto finché il modo Python non lo fissa
+/// (§11.5, [`alloc::set_cap`]).
+#[global_allocator]
+static ALLOC: alloc::CappedAlloc = alloc::CappedAlloc::new();
 
 pub const EXIT_OK: i32 = 0;
 pub const EXIT_USAGE: i32 = 2;
