@@ -636,7 +636,12 @@
   modo d'apertura). Restano ammesse, con il motivo nel registro della revisione: `fallocate`,
   `copy_file_range`, `sendfile`, `splice` (vogliono un descrittore scrivibile), `link`,
   `rename`, `unlink`, `mknod` (mediate da Landlock dall'ABI 1-2), `flock` e i lock di `fcntl`
-  (solo sui file leggibili per Landlock, nessun effetto sui dati). `pidfd_getfd` entra
+  (solo sui file leggibili per Landlock, nessun effetto sui dati).
+- **Segnali via SIGIO (revisione finale, 2026-12-19)**: `fcntl` con `F_SETOWN`, `F_SETOWN_EX` o
+  `F_SETSIG` e `ioctl` con `FIOSETOWN` o `SIOCSPGRP` → `EPERM`. Con un proprietario il kernel
+  manda il segnale scelto (anche SIGKILL o SIGSTOP) al pid o al gruppo indicato, con il permesso
+  dell'uid del servizio, senza passare da `kill`; Landlock lo media solo dall'ABI 6. `F_SETLEASE`
+  e `F_NOTIFY` restano ammessi: il segnale va a chi li ha chiesti, mai ad altri. `pidfd_getfd` entra
   nell'elenco perché, con lo stesso utente, ruberebbe i descrittori del server. Costo noto: un
   programma che manda segnali ai propri figli per pid riceve `EPERM`.
 - **Landlock `exec`**: `Execute`+`ReadFile` solo per programma, interprete `#!` e caricatore

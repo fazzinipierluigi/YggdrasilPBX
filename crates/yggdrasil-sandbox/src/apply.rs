@@ -1471,6 +1471,69 @@ mod tests {
         assert_eq!(meta.len(), 9, "file troncato");
     }
 
+    /// I1: nessun proprietario SIGIO su un descrittore (il kernel manderebbe
+    /// il segnale scelto con `F_SETSIG`, anche SIGKILL, al server). Landlock lo
+    /// media solo dall'ABI 6.
+    #[test]
+    fn exec_denies_sigio_owner() {
+        // SAFETY (per tutti i blocchi sotto): la pipe è del solo figlio; le
+        // chiamate negate non hanno effetto.
+        fn pipe_fd() -> i32 {
+            let mut fds = [0i32; 2];
+            unsafe { libc::pipe(fds.as_mut_ptr()) };
+            fds[0]
+        }
+        let cases: [Case; 6] = [
+            (
+                "fcntl(F_SETOWN, getppid)",
+                || unsafe {
+                    libc::syscall(libc::SYS_fcntl, pipe_fd(), libc::F_SETOWN, libc::getppid())
+                },
+                EPERM,
+            ),
+            (
+                "fcntl(F_SETOWN_EX, getppid)",
+                || unsafe {
+                    let owner = [1i32, libc::getppid()];
+                    libc::syscall(libc::SYS_fcntl, pipe_fd(), 15, owner.as_ptr())
+                },
+                EPERM,
+            ),
+            (
+                "fcntl(F_SETSIG, SIGKILL)",
+                || unsafe { libc::syscall(libc::SYS_fcntl, pipe_fd(), 10, libc::SIGKILL) },
+                EPERM,
+            ),
+            (
+                "ioctl(FIOSETOWN, getppid)",
+                || unsafe {
+                    let pid = libc::getppid();
+                    libc::syscall(libc::SYS_ioctl, pipe_fd(), 0x8901, &pid as *const i32)
+                },
+                EPERM,
+            ),
+            (
+                "ioctl(SIOCSPGRP, getppid)",
+                || unsafe {
+                    let pid = libc::getppid();
+                    libc::syscall(libc::SYS_ioctl, pipe_fd(), 0x8902, &pid as *const i32)
+                },
+                EPERM,
+            ),
+            (
+                "fcntl(F_GETFL)",
+                || unsafe {
+                    let rc = libc::syscall(libc::SYS_fcntl, pipe_fd(), libc::F_GETFL);
+                    if rc >= 0 { 0 } else { rc }
+                },
+                OK,
+            ),
+        ];
+        for (name, call, expected) in cases {
+            assert!(exec_outcome(nothing, sys(call), expected), "{name}");
+        }
+    }
+
     /// `fork` e `wait4` (una shell che lancia un comando) restano ammesse.
     #[test]
     fn exec_allows_fork_and_wait() {

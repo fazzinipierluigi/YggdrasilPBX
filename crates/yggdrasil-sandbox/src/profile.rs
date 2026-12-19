@@ -293,7 +293,9 @@ const fn deny(name: &'static str, nr: i64, cond: DenyCond, why: &'static str) ->
 /// lettura (controllo del proprietario, non del modo di apertura) e che
 /// Landlock non media sui file normali: `FS_IOC_SETFLAGS` (anche la forma a
 /// 32 bit), `FS_IOC_FSSETXATTR`, `FS_IOC_SETVERSION`, `FS_IOC_ENABLE_VERITY`
-/// (rende il file immutabile per sempre), `FS_IOC_SET_ENCRYPTION_POLICY`.
+/// (rende il file immutabile per sempre), `FS_IOC_SET_ENCRYPTION_POLICY`;
+/// poi `FIOSETOWN` e `SIOCSPGRP`, proprietario di SIGIO come in
+/// [`EXEC_FCNTL_DENIED`].
 pub const EXEC_IOCTL_DENIED: &[u32] = &[
     FS_IOC_SETFLAGS,
     FS_IOC32_SETFLAGS,
@@ -301,7 +303,29 @@ pub const EXEC_IOCTL_DENIED: &[u32] = &[
     FS_IOC_SETVERSION,
     FS_IOC_ENABLE_VERITY,
     FS_IOC_SET_ENCRYPTION_POLICY,
+    FIOSETOWN,
+    SIOCSPGRP,
 ];
+
+/// Comandi `fcntl` negati: proprietario e segnale di SIGIO (`F_SETOWN`,
+/// `F_SETOWN_EX`, `F_SETSIG`). Con un proprietario, il kernel manda a quel
+/// pid o gruppo il segnale scelto (anche SIGKILL o SIGSTOP) quando il
+/// descrittore è pronto; il permesso è quello dell'uid di chi l'ha impostato,
+/// lo stesso del server, e le regole di `kill` non lo vedono. Landlock lo
+/// media solo dall'ABI 6 (`LANDLOCK_SCOPE_SIGNAL`). Restano ammessi
+/// `F_SETLEASE` e `F_NOTIFY`: segnalano solo chi li ha chiesti.
+pub const EXEC_FCNTL_DENIED: &[u32] = &[F_SETOWN, F_SETOWN_EX, F_SETSIG];
+
+/// `F_SETOWN` (x86_64).
+const F_SETOWN: u32 = 8;
+/// `F_SETOWN_EX` (x86_64), assente da `libc` 0.2.189.
+const F_SETOWN_EX: u32 = 15;
+/// `F_SETSIG` (x86_64), assente da `libc` 0.2.189.
+const F_SETSIG: u32 = 10;
+/// `FIOSETOWN`: come `F_SETOWN` per `ioctl`.
+const FIOSETOWN: u32 = 0x8901;
+/// `SIOCSPGRP`: come `F_SETOWN` per `ioctl` sui socket.
+const SIOCSPGRP: u32 = 0x8902;
 
 /// `_IOW('f', 2, long)`.
 const FS_IOC_SETFLAGS: u32 = 0x4008_6602;
@@ -822,7 +846,13 @@ pub const EXEC_DENIED: &[DenyRule] = &[
         "ioctl",
         libc::SYS_ioctl,
         DenyCond::CmdIn(EXEC_IOCTL_DENIED),
-        "nessun cambio dei flag o degli attributi di un file aperto in lettura (chattr)",
+        "nessun cambio dei flag o degli attributi di un file aperto in lettura (chattr), nessun proprietario SIGIO",
+    ),
+    deny(
+        "fcntl",
+        libc::SYS_fcntl,
+        DenyCond::CmdIn(EXEC_FCNTL_DENIED),
+        "nessun proprietario né segnale SIGIO: aggirerebbe le regole di kill verso il server",
     ),
 ];
 
@@ -1155,7 +1185,10 @@ mod tests {
             ("truncate", libc::SYS_truncate, Always),
             ("ftruncate", libc::SYS_ftruncate, Always),
             ("ioctl", libc::SYS_ioctl, CmdIn(EXEC_IOCTL_DENIED)),
+            ("fcntl", libc::SYS_fcntl, CmdIn(EXEC_FCNTL_DENIED)),
         ];
+        // Segnali via SIGIO: proprietario e segnale di un descrittore.
+        assert_eq!(EXEC_FCNTL_DENIED, &[libc::F_SETOWN as u32, 15, 10]);
         // Le richieste `ioctl` negate sono quelle del kernel per x86_64.
         #[allow(clippy::unnecessary_cast)]
         let setflags = libc::FS_IOC_SETFLAGS as u32;
@@ -1169,7 +1202,9 @@ mod tests {
                 0x401c_5820,
                 0x4008_7602,
                 0x4080_6685,
-                0x800c_6613
+                0x800c_6613,
+                0x8901,
+                0x8902
             ]
         );
         let actual: Vec<(&str, i64, DenyCond)> =
