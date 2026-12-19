@@ -56,7 +56,7 @@ Artefatti in `packaging/dist/` (git-ignored):
   0755), `yggdrasil` (binario), `yggdrasil.service`, `yggdrasil.openrc` e
   `yggdrasil-openrc-launcher.sh`, con proprietario 0/0, ordine dei file e
   mtime fissi (`SOURCE_DATE_EPOCH`, altrimenti la data dell'ultimo commit) e gzip senza nome e
-  data. Pesa circa 22,2 MB (22160285 byte nella build del 2026-10-24, con le pagine di
+  data. Pesa circa 100,5 MB (100462705 byte il 2026-12-19; 22,2 MB nella build del 2026-10-24, con le pagine di
   gestione; 13,8 MB il 2026-10-16 con la sola UI di Fase 0), il binario circa 72,5 MB
   (72537744 byte; 38,9 MB il 2026-10-16, 27,7 MB prima della UI, che incorpora sito e font);
   `muspell` pesa circa 33,7 MB (33734776 byte il 2026-12-19, con RustPython; budget 36 MiB) e
