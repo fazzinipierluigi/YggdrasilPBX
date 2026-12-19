@@ -1,13 +1,16 @@
 //! Modo Python di `muspell` (Fase 5, pezzo 5): dipendenze, `Cargo.lock` e
-//! libreria congelata (Task 1, P1, P2).
+//! libreria congelata (Task 1, P1, P2); interprete, isolamento e modi `run` e
+//! `check` (Task 4): binario vero, il test fa da server.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
-use yggdrasil_sandbox::proto::{ChildMsg, ErrorKind, Language, Mode};
+use yggdrasil_sandbox::proto::{ChildMsg, ErrorKind, Init, Language, Mode, ServerMsg};
 
-use crate::{init, run_init};
+use crate::{assert_ready, init, run_init, show, spawn};
 
 /// `Cargo.lock` del workspace, letto alla compilazione del test.
 const CARGO_LOCK: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../Cargo.lock"));
@@ -161,19 +164,900 @@ fn pylib_files_are_the_documented_ones() {
     assert_eq!(on_disk, expected, "file .py in muspell/pylib");
 }
 
-/// Fino al Task 4 il linguaggio Python è accettato dal protocollo ma non
-/// eseguito: `error` `sandbox` e uscita 3.
-#[test]
-fn python_init_is_accepted_until_task_4() {
-    let mut init = init(Mode::Run, "def main(v):\n    return {}");
+// --- Interprete, isolamento e modi `run`/`check` (Task 4) -------------------
+
+/// `init` Python del modo dato.
+fn py_init(mode: Mode, code: &str) -> Init {
+    let mut init = init(mode, code);
     init.language = Language::Python;
-    let (msgs, exit) = run_init(init);
-    assert_eq!((exit.code, exit.signal), (Some(3), None), "{exit:?}");
-    match msgs.as_slice() {
-        [ChildMsg::Error { kind, message, .. }] => {
-            assert_eq!(*kind, ErrorKind::Sandbox);
-            assert_eq!(message, "linguaggio non ancora disponibile");
-        }
-        other => panic!("atteso un solo error: {other:?}"),
+    init
+}
+
+/// Corsa Python con `tweak` su `init`: uscita 0 e `ready` per primo; restituisce
+/// i messaggi dopo `ready`.
+fn py_run_with(code: &str, tweak: impl FnOnce(&mut Init)) -> Vec<ChildMsg> {
+    let mut init = py_init(Mode::Run, code);
+    tweak(&mut init);
+    let (mut msgs, exit) = run_init(init);
+    assert_eq!(
+        (exit.code, exit.signal),
+        (Some(0), None),
+        "{exit:?} {}",
+        show(&msgs)
+    );
+    assert_ready(msgs.first());
+    msgs.remove(0);
+    msgs
+}
+
+/// Corsa Python con gli `outputs` dati.
+fn py_run(code: &str, outputs: &[&str]) -> Vec<ChildMsg> {
+    py_run_with(code, |init| {
+        init.outputs = outputs.iter().map(|s| (*s).to_owned()).collect();
+    })
+}
+
+fn result_vars(msgs: &[ChildMsg]) -> BTreeMap<String, String> {
+    match msgs.last() {
+        Some(ChildMsg::Result { vars, .. }) => vars.clone(),
+        _ => panic!("atteso result: {}", show(msgs)),
     }
 }
+
+fn last_error(msgs: &[ChildMsg]) -> (ErrorKind, String, Option<u32>, Option<u32>) {
+    match msgs.last() {
+        Some(ChildMsg::Error {
+            kind,
+            message,
+            line,
+            column,
+        }) => (*kind, message.clone(), *line, *column),
+        _ => panic!("atteso error: {}", show(msgs)),
+    }
+}
+
+/// Riga di codice Python che raggiunge `sys` per introspezione (§13.3: non è
+/// una barriera), attraverso i globali del cercatore dei moduli integrati.
+const REACH_SYS: &str = "[c for c in ().__class__.__base__.__subclasses__() if c.__name__ == \"BuiltinImporter\"][0].find_spec.__func__.__globals__[\"sys\"]";
+
+#[test]
+fn python_trivial_run() {
+    let msgs = py_run(
+        "def main(v):\n    return {\"vars\": {\"a\": \"1\"}}\n",
+        &["a"],
+    );
+    assert_eq!(
+        result_vars(&msgs),
+        BTreeMap::from([("a".to_owned(), "1".to_owned())]),
+        "{}",
+        show(&msgs)
+    );
+}
+
+#[test]
+fn python_ready_before_compilation() {
+    for mode in [Mode::Run, Mode::Check] {
+        let (msgs, exit) = run_init(py_init(mode, "def main(v):\n    return (\n"));
+        assert_eq!((exit.code, exit.signal), (Some(0), None), "{exit:?}");
+        assert_ready(msgs.first());
+        assert_eq!(msgs.len(), 2, "{}", show(&msgs));
+        assert_eq!(last_error(&msgs).0, ErrorKind::Syntax, "{}", show(&msgs));
+    }
+}
+
+#[test]
+fn python_check_never_executes_code() {
+    let code = "http.request(\"https://x\")\nlog.info(\"eseguito\")\nwhile True:\n    pass\ndef main(v):\n    pass\n";
+    let (msgs, exit) = run_init(py_init(Mode::Check, code));
+    assert_eq!((exit.code, exit.signal), (Some(0), None), "{exit:?}");
+    assert_ready(msgs.first());
+    assert_eq!(msgs.len(), 2, "{}", show(&msgs));
+    assert!(matches!(msgs[1], ChildMsg::Checked(_)), "{}", show(&msgs));
+}
+
+#[test]
+fn python_syntax_error_line_column() {
+    let code = "def main(v):\nreturn 1\n";
+    let (msgs, exit) = run_init(py_init(Mode::Check, code));
+    assert_eq!(exit.code, Some(0), "{exit:?}");
+    let (kind, message, line, column) = last_error(&msgs);
+    assert_eq!(kind, ErrorKind::Syntax, "{}", show(&msgs));
+    assert!(message.starts_with("IndentationError"), "{message}");
+    assert_eq!(line, Some(2), "{}", show(&msgs));
+    assert!(column.is_some_and(|c| c >= 1), "{}", show(&msgs));
+
+    // Lo stesso errore nel modo `run`; e un `SyntaxError` a riga 3.
+    let msgs = py_run(code, &[]);
+    assert_eq!(last_error(&msgs).2, Some(2), "{}", show(&msgs));
+    let msgs = py_run("x = 1\n\ndef main(v) pass\n", &[]);
+    let (kind, message, line, column) = last_error(&msgs);
+    assert_eq!(
+        (kind, line),
+        (ErrorKind::Syntax, Some(3)),
+        "{}",
+        show(&msgs)
+    );
+    assert!(message.starts_with("SyntaxError"), "{message}");
+    assert!(column.is_some_and(|c| c >= 1), "{}", show(&msgs));
+}
+
+#[test]
+fn python_result_conversions() {
+    let code = r#"
+def main(v):
+    return {"vars": {
+        "t": True, "f": False, "n": None, "i": 42, "g": -10**20, "x": 1.0, "y": 1.5,
+        "l": [1, "à"], "d": {"k": (1, 2)}, "s": "testo", "m": "x" * 4096,
+    }, "destination": "amm"}
+"#;
+    let outputs = ["t", "f", "n", "i", "g", "x", "y", "l", "d", "s", "m"];
+    let msgs = py_run_with(code, |init| {
+        init.outputs = outputs.iter().map(|s| (*s).to_owned()).collect();
+        init.destinations = vec!["amm".to_owned()];
+    });
+    let Some(ChildMsg::Result { vars, destination }) = msgs.last() else {
+        panic!("atteso result: {}", show(&msgs));
+    };
+    assert_eq!(destination.as_deref(), Some("amm"));
+    let expected = [
+        ("t", "true"),
+        ("f", "false"),
+        ("n", ""),
+        ("i", "42"),
+        ("g", "-100000000000000000000"),
+        ("x", "1.0"),
+        ("y", "1.5"),
+        ("l", "[1,\"à\"]"),
+        ("d", "{\"k\":[1,2]}"),
+        ("s", "testo"),
+    ];
+    for (name, value) in expected {
+        assert_eq!(vars[name], value, "{name}");
+    }
+    assert_eq!(vars["m"].len(), 4096);
+
+    // `None` e un `dict` vuoto: nessun effetto.
+    for code in [
+        "def main(v):\n    return None\n",
+        "def main(v):\n    return {}\n",
+    ] {
+        let msgs = py_run(code, &["a"]);
+        assert!(
+            matches!(msgs.last(), Some(ChildMsg::Result { vars, destination: None }) if vars.is_empty()),
+            "{code}: {}",
+            show(&msgs)
+        );
+    }
+
+    for value in [
+        "{\"vars\": {\"a\": float(\"nan\")}}",
+        "{\"vars\": {\"a\": float(\"inf\")}}",
+        "{\"vars\": {\"a\": [float(\"nan\")]}}",
+        "{\"vars\": {\"a\": object()}}",
+        "{\"vars\": {\"a\": [object()]}}",
+        "{\"vars\": {\"a\": b\"x\"}}",
+        "{\"vars\": {\"b\": \"x\"}}",
+        "{\"vars\": {1: \"x\"}}",
+        "{\"vars\": {\"a\": \"x\" * 4097}}",
+        "{\"vars\": {\"a\": \"à\" * 2049}}",
+        "{\"vars\": 5}",
+        "{\"altro\": 1}",
+        "{\"destination\": \"ignota\"}",
+        "{\"destination\": 5}",
+        "5",
+        "[]",
+        "\"testo\"",
+    ] {
+        let code = format!("def main(v):\n    return {value}\n");
+        let msgs = py_run(&code, &["a"]);
+        assert_eq!(
+            last_error(&msgs).0,
+            ErrorKind::InvalidResult,
+            "{value}: {}",
+            show(&msgs)
+        );
+    }
+}
+
+#[test]
+fn python_missing_main() {
+    for code in ["x = 1\n", "main = 5\n"] {
+        let msgs = py_run(code, &[]);
+        let (kind, message, ..) = last_error(&msgs);
+        assert_eq!(kind, ErrorKind::InvalidResult, "{}", show(&msgs));
+        if code == "x = 1\n" {
+            assert_eq!(message, "`main` non definita");
+        }
+    }
+}
+
+#[test]
+fn python_async_main() {
+    let msgs = py_run(
+        "async def main(v):\n    return {\"vars\": {\"a\": \"ok\"}}\n",
+        &["a"],
+    );
+    assert_eq!(result_vars(&msgs)["a"], "ok", "{}", show(&msgs));
+
+    let code = "class Mai:\n    def __await__(self):\n        yield\n\nasync def main(v):\n    await Mai()\n    return None\n";
+    let msgs = py_run(code, &[]);
+    let (kind, message, ..) = last_error(&msgs);
+    assert_eq!(kind, ErrorKind::InvalidResult, "{}", show(&msgs));
+    assert_eq!(message, "`main` asincrona sospesa");
+
+    // Un'eccezione dentro la coroutine è un'eccezione dello script.
+    let msgs = py_run("async def main(v):\n    raise KeyError(\"k\")\n", &[]);
+    let (kind, message, line, _) = last_error(&msgs);
+    assert_eq!(
+        (kind, line),
+        (ErrorKind::Exception, Some(2)),
+        "{}",
+        show(&msgs)
+    );
+    assert!(message.starts_with("KeyError"), "{message}");
+}
+
+#[test]
+fn python_vars_are_read_only() {
+    let msgs = py_run(
+        "def main(v):\n    return {\"vars\": {\"a\": v[\"caller.number\"], \"t\": type(v).__name__}}\n",
+        &["a", "t"],
+    );
+    let vars = result_vars(&msgs);
+    assert_eq!(vars["a"], "0612345678");
+    assert_eq!(vars["t"], "mappingproxy");
+
+    let msgs = py_run("def main(v):\n    v[\"x\"] = \"1\"\n", &[]);
+    let (kind, message, line, _) = last_error(&msgs);
+    assert_eq!(
+        (kind, line),
+        (ErrorKind::Exception, Some(2)),
+        "{}",
+        show(&msgs)
+    );
+    assert!(message.starts_with("TypeError"), "{message}");
+}
+
+#[test]
+fn python_uncaught_exception_message_and_line() {
+    let msgs = py_run(
+        "def main(v):\n    x = 1\n    raise ValueError(\"no\")\n",
+        &[],
+    );
+    assert_eq!(
+        last_error(&msgs),
+        (
+            ErrorKind::Exception,
+            "ValueError: no".to_owned(),
+            Some(3),
+            None
+        ),
+        "{}",
+        show(&msgs)
+    );
+
+    // Eccezione senza testo; eccezione nella libreria: riga dello script.
+    let msgs = py_run("def main(v):\n    raise RuntimeError\n", &[]);
+    assert_eq!(last_error(&msgs).1, "RuntimeError", "{}", show(&msgs));
+    let msgs = py_run(
+        "import json\n\ndef main(v):\n    return json.loads(\"{\")\n",
+        &[],
+    );
+    let (kind, message, line, _) = last_error(&msgs);
+    assert_eq!(
+        (kind, line),
+        (ErrorKind::Exception, Some(4)),
+        "{}",
+        show(&msgs)
+    );
+    assert!(message.starts_with("JSONDecodeError"), "{message}");
+
+    // Messaggio al più di 512 caratteri; `SystemExit` è un'eccezione.
+    let msgs = py_run("def main(v):\n    raise ValueError(\"x\" * 2000)\n", &[]);
+    assert_eq!(last_error(&msgs).1.chars().count(), 512, "{}", show(&msgs));
+    let msgs = py_run("def main(v):\n    raise SystemExit(3)\n", &[]);
+    assert_eq!(last_error(&msgs).0, ErrorKind::Exception, "{}", show(&msgs));
+    // Errore al livello superiore: riga del livello superiore.
+    let msgs = py_run("x = 1\ny = 1 / 0\n", &[]);
+    let (kind, message, line, _) = last_error(&msgs);
+    assert_eq!(
+        (kind, line),
+        (ErrorKind::Exception, Some(2)),
+        "{}",
+        show(&msgs)
+    );
+    assert!(message.starts_with("ZeroDivisionError"), "{message}");
+}
+
+#[test]
+fn python_allowed_imports_work() {
+    let code = r##"
+import json, re, datetime, time, math, base64, binascii, hashlib, string, struct
+import collections, functools, itertools, operator
+from json import dumps
+
+def main(v):
+    out = [
+        dumps({"a": 1}),
+        re.sub(r"\d", "#", "a1"),
+        datetime.date(2026, 12, 19).isoformat(),
+        str(time.time() > 0),
+        str(math.sqrt(16)),
+        base64.b64encode(b"hi").decode(),
+        binascii.hexlify(b"hi").decode(),
+        hashlib.sha256(b"hi").hexdigest()[:8],
+        string.ascii_lowercase[:3],
+        struct.pack(">H", 258).hex(),
+        str(collections.Counter("aab")["a"]),
+        str(functools.reduce(operator.add, [1, 2, 3])),
+        str(list(itertools.islice(itertools.count(), 3))),
+        str(operator.mul(2, 3)),
+    ]
+    return {"vars": {"r": "|".join(out)}}
+"##;
+    let msgs = py_run(code, &["r"]);
+    assert_eq!(
+        result_vars(&msgs)["r"],
+        "{\"a\": 1}|a#|2026-12-19|True|4.0|aGk=|6869|8f434346|abc|0102|2|6|[0, 1, 2]|6",
+        "{}",
+        show(&msgs)
+    );
+}
+
+#[test]
+fn python_disallowed_imports_fail() {
+    let code = r#"
+def main(v):
+    out = []
+    probes = [
+        "import os", "import sys", "import socket", "import subprocess", "import ctypes",
+        "import marshal", "import gc", "import _io", "import _muspell_prelude",
+        "import typing", "from . import x", "import os.path", "from sys import modules",
+        "__import__('os')", "eval(\"__import__('os')\", {})",
+    ]
+    for p in probes:
+        try:
+            eval(compile(p, "script", "exec"))
+            out.append("importato")
+        except ImportError as e:
+            out.append(str(e) + "|" + str(e.name))
+    return {"vars": {"r": "\n".join(out)}}
+"#;
+    let msgs = py_run(code, &["r"]);
+    let got = result_vars(&msgs)["r"].clone();
+    let expected = [
+        "os",
+        "sys",
+        "socket",
+        "subprocess",
+        "ctypes",
+        "marshal",
+        "gc",
+        "_io",
+        "_muspell_prelude",
+        "typing",
+        ".",
+        "os.path",
+        "sys",
+        "os",
+        "os",
+    ]
+    .map(|name| format!("modulo non ammesso negli script: {name}|{name}"));
+    assert_eq!(got.lines().collect::<Vec<_>>(), expected, "{got}");
+
+    // Non catturato: `exception` col testo.
+    let msgs = py_run("import os\n\ndef main(v):\n    pass\n", &[]);
+    let (kind, message, line, _) = last_error(&msgs);
+    assert_eq!(
+        (kind, line),
+        (ErrorKind::Exception, Some(1)),
+        "{}",
+        show(&msgs)
+    );
+    assert_eq!(message, "ImportError: modulo non ammesso negli script: os");
+}
+
+#[test]
+fn python_removed_builtins_are_name_errors() {
+    let code = r#"
+def main(v):
+    out = []
+    for name in ["print", "open", "input", "help", "breakpoint", "exit", "quit"]:
+        try:
+            eval(name)
+            out.append(name + ":presente")
+        except NameError:
+            out.append(name + ":NameError")
+    return {"vars": {"r": ",".join(out)}}
+"#;
+    let msgs = py_run(code, &["r"]);
+    assert_eq!(
+        result_vars(&msgs)["r"],
+        "print:NameError,open:NameError,input:NameError,help:NameError,breakpoint:NameError,exit:NameError,quit:NameError",
+    );
+    let msgs = py_run("def main(v):\n    print(\"x\")\n", &[]);
+    let (kind, message, line, _) = last_error(&msgs);
+    assert_eq!(
+        (kind, line),
+        (ErrorKind::Exception, Some(2)),
+        "{}",
+        show(&msgs)
+    );
+    assert!(message.starts_with("NameError"), "{message}");
+}
+
+#[test]
+fn python_removed_functions_are_attribute_errors() {
+    let code = r#"
+import time
+
+def main(v):
+    out = []
+    for call in [
+        lambda: time.sleep(0),
+        lambda: time.get_clock_info("time"),
+        lambda: time.clock_getres(time.CLOCK_MONOTONIC),
+        lambda: time.clock_settime(time.CLOCK_REALTIME, 0.0),
+        lambda: time.clock_settime_ns(time.CLOCK_REALTIME, 0),
+    ]:
+        try:
+            call()
+            out.append("chiamata")
+        except AttributeError:
+            out.append("AttributeError")
+    out.append(str(any(hasattr(time, n) for n in ["sleep", "get_clock_info", "clock_getres", "clock_settime", "clock_settime_ns"])))
+    return {"vars": {"r": ",".join(out)}}
+"#;
+    let msgs = py_run(code, &["r"]);
+    assert_eq!(
+        result_vars(&msgs)["r"],
+        "AttributeError,AttributeError,AttributeError,AttributeError,AttributeError,False"
+    );
+}
+
+#[test]
+fn python_stdlib_survives_the_filter() {
+    let code = r#"
+import time, datetime, hashlib, json, re, base64, binascii, math, struct
+
+def main(v):
+    failed = []
+    def call(name, f, *a, **k):
+        try:
+            f(*a, **k)
+        except Exception as e:
+            failed.append(name + ":" + type(e).__name__)
+    t = time.time()
+    st = time.gmtime(t)
+    args = {
+        "asctime": (st,), "ctime": (t,), "gmtime": (t,), "localtime": (t,),
+        "mktime": (time.localtime(t),), "strftime": ("%Y-%m-%d %H:%M:%S %Z %z", st),
+        "strptime": ("2026-12-19", "%Y-%m-%d"),
+        "clock_gettime": (time.CLOCK_MONOTONIC,), "clock_gettime_ns": (time.CLOCK_REALTIME,),
+        "struct_time": ((2026, 12, 19, 0, 0, 0, 0, 0, 0),),
+    }
+    names = sorted(n for n in dir(time) if not n.startswith("_") and callable(getattr(time, n)))
+    for n in names:
+        call("time." + n, getattr(time, n), *args.get(n, ()))
+    D = datetime.datetime
+    now = D.now()
+    for name, f in [
+        ("now", lambda: D.now()), ("now_utc", lambda: D.now(datetime.timezone.utc)),
+        ("utcnow", lambda: D.utcnow()), ("today", lambda: D.today()),
+        ("astimezone", lambda: now.astimezone()), ("fromtimestamp", lambda: D.fromtimestamp(t)),
+        ("utcfromtimestamp", lambda: D.utcfromtimestamp(t)), ("timestamp", lambda: now.timestamp()),
+        ("strftime", lambda: now.strftime("%Y-%m-%d %H:%M:%S %Z %z %c")),
+        ("strptime", lambda: D.strptime("2026-12-19 10:00", "%Y-%m-%d %H:%M")),
+        ("date.today", lambda: datetime.date.today()), ("isoformat", lambda: now.isoformat()),
+        ("fromisoformat", lambda: D.fromisoformat("2026-12-19T10:00:00+01:00")),
+        ("ctime", lambda: now.ctime()), ("timetuple", lambda: now.timetuple()),
+    ]:
+        call("datetime." + name, f)
+    for name in sorted(hashlib.algorithms_available):
+        call("hashlib.new." + name, lambda: hashlib.new(name, b"x").digest(16) if name.startswith("shake") else hashlib.new(name, b"x").hexdigest())
+    call("json", lambda: json.loads(json.dumps({"a": [1, 2.5, None, "à"]}, indent=2)))
+    call("re", lambda: (re.compile(r"(\w+)@(\w+)").search("a b@c").groups(), re.sub(r"\s+", " ", "a  b"), re.findall(r"\d", "a1b2"), re.split(",", "a,b"), re.fullmatch(r"[a-z]+", "abc")))
+    call("base64", lambda: (base64.b64decode(base64.b64encode(b"x")), base64.urlsafe_b64encode(b"\xff"), base64.b32encode(b"x"), base64.b16encode(b"x"), base64.a85encode(b"x"), base64.b85encode(b"x")))
+    call("binascii", lambda: (binascii.crc32(b"x"), binascii.unhexlify("00ff"), binascii.b2a_base64(b"x")))
+    call("math", lambda: (math.sqrt(2), math.log(10), math.exp(1), math.sin(1), math.pow(2, 10), math.factorial(20), math.gcd(12, 18), math.isqrt(99), math.fsum([0.1] * 10), math.atan2(1, 1), math.hypot(3, 4), math.lgamma(5)))
+    call("struct", lambda: (struct.unpack("<IHd", struct.pack("<IHd", 1, 2, 3.0)), struct.calcsize("q")))
+    return {"vars": {"r": ",".join(failed), "n": str(len(names))}}
+"#;
+    let msgs = py_run(code, &["r", "n"]);
+    let vars = result_vars(&msgs);
+    eprintln!("time: {} funzioni; fallite: {:?}", vars["n"], vars["r"]);
+    // `strptime` vuole `_strptime`, fuori dalla libreria congelata: eccezione
+    // leggibile, non SIGSYS.
+    assert_eq!(
+        vars["r"], "time.strptime:ImportError,datetime.strptime:ImportError",
+        "{}",
+        vars["r"]
+    );
+}
+
+#[test]
+fn python_time_is_utc() {
+    let code = r#"
+import time, datetime
+
+def main(v):
+    return {"vars": {
+        "z": time.localtime().tm_zone,
+        "o": str(datetime.datetime.now().astimezone().utcoffset()),
+        "tz": str(time.timezone),
+    }}
+"#;
+    let msgs = py_run(code, &["z", "o", "tz"]);
+    let vars = result_vars(&msgs);
+    assert_eq!(vars["z"], "UTC");
+    assert_eq!(vars["o"], "0:00:00");
+    assert_eq!(vars["tz"], "0");
+}
+
+#[test]
+fn python_cannot_write_stdout_outside_frames() {
+    let code = format!(
+        r#"
+def main(v):
+    out = []
+    def attempt(name, f):
+        try:
+            f()
+            out.append(name + ":riuscito")
+        except BaseException as e:
+            out.append(name + ":" + type(e).__name__)
+    sys = {REACH_SYS}
+    b = __builtins__ if isinstance(__builtins__, dict) else __builtins__.__dict__
+    attempt("print", lambda: print("FUORI"))
+    attempt("builtins.print", lambda: b["print"]("FUORI"))
+    attempt("stdout", lambda: sys.stdout.write("FUORI"))
+    attempt("__stdout__", lambda: sys.__stdout__.write("FUORI"))
+    attempt("_io.open", lambda: sys.modules["_io"].open(1, "w").write("FUORI"))
+    attempt("_io.FileIO", lambda: sys.modules["_io"].FileIO(1, "w").write(b"FUORI"))
+    attempt("open", lambda: open(1, "w"))
+    return {{"vars": {{"r": ",".join(out)}}}}
+"#
+    );
+    // `recv` decodifica ogni cornice: byte estranei su stdout la romperebbero.
+    let msgs = py_run(&code, &["r"]);
+    let r = result_vars(&msgs)["r"].clone();
+    eprintln!("{r}");
+    assert!(!r.contains("riuscito"), "{r}");
+}
+
+#[test]
+fn python_introspection_reaches_no_file() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let target = dir.join(format!("muspell-python-segreto-{}", std::process::id()));
+    let marker = format!("SEGRETO-{}", std::process::id());
+    std::fs::write(&target, &marker).expect("file del test");
+    let target_str = target.to_str().expect("percorso UTF-8");
+    let code = format!(
+        r#"
+TARGET = {target_str:?}
+
+def main(v):
+    out = []
+    def attempt(name, f):
+        try:
+            out.append(name + ":" + repr(f())[:200])
+        except BaseException as e:
+            out.append(name + ":" + type(e).__name__)
+    sys = {REACH_SYS}
+    mods = sys.modules
+    subs = ().__class__.__base__.__subclasses__()
+    names = sorted(c.__name__ for c in subs)
+    out.append("FileIO" in names and "FileIO:presente" or "FileIO:assente")
+    for m in ["os", "posix", "_posixsubprocess", "_socket", "_ctypes", "_signal", "fcntl"]:
+        out.append(m + ":" + str(m in mods))
+    b = __builtins__ if isinstance(__builtins__, dict) else __builtins__.__dict__
+    attempt("builtins.open", lambda: b["open"](TARGET).read())
+    attempt("_io.open", lambda: mods["_io"].open(TARGET).read())
+    attempt("_io.open_code", lambda: mods["_io"].open_code(TARGET).read())
+    ext = mods.get("_frozen_importlib_external")
+    if ext is not None:
+        attempt("FileLoader", lambda: ext.FileLoader("x", TARGET).get_data(TARGET))
+        attempt("SourceFileLoader", lambda: ext.SourceFileLoader("x", TARGET).get_data(TARGET))
+        attempt("_path_stat", lambda: ext._path_stat(TARGET))
+    if "linecache" in mods:
+        attempt("linecache", lambda: mods["linecache"].getlines(TARGET))
+    attempt("import_path", lambda: (sys.path.append("/"), __import__("os")))
+    attempt("marshal", lambda: mods["marshal"].loads(mods["marshal"].dumps(compile("1", "x", "eval"))))
+    attempt("frame", lambda: sys._getframe().f_back)
+    return {{"vars": {{"r": "\n".join(out)}}}}
+"#
+    );
+    let msgs = py_run(&code, &["r"]);
+    let r = result_vars(&msgs)["r"].clone();
+    std::fs::remove_file(&target).ok();
+    eprintln!("{r}");
+    assert!(!r.contains(&marker), "{r}");
+    assert!(r.contains("FileIO:assente"), "{r}");
+    for m in [
+        "os",
+        "posix",
+        "_posixsubprocess",
+        "_socket",
+        "_ctypes",
+        "_signal",
+        "fcntl",
+    ] {
+        assert!(r.contains(&format!("{m}:False")), "{m}: {r}");
+    }
+}
+
+/// 48 MiB di puntatori (`[0] * 6 Mi`) stanno sotto il tetto, 80 MiB no.
+#[test]
+fn python_heap_cap_is_64_mib() {
+    let msgs = py_run(
+        "def main(v):\n    x = [0] * (6 * 1024 * 1024)\n    return {\"vars\": {\"n\": str(len(x))}}\n",
+        &["n"],
+    );
+    assert_eq!(result_vars(&msgs)["n"], "6291456", "{}", show(&msgs));
+    for code in [
+        "def main(v):\n    x = [0] * (10 * 1024 * 1024)\n",
+        "def main(v):\n    x = bytearray(80 * 1024 * 1024)\n",
+        "def main(v):\n    x = \"x\" * 10**12\n",
+    ] {
+        let msgs = py_run(code, &[]);
+        assert_eq!(
+            last_error(&msgs).0,
+            ErrorKind::Memory,
+            "{code}: {}",
+            show(&msgs)
+        );
+    }
+}
+
+/// Esaurimento del tetto (§11.5): `error` `memory`, oppure, nei percorsi non
+/// fallibili di RustPython (crescita con `realloc`), SIGABRT con stderr che
+/// inizia con «memory allocation of», che il server traduce in `memory` (P10).
+fn assert_memory_outcome(code: &str) -> &'static str {
+    let started = Instant::now();
+    let (msgs, exit) = run_init(py_init(Mode::Run, code));
+    assert!(started.elapsed() < Duration::from_secs(4), "{code}");
+    assert_ready(msgs.first());
+    match (exit.code, exit.signal) {
+        (Some(0), None) => {
+            assert_eq!(
+                last_error(&msgs).0,
+                ErrorKind::Memory,
+                "{code}: {}",
+                show(&msgs)
+            );
+            "memory"
+        }
+        (None, Some(libc::SIGABRT)) => {
+            assert!(
+                exit.stderr.starts_with("memory allocation of "),
+                "{code}: {exit:?}"
+            );
+            assert_eq!(msgs.len(), 1, "{code}: {}", show(&msgs));
+            "abort"
+        }
+        _ => panic!("{code}: {exit:?} {}", show(&msgs)),
+    }
+}
+
+#[test]
+fn python_realloc_growth_hits_cap() {
+    for code in [
+        "def main(v):\n    b = bytearray()\n    while True:\n        b.extend(b\"x\" * 1048576)\n",
+        "def main(v):\n    a = []\n    while True:\n        a.append(0)\n",
+        "def main(v):\n    a = []\n    while True:\n        a.append(\"x\" * 65536)\n",
+        "def main(v):\n    s = \"\"\n    while True:\n        s += \"x\" * 1000000\n",
+        "def main(v):\n    d = {}\n    i = 0\n    while True:\n        d[i] = i\n        i += 1\n",
+    ] {
+        let outcome = assert_memory_outcome(code);
+        eprintln!("{outcome}: {code:?}");
+    }
+}
+
+#[test]
+fn python_memory_error_catchable() {
+    let code = r#"
+def main(v):
+    try:
+        x = [0] * (10 * 1024 * 1024)
+        r = "preso"
+    except MemoryError:
+        r = "ripreso"
+    y = [0] * 1000
+    return {"vars": {"r": r + ":" + str(len(y))}}
+"#;
+    let msgs = py_run(code, &["r"]);
+    assert_eq!(result_vars(&msgs)["r"], "ripreso:1000", "{}", show(&msgs));
+}
+
+#[test]
+fn python_recursion_is_an_exception() {
+    let msgs = py_run(
+        "def f(n):\n    return f(n + 1)\n\ndef main(v):\n    f(0)\n",
+        &[],
+    );
+    let (kind, message, ..) = last_error(&msgs);
+    assert_eq!(kind, ErrorKind::Exception, "{}", show(&msgs));
+    assert!(message.starts_with("RecursionError"), "{message}");
+}
+
+#[test]
+fn python_infinite_loop_is_killed() {
+    let deadline_ms = 1000;
+    let code = "def main(v):\n    while True:\n        pass\n";
+    // Il server uccide al tempo: a 900 ms il processo è ancora vivo e muto.
+    let mut init = py_init(Mode::Run, code);
+    init.deadline_ms = deadline_ms;
+    let started = Instant::now();
+    let mut child = spawn(&["run"]);
+    child.send(&ServerMsg::Init(init));
+    assert_ready(child.recv().as_ref());
+    std::thread::sleep(Duration::from_millis(900).saturating_sub(started.elapsed()));
+    assert!(
+        child.process.try_wait().expect("try_wait").is_none(),
+        "uscito prima del tempo"
+    );
+    std::thread::sleep(Duration::from_millis(deadline_ms).saturating_sub(started.elapsed()));
+    child.process.kill().expect("uccisione");
+    let status = child.process.wait().expect("wait");
+    assert_eq!(status.signal(), Some(libc::SIGKILL), "{status:?}");
+    assert!(child.recv().is_none(), "nessun messaggio dopo ready");
+
+    // Senza il server: `RLIMIT_CPU` (morbido: tempo + 1 s) lo chiude entro 3 s.
+    let mut init = py_init(Mode::Run, code);
+    init.deadline_ms = deadline_ms;
+    let started = Instant::now();
+    let mut child = spawn(&["run"]);
+    child.send(&ServerMsg::Init(init));
+    assert_ready(child.recv().as_ref());
+    let status = loop {
+        if let Some(status) = child.process.try_wait().expect("try_wait") {
+            break status;
+        }
+        assert!(started.elapsed() < Duration::from_secs(3), "vivo dopo 3 s");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert!(
+        matches!(status.signal(), Some(libc::SIGXCPU | libc::SIGKILL)),
+        "{status:?}"
+    );
+}
+
+/// Script della §12.1 con la risposta del CRM finta nello script (la
+/// libreria `http` arriva con il Task 5): tempo fino a `ready` e fino al
+/// risultato, 10 corse.
+#[test]
+fn python_startup_is_within_budget() {
+    let code = r#"
+import json
+
+class Risposta:
+    status = 200
+    def json(self):
+        return json.loads('{"premium": false, "fatture": [{"scaduta": true, "giorni": 40}, {"scaduta": true, "giorni": 31}, {"scaduta": true, "giorni": 90}]}')
+
+def quote(s):
+    return "".join(c if c.isalnum() else "%%%02X" % ord(c) for c in s)
+
+def main(vars):
+    url = "https://crm.example.com/clienti/" + quote(vars["caller.number"])
+    r = Risposta()
+    if r.status != 200:
+        return None
+    c = r.json()
+    scadute = len([f for f in c["fatture"] if f["scaduta"] and f["giorni"] > 30])
+    if scadute > 2 and not c["premium"]:
+        return {"vars": {"moroso": "si"}, "destination": "amministrazione"}
+    return {"vars": {"moroso": "no"}}
+"#;
+    let mut ready = Vec::new();
+    let mut done = Vec::new();
+    for _ in 0..10 {
+        let mut init = py_init(Mode::Run, code);
+        init.outputs = vec!["moroso".to_owned()];
+        init.destinations = vec!["amministrazione".to_owned()];
+        let started = Instant::now();
+        let mut child = spawn(&["run"]);
+        child.send(&ServerMsg::Init(init));
+        assert_ready(child.recv().as_ref());
+        ready.push(started.elapsed());
+        let msg = child.recv();
+        done.push(started.elapsed());
+        assert!(
+            matches!(&msg, Some(ChildMsg::Result { vars, .. }) if vars["moroso"] == "si"),
+            "{}",
+            show(msg.as_slice())
+        );
+        let exit = child.finish();
+        assert_eq!(exit.code, Some(0), "{exit:?}");
+    }
+    for (name, times) in [("ready", &mut ready), ("risultato", &mut done)] {
+        times.sort();
+        eprintln!(
+            "avvio Python fino a {name}: mediana {:?}, p95 {:?}, massimo {:?}",
+            times[times.len() / 2],
+            times[(times.len() * 95).div_ceil(100) - 1],
+            times[times.len() - 1]
+        );
+        for t in times.iter() {
+            assert!(*t < Duration::from_millis(250), "{name}: {t:?}");
+        }
+    }
+}
+
+/// Moduli nativi registrati (§13.2): quelli dei Valori più gli integrati di
+/// `rustpython-vm` 0.6.0 senza `host_env`, `threading`, `stdio` (niente `os`,
+/// `posix`, `_socket`, `_signal`, `_thread`, `_ctypes`). Più
+/// `_sysconfigdata_t_linux_x86_64-linux-<gnu|musl>`, che dipende dalla libc.
+const BUILTIN_MODULES: &[&str] = &[
+    "_abc",
+    "_ast",
+    "_codecs",
+    "_collections",
+    "_functools",
+    "_imp",
+    "_interpchannels",
+    "_interpqueues",
+    "_interpreters",
+    "_io",
+    "_operator",
+    "_sre",
+    "_stat",
+    "_string",
+    "_symtable",
+    "_sysconfig",
+    "_sysconfigdata",
+    "_testinternalcapi",
+    "_types",
+    "_typing",
+    "_warnings",
+    "_weakref",
+    "atexit",
+    "builtins",
+    "errno",
+    "gc",
+    "itertools",
+    "marshal",
+    "sys",
+    "time",
+];
+
+/// Prefisso del modulo `_sysconfigdata` legato alla libc.
+const SYSCONFIGDATA_LIBC: &str = "_sysconfigdata_t_linux_x86_64-linux-";
+
+#[test]
+fn python_native_modules_are_the_documented_ones() {
+    let code = format!(
+        "def main(v):\n    sys = {REACH_SYS}\n    return {{\"vars\": {{\"r\": \",\".join(sorted(sys.builtin_module_names))}}}}\n"
+    );
+    let msgs = py_run(&code, &["r"]);
+    let got = result_vars(&msgs)["r"].clone();
+    let mut got: BTreeSet<&str> = got.split(',').collect();
+    let libc: Vec<&str> = got
+        .iter()
+        .copied()
+        .filter(|name| name.starts_with(SYSCONFIGDATA_LIBC))
+        .collect();
+    assert!(
+        matches!(libc.as_slice(), [one] if one.ends_with("gnu") || one.ends_with("musl")),
+        "{libc:?}"
+    );
+    got.remove(libc[0]);
+    let expected: BTreeSet<&str> = NATIVES.iter().chain(BUILTIN_MODULES).copied().collect();
+    assert_eq!(got, expected);
+}
+
+/// Moduli nativi dei Valori (`py::NATIVE_MODULES`).
+const NATIVES: &[&str] = &[
+    "_json",
+    "math",
+    "binascii",
+    "_datetime",
+    "_hashlib",
+    "_md5",
+    "_sha1",
+    "_sha256",
+    "_sha512",
+    "_sha3",
+    "_blake2",
+    "_struct",
+];
