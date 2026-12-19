@@ -266,6 +266,9 @@ pub enum DenyCond {
     /// Con `which` utente o gruppo, `who` 0 vuol dire «il mio utente» o «il
     /// mio gruppo», server compreso: si ammette solo il proprio processo.
     NotOwnProcess(u32),
+    /// `ioctl`, `fcntl`: secondo argomento (richiesta o comando, `unsigned
+    /// int` nel kernel) uguale a uno dei valori (una regola `Eq` per valore).
+    CmdIn(&'static [u32]),
 }
 
 /// Una chiamata negata dal profilo `exec`, con il motivo.
@@ -285,6 +288,38 @@ const fn deny(name: &'static str, nr: i64, cond: DenyCond, why: &'static str) ->
         why,
     }
 }
+
+/// Richieste `ioctl` che cambiano i metadati di un file aperto in sola
+/// lettura (controllo del proprietario, non del modo di apertura) e che
+/// Landlock non media sui file normali: `FS_IOC_SETFLAGS` (anche la forma a
+/// 32 bit), `FS_IOC_FSSETXATTR`, `FS_IOC_SETVERSION`, `FS_IOC_ENABLE_VERITY`
+/// (rende il file immutabile per sempre), `FS_IOC_SET_ENCRYPTION_POLICY`.
+pub const EXEC_IOCTL_DENIED: &[u32] = &[
+    FS_IOC_SETFLAGS,
+    FS_IOC32_SETFLAGS,
+    FS_IOC_FSSETXATTR,
+    FS_IOC_SETVERSION,
+    FS_IOC_ENABLE_VERITY,
+    FS_IOC_SET_ENCRYPTION_POLICY,
+];
+
+/// `_IOW('f', 2, long)`.
+const FS_IOC_SETFLAGS: u32 = 0x4008_6602;
+/// `_IOW('f', 2, int)`.
+const FS_IOC32_SETFLAGS: u32 = 0x4004_6602;
+/// `_IOW('X', 32, struct fsxattr)` (28 byte).
+const FS_IOC_FSSETXATTR: u32 = 0x401c_5820;
+/// `_IOW('v', 2, long)`.
+const FS_IOC_SETVERSION: u32 = 0x4008_7602;
+/// `_IOW('f', 133, struct fsverity_enable_arg)` (128 byte).
+const FS_IOC_ENABLE_VERITY: u32 = 0x4080_6685;
+/// `_IOR('f', 19, struct fscrypt_policy_v1)` (12 byte).
+const FS_IOC_SET_ENCRYPTION_POLICY: u32 = 0x800c_6613;
+
+/// `setxattrat` e `removexattrat` (Linux 6.13): numeri x86_64 del kernel,
+/// assenti da `libc` 0.2.189.
+pub const SYS_SETXATTRAT: i64 = 463;
+pub const SYS_REMOVEXATTRAT: i64 = 466;
 
 /// `PRIO_PROCESS` di `setpriority` (`which`).
 pub const PRIO_PROCESS: u32 = 0;
@@ -321,7 +356,11 @@ pub const CLONE_DENIED_FLAGS: &[i32] = &[
 /// Lista negata del profilo `exec` (primo filtro: azione predefinita
 /// `Allow`, `Errno(EPERM)` sulle voci). `sendto`, `sendmsg`, `recvfrom` e
 /// `recvmsg` restano ammesse: senza `socket` i soli socket possibili sono
-/// quelli di `socketpair(AF_UNIX)`.
+/// quelli di `socketpair(AF_UNIX)`. Dopo P12 (revisione finale): ogni
+/// chiamata che cambia modo, proprietario, attributi estesi, tempi o
+/// lunghezza di un file per percorso o da un descrittore in sola lettura,
+/// che Landlock sotto l'ABI 3 non media e che l'uid del servizio supererebbe
+/// sui propri file (`master.key`, i binari).
 pub const EXEC_DENIED: &[DenyRule] = &[
     deny(
         "socket",
@@ -647,6 +686,144 @@ pub const EXEC_DENIED: &[DenyRule] = &[
         DenyCond::NotOwnProcess(IOPRIO_WHO_PROCESS),
         "priorità dell'I/O solo del proprio processo (`IOPRIO_WHO_PROCESS`, `who` 0)",
     ),
+    deny(
+        "chmod",
+        libc::SYS_chmod,
+        DenyCond::Always,
+        "modo dei file invariato: il programma ha l'uid del servizio, che possiede master.key e i binari (Landlock non media chmod)",
+    ),
+    deny(
+        "fchmod",
+        libc::SYS_fchmod,
+        DenyCond::Always,
+        "come chmod, su un descrittore anche in sola lettura",
+    ),
+    deny(
+        "fchmodat",
+        libc::SYS_fchmodat,
+        DenyCond::Always,
+        "come chmod, relativo a una cartella",
+    ),
+    deny(
+        "fchmodat2",
+        libc::SYS_fchmodat2,
+        DenyCond::Always,
+        "come fchmodat, con i flag (Linux 6.6)",
+    ),
+    deny(
+        "chown",
+        libc::SYS_chown,
+        DenyCond::Always,
+        "proprietario dei file invariato (Landlock non media chown)",
+    ),
+    deny(
+        "fchown",
+        libc::SYS_fchown,
+        DenyCond::Always,
+        "come chown, su un descrittore anche in sola lettura",
+    ),
+    deny(
+        "lchown",
+        libc::SYS_lchown,
+        DenyCond::Always,
+        "come chown, su un collegamento",
+    ),
+    deny(
+        "fchownat",
+        libc::SYS_fchownat,
+        DenyCond::Always,
+        "come chown, relativo a una cartella",
+    ),
+    deny(
+        "setxattr",
+        libc::SYS_setxattr,
+        DenyCond::Always,
+        "attributi estesi invariati (capacità dei file, ACL: Landlock non li media)",
+    ),
+    deny(
+        "lsetxattr",
+        libc::SYS_lsetxattr,
+        DenyCond::Always,
+        "come setxattr, su un collegamento",
+    ),
+    deny(
+        "fsetxattr",
+        libc::SYS_fsetxattr,
+        DenyCond::Always,
+        "come setxattr, su un descrittore anche in sola lettura",
+    ),
+    deny(
+        "removexattr",
+        libc::SYS_removexattr,
+        DenyCond::Always,
+        "attributi estesi invariati (togliere un'ACL cambia i permessi)",
+    ),
+    deny(
+        "lremovexattr",
+        libc::SYS_lremovexattr,
+        DenyCond::Always,
+        "come removexattr, su un collegamento",
+    ),
+    deny(
+        "fremovexattr",
+        libc::SYS_fremovexattr,
+        DenyCond::Always,
+        "come removexattr, su un descrittore anche in sola lettura",
+    ),
+    deny(
+        "setxattrat",
+        SYS_SETXATTRAT,
+        DenyCond::Always,
+        "come setxattr, relativo a una cartella (Linux 6.13)",
+    ),
+    deny(
+        "removexattrat",
+        SYS_REMOVEXATTRAT,
+        DenyCond::Always,
+        "come removexattr, relativo a una cartella (Linux 6.13)",
+    ),
+    deny(
+        "utime",
+        libc::SYS_utime,
+        DenyCond::Always,
+        "tempi dei file invariati: nascondono le modifiche ai controlli (Landlock non li media)",
+    ),
+    deny(
+        "utimes",
+        libc::SYS_utimes,
+        DenyCond::Always,
+        "come utime, in microsecondi",
+    ),
+    deny(
+        "futimesat",
+        libc::SYS_futimesat,
+        DenyCond::Always,
+        "come utime, relativo a una cartella",
+    ),
+    deny(
+        "utimensat",
+        libc::SYS_utimensat,
+        DenyCond::Always,
+        "come utime, in nanosecondi e su un descrittore",
+    ),
+    deny(
+        "truncate",
+        libc::SYS_truncate,
+        DenyCond::Always,
+        "nessun troncamento per percorso: Landlock lo media solo dall'ABI 3 (Linux 6.2)",
+    ),
+    deny(
+        "ftruncate",
+        libc::SYS_ftruncate,
+        DenyCond::Always,
+        "gli unici descrittori scrivibili sono /dev/null e le pipe: nessun uso legittimo",
+    ),
+    deny(
+        "ioctl",
+        libc::SYS_ioctl,
+        DenyCond::CmdIn(EXEC_IOCTL_DENIED),
+        "nessun cambio dei flag o degli attributi di un file aperto in lettura (chattr)",
+    ),
 ];
 
 /// Secondo filtro del profilo `exec`: chiamate che ricevono `ENOSYS`, così
@@ -955,7 +1132,46 @@ mod tests {
             ("sched_setattr", libc::SYS_sched_setattr, PidNotZero(0)),
             ("setpriority", libc::SYS_setpriority, NotOwnProcess(0)),
             ("ioprio_set", libc::SYS_ioprio_set, NotOwnProcess(1)),
+            ("chmod", libc::SYS_chmod, Always),
+            ("fchmod", libc::SYS_fchmod, Always),
+            ("fchmodat", libc::SYS_fchmodat, Always),
+            ("fchmodat2", libc::SYS_fchmodat2, Always),
+            ("chown", libc::SYS_chown, Always),
+            ("fchown", libc::SYS_fchown, Always),
+            ("lchown", libc::SYS_lchown, Always),
+            ("fchownat", libc::SYS_fchownat, Always),
+            ("setxattr", libc::SYS_setxattr, Always),
+            ("lsetxattr", libc::SYS_lsetxattr, Always),
+            ("fsetxattr", libc::SYS_fsetxattr, Always),
+            ("removexattr", libc::SYS_removexattr, Always),
+            ("lremovexattr", libc::SYS_lremovexattr, Always),
+            ("fremovexattr", libc::SYS_fremovexattr, Always),
+            ("setxattrat", 463, Always),
+            ("removexattrat", 466, Always),
+            ("utime", libc::SYS_utime, Always),
+            ("utimes", libc::SYS_utimes, Always),
+            ("futimesat", libc::SYS_futimesat, Always),
+            ("utimensat", libc::SYS_utimensat, Always),
+            ("truncate", libc::SYS_truncate, Always),
+            ("ftruncate", libc::SYS_ftruncate, Always),
+            ("ioctl", libc::SYS_ioctl, CmdIn(EXEC_IOCTL_DENIED)),
         ];
+        // Le richieste `ioctl` negate sono quelle del kernel per x86_64.
+        #[allow(clippy::unnecessary_cast)]
+        let setflags = libc::FS_IOC_SETFLAGS as u32;
+        #[allow(clippy::unnecessary_cast)]
+        let setflags32 = libc::FS_IOC32_SETFLAGS as u32;
+        assert_eq!(
+            EXEC_IOCTL_DENIED,
+            &[
+                setflags,
+                setflags32,
+                0x401c_5820,
+                0x4008_7602,
+                0x4080_6685,
+                0x800c_6613
+            ]
+        );
         let actual: Vec<(&str, i64, DenyCond)> =
             EXEC_DENIED.iter().map(|r| (r.name, r.nr, r.cond)).collect();
         assert_eq!(actual, expected);

@@ -527,6 +527,10 @@ fn deny_matchers(rule: &DenyRule, own_pid: u64) -> Result<Vec<SeccompRule>, Appl
         }
         DenyCond::PidNotZero(arg) => vec![seccomp_rule(vec![cond(arg, SeccompCmpOp::Ne, 0)?])?],
         // Due regole in «o»: `which` diverso dal processo, oppure `who` ≠ 0.
+        DenyCond::CmdIn(cmds) => cmds
+            .iter()
+            .map(|cmd| seccomp_rule(vec![cond(1, SeccompCmpOp::Eq, u64::from(*cmd))?]))
+            .collect::<Result<_, _>>()?,
         DenyCond::NotOwnProcess(which) => vec![
             seccomp_rule(vec![cond(0, SeccompCmpOp::Ne, u64::from(which))?])?,
             seccomp_rule(vec![cond(1, SeccompCmpOp::Ne, 0)?])?,
@@ -1309,6 +1313,163 @@ mod tests {
     /// `IOPRIO_PRIO_VALUE(IOPRIO_CLASS_BE, 7)`: la priorità più bassa della
     /// classe ordinaria, ammessa senza privilegi.
     const IOPRIO_BE_7: i32 = (2 << 13) | 7;
+
+    /// C1: nessun cambio di modo, proprietario, attributi estesi, tempi o
+    /// lunghezza di un file, nemmeno di uno dell'utente del servizio (Landlock
+    /// sotto l'ABI 3 non li media). Il file è del test: senza il filtro ogni
+    /// chiamata riuscirebbe (o darebbe un altro errore).
+    #[test]
+    fn exec_denies_file_metadata_changes() {
+        let base = std::env::temp_dir().join(format!("exec-meta-{}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+        let file = base.join("bersaglio");
+        std::fs::write(&file, b"contenuto").unwrap();
+        let path = std::ffi::CString::new(file.to_string_lossy().into_owned()).unwrap();
+        let p = path.as_ptr();
+        let name = c"user.yggdrasil".as_ptr();
+        let value = b"v".as_ptr();
+        // Descrittore in sola lettura aperto prima del filtro.
+        let ro = || {
+            // SAFETY: `p` è una stringa C valida per tutto il test.
+            unsafe { libc::open(p, libc::O_RDONLY | libc::O_CLOEXEC) }
+        };
+        type Boxed<'a> = Box<dyn FnOnce() -> i64 + 'a>;
+        // SAFETY (per tutti i blocchi sotto): puntatori validi per tutto il
+        // test; le chiamate negate non hanno effetto.
+        let cases: Vec<(&str, Boxed)> = vec![
+            (
+                "chmod",
+                Box::new(|| unsafe { libc::syscall(libc::SYS_chmod, p, 0o777) }),
+            ),
+            (
+                "fchmod",
+                Box::new(|| unsafe { libc::syscall(libc::SYS_fchmod, ro(), 0o777) }),
+            ),
+            (
+                "fchmodat",
+                Box::new(|| unsafe { libc::syscall(libc::SYS_fchmodat, libc::AT_FDCWD, p, 0o777) }),
+            ),
+            (
+                "fchmodat2",
+                Box::new(|| unsafe {
+                    libc::syscall(libc::SYS_fchmodat2, libc::AT_FDCWD, p, 0o777, 0)
+                }),
+            ),
+            (
+                "chown",
+                Box::new(|| unsafe { libc::syscall(libc::SYS_chown, p, -1, -1) }),
+            ),
+            (
+                "lchown",
+                Box::new(|| unsafe { libc::syscall(libc::SYS_lchown, p, -1, -1) }),
+            ),
+            (
+                "fchown",
+                Box::new(|| unsafe { libc::syscall(libc::SYS_fchown, ro(), -1, -1) }),
+            ),
+            (
+                "fchownat",
+                Box::new(|| unsafe {
+                    libc::syscall(libc::SYS_fchownat, libc::AT_FDCWD, p, -1, -1, 0)
+                }),
+            ),
+            (
+                "setxattr",
+                Box::new(|| unsafe { libc::syscall(libc::SYS_setxattr, p, name, value, 1, 0) }),
+            ),
+            (
+                "lsetxattr",
+                Box::new(|| unsafe { libc::syscall(libc::SYS_lsetxattr, p, name, value, 1, 0) }),
+            ),
+            (
+                "fsetxattr",
+                Box::new(|| unsafe { libc::syscall(libc::SYS_fsetxattr, ro(), name, value, 1, 0) }),
+            ),
+            (
+                "removexattr",
+                Box::new(|| unsafe { libc::syscall(libc::SYS_removexattr, p, name) }),
+            ),
+            (
+                "lremovexattr",
+                Box::new(|| unsafe { libc::syscall(libc::SYS_lremovexattr, p, name) }),
+            ),
+            (
+                "fremovexattr",
+                Box::new(|| unsafe { libc::syscall(libc::SYS_fremovexattr, ro(), name) }),
+            ),
+            (
+                "setxattrat",
+                Box::new(|| unsafe { libc::syscall(463, libc::AT_FDCWD, p, 0, 0, 0) }),
+            ),
+            (
+                "removexattrat",
+                Box::new(|| unsafe { libc::syscall(466, libc::AT_FDCWD, p, 0, name) }),
+            ),
+            (
+                "utime",
+                Box::new(|| unsafe { libc::syscall(libc::SYS_utime, p, std::ptr::null::<u8>()) }),
+            ),
+            (
+                "utimes",
+                Box::new(|| unsafe { libc::syscall(libc::SYS_utimes, p, std::ptr::null::<u8>()) }),
+            ),
+            (
+                "futimesat",
+                Box::new(|| unsafe {
+                    libc::syscall(
+                        libc::SYS_futimesat,
+                        libc::AT_FDCWD,
+                        p,
+                        std::ptr::null::<u8>(),
+                    )
+                }),
+            ),
+            (
+                "utimensat",
+                Box::new(|| unsafe {
+                    libc::syscall(
+                        libc::SYS_utimensat,
+                        libc::AT_FDCWD,
+                        p,
+                        std::ptr::null::<u8>(),
+                        0,
+                    )
+                }),
+            ),
+            (
+                "truncate",
+                Box::new(|| unsafe { libc::syscall(libc::SYS_truncate, p, 0) }),
+            ),
+            (
+                "ftruncate",
+                Box::new(|| unsafe { libc::syscall(libc::SYS_ftruncate, ro(), 0) }),
+            ),
+            (
+                "ioctl(FS_IOC_SETFLAGS)",
+                Box::new(|| unsafe {
+                    let flags: libc::c_long = 0;
+                    libc::syscall(
+                        libc::SYS_ioctl,
+                        ro(),
+                        libc::FS_IOC_SETFLAGS,
+                        &flags as *const libc::c_long,
+                    )
+                }),
+            ),
+        ];
+        let mut failed = Vec::new();
+        for (name, call) in cases {
+            if !exec_outcome(nothing, sys(call), EPERM) {
+                failed.push(name);
+            }
+        }
+        use std::os::unix::fs::PermissionsExt;
+        let meta = std::fs::metadata(&file).unwrap();
+        let _ = std::fs::remove_dir_all(&base);
+        assert_eq!(failed, Vec::<&str>::new());
+        assert_ne!(meta.permissions().mode() & 0o777, 0o777, "modo cambiato");
+        assert_eq!(meta.len(), 9, "file troncato");
+    }
 
     /// `fork` e `wait4` (una shell che lancia un comando) restano ammesse.
     #[test]

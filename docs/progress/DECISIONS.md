@@ -609,18 +609,34 @@
   confronta `dev`/`ino` e proprietario con quelli del controllo (P5, TOCTOU), applica
   `rlimit`, Landlock e seccomp, risponde `ready` ed esegue `execveat` sul descrittore.
 - **Profilo seccomp `exec` a lista negata** (P12): azione predefinita `Allow`, `EPERM` per
-  `socket`; `socketpair` con dominio ≠ `AF_UNIX`; `connect`, `bind`, `listen`, `accept`,
+  `socket`; `socketpair` salvo `AF_UNIX` di tipo `SOCK_STREAM` o `SOCK_SEQPACKET` (un
+  datagramma con indirizzo raggiunge `/dev/log`); `connect`, `bind`, `listen`, `accept`,
   `accept4`; `ptrace`, `process_vm_readv`, `process_vm_writev`, `process_madvise`, `kcmp`,
   `pidfd_open`, `pidfd_getfd`, `pidfd_send_signal`; `bpf`, `perf_event_open`, `keyctl`,
   `add_key`, `request_key`; `mount`, `umount2`, `pivot_root`, `chroot`, `unshare`, `setns`,
-  `name_to_handle_at`, `open_by_handle_at`; `clone` con un flag `CLONE_NEW*`; `io_uring_setup`,
+  `name_to_handle_at`, `open_by_handle_at`; `clone` con `CLONE_PARENT` o un flag `CLONE_NEW*`; `io_uring_setup`,
   `io_uring_enter`, `io_uring_register`, `userfaultfd`, `kexec_load`, `kexec_file_load`,
   `init_module`, `finit_module`, `delete_module`, `setsid`, `setpgid`, `migrate_pages`,
   `move_pages`; `kill` con pid fuori da {proprio, 0, −proprio}; `tkill` con tid ≠ proprio;
   `tgkill`, `rt_sigqueueinfo`, `rt_tgsigqueueinfo` con tgid ≠ proprio; `prlimit64`,
   `sched_setaffinity`, `sched_setparam`, `sched_setscheduler`, `sched_setattr` con pid ≠ 0;
-  `setpriority` e `ioprio_set` con `who` ≠ 0. Un secondo filtro dà `ENOSYS` a `clone3`
-  (`seccompiler` ha una sola azione di corrispondenza per filtro). `pidfd_getfd` entra
+  `setpriority` e `ioprio_set` salvo `which` processo e `who` 0. Un secondo filtro dà `ENOSYS` a
+  `clone3` (`seccompiler` ha una sola azione di corrispondenza per filtro) ed `EPERM` a ogni
+  chiamata x32 (`nr ≥ 0x40000000`, che sfuggirebbe a una lista per numero).
+- **Metadati dei file (revisione finale, 2026-12-19)**: il programma ha l'uid del servizio, che
+  possiede `master.key`, i backup e i binari di `versions/`; Landlock non media `chmod`, `chown`,
+  gli attributi estesi né i tempi con nessuna ABI, e `truncate` solo dall'ABI 3 (debian-12 ha
+  l'ABI 2). `EPERM` quindi anche per `chmod`, `fchmod`, `fchmodat`, `fchmodat2`, `chown`,
+  `fchown`, `lchown`, `fchownat`, `setxattr`, `lsetxattr`, `fsetxattr`, `removexattr`,
+  `lremovexattr`, `fremovexattr`, `setxattrat` (463) e `removexattrat` (466) con i numeri del
+  kernel (assenti da `libc`), `utime`, `utimes`, `futimesat`, `utimensat`, `truncate`,
+  `ftruncate` (gli unici descrittori scrivibili sono `/dev/null` e le pipe), e per `ioctl` con
+  `FS_IOC_SETFLAGS` (anche a 32 bit), `FS_IOC_FSSETXATTR`, `FS_IOC_SETVERSION`,
+  `FS_IOC_ENABLE_VERITY`, `FS_IOC_SET_ENCRYPTION_POLICY` (controllano il proprietario, non il
+  modo d'apertura). Restano ammesse, con il motivo nel registro della revisione: `fallocate`,
+  `copy_file_range`, `sendfile`, `splice` (vogliono un descrittore scrivibile), `link`,
+  `rename`, `unlink`, `mknod` (mediate da Landlock dall'ABI 1-2), `flock` e i lock di `fcntl`
+  (solo sui file leggibili per Landlock, nessun effetto sui dati). `pidfd_getfd` entra
   nell'elenco perché, con lo stesso utente, ruberebbe i descrittori del server. Costo noto: un
   programma che manda segnali ai propri figli per pid riceve `EPERM`.
 - **Landlock `exec`**: `Execute`+`ReadFile` solo per programma, interprete `#!` e caricatore
