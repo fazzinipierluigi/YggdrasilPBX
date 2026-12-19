@@ -69,5 +69,11 @@ jobs:
           cargo nextest --version
       # Pool MongoDB dei test (packaging/dev/mongo-pool.sh) e nextest, come in
       # sviluppo: un processo per test, timeout per test in .config/nextest.toml.
+      # Il tetto del giro (YGG_TEST_TIMEOUT, 1800 s in sviluppo) comprende la
+      # compilazione dei test: sul runner il passo prendeva già 21 minuti su
+      # 30 e ogni pezzo aggiunge test. In CI il tetto è di 60 minuti; il job
+      # resta sotto i suoi 150.
       - name: Test
+        env:
+          YGG_TEST_TIMEOUT: "3600"
         run: packaging/dev/test.sh --all --locked --profile ci
