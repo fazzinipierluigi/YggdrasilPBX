@@ -193,9 +193,12 @@ const TRANSACTION_WORDS: [&str; 9] = [
 /// altri server, e (difesa in profondità: il `ROLLBACK` non basta se un
 /// aggiramento chiude la transazione) le scritture, il DDL, i permessi,
 /// `SELECT … INTO`, `USE` e `SET` (stato della sessione).
-const QUERY_WORDS: [&str; 28] = [
+const QUERY_WORDS: [&str; 31] = [
     "INSERT",
     "UPDATE",
+    "UPDATETEXT",
+    "WRITETEXT",
+    "READTEXT",
     "DELETE",
     "MERGE",
     "TRUNCATE",
@@ -910,17 +913,24 @@ impl MsConn {
         let outcome = async {
             let state = tran_state(client, TRAN_STATE, &budget).await?;
             run(client, "IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION", &budget).await?;
-            Ok::<bool, DbFail>(state == pinned && pinned.0 == 1)
+            Ok::<(i64, i64), DbFail>(state)
         }
-        .await;
+        .await
+        .map(|state| (state == pinned && pinned.0 == 1, state));
         match (outcome, read) {
-            (Ok(true), Err(fail)) => Err(self.after_failure(fail).await),
-            (Ok(true), ok) => ok,
-            (Ok(false), read) => {
-                // Dopo un errore con `XACT_ABORT ON` il server ha già
-                // annullato (il conto è 0): niente di confermato, ma la
-                // connessione si chiude comunque (fail closed) e vale
-                // l'errore del server.
+            (Ok((true, _)), Err(fail)) => Err(self.after_failure(fail).await),
+            (Ok((true, _)), ok) => ok,
+            // Errore ordinario con `XACT_ABORT ON`: il server ha già
+            // annullato la transazione (conto 0), niente di pendente; la
+            // connessione resta aperta come per gli altri motori (§19).
+            (Ok((false, (0, _))), Err(fail))
+                if fail.message.as_deref() != Some(TRANSACTION_CHANGED) =>
+            {
+                Err(self.after_failure(fail).await)
+            }
+            (Ok((false, _)), read) => {
+                // Transazione cambiata o ancora aperta: la connessione si
+                // chiude (fail closed); dopo un errore vale quello del server.
                 self.close();
                 match read {
                     Err(fail) => Err(fail),

@@ -420,8 +420,9 @@ Il server decide la modalità effettiva dalla stringa **e** dalla classe dell'in
   server lo offre», come nei driver.
 - **SQL Server** (Ruling del Task 9): tiberius non sa verificare la catena senza verificare anche
   il nome, e `trust_cert()` (nessuna verifica) è vietato. Con TLS la verifica è quindi sempre
-  completa, catena e nome dell'host vero: `trust_server_certificate=true` e una richiesta
-  equivalente a `verify-ca` diventano verifica completa anche verso un interno. Un SQL Server in
+  completa, catena e nome dell'host vero: `trust_server_certificate=true` diventa verifica
+  completa anche verso un interno (la stringa di SQL Server non sa chiedere la sola catena, alla
+  `verify-ca`: ammette solo `encrypt` e `trust_server_certificate`, §12.2). Un SQL Server in
   LAN con certificato autofirmato si raggiunge solo con `encrypt=false` (in chiaro), ammesso solo
   verso un indirizzo interno o locale. La guida dell'operatore lo dirà accanto agli esempi di
   stringa.
@@ -774,6 +775,12 @@ Limite noto: la sola lettura vale per la sessione. Un'estensione che apre un'alt
 Difesa: l'utente del database con i soli permessi necessari (§18.2), detto nella UI.
 
 ### 18.2 Cosa è una scrittura
+
+Per i motori SQL il database della stringa è quello predefinito della sessione, non un confine:
+nomi a tre parti (`altro.dbo.t`, `altro.t` di MySQL) e `USE` dentro l'enunciato raggiungono ogni
+database che i permessi del login ammettono. Il `subject` dell'audit (§21.2) riporta il database
+della stringa anche quando l'enunciato scrive altrove; il confine è il login con i soli permessi
+necessari (lo dice anche la UI).
 
 `execute`, `batch`, `insert`, `update`, `delete`. Ognuna va nell'audit (§21) e nel registro.
 Il consiglio nella UI resta: un utente del database con i soli permessi necessari (il centralino

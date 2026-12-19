@@ -749,6 +749,44 @@ async fn mssql_query_always_rolls_back() {
     assert_eq!(ms.rows_of("t"), "");
 }
 
+/// Un errore ordinario in `query` (divisione per zero, conversione) lascia
+/// la connessione aperta: con il tetto di 4 aperture
+/// (`MAX_SCRIPT_DB_CONNECTS`), sei errori e poi una lettura riuscita
+/// dicono che non c'è stata nessuna riapertura.
+#[tokio::test]
+async fn mssql_query_error_keeps_connection() {
+    let ms = Ms::new();
+    let ops = r#"
+      () => db.query("crm", "SELECT 1/0 AS x"),
+      () => db.query("crm", "SELECT 1/0 AS x"),
+      () => db.query("crm", "SELECT CAST('abc' AS int) AS x"),
+      () => db.query("crm", "SELECT 1/0 AS x"),
+      () => db.query("crm", "SELECT 1/0 AS x"),
+      () => db.query("crm", "SELECT 1/0 AS x"),
+      () => db.query("crm", "SELECT @@SPID AS s, @@TRANCOUNT AS n"),
+    "#;
+    let run = prepare(&ms, &js_spin(ops, ALL, 2500), Opts::default()).await;
+    let go = tokio::spawn(async move {
+        let out = run.results().await;
+        drop(run);
+        out
+    });
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(ms.sessions(), 1, "una sola sessione per tutta la corsa");
+    assert_eq!(ms.open_transactions(), 0);
+    let (r, _) = go.await.unwrap();
+    assert_eq!(
+        codes(&r),
+        [
+            "database", "database", "database", "database", "database", "database", "ok"
+        ],
+        "{r}"
+    );
+    assert_eq!(r[0]["sqlstate"], "8134");
+    assert_eq!(r[2]["sqlstate"], "245");
+    assert_eq!(r[6]["ok"]["rows"][0]["n"], json!(1));
+}
+
 #[tokio::test]
 async fn mssql_query_second_result_set_is_invalid_request() {
     let ms = Ms::new();
