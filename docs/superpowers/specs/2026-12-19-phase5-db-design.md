@@ -357,8 +357,16 @@ All'avvio (e quando cambia la configurazione) il server ricava dall'URI di Mongo
 risolve i nomi e tiene l'insieme `own_mongo: Vec<(IpAddr, u16)>`, ricalcolato ogni 5 minuti. Ogni
 connessione di database verso una coppia dell'insieme è `blocked`, **qualunque** ammissione ci
 sia; la lista della piattaforma rifiuta al salvataggio una voce che comprende una di quelle
-coppie (§14). Un MongoDB del centralino per socket Unix non è raggiungibile comunque (nessuna
-connessione per socket Unix, §3).
+coppie (§14).
+
+Il MongoDB del centralino sul loopback, su `0.0.0.0` o su un indirizzo di questo host chiude la
+sua porta su **ogni** indirizzo dell'host (tutto `127.0.0.0/8`, `::1`, gli IP delle interfacce
+e le rotte locali): `mongod` in ascolto su `0.0.0.0` risponde da ognuno. Un MongoDB del
+centralino per socket Unix **non** è al sicuro per il solo fatto che gli script non aprono
+socket Unix (§3): `mongod` ascolta di norma anche su TCP sul loopback. Un URI per socket conta
+quindi come `127.0.0.1` sulla porta predefinita 27017, con la stessa regola: la 27017 è chiusa
+su ogni indirizzo dell'host, alla connessione e al salvataggio della lista (§14), che rifiuta
+una voce che comprende un indirizzo dell'host su quella porta **[correzione del Task 6]**.
 
 ## 12. Stringa di connessione
 

@@ -31,6 +31,10 @@ use crate::webhooks::net::{DestinationPolicy, embedded_v4};
 /// Porta predefinita di MongoDB, se l'URI non la dice.
 pub const DEFAULT_PORT: u16 = 27017;
 
+/// Indirizzo con cui conta un MongoDB del centralino raggiunto per socket
+/// Unix: lo stesso host, sulla porta predefinita.
+const LOCAL_FOR_SOCKET: &str = "127.0.0.1";
+
 /// Ogni quanto si ricalcola l'insieme già risolto (§11.5): un nome che
 /// cambia indirizzo vale al giro successivo.
 pub const REFRESH_EVERY: Duration = Duration::from_secs(5 * 60);
@@ -68,18 +72,20 @@ pub fn normalize_ip(ip: IpAddr) -> IpAddr {
 }
 
 /// Host e porte dell'URI, nell'ordine dell'URI. `mongodb+srv://` passa dal
-/// driver, che risolve il record SRV. Un socket Unix non conta: nessuno
-/// script raggiunge un socket Unix. `None` se l'URI non si legge; il motivo
-/// va nel log a `debug` senza l'URI.
+/// driver, che risolve il record SRV. Un socket Unix vale `127.0.0.1` sulla
+/// porta predefinita: `mongod` ascolta di norma anche su TCP sul loopback, e
+/// la regola «ogni indirizzo dell'host» della connessione controllata chiude
+/// quella porta su tutto il loopback e sugli IP dell'host. `None` se l'URI
+/// non si legge; il motivo va nel log a `debug` senza l'URI.
 async fn hosts(uri: &str) -> Option<Vec<(String, u16)>> {
     match ClientOptions::parse(uri).await {
         Ok(options) => Some(
             options
                 .hosts
                 .into_iter()
-                .filter_map(|address| match address {
-                    ServerAddress::Tcp { host, port } => Some((host, port.unwrap_or(DEFAULT_PORT))),
-                    _ => None,
+                .map(|address| match address {
+                    ServerAddress::Tcp { host, port } => (host, port.unwrap_or(DEFAULT_PORT)),
+                    _ => (LOCAL_FOR_SOCKET.to_string(), DEFAULT_PORT),
                 })
                 .collect(),
         ),
@@ -164,8 +170,7 @@ pub async fn addresses(uri: &str, policy: &DestinationPolicy) -> Vec<(IpAddr, u1
 /// - qualche host non risolto: l'insieme nuovo si unisce a quello di prima,
 ///   così le coppie dell'host mancante restano bloccate;
 /// - tutti risolti: l'insieme si sostituisce;
-/// - URI con soli socket Unix: insieme vuoto ma risolto (nessuna coppia TCP
-///   da proteggere).
+/// - socket Unix: vale `127.0.0.1` sulla porta predefinita (vedi `hosts`).
 pub async fn refresh(shared: &ScriptsShared, uri: &str, policy: &DestinationPolicy) -> bool {
     let Some(found) = resolution(uri, policy).await else {
         return resolved(shared);
@@ -381,6 +386,34 @@ mod tests {
         for secret in ["Segreto-Marcatore", "yggdrasil:", "utente", "mongo-a.test"] {
             assert!(!log.contains(secret), "{secret} nel log: {log}");
         }
+    }
+
+    #[tokio::test]
+    async fn unix_socket_counts_as_local_default_port() {
+        // MongoDB del centralino per socket Unix: conta come
+        // 127.0.0.1:27017, così la connessione controllata chiude la 27017
+        // su ogni indirizzo dell'host (`mongod` ascolta di norma anche sul
+        // loopback in TCP).
+        let uri = "mongodb://%2Ftmp%2Fmongodb-27017.sock/yggdrasil";
+        assert_eq!(
+            addresses(uri, &policy()).await,
+            vec![(IpAddr::V4(Ipv4Addr::LOCALHOST), DEFAULT_PORT)]
+        );
+        let shared = ScriptsShared::default();
+        assert!(refresh(&shared, uri, &policy()).await);
+        assert_eq!(
+            check(&shared, IpAddr::V4(Ipv4Addr::LOCALHOST), DEFAULT_PORT),
+            OwnMongoCheck::Own
+        );
+        // Socket e host TCP insieme: entrambi.
+        let mixed = "mongodb://%2Ftmp%2Fmongodb-27017.sock,mongo-a.test:27018/yggdrasil";
+        assert_eq!(
+            addresses(mixed, &policy()).await,
+            vec![
+                (IpAddr::V4(Ipv4Addr::LOCALHOST), DEFAULT_PORT),
+                (IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5)), 27018),
+            ]
+        );
     }
 
     #[test]

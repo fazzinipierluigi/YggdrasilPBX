@@ -30,6 +30,7 @@ use yggdrasil_wire::security::ScriptDbNetworkRow;
 
 use super::{ServiceError, platform_audit};
 use crate::scripts::db::ScriptDbNetwork;
+use crate::scripts::db::connect::{HostAddrs, covers_own_mongo_on_host};
 use crate::scripts::db::own_mongo;
 use crate::tenant::AppState;
 use crate::webhooks::net::{AddressClass, classify};
@@ -375,10 +376,16 @@ static WRITE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// `own` è `None` finché il MongoDB del centralino non è mai stato risolto:
 /// allora si accetta solo la lista vuota (ogni voce ammette indirizzi
 /// interni, di loopback o link-local, dove il MongoDB potrebbe stare).
-fn validate(
+///
+/// `host` sono gli indirizzi di questo host: con il MongoDB del centralino
+/// sull'host (loopback, `0.0.0.0`, un suo IP o un socket Unix) una voce che
+/// comprende un indirizzo dell'host sulla sua porta si rifiuta, come
+/// all'ammissione.
+fn validate_on(
     rows: Vec<ScriptDbNetworkRow>,
     known: &[String],
     own: Option<&[(IpAddr, u16)]>,
+    host: &HostAddrs,
 ) -> Result<Vec<ScriptDbNetwork>, ServiceError> {
     let Some(own) = own else {
         if rows.is_empty() {
@@ -406,7 +413,9 @@ fn validate(
             ports,
             tenants,
         };
-        if covers_own_mongo(&entry, own) {
+        if covers_own_mongo(&entry, own)
+            || covers_own_mongo_on_host(&entry.network, &entry.ports, own, host)
+        {
             return Err(ServiceError::invalid(
                 FIELD,
                 format!("la rete {network} {OWN_MONGO_TEXT}"),
@@ -441,7 +450,8 @@ pub async fn set_script_db_networks(
         .await
         .map_err(ServiceError::internal)?;
     let own = own_mongo::resolved(&state.scripts).then(|| own_mongo::current(&state.scripts));
-    let entries = validate(rows, &known, own.as_deref().map(Vec::as_slice))?;
+    let host = HostAddrs::read();
+    let entries = validate_on(rows, &known, own.as_deref().map(Vec::as_slice), &host)?;
     {
         let _guard = WRITE_LOCK.lock().await;
         save_stored(&state.mongo.control(), &entries).await?;
@@ -470,6 +480,48 @@ pub async fn set_script_db_networks(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn cidr(text: &str) -> Cidr {
+        Cidr::parse(text).unwrap_or_else(|_| panic!("{text}"))
+    }
+
+    /// Questo host nei test: loopback e un IP di LAN.
+    fn host() -> HostAddrs {
+        HostAddrs::fixture(
+            Some(vec![cidr("127.0.0.0/8"), cidr("192.168.1.10")]),
+            Some(vec![cidr("::1")]),
+        )
+    }
+
+    fn validate(
+        rows: Vec<ScriptDbNetworkRow>,
+        known: &[String],
+        own: Option<&[(IpAddr, u16)]>,
+    ) -> Result<Vec<ScriptDbNetwork>, ServiceError> {
+        validate_on(rows, known, own, &host())
+    }
+
+    #[test]
+    fn own_mongo_on_host_closes_every_host_address() {
+        // MongoDB del centralino per socket Unix (contato come
+        // 127.0.0.1:27017) o sul loopback: ogni voce che comprende un
+        // indirizzo dell'host sulla 27017 si rifiuta.
+        let own = [(IpAddr::V4(Ipv4Addr::LOCALHOST), 27017)];
+        for network in ["127.0.0.2", "::1", "192.168.1.10", "192.168.1.0/24"] {
+            let Err(ServiceError::Invalid { message, .. }) =
+                validate(vec![row(network, &[27017])], &[], Some(&own))
+            else {
+                panic!("{network}: atteso un rifiuto");
+            };
+            assert!(message.contains(OWN_MONGO_TEXT), "{network}: {message}");
+            assert!(validate(vec![row(network, &[5432])], &[], Some(&own)).is_ok());
+        }
+        assert!(validate(vec![row("192.168.2.0/24", &[27017])], &[], Some(&own)).is_ok());
+        // MongoDB del centralino su un altro host: la 27017 dell'host resta
+        // libera.
+        let remote = [(IpAddr::V4(Ipv4Addr::new(10, 200, 0, 1)), 27017)];
+        assert!(validate(vec![row("127.0.0.2", &[27017])], &[], Some(&remote)).is_ok());
+    }
 
     fn row(network: &str, ports: &[u16]) -> ScriptDbNetworkRow {
         ScriptDbNetworkRow {

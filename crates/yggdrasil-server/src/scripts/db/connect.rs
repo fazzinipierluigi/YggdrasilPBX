@@ -212,6 +212,48 @@ fn own_mongo_hit(ip: IpAddr, port: u16, own: &OwnMongoSet<'_>) -> bool {
     })
 }
 
+/// Due reti si sovrappongono (stessa famiglia, una contiene la base
+/// dell'altra).
+fn overlaps(a: &Cidr, b: &Cidr) -> bool {
+    a.contains(b.addr()) || b.contains(a.addr())
+}
+
+/// La rete `network` comprende un indirizzo di questo host: tocca il
+/// loopback, l'indirizzo nullo o una rete locale dell'host; con la famiglia
+/// sconosciuta, ogni rete di quella famiglia.
+fn network_on_host(network: &Cidr, host: &HostAddrs) -> bool {
+    let by_class = ["127.0.0.0/8", "0.0.0.0/8", "::1", "::"]
+        .iter()
+        .filter_map(|text| Cidr::parse(text).ok())
+        .any(|net| overlaps(&net, network));
+    let nets = match network.addr() {
+        IpAddr::V4(_) => &host.v4,
+        IpAddr::V6(_) => &host.v6,
+    };
+    by_class
+        || nets
+            .as_ref()
+            .is_none_or(|list| list.iter().any(|net| overlaps(net, network)))
+}
+
+/// Per la lista della piattaforma al salvataggio (§14): la voce (`network`
+/// con `ports`) apre la porta di un MongoDB del centralino che sta su
+/// questo host (loopback, `0.0.0.0`, un IP dell'host, o un socket Unix, che
+/// conta come `127.0.0.1:27017`) su un indirizzo qualunque dell'host. È la
+/// stessa regola di [`db_admission`], portata alle reti.
+pub(crate) fn covers_own_mongo_on_host(
+    network: &Cidr,
+    ports: &[u16],
+    own: &[(IpAddr, u16)],
+    host: &HostAddrs,
+) -> bool {
+    own.iter().any(|&(own_ip, port)| {
+        ports.contains(&port)
+            && this_host(normalize_ip(own_ip), host)
+            && network_on_host(network, host)
+    })
+}
+
 /// Loopback o link-local, in forma normale: i soli `Forbidden` che la
 /// lista dei database può aprire.
 fn loopback_or_link_local(ip: IpAddr) -> bool {
@@ -1147,6 +1189,58 @@ mod tests {
         assert_eq!(check(&unknown, "198.51.99.7", 27017), Denied);
         assert_eq!(check(&unknown, "198.51.99.7", 5432), Denied);
         assert_eq!(check(&unknown, "93.184.216.34", 27017), Public);
+    }
+
+    #[test]
+    fn platform_list_covering_own_mongo_on_host() {
+        let host = host_addrs();
+        let local = [(ip("127.0.0.1"), 27017)];
+        let covers =
+            |net: &str, port: u16| covers_own_mongo_on_host(&cidr(net), &[port], &local, &host);
+        // Ogni rete che tocca un indirizzo dell'host sulla porta: chiusa.
+        for net in [
+            "127.0.0.2",
+            "127.0.0.0/8",
+            "::1",
+            "192.168.1.10",
+            "192.168.1.0/24",
+            "10.9.0.128/25",
+            "fd00::/8",
+        ] {
+            assert!(covers(net, 27017), "{net}");
+            assert!(!covers(net, 5432), "{net}");
+        }
+        // Reti senza indirizzi dell'host: libere.
+        for net in [
+            "192.168.2.0/24",
+            "10.0.0.0/16",
+            "fd01::/16",
+            "169.254.0.0/16",
+        ] {
+            assert!(!covers(net, 27017), "{net}");
+        }
+        // MongoDB del centralino su un altro host: nessun effetto qui.
+        let remote = [(ip("10.200.0.1"), 27017)];
+        assert!(!covers_own_mongo_on_host(
+            &cidr("127.0.0.0/8"),
+            &[27017],
+            &remote,
+            &host
+        ));
+        // Famiglia sconosciuta: ogni rete di quella famiglia.
+        let blind = HostAddrs::fixture(None, Some(vec![cidr("::1")]));
+        assert!(covers_own_mongo_on_host(
+            &cidr("10.0.0.0/16"),
+            &[27017],
+            &local,
+            &blind
+        ));
+        assert!(!covers_own_mongo_on_host(
+            &cidr("fd01::/16"),
+            &[27017],
+            &local,
+            &blind
+        ));
     }
 
     #[test]
