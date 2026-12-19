@@ -29,6 +29,7 @@ use yggdrasil_heimdall::ports::{ScriptFailure, ScriptOutcome, ScriptPort, Script
 use yggdrasil_heimdall::scripts::{Script, code_sha256};
 use yggdrasil_server::flows::script_port::{ScriptSource, ServerScripts};
 use yggdrasil_server::scripts::ScriptsShared;
+use yggdrasil_server::scripts::db::audit::DbAuditSink;
 use yggdrasil_server::scripts::exec::ExecApprovalSource;
 use yggdrasil_server::scripts::limiter::ScriptLimiter;
 use yggdrasil_server::scripts::sandbox::SandboxState;
@@ -216,6 +217,22 @@ pub(crate) fn port_with(
         webhooks: webhooks(),
         approvals: Arc::new(NoApprovals),
         timezone: "Europe/Rome".to_string(),
+        audit: Arc::new(crate::script_port::NoDbAudit),
+    }
+}
+
+/// Audit delle scritture sui database che accetta ogni voce (questi test non
+/// toccano database).
+pub(crate) struct NoDbAudit;
+
+impl DbAuditSink for NoDbAudit {
+    fn record<'a>(
+        &'a self,
+        _tenant: &'a str,
+        _user: &'a str,
+        _subject: &'a str,
+    ) -> BoxFuture<'a, Result<(), ()>> {
+        Box::pin(async { Ok(()) })
     }
 }
 

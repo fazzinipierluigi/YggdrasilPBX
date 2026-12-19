@@ -26,6 +26,7 @@ use super::script_port::{ServerScripts, TenantScripts};
 use super::{FlowsContext, Sessions};
 use crate::call_services::ServicesAri;
 use crate::contacts::lookup::lookup_name_in;
+use crate::scripts::db::audit::TenantDbAudit;
 use crate::scripts::exec::ControlApprovals;
 use jiff::Zoned;
 use jiff::tz::TimeZone;
@@ -329,6 +330,7 @@ async fn session(
                         control: context.mongo.control(),
                     }),
                     timezone: tenant_zone_name(&db, &slug).await,
+                    audit: Arc::new(TenantDbAudit { db: db.clone() }),
                 })
             } else {
                 Box::new(UnavailableScripts)

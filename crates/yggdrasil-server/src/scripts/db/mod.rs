@@ -10,17 +10,45 @@
 //! registro, all'audit né al log.
 //!
 //! Qui la forma della lista della piattaforma ([`ScriptDbNetwork`]), il
-//! parser delle stringhe di connessione ([`uri`]), gli indirizzi del
-//! MongoDB del centralino ([`own_mongo`]) e la connessione controllata
-//! ([`connect`]); gli altri moduli arrivano con i task seguenti del piano
-//! (`bridge`, `pg`, `mysql`, `mssql`, `mongo`, `value`, `audit`, P4).
+//! mediatore di una corsa ([`DbMediator`]), il parser delle stringhe di
+//! connessione ([`uri`]), gli indirizzi del MongoDB del centralino
+//! ([`own_mongo`]), la connessione controllata ([`connect`]), PostgreSQL
+//! ([`pg`]), i valori ([`value`]) e l'audit delle scritture ([`audit`]); gli
+//! altri motori arrivano con i task seguenti del piano (`mysql`, `mssql`,
+//! `mongo`, `bridge`, P4).
 
+pub mod audit;
 pub mod connect;
 pub mod own_mongo;
+pub(crate) mod pg;
 pub mod uri;
+pub mod value;
+
+use std::fmt;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+use yggdrasil_heimdall::limits::{
+    DEFAULT_DB_ROWS, MAX_DB_BATCH, MAX_DB_PARAMS, MAX_DB_PARAMS_BYTES, MAX_DB_RESPONSE_BYTES,
+    MAX_DB_ROWS, MAX_DB_RUN_BYTES, MAX_DB_SQL_BYTES, MAX_LOGGED_DB_SQL, MAX_SCRIPT_DB_CONNECTS,
+    MAX_SCRIPT_DB_OPS,
+};
+use yggdrasil_heimdall::ports::{ScriptOrigin, SecretPort};
+use yggdrasil_heimdall::runs::ScriptDbRecord;
+use yggdrasil_sandbox::proto::{DbReplyError, DbRequest};
 use yggdrasil_telephony::security::Cidr;
+use yggdrasil_vault::SecretKind;
+use yggdrasil_wire::scripts::{DatabaseGrant, DbEngine, NetworkGrant};
+use zeroize::Zeroizing;
+
+use self::audit::{AuditTarget, AuditWrite, DbAuditSink};
+use self::connect::{ConnectCtx, DbCode, resolve_checked};
+use self::pg::PgConn;
+use self::uri::DbUri;
+use crate::scripts::mediate::Mediator;
+use crate::services::scripts::db_hosts_covered;
 
 /// Una voce della lista della piattaforma per i database degli script
 /// (§14.1): `network` tutto interno, tutto nel loopback o tutto nel
@@ -31,4 +59,610 @@ pub struct ScriptDbNetwork {
     pub network: Cidr,
     pub ports: Vec<u16>,
     pub tenants: Option<Vec<String>>,
+}
+
+// ------------------------------------------------------------- mediatore ----
+
+/// Margine fra il tempo di un'operazione e quello del passo (§19): il
+/// server risponde `timeout` prima che il passo finisca.
+const STEP_MARGIN: Duration = Duration::from_millis(100);
+/// Caratteri del nome del permesso nel registro.
+const MAX_GRANT_CHARS: usize = 64;
+/// Caratteri del messaggio del database (§20.2), al più.
+const MAX_DB_MESSAGE_CHARS: usize = 512;
+
+/// Un'operazione fallita: codice e, solo per `database`, `invalid_request`
+/// e `unsupported_type`, il messaggio (non ancora mascherato); `sqlstate`
+/// del database; `index` dell'enunciato di `batch`. `Debug` senza il
+/// messaggio.
+pub(crate) struct DbFail {
+    pub code: DbCode,
+    pub message: Option<String>,
+    pub sqlstate: Option<String>,
+    pub index: Option<u32>,
+}
+
+impl DbFail {
+    pub(crate) fn code(code: DbCode) -> DbFail {
+        DbFail {
+            code,
+            message: None,
+            sqlstate: None,
+            index: None,
+        }
+    }
+
+    pub(crate) fn invalid(message: String) -> DbFail {
+        DbFail {
+            code: DbCode::InvalidRequest,
+            message: Some(message),
+            sqlstate: None,
+            index: None,
+        }
+    }
+}
+
+impl fmt::Debug for DbFail {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DbFail")
+            .field("code", &self.code)
+            .field("message", &self.message.is_some())
+            .field("sqlstate", &self.sqlstate)
+            .field("index", &self.index)
+            .finish()
+    }
+}
+
+impl From<DbCode> for DbFail {
+    fn from(code: DbCode) -> Self {
+        DbFail::code(code)
+    }
+}
+
+/// Quello che serve al [`DbMediator`] di una corsa: tenant e script, i
+/// permessi letti all'inizio del passo, il portafoglio, la fine del passo,
+/// l'origine (per l'audit), dove scrivere l'audit e il contesto della
+/// connessione controllata.
+pub struct DbRunContext {
+    pub tenant: String,
+    pub script_id: String,
+    pub script_name: String,
+    pub grants: Vec<DatabaseGrant>,
+    pub network: Vec<NetworkGrant>,
+    pub secrets: Arc<dyn SecretPort>,
+    pub deadline: Instant,
+    pub origin: ScriptOrigin,
+    pub audit: Arc<dyn DbAuditSink>,
+    pub connect: ConnectCtx,
+}
+
+impl fmt::Debug for DbRunContext {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DbRunContext")
+            .field("tenant", &self.tenant)
+            .field("script_id", &self.script_id)
+            .field("grants", &self.grants.len())
+            .finish_non_exhaustive()
+    }
+}
+
+/// Una connessione aperta, per motore (i Task 8-10 aggiungono MySQL, SQL
+/// Server e MongoDB).
+pub(crate) enum Conn {
+    Pg(PgConn),
+}
+
+impl Conn {
+    fn close(&mut self) {
+        match self {
+            Conn::Pg(conn) => conn.close(),
+        }
+    }
+}
+
+/// Un permesso usato nella corsa: la stringa letta (in memoria azzerata
+/// alla caduta) e la connessione, se aperta.
+struct GrantState {
+    name: String,
+    uri: DbUri,
+    conn: Option<Conn>,
+}
+
+/// Il database di una corsa (§11, §18-§22 della spec dei database): conta
+/// operazioni, aperture e byte; apre le connessioni alla prima operazione
+/// di ogni permesso e le tiene per la corsa; aggiunge alla maschera della
+/// corsa stringa, password e utente (P6); scrive l'audit prima di ogni
+/// scrittura; applica i limiti durante la lettura; chiude tutto alla
+/// caduta (anche per uccisione del passo), annullando sul server
+/// l'operazione in corso. `Debug` senza stringhe né valori.
+pub struct DbMediator {
+    ctx: DbRunContext,
+    states: Vec<GrantState>,
+    ops: usize,
+    writes: usize,
+    connects: usize,
+    run_bytes: usize,
+    /// L'operazione in corso con il suo inizio: se il passo scade, va nel
+    /// registro come `timeout` ([`DbMediator::interrupted`]).
+    pending: Option<(Instant, ScriptDbRecord)>,
+}
+
+impl fmt::Debug for DbMediator {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DbMediator")
+            .field("ops", &self.ops)
+            .field("writes", &self.writes)
+            .field("connects", &self.connects)
+            .field("run_bytes", &self.run_bytes)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Operazione SQL (`query`, `execute`, `batch`) e non MongoDB.
+fn is_sql(req: &DbRequest) -> bool {
+    matches!(
+        req,
+        DbRequest::Query { .. } | DbRequest::Execute { .. } | DbRequest::Batch { .. }
+    )
+}
+
+/// Testo SQL e parametri nei limiti (§19): testo oltre 16 KiB, più di 100
+/// parametri o parametri oltre 64 KiB in tutto (un testo da solo oltre 64
+/// KiB compreso) → `limit`.
+fn check_statement(sql: &str, params: &[Value]) -> Result<(), DbFail> {
+    if sql.len() > MAX_DB_SQL_BYTES || params.len() > MAX_DB_PARAMS {
+        return Err(DbCode::Limit.into());
+    }
+    let bytes: usize = params
+        .iter()
+        .map(|p| serde_json::to_vec(p).map_or(usize::MAX, |v| v.len()))
+        .fold(0usize, usize::saturating_add);
+    if bytes > MAX_DB_PARAMS_BYTES {
+        return Err(DbCode::Limit.into());
+    }
+    Ok(())
+}
+
+/// La forma della richiesta che il server controlla di nuovo (il figlio non
+/// è fidato).
+fn check_request(req: &DbRequest) -> Result<(), DbFail> {
+    match req {
+        DbRequest::Query {
+            sql,
+            params,
+            max_rows,
+        } => {
+            if max_rows.is_some_and(|n| n == 0 || n as usize > MAX_DB_ROWS) {
+                return Err(DbCode::InvalidRequest.into());
+            }
+            check_statement(sql, params)
+        }
+        DbRequest::Execute { sql, params } => check_statement(sql, params),
+        DbRequest::Batch { statements } => {
+            if statements.is_empty() {
+                return Err(DbCode::InvalidRequest.into());
+            }
+            if statements.len() > MAX_DB_BATCH {
+                return Err(DbCode::Limit.into());
+            }
+            statements
+                .iter()
+                .try_for_each(|s| check_statement(&s.sql, &s.params))
+        }
+        // MongoDB: i limiti arrivano con il Task 10.
+        _ => Ok(()),
+    }
+}
+
+/// Verbo, impronta e testo (da mascherare) dell'operazione, per registro e
+/// audit.
+fn summary(req: &DbRequest) -> (String, String, String) {
+    match req {
+        DbRequest::Query { sql, .. } | DbRequest::Execute { sql, .. } => {
+            (audit::verb(sql), audit::fingerprint(sql), sql.clone())
+        }
+        DbRequest::Batch { statements } => {
+            let sqls = statements.iter().map(|s| s.sql.as_str());
+            (
+                audit::batch_verb(sqls.clone()),
+                audit::batch_fingerprint(sqls.clone()),
+                sqls.collect::<Vec<_>>().join(";\n"),
+            )
+        }
+        DbRequest::Find { collection, .. }
+        | DbRequest::Count { collection, .. }
+        | DbRequest::Insert { collection, .. }
+        | DbRequest::Update { collection, .. }
+        | DbRequest::Delete { collection, .. } => {
+            (collection.clone(), String::new(), String::new())
+        }
+    }
+}
+
+fn param_count(req: &DbRequest) -> u32 {
+    let n = match req {
+        DbRequest::Query { params, .. } | DbRequest::Execute { params, .. } => params.len(),
+        DbRequest::Batch { statements } => statements.iter().map(|s| s.params.len()).sum(),
+        _ => 0,
+    };
+    u32::try_from(n).unwrap_or(u32::MAX)
+}
+
+/// Al più `max` byte di `text`, tagliato a un confine di carattere.
+fn truncate_bytes(text: &str, max: usize) -> String {
+    if text.len() <= max {
+        return text.to_string();
+    }
+    let mut end = max;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].to_string()
+}
+
+/// La password come compare nella stringa (percent-encoded), se c'è.
+fn raw_password(value: &str) -> Option<&str> {
+    let rest = value.split_once("://")?.1;
+    let authority = rest.split(['/', '?']).next()?;
+    let userinfo = authority.rsplit_once('@')?.0;
+    userinfo.split_once(':').map(|(_, password)| password)
+}
+
+/// Ogni testo di un valore (chiavi comprese) passato per la maschera.
+fn mask_value(value: Value, mask: &Mediator<'_>) -> Value {
+    match value {
+        Value::String(text) => Value::String(mask.mask(&text)),
+        Value::Array(items) => {
+            Value::Array(items.into_iter().map(|v| mask_value(v, mask)).collect())
+        }
+        Value::Object(map) => Value::Object(
+            map.into_iter()
+                .map(|(key, v)| (mask.mask(&key), mask_value(v, mask)))
+                .collect::<Map<String, Value>>(),
+        ),
+        other => other,
+    }
+}
+
+impl DbMediator {
+    pub fn new(ctx: DbRunContext) -> DbMediator {
+        DbMediator {
+            ctx,
+            states: Vec::new(),
+            ops: 0,
+            writes: 0,
+            connects: 0,
+            run_bytes: 0,
+            pending: None,
+        }
+    }
+
+    /// Operazioni arrivate al server in questa corsa.
+    pub fn ops(&self) -> usize {
+        self.ops
+    }
+
+    /// Scritture (con la voce d'audit scritta) in questa corsa.
+    pub fn writes(&self) -> usize {
+        self.writes
+    }
+
+    /// La voce del registro dell'operazione interrotta dallo scadere del
+    /// passo (il futuro di [`DbMediator::handle`] è caduto), con `timeout`.
+    pub fn interrupted(&mut self) -> Option<ScriptDbRecord> {
+        let (started, mut record) = self.pending.take()?;
+        record.error = Some(DbCode::Timeout.as_str().to_string());
+        record.duration_ms = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
+        Some(record)
+    }
+
+    /// Media un messaggio `db` (§15.3): risultato mascherato per
+    /// `db_reply`, o l'errore, e la voce del registro.
+    pub(crate) async fn handle(
+        &mut self,
+        grant: &str,
+        timeout_ms: u64,
+        req: DbRequest,
+        mask: &mut Mediator<'_>,
+    ) -> (Result<Value, DbReplyError>, ScriptDbRecord) {
+        let started = Instant::now();
+        let (verb, sha, text) = summary(&req);
+        let mut record = ScriptDbRecord {
+            grant: grant.chars().take(MAX_GRANT_CHARS).collect(),
+            engine: String::new(),
+            op: req.op().to_string(),
+            verb,
+            sha,
+            sql: (!text.is_empty()).then(|| truncate_bytes(&mask.mask(&text), MAX_LOGGED_DB_SQL)),
+            params: param_count(&req),
+            rows: None,
+            affected: None,
+            count: None,
+            truncated: false,
+            bytes: 0,
+            duration_ms: 0,
+            error: None,
+            message: None,
+        };
+        self.pending = Some((started, record.clone()));
+        let result = self
+            .mediate(grant, timeout_ms, &req, mask, &mut record)
+            .await;
+        self.pending = None;
+        record.duration_ms = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
+        let reply = match result {
+            Ok(value) => Ok(value),
+            Err(fail) => {
+                let message = match fail.code {
+                    DbCode::Database | DbCode::InvalidRequest | DbCode::UnsupportedType => fail
+                        .message
+                        .map(|m| mask.mask(&m).chars().take(MAX_DB_MESSAGE_CHARS).collect()),
+                    _ => None,
+                };
+                let sqlstate = if fail.code == DbCode::Database {
+                    fail.sqlstate
+                } else {
+                    None
+                };
+                record.error = Some(fail.code.as_str().to_string());
+                record.message.clone_from(&message);
+                Err(DbReplyError {
+                    code: fail.code.as_str().to_string(),
+                    message,
+                    sqlstate,
+                    index: fail.index,
+                })
+            }
+        };
+        (reply, record)
+    }
+
+    async fn mediate(
+        &mut self,
+        grant: &str,
+        timeout_ms: u64,
+        req: &DbRequest,
+        mask: &mut Mediator<'_>,
+        record: &mut ScriptDbRecord,
+    ) -> Result<Value, DbFail> {
+        // 1. Conteggio del server (il figlio non è fidato, P17 del pezzo 4b).
+        self.ops += 1;
+        if self.ops > MAX_SCRIPT_DB_OPS {
+            return Err(DbCode::Limit.into());
+        }
+        // 2. Permesso e forma.
+        let index = self
+            .ctx
+            .grants
+            .iter()
+            .position(|g| g.name == grant)
+            .ok_or(DbCode::NotGranted)?;
+        check_request(req)?;
+        // 3. Tempo: `min(timeout_ms, rimasto − 100 ms)`, connessione compresa.
+        let now = Instant::now();
+        let left = self
+            .ctx
+            .deadline
+            .saturating_duration_since(now)
+            .saturating_sub(STEP_MARGIN);
+        let time = Duration::from_millis(timeout_ms).min(left);
+        if time.is_zero() {
+            return Err(DbCode::Timeout.into());
+        }
+        let until = now + time;
+        let outcome = tokio::time::timeout_at(
+            tokio::time::Instant::from_std(until),
+            self.perform(index, req, until, mask, record),
+        )
+        .await;
+        let result = match outcome {
+            Ok(result) => result,
+            Err(_) => {
+                self.abort(grant).await;
+                return Err(DbCode::Timeout.into());
+            }
+        };
+        let value = result.inspect_err(|fail| {
+            if matches!(fail.code, DbCode::Network | DbCode::Timeout | DbCode::Tls) {
+                self.drop_conn(grant);
+            }
+        })?;
+        // 4. Maschera e byte (§19, §20.3).
+        let value = mask_value(value, mask);
+        let bytes = serde_json::to_vec(&value).map_or(usize::MAX, |v| v.len());
+        if bytes > MAX_DB_RESPONSE_BYTES || self.run_bytes.saturating_add(bytes) > MAX_DB_RUN_BYTES
+        {
+            return Err(DbCode::TooLarge.into());
+        }
+        self.run_bytes += bytes;
+        record.bytes = u32::try_from(bytes).unwrap_or(u32::MAX);
+        Ok(value)
+    }
+
+    /// Dopo un tempo scaduto: annulla sul server l'operazione in corso e
+    /// chiude la connessione (la prossima operazione la riapre, contata).
+    async fn abort(&mut self, grant: &str) {
+        if let Some(state) = self.states.iter_mut().find(|s| s.name == grant)
+            && let Some(mut conn) = state.conn.take()
+        {
+            match &mut conn {
+                Conn::Pg(pg) => pg.cancel_if_busy().await,
+            }
+            conn.close();
+        }
+    }
+
+    fn drop_conn(&mut self, grant: &str) {
+        if let Some(state) = self.states.iter_mut().find(|s| s.name == grant)
+            && let Some(mut conn) = state.conn.take()
+        {
+            conn.close();
+        }
+    }
+
+    /// Il permesso `index` letto per la corsa: alla prima operazione segreto,
+    /// maschera (P6), stringa, motore e host coperti; poi la stringa già
+    /// letta.
+    async fn state(&mut self, index: usize, mask: &mut Mediator<'_>) -> Result<usize, DbFail> {
+        let grant = &self.ctx.grants[index];
+        if let Some(found) = self.states.iter().position(|s| s.name == grant.name) {
+            return Ok(found);
+        }
+        let secret = self
+            .ctx
+            .secrets
+            .resolve(&grant.secret_id)
+            .await
+            .map_err(|()| DbFail::code(DbCode::SecretUnavailable))?;
+        // La stringa intera nella maschera prima di ogni altra cosa.
+        mask.add_masked(secret.value.clone());
+        if secret.kind != SecretKind::Database {
+            return Err(DbCode::InvalidSecret.into());
+        }
+        if let Some(raw) = raw_password(&secret.value) {
+            mask.add_masked(Zeroizing::new(raw.to_string()));
+        }
+        let uri = uri::parse(&secret.value).map_err(|_| DbFail::code(DbCode::InvalidSecret))?;
+        if let Some(password) = &uri.password {
+            mask.add_masked(password.clone());
+        }
+        if let Some(user) = &uri.username {
+            mask.add_masked(Zeroizing::new(user.clone()));
+        }
+        if !db_hosts_covered(grant, &uri, &self.ctx.network) {
+            return Err(DbCode::NotGranted.into());
+        }
+        self.states.push(GrantState {
+            name: grant.name.clone(),
+            uri,
+            conn: None,
+        });
+        Ok(self.states.len() - 1)
+    }
+
+    async fn perform(
+        &mut self,
+        index: usize,
+        req: &DbRequest,
+        until: Instant,
+        mask: &mut Mediator<'_>,
+        record: &mut ScriptDbRecord,
+    ) -> Result<Value, DbFail> {
+        let at = self.state(index, mask).await?;
+        let engine = self.states[at].uri.engine;
+        record.engine = engine.as_str().to_string();
+        if is_sql(req) == (engine == DbEngine::Mongodb) {
+            return Err(DbCode::NotGranted.into());
+        }
+        if engine != DbEngine::Postgres {
+            // MySQL/MariaDB, SQL Server e MongoDB arrivano con i Task 8-10.
+            return Err(DbCode::NotGranted.into());
+        }
+        // Apertura alla prima operazione del permesso (o dopo una chiusura).
+        if self.states[at].conn.is_none() {
+            self.connects += 1;
+            if self.connects > MAX_SCRIPT_DB_CONNECTS {
+                return Err(DbCode::Limit.into());
+            }
+            let state = &self.states[at];
+            let (host, port) = state
+                .uri
+                .hosts
+                .first()
+                .cloned()
+                .ok_or(DbCode::InvalidSecret)?;
+            let target = resolve_checked(&host, port, &self.ctx.connect).await?;
+            let plan = target.tls_plan(state.uri.tls)?;
+            let conn = PgConn::open(&target, &state.uri, plan, &self.ctx.connect, until).await?;
+            self.states[at].conn = Some(Conn::Pg(conn));
+        }
+        let ctx = &self.ctx;
+        let state = &mut self.states[at];
+        let uri = &state.uri;
+        let Some(Conn::Pg(conn)) = state.conn.as_mut() else {
+            return Err(DbCode::Network.into());
+        };
+        conn.budget().reset();
+        match req {
+            DbRequest::Query {
+                sql,
+                params,
+                max_rows,
+            } => {
+                let max_rows = max_rows.map_or(DEFAULT_DB_ROWS, |n| n as usize);
+                let out = conn
+                    .query(sql, params, max_rows, MAX_DB_RESPONSE_BYTES)
+                    .await?;
+                record.rows = u32::try_from(out.rows.len()).ok();
+                record.truncated = out.truncated;
+                Ok(json!({
+                    "columns": out.columns,
+                    "rows": out.rows,
+                    "truncated": out.truncated,
+                }))
+            }
+            DbRequest::Execute { sql, params } => {
+                let (statement, converted) = conn.prepare(sql, params).await?;
+                write_audit(ctx, &state.name, uri, req.op(), record).await?;
+                self.writes += 1;
+                let affected = conn.execute(&statement, &converted).await?;
+                record.affected = i64::try_from(affected).ok();
+                Ok(json!({ "affected": affected }))
+            }
+            DbRequest::Batch { statements } => {
+                write_audit(ctx, &state.name, uri, req.op(), record).await?;
+                self.writes += 1;
+                let list: Vec<(&str, &[Value])> = statements
+                    .iter()
+                    .map(|s| (s.sql.as_str(), s.params.as_slice()))
+                    .collect();
+                let affected = conn.batch(&list).await?;
+                record.affected = i64::try_from(affected.iter().sum::<u64>()).ok();
+                Ok(json!({ "affected": affected }))
+            }
+            _ => Err(DbCode::NotGranted.into()),
+        }
+    }
+}
+
+/// La voce d'audit di una scrittura (§21), prima di eseguirla: non scritta
+/// → `audit` e la scrittura non parte.
+async fn write_audit(
+    ctx: &DbRunContext,
+    grant: &str,
+    uri: &DbUri,
+    op: &str,
+    record: &ScriptDbRecord,
+) -> Result<(), DbFail> {
+    let (host, port) = uri.hosts.first().cloned().unwrap_or_default();
+    let subject = audit::subject(
+        &ctx.script_name,
+        grant,
+        AuditTarget {
+            engine: uri.engine.as_str(),
+            host: &host,
+            port,
+            database: uri.database.as_deref().unwrap_or(""),
+        },
+        AuditWrite {
+            op,
+            verb: &record.verb,
+            sha: &record.sha,
+        },
+        &ctx.origin.audit_text(),
+    );
+    ctx.audit
+        .record(&ctx.tenant, &audit::user(&ctx.script_id), &subject)
+        .await
+        .map_err(|()| DbFail::code(DbCode::Audit))
+}
+
+impl Drop for DbMediator {
+    fn drop(&mut self) {
+        for state in &mut self.states {
+            if let Some(mut conn) = state.conn.take() {
+                conn.close();
+            }
+        }
+    }
 }

@@ -98,6 +98,9 @@ tokio-postgres = { workspace = true }
 postgres-types = { workspace = true }
 mysql_async = { workspace = true }
 tiberius = { workspace = true }
+# Adattatore TLS di PostgreSQL (P9): radici del sistema come i webhook.
+tokio-rustls = { workspace = true }
+rustls-native-certs = { workspace = true }
 
 [dev-dependencies]
 yggdrasil-server = { path = ".", features = ["test-fixtures"] }

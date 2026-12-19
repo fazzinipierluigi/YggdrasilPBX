@@ -22,8 +22,13 @@
 # `sh -c` POSIX: sul runner di GitHub /bin/sh è dash.
 #
 # Il certificato di prova (CA propria, SAN DNS db.yggdrasil.test, nessun IP)
-# sta in $POOL_DIR/tls e lo usa MySQL: serve a provare l'indirizzo letterale
-# con il nome TLS imposto.
+# sta in $POOL_DIR/tls e lo usano MySQL (indirizzo letterale con il nome TLS
+# imposto) e PostgreSQL (TLS facoltativo: verify-full, verify-ca e require
+# del Task 7; le connessioni in chiaro restano ammesse).
+#
+# Revisione dei container: un container con un'etichetta
+# org.yggdrasil.test-db-rev diversa da quella del motore (assente vale 1) si
+# ricrea al prossimo ensure. Si alza quando cambiano gli argomenti di avvio.
 set -euo pipefail
 
 # Deve coincidere con DEFAULT_DB_POOL_DIR di crates/yggdrasil-testkit/src/db.rs.
@@ -43,6 +48,14 @@ IMAGE_mariadb=mariadb:11.4
 IMAGE_mssql=mcr.microsoft.com/mssql/server:2022-CU27-ubuntu-22.04
 IMAGE_mongo=mongo:5.0.6
 
+# Revisioni per motore (vedi sopra): PostgreSQL 2 con il TLS.
+REV_postgres=2
+REV_mysql=1
+REV_mariadb=1
+REV_mssql=1
+REV_mongo=1
+REV_LABEL=org.yggdrasil.test-db-rev
+
 PORT_postgres=27201
 PORT_mysql=27202
 PORT_mariadb=27203
@@ -51,6 +64,7 @@ PORT_mongo=27205
 
 image_of() { eval "printf '%s' \"\$IMAGE_$1\""; }
 port_of() { eval "printf '%s' \"\$PORT_$1\""; }
+rev_of() { eval "printf '%s' \"\$REV_$1\""; }
 
 valid_engine() {
     case " $ENGINES " in
@@ -150,13 +164,19 @@ run_container() {
     local engine=$1 name=$PREFIX-$1 port image
     port=$(port_of "$engine")
     image=$(image_of "$engine")
-    local common=(-d --name "$name" --label "$LABEL" --restart unless-stopped)
+    local common=(-d --name "$name" --label "$LABEL" --label "$REV_LABEL=$(rev_of "$engine")"
+        --restart unless-stopped)
     case "$engine" in
         postgres)
+            # La chiave del server va copiata: PostgreSQL rifiuta una chiave
+            # leggibile da altri (quella del volume è 644).
+            make_tls
             docker run "${common[@]}" -p "127.0.0.1:$port:5432" \
                 --tmpfs /var/lib/postgresql/data:rw,size=1g --memory 512m \
+                -v "$POOL_DIR/tls:/tls:ro" \
                 -e POSTGRES_PASSWORD="$PASSWORD" \
-                "$image" -c fsync=off -c max_connections=200 >/dev/null
+                --entrypoint sh "$image" -c \
+                'cp /tls/server.key /tmp/server.key && chown postgres:postgres /tmp/server.key && chmod 600 /tmp/server.key && exec docker-entrypoint.sh postgres -c fsync=off -c max_connections=200 -c ssl=on -c ssl_cert_file=/tls/server.pem -c ssl_key_file=/tmp/server.key' >/dev/null
             ;;
         mysql)
             make_tls
@@ -199,6 +219,13 @@ running() {
     [ "$(docker inspect -f '{{.State.Running}}' "$PREFIX-$1" 2>/dev/null)" = true ]
 }
 
+# La revisione del container è quella del motore (etichetta assente = 1).
+current_rev() {
+    local rev
+    rev=$(docker inspect -f "{{index .Config.Labels \"$REV_LABEL\"}}" "$PREFIX-$1" 2>/dev/null || true)
+    [ "${rev:-1}" = "$(rev_of "$1")" ]
+}
+
 has_slot() {
     [ -s "$POOL_DIR/slots" ] && grep -q "^$1 " "$POOL_DIR/slots"
 }
@@ -217,7 +244,7 @@ set_slot() {
 
 ensure_one() {
     local engine=$1
-    if running "$engine" && has_slot "$engine"; then
+    if running "$engine" && has_slot "$engine" && current_rev "$engine"; then
         return 0
     fi
     docker rm -f "$PREFIX-$engine" >/dev/null 2>&1 || true

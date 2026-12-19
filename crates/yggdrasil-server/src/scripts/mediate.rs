@@ -40,7 +40,7 @@ use yggdrasil_heimdall::ports::SecretPort;
 use yggdrasil_heimdall::runs::ScriptHttpRecord;
 use yggdrasil_heimdall::scripts::Script;
 use yggdrasil_sandbox::proto::HttpResponse;
-use yggdrasil_vault::SecretValue;
+use yggdrasil_vault::{SecretKind, SecretValue};
 use yggdrasil_wire::flow::HttpMethod;
 use yggdrasil_wire::scripts::{CredentialGrant, CredentialMode, NetworkGrant, Scheme};
 use zeroize::Zeroizing;
@@ -145,6 +145,24 @@ impl<'a> Mediator<'a> {
     /// contenuta in un'altra non lascia scoperto il resto della più lunga.
     pub(crate) fn mask(&self, text: &str) -> String {
         mask_secrets(text, self.resolved.iter().map(|(_, secret)| secret))
+    }
+
+    /// Aggiunge `value` alla maschera della corsa (P6 del piano dei
+    /// database): stringa di connessione, password (com'è e
+    /// percent-decodificata) e utente di ogni permesso di database usato. Un
+    /// valore vuoto o già presente non si aggiunge.
+    pub(crate) fn add_masked(&mut self, value: Zeroizing<String>) {
+        if value.is_empty() || self.resolved.iter().any(|(_, s)| *s.value == *value) {
+            return;
+        }
+        self.resolved.push((
+            String::new(),
+            SecretValue {
+                kind: SecretKind::Database,
+                username: None,
+                value,
+            },
+        ));
     }
 
     /// Media la richiesta (vedi il commento del modulo). `remaining` è il

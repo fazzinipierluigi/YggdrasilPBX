@@ -674,7 +674,11 @@ fn same_host(a: &str, b: &str) -> bool {
 /// Ogni host della stringa, con la sua porta, sta fra gli `hosts` del
 /// permesso e in `network` con lo schema del motore; e ogni host del
 /// permesso ha in `network` lo schema del motore.
-fn db_hosts_covered(grant: &DatabaseGrant, parsed: &uri::DbUri, network: &[NetworkGrant]) -> bool {
+pub(crate) fn db_hosts_covered(
+    grant: &DatabaseGrant,
+    parsed: &uri::DbUri,
+    network: &[NetworkGrant],
+) -> bool {
     let scheme = parsed.engine.scheme();
     let in_network = |host: &str, port: Option<u16>| {
         network.iter().any(|rule| {

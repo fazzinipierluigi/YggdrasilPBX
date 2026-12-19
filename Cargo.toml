@@ -199,6 +199,11 @@ mysql_async = { version = "0.37.1", default-features = false, features = ["minim
 # (`date`, `time`, `datetime2`, `datetimeoffset`); `rustls`: TLS con le
 # radici del sistema (rustls-native-certs); niente `winauth` né native-tls.
 tiberius = { version = "0.13.0", default-features = false, features = ["tds73", "rustls"] }
+# Adattatore TLS di PostgreSQL (P9, Task 7): `tokio-rustls` sopra il rustls del
+# server e le radici del sistema come i webhook (`rustls-native-certs`). Stesse
+# versioni già nel Cargo.lock (via reqwest e tiberius): nessun crate nuovo.
+tokio-rustls = { version = "0.26.5", default-features = false }
+rustls-native-certs = "0.8.4"
 
 # Build di sviluppo e test: solo le tabelle delle righe (backtrace con file e
 # riga) per i crate del workspace, nessun debuginfo per le dipendenze. Con il

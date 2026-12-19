@@ -143,6 +143,7 @@ fn port(shared: &ScriptsShared, script: &Script) -> ServerScripts {
         webhooks: webhooks(),
         approvals: Arc::new(AllApproved),
         timezone: "Europe/Rome".to_string(),
+        audit: Arc::new(crate::script_port::NoDbAudit),
     }
 }
 

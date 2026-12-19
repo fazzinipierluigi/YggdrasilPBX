@@ -207,6 +207,7 @@ fn port(shared: &ScriptsShared, script: &Script, approvals: Arc<FakeApprovals>) 
         webhooks: WebhooksShared::default(),
         approvals,
         timezone: "Europe/Rome".to_string(),
+        audit: Arc::new(crate::script_port::NoDbAudit),
     }
 }
 
