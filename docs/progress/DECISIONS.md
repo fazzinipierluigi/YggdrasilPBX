@@ -670,3 +670,51 @@
   lista ammessa (ogni programma di sistema richiederebbe un elenco proprio); risolvere i
   percorsi per nome dentro il lanciatore (finestra TOCTOU: P5); scrivere le approvazioni nel
   database del tenant (il tenant potrebbe falsificarle).
+
+### Pezzo 5 — Python (addendum ad ADR-0008, 2026-12-19)
+
+- **Stato**: DECISA (Fase 5, pezzo 5). Spec: `docs/superpowers/specs/2026-12-19-phase5-python-design.md`
+  (§8, Ruling 1-16 della §28); piano: `docs/superpowers/plans/2026-12-19-phase5-python.md`. I tre
+  punti di sicurezza della §29 sono **confermati dall'utente** (2026-12-19).
+- **Contesto**: ADR-0002 prevede Python con RustPython in `muspell`; la scomposizione chiede di
+  misurare avvio e dimensione. La prova della §6 della spec (musl, libreria ridotta) dà 7,5 ms
+  per l'interprete pronto, 25-27 ms fino a `main(vars)` con `json`, `re`, `datetime`, `hashlib`,
+  `base64` importati, +31,8 MB sul binario e +10,1 MB compressi nel tarball (+12,6 %).
+- **Decisione**:
+  - RustPython 0.6.0 nello **stesso binario** `muspell`, un interprete per processo, nessun pool;
+    tempo del passo uguale a JavaScript.
+  - Feature minime: `rustpython-vm` con `compiler` e `importlib`, `rustpython-stdlib` con
+    `compiler`; **senza** `host_env` (niente `os`, `posix`, `socket`, `_ctypes`, `FileIO`,
+    `_signal`), `threading`, `stdio`, `jit`, `freeze-stdlib`, `encodings`, `ssl`, `sqlite`. Il
+    `Cargo.lock` segue quello pubblicato di RustPython 0.6.0 (`rustpython-ruff_*` 0.16.5, un solo
+    `malachite-*` 0.12.0): una risoluzione fresca non compila.
+  - Libreria standard: elenco chiuso di 14 moduli ammessi agli script, sorgenti congelati
+    vendorizzati in `muspell/pylib/` con `MANIFEST` e licenza PSF; moduli nativi registrati per
+    nome; nessun percorso di ricerca su disco.
+  - **Interprete costruito dopo Landlock e prima di seccomp** (decisione dell'utente, punto 2):
+    la costruzione fa `getcwd`, `stat` e `open` di file guida, `import time` prova
+    `/etc/localtime`; Landlock nega le aperture, quindi l'ora degli script è UTC. Nessuna riga
+    dello script è codice prima del filtro.
+  - Filtro `run` **invariato**: le funzioni che chiedono altre chiamate (`time.sleep`,
+    `time.get_clock_info`) sono tolte; tolti anche `print`, `input`, `open`, `help`,
+    `breakpoint`, `exit`, `quit` (stdout è il protocollo).
+  - L'elenco degli `import` è una **comodità, non una barriera** (decisione dell'utente, punto 3):
+    per introspezione lo script raggiunge i moduli integrati già caricati, cioè solo codice già
+    nel binario.
+  - Memoria: allocatore con tetto a `heap_mb` (64 MiB) nel solo modo Python; `MemoryError` e
+    l'`abort` con «memory allocation» diventano `memory`. Tempo: nessuna interruzione interna,
+    il server uccide il gruppo allo scadere (`timeout`).
+  - Linguaggio scelto alla creazione e immutabile: l'approvazione `exec` resta legata ai byte
+    del codice.
+- **Decisione dell'utente (punto 1): superficie più grande accettata come per JavaScript.**
+  RustPython ha parti `unsafe` ed è meno provato di QuickJS; bytecode costruito a mano
+  (`marshal`, `compile`) in un interprete difettoso darebbe codice nativo dentro il processo, che
+  resta chiuso da Landlock e seccomp (nessun file, socket, `execve`, memoria eseguibile, `write`
+  solo su 0-2) con le cornici validate dal server come da un nemico.
+- **Conseguenze**: `muspell` passa da 2 a ~33 MiB (budget 36 MiB, controllato dalla build della
+  release); +~1 minuto di compilazione release; +0,2 ms di caricamento anche per i passi
+  JavaScript.
+- **Scartate**: binario separato `muspell-py`; libreria standard completa (+6 MB compressi);
+  CPython incorporato (estensioni C, libpython); filtro allargato a `nanosleep`, `clock_getres`,
+  `getcwd`, `newfstatat` o `open`; interruzione con `SIGALRM` (nessun gancio sicuro in
+  RustPython, thread vietati).

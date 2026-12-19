@@ -10,7 +10,7 @@ ADR-0002 e ADR-0008 con l'addendum «Pezzo 4b» (`docs/progress/DECISIONS.md`), 
 L'utente ha chiesto di andare avanti senza domande: le scelte che le fonti non fissano sono del
 redattore, segnate **[scelta nostra]** e raccolte in fondo (§28) nel formato
 `N. Ruling: <cosa> — <perché> — <costo se sbagliato>`. Le scelte che toccano la sicurezza sono
-ripetute nella §29 perché l'utente le confermi; il lavoro non le aspetta.
+ripetute nella §29, confermate dall'utente il 2026-12-19.
 
 Il pezzo **non** cambia il protocollo, il filtro seccomp, la mediazione di rete e segreti né
 `ExecGrant`: aggiunge un secondo interprete dietro lo stesso contratto. Riepilogo:
@@ -196,10 +196,12 @@ processo termina con `abort` (SIGABRT): §11.5.
 
 ## 8. ADR-0008, addendum «Pezzo 5 — Python»
 
-Testo da aggiungere a `docs/progress/DECISIONS.md` nel primo task del piano.
+Testo aggiunto a `docs/progress/DECISIONS.md` il 2026-12-19, con le decisioni dell'utente della §29.
 
-- **Stato**: DECISA (2026-12-19, Fase 5, pezzo 5; scelte del progettista, punti da confermare
-  nella §29 della spec).
+- **Stato**: DECISA (2026-12-19, Fase 5, pezzo 5; scelte del progettista; i tre punti di
+  sicurezza della §29 confermati dall'utente il 2026-12-19: superficie di RustPython accettata
+  come per JavaScript, interprete costruito dopo Landlock e prima di seccomp con l'ora in UTC,
+  elenco degli `import` come comodità e non come barriera).
 - **Contesto**: ADR-0002 prevede Python con RustPython in `muspell`; la scomposizione chiede di
   misurare avvio e dimensione. La prova (§6) dà 25-27 ms fino a `main` e +10 MB nel tarball.
 - **Decisione**:
@@ -859,23 +861,28 @@ Input che più probabilmente fanno male:
     — il budget non resta un'annotazione; i sorgenti congelati sono della libreria di CPython —
     costo: un file in più nel tarball e una soglia da alzare a mano per crescere.
 
-## 29. Decisioni di sicurezza da confermare (il lavoro procede con le scelte indicate)
+## 29. Decisioni di sicurezza confermate dall'utente (2026-12-19)
 
-1. **Superficie del codice non fidato più grande** (ADR-0008, addendum): RustPython è scritto in
-   Rust ma ha parti `unsafe` ed è meno provato di QuickJS; `marshal`, `compile` e gli oggetti
-   codice permettono bytecode costruito a mano, che in un interprete con un errore di memoria
-   darebbe codice nativo dentro il processo. Scelta: si accetta, perché la barriera è Landlock
-   più seccomp (nessun file, nessun socket, nessun `execve`, nessuna memoria eseguibile, `write`
-   solo su 0-2) e le cornici sono validate dal server come da un nemico. Alternativa: non offrire
-   Python, oppure togliere `marshal` e la costruzione di `CodeType` (riduce, non chiude).
-2. **Interprete costruito prima del filtro seccomp** (§10.2, Ruling 5): `getpath` di RustPython
-   fa `getcwd`, `stat` e `open` di file guida mentre Landlock è già attivo (aperture negate,
-   `stat` no). Nessuna riga dello script è codice in quel momento. Alternativa: aggiungere
-   `getcwd` e `newfstatat` al filtro (rifiutata: `newfstatat` fu tolto apposta nel pezzo 4a) o
-   modificare RustPython.
-3. **Elenco degli `import` non è una barriera** (§13.3): per introspezione lo script arriva ai
-   moduli integrati già caricati (`sys`, `marshal`, `gc`, `_io` senza `FileIO`). Scelta: si
-   documenta come per il prelude di JavaScript; la prova f5e caso 9 lo verifica.
+L'utente ha confermato i tre punti con l'opzione raccomandata. Sono vincolanti per il piano e
+entrano nell'addendum «Pezzo 5» di ADR-0008 (§8).
+
+1. **Superficie del codice non fidato più grande, come per JavaScript**: RustPython (+31,8 MB al
+   binario, +12,6 % al tarball) è scritto in Rust ma ha parti `unsafe` ed è meno provato di
+   QuickJS; `marshal`, `compile` e gli oggetti codice permettono bytecode costruito a mano, che in
+   un interprete con un errore di memoria darebbe codice nativo dentro il processo. **Accettato**:
+   la barriera è Landlock più seccomp (nessun file, nessun socket, nessun `execve`, nessuna
+   memoria eseguibile, `write` solo su 0-2) e le cornici sono validate dal server come da un
+   nemico. Scartate: niente Python; togliere `marshal` e la costruzione di `CodeType` (riduce, non
+   chiude).
+2. **Interprete costruito dopo Landlock e prima del filtro seccomp** (§10.2, Ruling 5): `getpath`
+   di RustPython fa `getcwd`, `stat` e `open` di file guida e `time` prova `/etc/localtime`
+   mentre Landlock è già attivo (aperture negate, `stat` no). **Accettato**: nessuna riga dello
+   script è codice prima del filtro; l'ora degli script è UTC. Scartate: aggiungere `getcwd` e
+   `newfstatat` al filtro (`newfstatat` fu tolto apposta nel pezzo 4a); modificare RustPython.
+3. **L'elenco degli `import` è una comodità, non una barriera** (§13.3): per introspezione lo
+   script arriva ai moduli integrati già caricati (`sys`, `marshal`, `gc`, `_io` senza `FileIO`),
+   cioè solo a codice già nel binario, senza file né sistema. **Accettato**, come per il prelude
+   di JavaScript; la prova f5e caso 9 lo verifica.
 
 ## 30. Lasciato a chi costruisce
 
