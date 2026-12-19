@@ -7,8 +7,8 @@ binario `muspell`, un interprete per processo costruito dopo Landlock e prima di
 `log`/`http`/`exec`/`vars` di JavaScript; linguaggio scelto alla creazione e immutabile, visibile nel
 pannello, nella TUI, nella v1 e nell'approvazione `exec`; licenze LGPL-3.0 (malachite), GPL-3.0 e
 `THIRD-PARTY.md` nel tarball; prova f5e. `muspell` 32,17 MiB (budget 36), `ready` p95 28,5-28,9 ms
-sulla release; f5e 608 OK su debian-12 e 611 su alpine-3.22. Suite `--all` ALL_TODO; giri completi
-con tutte le sezioni: debian-12 DEB_TODO, alpine-3.22 ALP_TODO.
+sulla release; f5e 608 OK su debian-12 e 611 su alpine-3.22. Suite `--all` 6034 passati, 2 saltati; giri completi
+con tutte le sezioni: debian-12 7823 OK (al terzo giro: i primi due si erano fermati su controlli di telefonia instabili, il numero del chiamante dal trunk e la coda rimessa da AstDB), alpine-3.22 7824 OK.
 **Prossima azione: Fase 5, pezzo 6 — driver dei database.** Finito il pezzo 6 la Fase 5 è chiusa e
 si fa **una pausa per sentire l'utente**, come da sua richiesta. Prima: pezzi 1-3 chiusi il
 2026-12-17, 4a il 2026-12-18, 4b e 5 il 2026-12-19)

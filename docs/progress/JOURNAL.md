@@ -5882,7 +5882,7 @@ note. Prossima azione: **Fase 5, in attesa dell'utente**, e la prova visiva sopr
   MiB); tarball 100 462 705 B; avvio fino a `ready` al 95° percentile **28,5-28,9 ms** sul binario
   musl della release (driver proprio, 100 corse, budget 40 ms); prima cornice `http` 35,2 ms in
   sviluppo. Prove: f5e **608 verifiche OK su debian-12 e 611 su alpine-3.22**, 0 FALLITO; suite
-  `--all` ALL_TODO; giri completi con tutte le sezioni: debian-12 DEB_TODO, alpine-3.22 ALP_TODO.
+  `--all` 6034 passati, 2 saltati; giri completi con tutte le sezioni: debian-12 7823 OK (al terzo giro: i primi due si erano fermati su controlli di telefonia instabili, il numero del chiamante dal trunk e la coda rimessa da AstDB), alpine-3.22 7824 OK.
 - **Backlog della Fase 11:**
   - un `__del__` che lancia un'eccezione fa andare in panico `muspell` (`rustpython-vm` 0.6.0,
     `vm/mod.rs:1656`): il passo finisce in `script`/crash, sempre isolato;

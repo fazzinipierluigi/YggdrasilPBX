@@ -268,8 +268,8 @@
 - Modify: `crates/yggdrasil-server/src/services/scripts.rs` (`check` per linguaggio, messaggio di `PATCH` con `language`, audit `script.create` col linguaggio), `crates/yggdrasil-server/src/flows/script_port.rs` (`init.language` dallo script, `ScriptRecord.language`, P10), `crates/yggdrasil-server/src/api_v1/scripts.rs` (enum e descrizione OpenAPI, 422 per `language` sconosciuto), `crates/yggdrasil-server/src/{ui_scripts.rs,ui_platform_scripts.rs,tui_channel/scripts.rs}` (solo il campo, se serve)
 - Test: `crates/yggdrasil-server/tests/it/script_python.rs`
 
-- [ ] **Step 0: Unione di B** in A (`git merge` locale di `feat/phase5-python-b` se B lavora su un branch proprio, o dei commit di B), giro dei test di UI e TUI dei Task 6-7, rimozione del worktree B.
-- [ ] **Step 1: Test** (Mongo del pool, `muspell` vero, server HTTP di prova locale):
+- [x] **Step 0: Unione di B** in A (`git merge` locale di `feat/phase5-python-b` se B lavora su un branch proprio, o dei commit di B), giro dei test di UI e TUI dei Task 6-7, rimozione del worktree B.
+- [x] **Step 1: Test** (Mongo del pool, `muspell` vero, server HTTP di prova locale):
   - `create_python_script` (201, `language: "python"`, audit con il linguaggio); `unknown_language_is_422`; `patch_language_is_422` (messaggio dei Valori);
   - `check_python_ok_and_syntax_error` (200; 422 «riga R, colonna C: errore di sintassi.»; codice JavaScript dichiarato Python → 422);
   - `python_step_runs_with_python_init` (corsa di un passo con uno script Python: `result`, registro con `language: python`);
@@ -279,11 +279,11 @@
   - `mixed_languages_share_limiter` (9 corse dello stesso tenant, metà Python e metà JavaScript: la nona attende);
   - `approval_not_shared_across_scripts_with_same_code` (Review Focus 6);
   - `sandbox_view_lists_python_modules`; OpenAPI: `openapi_script_language_enum`.
-- [ ] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server script_python`. Atteso: FAIL.
-- [ ] **Step 3: Implementare**; togliere il 422 provvisorio del Task 2.
-- [ ] **Step 4: Eseguire e vedere passare.** Lo stesso comando, più `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server scripts_ script_port api_v1_scripts openapi`. Atteso: PASS.
+- [x] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server script_python`. Atteso: FAIL.
+- [x] **Step 3: Implementare**; togliere il 422 provvisorio del Task 2.
+- [x] **Step 4: Eseguire e vedere passare.** Lo stesso comando, più `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server scripts_ script_port api_v1_scripts openapi`. Atteso: PASS.
 - [x] **Step 5: fmt e clippy puliti**
-- [ ] **Step 6: Commit.** `feat: script Python nel server, nella v1 e nel registro`
+- [x] **Step 6: Commit.** `feat: script Python nel server, nella v1 e nel registro`
 
 ### Task 9: Distribuzione: budget e licenza (B, dopo il Task 7)
 
@@ -300,11 +300,11 @@
 **Files:**
 - Modify: `packaging/test/in-container-test.sh` (sezione `f5e`, `[f5e]=16c` nelle dipendenze, `f5e` in `known` e nel commento di testa con l'elenco delle sezioni), `packaging/test/sipp/whreceiver.py` (percorsi `/f5e/*`), `packaging/install-test.sh` (`f5d-exec-pulizia` con prefisso, P12)
 
-- [ ] **Step 1: Ricognizione.** Rileggere la f5d (aiuti `f5d_v`, `f5d_422`, `v_get`, `f5d_id`, chiamate al DID, lettura del registro e del giornale, installazione di `f5d-prog`, approvazione con `platform_cookie`, pulizia). Scegliere interni, DID e porte liberi (P12) e scriverli nel commento di testa della f5e.
-- [ ] **Step 2: Scrivere i casi 1-17** della §26.2 della spec con gli aiuti condivisi; per il caso 13 la funzione d'installazione di `f5d-prog` resa riusabile; il caso 14 legge la durata dei passi dal registro e stampa mediana e massimo.
-- [ ] **Step 3: `bash -n packaging/test/in-container-test.sh`**, `python3 -m py_compile packaging/test/sipp/whreceiver.py`; `shellcheck` non installato, annotato.
-- [ ] **Step 4: Prova.** Tarball ricostruito come nei Global Constraints, poi `E2E_SECTIONS=f5e` su debian-12 e, finita quella, su alpine-3.22. Poi `E2E_SECTIONS=f5d,f5e` su debian-12 (la f5d non cambia, la pulizia condivisa sì). Atteso: 0 FALLITO.
-- [ ] **Step 5: Commit.** `test(e2e): sezione f5e per gli script Python`
+- [x] **Step 1: Ricognizione.** Rileggere la f5d (aiuti `f5d_v`, `f5d_422`, `v_get`, `f5d_id`, chiamate al DID, lettura del registro e del giornale, installazione di `f5d-prog`, approvazione con `platform_cookie`, pulizia). Scegliere interni, DID e porte liberi (P12) e scriverli nel commento di testa della f5e.
+- [x] **Step 2: Scrivere i casi 1-17** della §26.2 della spec con gli aiuti condivisi; per il caso 13 la funzione d'installazione di `f5d-prog` resa riusabile; il caso 14 legge la durata dei passi dal registro e stampa mediana e massimo.
+- [x] **Step 3: `bash -n packaging/test/in-container-test.sh`**, `python3 -m py_compile packaging/test/sipp/whreceiver.py`; `shellcheck` non installato, annotato.
+- [x] **Step 4: Prova.** Tarball ricostruito come nei Global Constraints, poi `E2E_SECTIONS=f5e` su debian-12 e, finita quella, su alpine-3.22. Poi `E2E_SECTIONS=f5d,f5e` su debian-12 (la f5d non cambia, la pulizia condivisa sì). Atteso: 0 FALLITO.
+- [x] **Step 5: Commit.** `test(e2e): sezione f5e per gli script Python`
 
 ### Task 11: Suite completa, documenti, merge (da solo, ultimo)
 
