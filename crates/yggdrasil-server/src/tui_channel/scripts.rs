@@ -36,8 +36,14 @@ pub(super) async fn run(op: Op, t: String) -> Result<Value, ManageError> {
             json((b.ui_script_update)(t, id, payload(&patch)?).await)
         }
         Op::ScriptDelete { id } => json((b.ui_script_delete)(t, id).await),
-        // La TUI non porta ancora il linguaggio (Task 7): JavaScript.
-        Op::ScriptCheck { code } => json((b.ui_script_check)(t, code, None).await),
+        Op::ScriptCheck { code, language } => json(
+            (b.ui_script_check)(
+                t,
+                code,
+                Some(yggdrasil_ui::scripts::language_code(language).to_string()),
+            )
+            .await,
+        ),
         // Lo stato dell'isolamento delle scelte del passo, con la stessa
         // guardia (`Scripts: Elenco`) di `GET /api/v1/scripts/sandbox`.
         Op::ScriptSandbox => json(

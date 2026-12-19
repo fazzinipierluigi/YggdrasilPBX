@@ -675,7 +675,10 @@ fn check_key_verifies_the_saved_code() {
     let mut app = detail_open(level(AccessLevel::Scrittura), true);
     let actions = press(&mut app, KeyCode::Char('v'));
     assert!(
-        ops(&actions).contains(&Op::ScriptCheck { code: CODE.into() }),
+        ops(&actions).contains(&Op::ScriptCheck {
+            code: CODE.into(),
+            language: Default::default()
+        }),
         "{actions:?}"
     );
     reply(

@@ -288,6 +288,9 @@ fn detail_lines(detail: &ExecApprovalDetail) -> Vec<Line<'static>> {
     lines.push(Line::styled(texts::HASH_NOTE, muted_style()));
     lines.push(Line::raw(""));
     lines.push(heading(texts::SECTION_CODE));
+    if let Some(language) = texts::language_label(detail) {
+        lines.push(item(yggdrasil_ui::scripts::COL_LANGUAGE, language));
+    }
     match &detail.code {
         Some(code) if detail.code_current => lines.extend(code_lines(code)),
         _ => {

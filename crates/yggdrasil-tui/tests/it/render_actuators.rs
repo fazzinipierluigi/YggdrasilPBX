@@ -75,7 +75,7 @@ fn branch(then: Vec<Step>, else_: Vec<Step>) -> Step {
 }
 
 /// 0 `http` con un `on_error`, 1 `if` con un passo in «Allora», 2 `hangup`.
-fn sample_steps() -> Vec<Step> {
+pub(crate) fn sample_steps() -> Vec<Step> {
     vec![
         http(vec![Step::Hangup]),
         branch(vec![Step::Wait(WaitStep { seconds: 2 })], Vec::new()),
@@ -138,7 +138,7 @@ fn reply(app: &mut App, fetch: Fetch, value: Value) -> Vec<Action> {
 }
 
 /// La scheda dell'attuatore 600 aperta, con i passi `steps`.
-fn detail_open(access: AccessLevel, steps: Vec<Step>) -> App {
+pub(crate) fn detail_open(access: AccessLevel, steps: Vec<Step>) -> App {
     let mut app = tenant(level(access));
     open(&mut app, texts::TITLE);
     reply(&mut app, Fetch::List, to_json(&page()));
@@ -713,7 +713,7 @@ fn in_use_error_lists_its_users() {
     assert!(app.overlays.is_empty());
 }
 
-fn run_row(id: &str, outcome: &str) -> RunRow {
+pub(crate) fn run_row(id: &str, outcome: &str) -> RunRow {
     RunRow {
         id: id.to_string(),
         started_at: 1_800_000_000,
@@ -871,7 +871,7 @@ fn run_detail_with_personal_data_shows_url_and_bodies() {
 
 /// Un'esecuzione fallita sul passo `1.then.0`, come la manda il server:
 /// URL, corpo e valori solo con `personal_data`.
-fn run_detail(personal_data: bool) -> FlowRunDetail {
+pub(crate) fn run_detail(personal_data: bool) -> FlowRunDetail {
     let shown = |value: &str| personal_data.then(|| value.to_string());
     FlowRunDetail {
         summary: FlowRunSummary {
