@@ -1,15 +1,14 @@
 # STATE
 
-Aggiornato: 2026-12-18 (Fase 5 in corso: **pezzo 4a — `muspell`, isolamento e JavaScript chiuso** e
-in `develop`: passo `script` negli attuatori e negli instradamenti dinamici, script JavaScript
-(QuickJS-NG) come entità del tenant, un processo `muspell` statico per passo isolato con
-`no_new_privs`, rlimit, Landlock senza regole e seccomp a elenco (ADR-0008), rete mediata dal server
-con credenziali per riferimento e risposte mascherate, sonda fail-closed, limitatore 32/8, controllo
-19, modulo `Scripts` (seed 18, 28 moduli, 24 concedibili), 7 rotte v1, pagina e schermata TUI, prova
-f5d. Giri completi verdi con tutte le sezioni: 7553 verifiche su debian-12 e 7554 su alpine-3.22;
-suite della workspace 5774 test verdi (2 saltati). **Prossima azione: Fase 5, pezzo 4b —
-`ExecGrant`** (programmi esterni approvati dall'amministratore della piattaforma; la spec del pezzo 4
-lo copre già). Prima: pezzi 1-3 chiusi il 2026-12-17)
+Aggiornato: 2026-12-19 (Fase 5 in corso: **pezzo 4b — `ExecGrant` chiuso** sul branch
+`feat/phase5-exec-grant`: gli script lanciano programmi esterni con `exec.run(nome, args, { stdin })`
+solo se l'amministratore della piattaforma ha approvato la richiesta per quel codice (percorso, regole
+degli argomenti, `read_paths`), in un lanciatore `muspell exec` isolato (Landlock di sola esecuzione e
+lettura, seccomp a lista negata con `EPERM`, rlimit, niente rete né file scrivibili); raccolta
+`script_exec_approvals` nel database di controllo, 5 rotte v1 della piattaforma, pagina e schermata
+«Approvazioni degli script», controllo 19 esteso, prova f5d casi 23-34. Suite `--all` 5952 test verdi
+(2 saltati); giro completo su debian-12 7628 verifiche OK, 0 FALLITO; alpine-3.22 7629 verifiche OK, 0 FALLITO al secondo giro (il primo si era fermato su un controllo di telefonia instabile, il PAI dell'INVITE del trunk con registrazione, codice non toccato dal pezzo).
+**Prossima azione: Fase 5, pezzo 5 — Python.** Prima: pezzi 1-3 chiusi il 2026-12-17, 4a il 2026-12-18)
 
 ## Fase corrente
 Fase 5 — Instradamento dinamico e Attuatori: **in corso** (scomposizione in
@@ -24,7 +23,11 @@ del 2026-12-17, «Fase 5, pezzo 2»). Pezzo 3 (instradamento dinamico; spec
 2026-12-17, «Fase 5, pezzo 3»). Pezzo 4a (`muspell`, isolamento e JavaScript; spec
 `docs/superpowers/specs/2026-12-17-phase5-muspell-js-design.md`, piano
 `docs/superpowers/plans/2026-12-17-phase5-muspell-js.md`, ADR-0008) chiuso e in `develop` (JOURNAL
-del 2026-12-18, «Fase 5, pezzo 4a»). Restano 4b (`ExecGrant`), 5 (Python) e 6 (driver dei database).
+del 2026-12-18, «Fase 5, pezzo 4a»). Pezzo 4b (`ExecGrant`; spec
+`docs/superpowers/specs/2026-12-17-phase5-muspell-js-design.md`, §16 e §31, piano
+`docs/superpowers/plans/2026-12-18-phase5-exec-grant.md`, addendum «Pezzo 4b» dell'ADR-0008) chiuso
+sul branch `feat/phase5-exec-grant` (JOURNAL del 2026-12-19, «Fase 5, pezzo 4b»). Restano 5 (Python)
+e 6 (driver dei database).
 
 Fase 4 — API/WebSocket/Web CTI: **in corso** (scomposizione in
 `docs/superpowers/specs/2026-12-08-phase4-decomposition.md`). Pezzo 7a (configurazione del

@@ -402,6 +402,11 @@ pub(super) async fn run(op: Op, t: String) -> Result<Value, ManageError> {
         | Op::DynamicRouteDelete { .. }
         | Op::DynamicRouteRunsList { .. }
         | Op::DynamicRouteRunGet { .. }) => super::dynamic_routes::run(op, t).await,
+        op @ (Op::PlatformScriptApprovals { .. }
+        | Op::PlatformScriptApproval { .. }
+        | Op::PlatformScriptApprove { .. }
+        | Op::PlatformScriptRefuse { .. }
+        | Op::PlatformScriptRevoke { .. }) => super::script_approvals::run(op).await,
         op @ (Op::ScriptsList { .. }
         | Op::ScriptGet { .. }
         | Op::ScriptCreate { .. }

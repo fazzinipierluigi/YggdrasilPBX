@@ -26,6 +26,7 @@ use super::script_port::{ServerScripts, TenantScripts};
 use super::{FlowsContext, Sessions};
 use crate::call_services::ServicesAri;
 use crate::contacts::lookup::lookup_name_in;
+use crate::scripts::exec::ControlApprovals;
 use jiff::Zoned;
 use jiff::tz::TimeZone;
 use mongodb::Database;
@@ -320,6 +321,10 @@ async fn session(
                         slug: slug.as_str().to_string(),
                     }),
                     webhooks: context.webhooks.clone(),
+                    approvals: Arc::new(ControlApprovals {
+                        control: context.mongo.control(),
+                    }),
+                    timezone: tenant_zone_name(&db, &slug).await,
                 })
             } else {
                 Box::new(UnavailableScripts)
@@ -527,6 +532,12 @@ async fn predefined(
 
 /// Fuso del tenant; uno non valido o illeggibile vale [`DEFAULT_TIMEZONE`].
 async fn tenant_zone(db: &Database, slug: &TenantSlug) -> TimeZone {
+    TimeZone::get(&tenant_zone_name(db, slug).await).unwrap_or(TimeZone::UTC)
+}
+
+/// Nome IANA del fuso del tenant se `TimeZone::get` lo accetta, altrimenti
+/// [`DEFAULT_TIMEZONE`] (P18: `TZ` dei programmi `exec`).
+async fn tenant_zone_name(db: &Database, slug: &TenantSlug) -> String {
     let name = match get_settings(db).await {
         Ok(settings) => settings.timezone,
         Err(error) => {
@@ -537,9 +548,11 @@ async fn tenant_zone(db: &Database, slug: &TenantSlug) -> TimeZone {
             DEFAULT_TIMEZONE.to_string()
         }
     };
-    TimeZone::get(&name)
-        .or_else(|_| TimeZone::get(DEFAULT_TIMEZONE))
-        .unwrap_or(TimeZone::UTC)
+    if TimeZone::get(&name).is_ok() {
+        name
+    } else {
+        DEFAULT_TIMEZONE.to_string()
+    }
 }
 
 /// Azzera la rete di sicurezza e manda il canale a `err` del suo context;

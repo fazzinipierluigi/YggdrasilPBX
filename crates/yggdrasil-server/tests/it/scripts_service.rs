@@ -564,10 +564,10 @@ async fn dedicated_422_messages() {
     let net = json!([{"host": "crm.example.com", "scheme": "https"}]);
     let cases: Vec<(Value, &str, &str)> = vec![
         (
-            json!({"exec": [{"name": "a", "path": "/usr/bin/true", "args": [],
+            json!({"exec": [{"name": "a", "path": "/tmp/true", "args": [],
                              "reason": "prova"}]}),
             "exec",
-            "disponibile con il pezzo 4b",
+            "Alcune richieste",
         ),
         (
             json!({"network": [{"host": "*.example.com", "scheme": "https"}]}),
@@ -642,7 +642,7 @@ async fn dedicated_422_messages() {
     let (field, message) = message_of(
         sx.update(
             &ok.id,
-            json!({"exec": [{"name": "a", "path": "/usr/bin/true",
+            json!({"exec": [{"name": "a", "path": "/tmp/true",
                                             "args": [], "reason": "prova"}]}),
             true,
         )
@@ -650,7 +650,7 @@ async fn dedicated_422_messages() {
         .unwrap_err(),
     );
     assert_eq!(field, "exec");
-    assert!(message.contains("disponibile con il pezzo 4b"), "{message}");
+    assert!(message.contains("Alcune richieste"), "{message}");
     // Un host tolto mentre una credenziale lo cita: 422 su `credentials`.
     let with = sx
         .create(
@@ -951,4 +951,301 @@ async fn runs_script_entry_masked_without_personal_data() {
         .await
         .unwrap();
     assert_full(&full.steps[0]);
+}
+
+// ---------------------------------------------------------------------------
+// Richieste `exec` (pezzo 4b, P9, P19, P20)
+// ---------------------------------------------------------------------------
+
+fn exec_body(name: &str, path: &str, args: Value) -> Value {
+    json!({"name": "apri", "code": CODE, "exec": [
+        {"name": name, "path": path, "args": args, "reason": "apre il varco"}
+    ]})
+}
+
+fn prog() -> Value {
+    exec_body("prog", "/usr/bin/echo", json!([{"literal": "--varco"}]))
+}
+
+async fn control_records(
+    sx: &Sx,
+    script: &str,
+) -> Vec<yggdrasil_heimdall::exec_approvals::ExecApproval> {
+    use futures::TryStreamExt;
+    sx.state
+        .mongo
+        .control()
+        .collection::<yggdrasil_heimdall::exec_approvals::ExecApproval>(
+            yggdrasil_heimdall::exec_approvals::SCRIPT_EXEC_APPROVALS,
+        )
+        .find(doc! { "script_id": script })
+        .sort(doc! { "_id": 1 })
+        .await
+        .unwrap()
+        .try_collect()
+        .await
+        .unwrap()
+}
+
+async fn decide(
+    sx: &Sx,
+    record: &yggdrasil_heimdall::exec_approvals::ExecApproval,
+    to: yggdrasil_wire::scripts::ApprovalStatus,
+    note: Option<&str>,
+) {
+    assert!(
+        yggdrasil_heimdall::exec_approvals::transition(
+            &sx.state.mongo.control(),
+            &record.id,
+            record.status,
+            to,
+            "test",
+            note.map(str::to_string),
+            None,
+        )
+        .await
+        .unwrap()
+    );
+}
+
+use mongodb::bson::doc;
+use yggdrasil_wire::scripts::{ApprovalStatus, GrantStatus};
+
+#[tokio::test]
+async fn exec_validation_rows() {
+    let sx = sfx(true).await;
+    let body = json!({"name": "apri", "code": CODE, "exec": [
+        {"name": "prog", "path": "/tmp/x", "args": [{"pattern": "(("}],
+         "read_paths": ["/etc"], "reason": ""},
+        {"name": "prog", "path": "/usr/bin/echo", "args": [], "reason": "ok"},
+    ]});
+    let error = sx.create(input(body), false).await.unwrap_err();
+    let ServiceError::FieldRows {
+        field,
+        message,
+        rows,
+    } = error
+    else {
+        panic!("atteso FieldRows");
+    };
+    assert_eq!(field, "exec");
+    assert!(!message.contains("regex"), "{message}");
+    let paths: Vec<&str> = rows.iter().map(|row| row.path.as_str()).collect();
+    for wanted in [
+        "exec.0.path",
+        "exec.0.args.0",
+        "exec.0.read_paths.0",
+        "exec.0.reason",
+        "exec.1.name",
+    ] {
+        assert!(paths.contains(&wanted), "{wanted} in {paths:?}");
+    }
+    assert!(rows.iter().all(|row| !row.message.is_empty()));
+    // Nulla è stato salvato né richiesto.
+    assert!(
+        scripts::list(&sx.state, sx.tenant(), page(), None)
+            .await
+            .unwrap()
+            .items
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn exec_request_creates_pending_and_audit() {
+    let sx = sfx(true).await;
+    let created = sx.create(input(prog()), false).await.unwrap();
+    assert_eq!(created.exec.len(), 1);
+    assert_eq!(created.exec[0].status, GrantStatus::Pending);
+    assert_eq!(created.exec[0].note, None);
+    let records = control_records(&sx, &created.id).await;
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].status, ApprovalStatus::Pending);
+    assert_eq!(records[0].exec_name, "prog");
+    assert_eq!(records[0].code_sha256, created.code_sha256);
+    assert_eq!(records[0].tenant, "acme");
+
+    let requests = |entries: &[yggdrasil_server::services::audit::AuditEntry]| {
+        entries
+            .iter()
+            .filter(|entry| entry.action == "script.exec_request")
+            .map(|entry| entry.subject.clone())
+            .collect::<Vec<_>>()
+    };
+    let entries = audit::list(&sx.tenant().db).await.unwrap();
+    assert_eq!(requests(&entries), vec!["apri prog".to_string()]);
+
+    // Un salvataggio senza cambi non ripete la richiesta né l'audit.
+    sx.update(&created.id, json!({"description": "x"}), false)
+        .await
+        .unwrap();
+    assert_eq!(control_records(&sx, &created.id).await.len(), 1);
+    let entries = audit::list(&sx.tenant().db).await.unwrap();
+    assert_eq!(requests(&entries).len(), 1);
+
+    // Una richiesta cambiata: la vecchia diventa `superseded`, la nuova è
+    // `pending` e scrive di nuovo l'audit.
+    let changed = sx
+        .update(
+            &created.id,
+            json!({"exec": [{"name": "prog", "path": "/usr/bin/echo",
+                             "args": [{"literal": "--altro"}], "reason": "x"}]}),
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(changed.exec[0].status, GrantStatus::Pending);
+    let records = control_records(&sx, &created.id).await;
+    let statuses: Vec<ApprovalStatus> = records.iter().map(|record| record.status).collect();
+    assert_eq!(
+        statuses,
+        vec![ApprovalStatus::Superseded, ApprovalStatus::Pending]
+    );
+    let entries = audit::list(&sx.tenant().db).await.unwrap();
+    assert_eq!(requests(&entries).len(), 2);
+    assert!(
+        entries
+            .iter()
+            .any(|entry| entry.action == "script.update" && entry.subject.contains("exec")),
+        "{entries:?}"
+    );
+    // L'audit non riporta percorsi né argomenti.
+    for entry in &entries {
+        assert!(!entry.subject.contains("/usr/bin"), "{}", entry.subject);
+        assert!(!entry.subject.contains("--varco"), "{}", entry.subject);
+    }
+}
+
+#[tokio::test]
+async fn exec_status_in_detail_and_summary() {
+    let sx = sfx(true).await;
+    let body = json!({"name": "apri", "code": CODE, "exec": [
+        {"name": "a", "path": "/usr/bin/echo", "args": [], "reason": "uno"},
+        {"name": "b", "path": "/usr/bin/true", "args": [], "reason": "due"},
+    ]});
+    let created = sx.create(input(body), false).await.unwrap();
+    let records = control_records(&sx, &created.id).await;
+    let of = |name: &str| {
+        records
+            .iter()
+            .find(|r| r.exec_name == name)
+            .unwrap()
+            .clone()
+    };
+    let summary = |sx: &Sx| {
+        let state = sx.state.clone();
+        let tenant = sx.fx.tenant.clone();
+        async move {
+            scripts::list(&state, &tenant, page(), None)
+                .await
+                .unwrap()
+                .items
+                .remove(0)
+                .exec_status
+        }
+    };
+    assert_eq!(summary(&sx).await, Some(GrantStatus::Pending));
+
+    decide(&sx, &of("a"), ApprovalStatus::Approved, Some("va bene")).await;
+    // `pending` pesa più di `approved`.
+    assert_eq!(summary(&sx).await, Some(GrantStatus::Pending));
+    decide(&sx, &of("b"), ApprovalStatus::Refused, Some("no")).await;
+    assert_eq!(summary(&sx).await, Some(GrantStatus::Refused));
+    let detail = scripts::get(&sx.state, sx.tenant(), &created.id)
+        .await
+        .unwrap();
+    assert_eq!(detail.exec[0].status, GrantStatus::Approved);
+    assert_eq!(detail.exec[0].note.as_deref(), Some("va bene"));
+    assert_eq!(detail.exec[1].status, GrantStatus::Refused);
+    assert_eq!(detail.exec[1].note.as_deref(), Some("no"));
+    let mut approved = of("a");
+    approved.status = ApprovalStatus::Approved;
+    decide(&sx, &approved, ApprovalStatus::Revoked, None).await;
+    assert_eq!(summary(&sx).await, Some(GrantStatus::Revoked));
+
+    // Uno script senza richieste non ha stato.
+    sx.create(simple("senza", CODE), false).await.unwrap();
+    let listed = scripts::list(&sx.state, sx.tenant(), page(), Some("senza".into()))
+        .await
+        .unwrap();
+    assert_eq!(listed.items[0].exec_status, None);
+
+    // Il codice cambia: la coppia corrente è nuova, il tenant la vede
+    // `pending` (P19) e il vecchio record resta `superseded` o com'è.
+    let new_code = sx
+        .update(
+            &created.id,
+            json!({"code": format!("// v2\n{CODE}")}),
+            false,
+        )
+        .await
+        .unwrap();
+    assert!(
+        new_code
+            .exec
+            .iter()
+            .all(|e| e.status == GrantStatus::Pending)
+    );
+}
+
+#[tokio::test]
+async fn delete_withdraws() {
+    let sx = sfx(true).await;
+    let created = sx.create(input(prog()), false).await.unwrap();
+    let records = control_records(&sx, &created.id).await;
+    decide(&sx, &records[0], ApprovalStatus::Approved, None).await;
+    scripts::delete(&sx.state, sx.tenant(), &sx.admin, &created.id)
+        .await
+        .unwrap();
+    let records = control_records(&sx, &created.id).await;
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].status, ApprovalStatus::Withdrawn);
+}
+
+#[tokio::test]
+async fn sync_failure_is_503_and_retry_resyncs() {
+    let sx = sfx(true).await;
+    let created = sx.create(simple("apri", CODE), false).await.unwrap();
+    let patch = json!({"exec": [{"name": "prog", "path": "/usr/bin/echo",
+                                 "args": [], "reason": "apre"}]});
+    // Il database di controllo non risponde: il tenant sì.
+    let dead =
+        yggdrasil_db::MongoContext::connect("mongodb://127.0.0.1:1/?serverSelectionTimeoutMS=200")
+            .await
+            .unwrap();
+    let broken = AppState {
+        mongo: std::sync::Arc::new(dead),
+        ..sx.state.clone()
+    };
+    let error = scripts::update(
+        &broken,
+        sx.tenant(),
+        &sx.admin,
+        &created.id,
+        serde_json::from_value::<ScriptPatchInput>(patch.clone()).unwrap(),
+        false,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(error, ServiceError::Unavailable { .. }),
+        "{error:?}"
+    );
+    assert_eq!(error.status().as_u16(), 503);
+    // Il messaggio manda a salvare di nuovo lo script, non a ripetere la
+    // creazione.
+    let ServiceError::Unavailable { message } = &error else {
+        unreachable!()
+    };
+    assert!(message.contains("salvalo di nuovo"), "{message}");
+    // Lo script è salvato, senza record.
+    let saved = scripts::get(&sx.state, sx.tenant(), &created.id)
+        .await
+        .unwrap();
+    assert_eq!(saved.exec.len(), 1);
+    assert!(control_records(&sx, &created.id).await.is_empty());
+    // Lo stesso PATCH con lo stato normale crea il record.
+    let again = sx.update(&created.id, patch, false).await.unwrap();
+    assert_eq!(again.exec[0].status, GrantStatus::Pending);
+    assert_eq!(control_records(&sx, &created.id).await.len(), 1);
 }

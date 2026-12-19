@@ -135,7 +135,7 @@ fn argv_other_than_mode_rejected() {
         &["probe", "x", "socket"],
         &["probe", "--attempt", "socket", "x"],
         &["probe", "--attempt", "loop"],
-        &["exec"],
+        &["exec", "x"],
         &["boh"],
     ];
     for args in cases {
@@ -144,8 +144,5 @@ fn argv_other_than_mode_rejected() {
         let exit = child.finish();
         assert!(msgs.is_empty(), "{args:?}: {}", show(&msgs));
         assert_eq!((exit.code, exit.signal), (Some(2), None), "{args:?}");
-        if args == ["exec"] {
-            assert!(exit.stderr.contains("modo non disponibile"), "{exit:?}");
-        }
     }
 }

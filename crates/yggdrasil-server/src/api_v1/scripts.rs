@@ -138,7 +138,8 @@ registro); `http.request({ method, url, headers, body, credential, timeout_ms })
 con risposta `{ status, headers, body, json() }` per ogni stato, al più 10 richieste per corsa, \
 corpo 16 KiB, risposta 256 KiB; gli errori sono eccezioni `HttpError` con `code` \
 (`not_granted`, `invalid_request`, `limit`, `timeout`, `network`, `blocked`, `insecure`, \
-`tls`, `too_large`, `secret_unavailable`). `exec.run` arriva con il pezzo 4b. Niente `fetch`, \
+`tls`, `too_large`, `secret_unavailable`). `exec.run(nome, args, { stdin })` lancia un \
+programma già approvato dalla piattaforma (permesso `exec`). Niente `fetch`, \
 `require`, `process`, `console`: un `console.log` è un `ReferenceError` (usa `log.info`).\n\n\
 **Permessi** (nessuno per default): `network` (al più 10) con `host` (nome DNS in minuscolo \
 senza punto finale, o IP non in una classe vietata; niente caratteri jolly), `scheme` \
@@ -146,8 +147,12 @@ senza punto finale, o IP non in una classe vietata; niente caratteri jolly), `sc
 `credentials` (al più 10) con `name`, `secret_id` del portafoglio, `mode` (`bearer`, `basic`, \
 `header` con `header_name`, `query` con `param`) e `hosts` (1-10, ognuno fra quelli di \
 `network`): il valore entra solo nelle richieste verso quegli host e lo script non lo legge mai \
-(`mode: read` è 422). Ogni eco del valore nelle risposte è mascherata. `exec` resta vuota \
-(422, pezzo 4b); `pbx_api` e `fs` sono 422.\n\n\
+(`mode: read` è 422). Ogni eco del valore nelle risposte è mascherata. `exec` (al più 4 \
+richieste: `name`, `path` sotto una cartella dei programmi, `args` come regole `literal` o \
+`pattern`, `read_paths`, `reason`) non dà nulla finché la piattaforma non approva: nel \
+dettaglio ogni richiesta ha `status` (`pending`, `approved`, `refused`, `revoked`) e la `note` \
+della piattaforma; un codice o una richiesta cambiati chiedono una nuova approvazione. \
+`pbx_api` e `fs` sono 422.\n\n\
 **Chi cambia cosa**: `Scripts: Scrittura` per nome, descrizione, codice e `network`. Cambiare \
 `credentials` (o togliere un host citato da una credenziale) richiede anche `Vault: Scrittura` \
 (403 senza); cambiare il solo codice no.\n\n\

@@ -29,12 +29,15 @@ use yggdrasil_heimdall::ports::{ScriptFailure, ScriptOutcome, ScriptPort, Script
 use yggdrasil_heimdall::scripts::{Script, code_sha256};
 use yggdrasil_server::flows::script_port::{ScriptSource, ServerScripts};
 use yggdrasil_server::scripts::ScriptsShared;
+use yggdrasil_server::scripts::exec::ExecApprovalSource;
 use yggdrasil_server::scripts::limiter::ScriptLimiter;
 use yggdrasil_server::scripts::sandbox::SandboxState;
 use yggdrasil_server::webhooks::WebhooksShared;
 use yggdrasil_server::webhooks::net::DestinationPolicy;
 use yggdrasil_vault::{SecretKind, SecretValue};
-use yggdrasil_wire::scripts::{CredentialGrant, CredentialMode, Language, NetworkGrant, Scheme};
+use yggdrasil_wire::scripts::{
+    ApprovalStatus, CredentialGrant, CredentialMode, Language, NetworkGrant, Scheme,
+};
 use zeroize::Zeroizing;
 
 const SECRET: &str = "SEGRETO-SCRIPT-41c7e2";
@@ -205,6 +208,24 @@ fn port_with(
         source: Arc::new(source),
         secrets,
         webhooks: webhooks(),
+        approvals: Arc::new(NoApprovals),
+        timezone: "Europe/Rome".to_string(),
+    }
+}
+
+/// Nessun record di approvazione: ogni `exec` è `not_granted`.
+struct NoApprovals;
+
+impl ExecApprovalSource for NoApprovals {
+    fn status<'a>(
+        &'a self,
+        _tenant: &'a str,
+        _script_id: &'a str,
+        _exec_name: &'a str,
+        _code_sha256: &'a str,
+        _request_sha256: &'a str,
+    ) -> BoxFuture<'a, Result<Option<ApprovalStatus>, ()>> {
+        Box::pin(async { Ok(None) })
     }
 }
 

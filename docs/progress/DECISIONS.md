@@ -584,3 +584,89 @@
     (non `openat`).
   - Avvio di `muspell probe` fino alla morte per SIGSYS: mediana circa 1 ms, 95° percentile
     1,6 ms: niente pool (spec §3).
+
+### Pezzo 4b — `ExecGrant` (addendum ad ADR-0008, 2026-12-18)
+
+- **Stato**: DECISA (Fase 5, pezzo 4b). Piano: `docs/superpowers/plans/2026-12-18-phase5-exec-grant.md`
+  (Ruling P1-P23); spec §16 e §31.
+- **Approvazioni nel database di controllo**: la collezione `script_exec_approvals` sta nel
+  database di controllo (incluso nel backup), dove il tenant non ha nessuna via di scrittura:
+  non può fabbricarsi un'approvazione. Il tenant crea solo record `pending` e li porta a
+  `superseded` o `withdrawn`; solo la sessione della piattaforma li porta a `approved`,
+  `refused`, `revoked`. Indice unico su (`tenant`, `script_id`, `exec_name`, `code_sha256`,
+  `request_sha256`) e indice su `status`, in `SANDBOX_MIGRATIONS` (proprietario
+  `yggdrasil-sandbox`, versione 1; il codice sta in `yggdrasil-heimdall` perché
+  `yggdrasil-sandbox` è linkato da `muspell` e non deve dipendere da MongoDB: P1). L'azione
+  dell'audit di piattaforma è `script_exec.approve` / `.refuse` / `.revoke`, senza il prefisso
+  `platform.` della spec (§16.3), come ogni altra azione di `platform_audit` (P2).
+- **Decisione dell'utente (§16.6): nessun blocco sull'impronta del file.** L'approvazione vale
+  per percorso, argomenti ammessi, codice e richiesta. Un aggiornamento del pacchetto del
+  programma non la ferma; `sha256_at_approval` è solo informativo, mostrato accanto
+  all'impronta attuale. Un file sparito o non più conforme ai controlli strutturali fa fallire
+  la corsa con `exec_missing` (P4). Questa scelta prevale su ogni riga più vecchia della spec.
+- **Lanciatore `muspell exec`**: l'interprete JavaScript non ha mai `execve` (il profilo `run`
+  non cambia). Il server avvia un processo separato che apre i file con `O_PATH|O_NOFOLLOW`,
+  confronta `dev`/`ino` e proprietario con quelli del controllo (P5, TOCTOU), applica
+  `rlimit`, Landlock e seccomp, risponde `ready` ed esegue `execveat` sul descrittore.
+- **Profilo seccomp `exec` a lista negata** (P12): azione predefinita `Allow`, `EPERM` per
+  `socket`; `socketpair` salvo `AF_UNIX` di tipo `SOCK_STREAM` o `SOCK_SEQPACKET` (un
+  datagramma con indirizzo raggiunge `/dev/log`); `connect`, `bind`, `listen`, `accept`,
+  `accept4`; `ptrace`, `process_vm_readv`, `process_vm_writev`, `process_madvise`, `kcmp`,
+  `pidfd_open`, `pidfd_getfd`, `pidfd_send_signal`; `bpf`, `perf_event_open`, `keyctl`,
+  `add_key`, `request_key`; `mount`, `umount2`, `pivot_root`, `chroot`, `unshare`, `setns`,
+  `name_to_handle_at`, `open_by_handle_at`; `clone` con `CLONE_PARENT` o un flag `CLONE_NEW*`; `io_uring_setup`,
+  `io_uring_enter`, `io_uring_register`, `userfaultfd`, `kexec_load`, `kexec_file_load`,
+  `init_module`, `finit_module`, `delete_module`, `setsid`, `setpgid`, `migrate_pages`,
+  `move_pages`; `kill` con pid fuori da {proprio, 0, −proprio}; `tkill` con tid ≠ proprio;
+  `tgkill`, `rt_sigqueueinfo`, `rt_tgsigqueueinfo` con tgid ≠ proprio; `prlimit64`,
+  `sched_setaffinity`, `sched_setparam`, `sched_setscheduler`, `sched_setattr` con pid ≠ 0;
+  `setpriority` e `ioprio_set` salvo `which` processo e `who` 0. Un secondo filtro dà `ENOSYS` a
+  `clone3` (`seccompiler` ha una sola azione di corrispondenza per filtro) ed `EPERM` a ogni
+  chiamata x32 (`nr ≥ 0x40000000`, che sfuggirebbe a una lista per numero).
+- **Metadati dei file (revisione finale, 2026-12-19)**: il programma ha l'uid del servizio, che
+  possiede `master.key`, i backup e i binari di `versions/`; Landlock non media `chmod`, `chown`,
+  gli attributi estesi né i tempi con nessuna ABI, e `truncate` solo dall'ABI 3 (debian-12 ha
+  l'ABI 2). `EPERM` quindi anche per `chmod`, `fchmod`, `fchmodat`, `fchmodat2`, `chown`,
+  `fchown`, `lchown`, `fchownat`, `setxattr`, `lsetxattr`, `fsetxattr`, `removexattr`,
+  `lremovexattr`, `fremovexattr`, `setxattrat` (463) e `removexattrat` (466) con i numeri del
+  kernel (assenti da `libc`), `utime`, `utimes`, `futimesat`, `utimensat`, `truncate`,
+  `ftruncate` (gli unici descrittori scrivibili sono `/dev/null` e le pipe), e per `ioctl` con
+  `FS_IOC_SETFLAGS` (anche a 32 bit), `FS_IOC_FSSETXATTR`, `FS_IOC_SETVERSION`,
+  `FS_IOC_ENABLE_VERITY`, `FS_IOC_SET_ENCRYPTION_POLICY` (controllano il proprietario, non il
+  modo d'apertura). Restano ammesse, con il motivo nel registro della revisione: `fallocate`,
+  `copy_file_range`, `sendfile`, `splice` (vogliono un descrittore scrivibile), `link`,
+  `rename`, `unlink`, `mknod` (mediate da Landlock dall'ABI 1-2), `flock` e i lock di `fcntl`
+  (solo sui file leggibili per Landlock, nessun effetto sui dati).
+- **Segnali via SIGIO (revisione finale, 2026-12-19)**: `fcntl` con `F_SETOWN`, `F_SETOWN_EX` o
+  `F_SETSIG` e `ioctl` con `FIOSETOWN` o `SIOCSPGRP` → `EPERM`. Con un proprietario il kernel
+  manda il segnale scelto (anche SIGKILL o SIGSTOP) al pid o al gruppo indicato, con il permesso
+  dell'uid del servizio, senza passare da `kill`; Landlock lo media solo dall'ABI 6. `F_SETLEASE`
+  e `F_NOTIFY` restano ammessi: il segnale va a chi li ha chiesti, mai ad altri.
+- **Troncamento all'apertura (revisione finale, secondo giro)**: `open` e `openat` → `EPERM` se
+  aprono in sola lettura o con il modo 3 («nessun accesso», per cui Landlock sotto l'ABI 3 non
+  chiede diritti) insieme a `O_TRUNC` (`flags & (O_ACCMODE|O_TRUNC)` uguale a `O_TRUNC` o a
+  `O_ACCMODE|O_TRUNC`, due `MaskedEq` sui 32 bit bassi): il kernel tronca chiedendo solo il permesso DAC di scrittura, che l'uid del
+  servizio ha sui propri file, e Landlock sotto l'ABI 3 vede solo `ReadFile`. Le aperture in
+  scrittura con `O_TRUNC` restano (le decide Landlock: solo `/dev/null`, dove `O_TRUNC` non ha
+  effetto; `2>/dev/null` delle shell funziona). `openat2`, che porta i flag in memoria, riceve
+  `ENOSYS` nel secondo filtro come `clone3`, e la libc ripiega su `openat`. `ioctl` nega anche
+  `EXT4_IOC_SETVERSION`. `pidfd_getfd` entra
+  nell'elenco perché, con lo stesso utente, ruberebbe i descrittori del server. Costo noto: un
+  programma che manda segnali ai propri figli per pid riceve `EPERM`.
+- **Landlock `exec`**: `Execute`+`ReadFile` solo per programma, interprete `#!` e caricatore
+  (`PT_INTERP`, sotto `/lib`, `/lib64`, `/usr/lib`, `/usr/lib64`: P3); lettura delle librerie di
+  sistema e dei pochi file di configurazione di base (`/etc/ld.so.cache`,
+  `/etc/ld-musl-x86_64.path`, `/etc/localtime`, …); `read_paths` approvati in sola lettura, mai
+  dentro né sopra le cartelle vietate (P6: `/var/lib/yggdrasil`, `/etc/yggdrasil`,
+  `/var/log/yggdrasil`, `/run`, `/srv/yggdrasil-import`, `/proc`, `/sys`, `/dev`, `/home`,
+  `/root`, `/tmp`, `/var/tmp`; `/srv/yggdrasil-import`, con le importazioni di ogni tenant,
+  aggiunta dalla revisione finale del 2026-12-19 dopo il giro su `packaging/`); `/dev/null` in lettura e scrittura; rete negata
+  (ABI ≥ 4). Il programma gira senza rete e senza file scrivibili.
+- **Conseguenze**: un processo in più per `exec` (il lanciatore); chi cerca il testo letterale
+  della spec per l'audit di piattaforma non lo trova (P2); un programma di terze parti che
+  manda segnali ai figli per pid non funziona; togliere e rimettere una richiesta chiede una
+  nuova approvazione (P9).
+- **Scartate**: il blocco sull'impronta del file (scelta dell'utente); un filtro seccomp a
+  lista ammessa (ogni programma di sistema richiederebbe un elenco proprio); risolvere i
+  percorsi per nome dentro il lanciatore (finestra TOCTOU: P5); scrivere le approvazioni nel
+  database del tenant (il tenant potrebbe falsificarle).

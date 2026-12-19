@@ -31,11 +31,11 @@ use crate::server::{
 use crate::theme_toggle::{THEME_TOGGLE_SCRIPT, ThemeScript};
 use icons::{
     ArrowLeft, AudioLines, BellRing, Blocks, BookUser, Building2, CalendarClock, ChartNoAxesGantt,
-    ChevronsUpDown, DatabaseBackup, FileCode, FileCog, HardDriveDownload, Headset, History,
-    KeyRound, LayoutDashboard, ListOrdered, LockKeyhole, Megaphone, Mic, Moon, Network, PanelLeft,
-    Phone, PhoneCall, PhoneIncoming, PhoneOutgoing, Presentation, Server, Settings, ShieldAlert,
-    ShieldCheck, ShieldUser, Signpost, Smartphone, SquareParking, Sun, Table as TableIcon,
-    UserRound, Users, Vault, Voicemail, Workflow, Zap,
+    ChevronsUpDown, DatabaseBackup, FileCheck, FileCode, FileCog, HardDriveDownload, Headset,
+    History, KeyRound, LayoutDashboard, ListOrdered, LockKeyhole, Megaphone, Mic, Moon, Network,
+    PanelLeft, Phone, PhoneCall, PhoneIncoming, PhoneOutgoing, Presentation, Server, Settings,
+    ShieldAlert, ShieldCheck, ShieldUser, Signpost, Smartphone, SquareParking, Sun,
+    Table as TableIcon, UserRound, Users, Vault, Voicemail, Workflow, Zap,
 };
 use leptos::prelude::*;
 
@@ -162,6 +162,8 @@ pub enum NavIcon {
     Scripts,
     /// Tenant della piattaforma e i loro utenti.
     Tenants,
+    /// Approvazioni degli script dei tenant (piattaforma).
+    ScriptApprovals,
 }
 
 impl NavIcon {
@@ -192,7 +194,8 @@ impl NavIcon {
             | Self::Provisioning
             | Self::Firmware
             | Self::SipTls
-            | Self::Tenants => "Piattaforma",
+            | Self::Tenants
+            | Self::ScriptApprovals => "Piattaforma",
             Self::MyPhone | Self::PersonalContacts | Self::MyTokens => {
                 crate::personal_contacts::NAV_GROUP
             }
@@ -246,6 +249,7 @@ impl NavIcon {
             Self::DynamicRoutes => view! { <Signpost /> }.into_any(),
             Self::Scripts => view! { <FileCode /> }.into_any(),
             Self::Tenants => view! { <Building2 /> }.into_any(),
+            Self::ScriptApprovals => view! { <FileCheck /> }.into_any(),
         }
     }
 }
@@ -601,6 +605,11 @@ pub fn platform_nav() -> Vec<NavGroup> {
                 "/platform/admin/trunks".to_string(),
                 "Trunk IP",
                 NavIcon::IpTrunks,
+            ),
+            NavItem::new(
+                crate::platform_scripts::PATH.to_string(),
+                crate::platform_scripts::TITLE,
+                NavIcon::ScriptApprovals,
             ),
             NavItem::new(
                 "/platform/admin/calls".to_string(),

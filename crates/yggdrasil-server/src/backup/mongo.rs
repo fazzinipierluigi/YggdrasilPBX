@@ -41,7 +41,7 @@ pub enum BackupDbError {
 
 /// Tutte le migrazioni che il binario può applicare, come `(owner, versione)`.
 pub fn known_migrations() -> Vec<(&'static str, u32)> {
-    let sets: [&yggdrasil_db::MigrationSet; 8] = [
+    let sets: [&yggdrasil_db::MigrationSet; 9] = [
         &yggdrasil_acl::SEED_MIGRATIONS,
         &yggdrasil_telephony::TELEPHONY_MIGRATIONS,
         &yggdrasil_auth::user::USER_MIGRATIONS,
@@ -50,6 +50,7 @@ pub fn known_migrations() -> Vec<(&'static str, u32)> {
         &yggdrasil_telephony::provisioning::FIRMWARE_MIGRATIONS,
         &yggdrasil_vault::VAULT_MIGRATIONS,
         &yggdrasil_heimdall::HEIMDALL_MIGRATIONS,
+        &yggdrasil_heimdall::exec_approvals::SANDBOX_MIGRATIONS,
     ];
     sets.iter()
         .flat_map(|set| set.steps.iter().map(|step| (set.owner, step.version)))
@@ -391,5 +392,18 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Le migrazioni del database di controllo del pezzo 4b (indici delle
+    /// approvazioni exec) sono note al ripristino: un backup che le porta
+    /// non è «di una versione più nuova».
+    #[test]
+    fn known_migrations_include_sandbox() {
+        let known = known_migrations();
+        assert!(known.contains(&("yggdrasil-sandbox", 1)));
+        assert_eq!(
+            yggdrasil_heimdall::exec_approvals::SANDBOX_MIGRATIONS.owner,
+            "yggdrasil-sandbox"
+        );
     }
 }

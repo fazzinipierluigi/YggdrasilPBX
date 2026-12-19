@@ -84,6 +84,8 @@ fn scripts_ok() -> ScriptsCheckInput {
         scripts_total: 0,
         scripts_used: 0,
         scripts_unreadable: false,
+        missing_programs: Vec::new(),
+        approvals_unreadable: false,
     }
 }
 
@@ -1184,6 +1186,131 @@ fn check_19_error_used_or_missing_binary() {
     });
     assert_eq!(missing.level, CheckLevel::Error);
     assert!(missing.remedy.contains("muspell"), "{}", missing.remedy);
+}
+
+/// Un record approvato di `acme` con il file sparito e uno con
+/// `/usr/bin/echo`: solo il primo nell'elenco, «tenant script nome», e il
+/// controllo è un avviso con la sonda riuscita.
+#[tokio::test]
+async fn check_19_warns_missing_program() {
+    use yggdrasil_heimdall::exec_approvals::{ExecApproval, SCRIPT_EXEC_APPROVALS};
+    use yggdrasil_wire::scripts::{ApprovalStatus, ExecGrant};
+    let mongo = common::start().await;
+    let approval = |script: &str, name: &str, path: &str, status: ApprovalStatus| ExecApproval {
+        id: mongodb::bson::oid::ObjectId::new(),
+        tenant: "acme".to_string(),
+        script_id: mongodb::bson::oid::ObjectId::new().to_hex(),
+        script_name: script.to_string(),
+        exec_name: name.to_string(),
+        revision: 1,
+        code_sha256: "c".repeat(64),
+        request_sha256: format!("{name}{}", "r".repeat(60)),
+        request: ExecGrant {
+            name: name.to_string(),
+            path: path.to_string(),
+            args: Vec::new(),
+            read_paths: Vec::new(),
+            reason: "prova".to_string(),
+        },
+        status,
+        program: None,
+        requested_at: mongodb::bson::DateTime::now(),
+        requested_by: "test".to_string(),
+        decided_at: None,
+        decided_by: None,
+        note: None,
+    };
+    let gone = format!(
+        "/usr/local/bin/yggdrasil-test-sparito-{}",
+        std::process::id()
+    );
+    let records = [
+        approval("f5d_moroso", "prog", &gone, ApprovalStatus::Approved),
+        approval(
+            "f5d_moroso",
+            "eco",
+            "/usr/bin/echo",
+            ApprovalStatus::Approved,
+        ),
+        // Non approvato: non conta.
+        approval("altro", "prog", &gone, ApprovalStatus::Pending),
+    ];
+    mongo
+        .ctx
+        .control()
+        .collection::<ExecApproval>(SCRIPT_EXEC_APPROVALS)
+        .insert_many(records)
+        .await
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let config_path = dir.path().join("config.toml");
+    std::fs::write(
+        &config_path,
+        format!(
+            "[server]\nmode = \"direct_http\"\nbind_addr = \"127.0.0.1\"\nhttp_port = 8080\n\
+             tenant_routing = \"segment\"\n[logging]\npath = \"{}/yggdrasil.log\"\n",
+            dir.path().display()
+        ),
+    )
+    .unwrap();
+    let config = yggdrasil_server::load_config(&config_path).unwrap();
+    let input = yggdrasil_server::security::check::gather_cli(&config, &mongo.ctx).await;
+    assert_eq!(
+        input.scripts.missing_programs,
+        ["acme f5d_moroso prog".to_string()]
+    );
+    assert!(!input.scripts.approvals_unreadable);
+    let result = scripts(ScriptsCheckInput {
+        missing_programs: input.scripts.missing_programs.clone(),
+        ..scripts_ok()
+    });
+    assert_eq!((result.id, result.level), (19, CheckLevel::Warning));
+    assert!(
+        result.remedy.contains("acme f5d_moroso prog"),
+        "{}",
+        result.remedy
+    );
+}
+
+/// Con l'isolamento in errore l'elenco si aggiunge al dettaglio.
+#[test]
+fn check_19_error_lists_missing_programs() {
+    let result = scripts(ScriptsCheckInput {
+        probe: probe_failed(),
+        scripts_total: 3,
+        scripts_used: 1,
+        missing_programs: vec!["acme f5d_moroso prog".to_string(), "beta x y".to_string()],
+        ..scripts_ok()
+    });
+    assert_eq!(result.level, CheckLevel::Error);
+    assert!(result.remedy.contains("Landlock non attivo nel kernel"));
+    assert!(
+        result.remedy.contains("acme f5d_moroso prog") && result.remedy.contains("beta x y"),
+        "{}",
+        result.remedy
+    );
+    // Approvazioni illeggibili: avviso «non verificabile» per quella parte.
+    let unreadable = scripts(ScriptsCheckInput {
+        approvals_unreadable: true,
+        ..scripts_ok()
+    });
+    assert_eq!(unreadable.level, CheckLevel::Warning);
+    assert!(
+        unreadable.remedy.contains("non verificabil"),
+        "{}",
+        unreadable.remedy
+    );
+}
+
+#[test]
+fn check_19_ok_with_valid_programs() {
+    let ok = scripts(ScriptsCheckInput {
+        scripts_total: 2,
+        scripts_used: 1,
+        ..scripts_ok()
+    });
+    assert_eq!(ok.level, CheckLevel::Ok);
+    assert!(ok.remedy.contains("ABI 6"), "{}", ok.remedy);
 }
 
 /// Lettura degli script fallita: l'errore di `muspell` o della sonda resta

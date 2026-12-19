@@ -27,6 +27,7 @@ mod listener;
 mod personal_tokens;
 mod phones;
 mod recordings;
+mod script_approvals;
 mod scripts;
 mod security;
 mod session;

@@ -26,6 +26,7 @@ pub const CONTROL_INCLUDED: &[&str] = &[
     "tenants",
     "platform_admins",
     "platform_config",
+    "script_exec_approvals",
     "_schema_migrations",
 ];
 
@@ -245,6 +246,27 @@ mod tests {
         assert_eq!(
             classify(DbKind::Tenant, "user_admin_lock"),
             Classification::Excluded
+        );
+    }
+
+    /// Le approvazioni exec stanno nel database di controllo e si salvano:
+    /// dopo un ripristino un'approvazione resta valida (spec §21).
+    #[test]
+    fn approvals_backed_up() {
+        assert_eq!(
+            classify(
+                DbKind::Control,
+                yggdrasil_heimdall::exec_approvals::SCRIPT_EXEC_APPROVALS
+            ),
+            Classification::Included
+        );
+        assert_eq!(
+            classify(DbKind::Control, "script_exec_approvals"),
+            Classification::Included
+        );
+        assert_eq!(
+            classify(DbKind::Tenant, "script_exec_approvals"),
+            Classification::Unknown
         );
     }
 }

@@ -486,6 +486,17 @@ async fn service_main() {
         tracing::error!("errore nelle migrazioni della sicurezza all'avvio: {error}");
         std::process::exit(1);
     }
+    // Indici delle approvazioni degli `exec` degli script (pezzo 4b): senza,
+    // la stessa richiesta potrebbe comparire due volte.
+    if let Err(error) = yggdrasil_db::apply_pending(
+        &mongo.control(),
+        &yggdrasil_heimdall::exec_approvals::SANDBOX_MIGRATIONS,
+    )
+    .await
+    {
+        tracing::error!("errore nelle migrazioni delle approvazioni exec all'avvio: {error}");
+        std::process::exit(1);
+    }
     // Indici della libreria dei firmware.
     if let Err(error) = yggdrasil_db::apply_pending(
         &mongo.control(),

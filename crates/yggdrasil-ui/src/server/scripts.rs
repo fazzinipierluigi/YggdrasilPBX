@@ -16,8 +16,8 @@ use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 
 pub use yggdrasil_wire::scripts::{
-    CredentialGrant, CredentialMode, NetworkGrant, SandboxView, Scheme, ScriptDetail, ScriptInput,
-    ScriptPatchInput,
+    ArgRule, CredentialGrant, CredentialMode, ExecGrant, ExecGrantView, GrantStatus, NetworkGrant,
+    SandboxView, Scheme, ScriptDetail, ScriptInput, ScriptPatchInput,
 };
 
 /// Una riga dell'elenco degli script (senza codice).

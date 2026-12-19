@@ -93,6 +93,14 @@ pub const TENANT_USER_CREATE: &str = "tenant_user.create";
 pub const TENANT_USER_ROLES: &str = "tenant_user.roles";
 pub const TENANT_USER_PASSWORD_RESET: &str = "tenant_user.password_reset";
 
+/// Decisioni della piattaforma sulle richieste `exec` degli script (Fase 5,
+/// pezzo 4b, spec §16.3; senza il prefisso `platform.`, come ogni altra
+/// azione di questo registro: P2): il soggetto è `<tenant> <script> <nome>`,
+/// mai percorsi né argomenti.
+pub const SCRIPT_EXEC_APPROVE: &str = "script_exec.approve";
+pub const SCRIPT_EXEC_REFUSE: &str = "script_exec.refuse";
+pub const SCRIPT_EXEC_REVOKE: &str = "script_exec.revoke";
+
 /// Una voce del registro.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlatformAuditEntry {
@@ -146,4 +154,16 @@ pub async fn list(control: &Database) -> Result<Vec<PlatformAuditEntry>, Service
         );
     }
     Ok(entries)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn script_exec_actions() {
+        assert_eq!(SCRIPT_EXEC_APPROVE, "script_exec.approve");
+        assert_eq!(SCRIPT_EXEC_REFUSE, "script_exec.refuse");
+        assert_eq!(SCRIPT_EXEC_REVOKE, "script_exec.revoke");
+    }
 }

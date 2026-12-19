@@ -1054,6 +1054,34 @@ pub enum Op {
     PlatformWebhookNetworksSet {
         networks: Vec<WebhookNetworkRow>,
     },
+    // Approvazioni degli script (Fase 5, pezzo 4b, spec degli script
+    // §16.3): le stesse funzioni del pannello (`PlatformScriptsBackend`),
+    // solo per la sessione della piattaforma. Nessuna esegue un programma.
+    /// Richieste di una scheda (`pending`, `approved`, `refused`), a pagine.
+    PlatformScriptApprovals {
+        tab: String,
+        after: String,
+    },
+    /// Una richiesta con il codice completo (se è ancora quello della
+    /// richiesta), i controlli sul file e le impronte.
+    PlatformScriptApproval {
+        id: String,
+    },
+    /// Approva una richiesta in attesa (nota facoltativa).
+    PlatformScriptApprove {
+        id: String,
+        note: String,
+    },
+    /// Rifiuta una richiesta in attesa (nota obbligatoria).
+    PlatformScriptRefuse {
+        id: String,
+        note: String,
+    },
+    /// Revoca un'approvazione concessa (nota facoltativa).
+    PlatformScriptRevoke {
+        id: String,
+        note: String,
+    },
     // Portafoglio credenziali (Fase 5, pezzo 1, spec §15): le stesse
     // funzioni del pannello (`VaultBackend`). Il valore di un segreto
     // viaggia solo in `VaultSecretCreate` e `VaultSecretSetValue` e non
@@ -1578,6 +1606,11 @@ impl Op {
             Self::WebhookDeliveryRetry { .. } => "webhook_delivery_retry",
             Self::PlatformWebhookNetworksGet => "platform_webhook_networks_get",
             Self::PlatformWebhookNetworksSet { .. } => "platform_webhook_networks_set",
+            Self::PlatformScriptApprovals { .. } => "platform_script_approvals",
+            Self::PlatformScriptApproval { .. } => "platform_script_approval",
+            Self::PlatformScriptApprove { .. } => "platform_script_approve",
+            Self::PlatformScriptRefuse { .. } => "platform_script_refuse",
+            Self::PlatformScriptRevoke { .. } => "platform_script_revoke",
             Self::VaultSecretsList { .. } => "vault_secrets_list",
             Self::VaultSecretGet { .. } => "vault_secret_get",
             Self::VaultSecretCreate { .. } => "vault_secret_create",
@@ -1633,6 +1666,11 @@ impl Op {
             | Self::PlatformSecurityCheck
             | Self::PlatformWebhookNetworksGet
             | Self::PlatformWebhookNetworksSet { .. }
+            | Self::PlatformScriptApprovals { .. }
+            | Self::PlatformScriptApproval { .. }
+            | Self::PlatformScriptApprove { .. }
+            | Self::PlatformScriptRefuse { .. }
+            | Self::PlatformScriptRevoke { .. }
             | Self::PlatformBackupStatus
             | Self::PlatformBackupSettingsSet { .. }
             | Self::PlatformBackupRun
@@ -2893,6 +2931,14 @@ mod tests {
                     tenants: None,
                 }],
             },
+            Op::PlatformScriptApprovals {
+                tab: s(),
+                after: s(),
+            },
+            Op::PlatformScriptApproval { id: s() },
+            Op::PlatformScriptApprove { id: s(), note: s() },
+            Op::PlatformScriptRefuse { id: s(), note: s() },
+            Op::PlatformScriptRevoke { id: s(), note: s() },
             Op::VaultSecretsList { after: s() },
             Op::VaultSecretGet { id: s() },
             Op::VaultSecretCreate {
@@ -3010,7 +3056,7 @@ mod tests {
     #[test]
     fn op_name_is_the_wire_tag_for_every_variant() {
         let ops = all_ops();
-        assert_eq!(ops.len(), 278);
+        assert_eq!(ops.len(), 283);
         let mut names = std::collections::HashSet::new();
         for op in ops {
             let wire = serde_json::to_value(&op).unwrap();
@@ -3373,8 +3419,8 @@ mod tests {
 
     /// Nomi di filo degli script, gemello del test degli instradamenti:
     /// nessuna operazione della piattaforma (le approvazioni del pezzo 4b
-    /// non ci sono), la modifica parziale viaggia come la v1 e la verifica
-    /// porta solo il codice.
+    /// hanno il prefisso `platform_`), la modifica parziale viaggia come la
+    /// v1 e la verifica porta solo il codice.
     #[test]
     fn script_ops_wire_shape() {
         let names: Vec<&str> = all_ops()
@@ -3420,6 +3466,44 @@ mod tests {
         assert_eq!(
             serde_json::to_value(Op::ScriptCheck { code: "x".into() }).unwrap(),
             serde_json::json!({"op": "script_check", "code": "x"})
+        );
+    }
+
+    /// Le cinque operazioni delle approvazioni degli script: solo della
+    /// piattaforma, con i nomi di filo della v1 del pannello.
+    #[test]
+    fn script_approval_ops_are_platform_only() {
+        let ops: Vec<Op> = all_ops()
+            .into_iter()
+            .filter(|op| op.name().starts_with("platform_script_"))
+            .collect();
+        let names: Vec<&str> = ops.iter().map(Op::name).collect();
+        assert_eq!(
+            names,
+            [
+                "platform_script_approvals",
+                "platform_script_approval",
+                "platform_script_approve",
+                "platform_script_refuse",
+                "platform_script_revoke",
+            ]
+        );
+        assert!(ops.iter().all(Op::is_platform));
+        assert_eq!(
+            serde_json::to_value(Op::PlatformScriptRefuse {
+                id: "a1".into(),
+                note: "no".into()
+            })
+            .unwrap(),
+            serde_json::json!({"op": "platform_script_refuse", "id": "a1", "note": "no"})
+        );
+        assert_eq!(
+            serde_json::to_value(Op::PlatformScriptApprovals {
+                tab: "pending".into(),
+                after: String::new()
+            })
+            .unwrap(),
+            serde_json::json!({"op": "platform_script_approvals", "tab": "pending", "after": ""})
         );
     }
 

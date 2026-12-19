@@ -76,6 +76,10 @@ pub struct ScriptHead {
     #[serde(default)]
     pub description: String,
     pub language: Language,
+    /// Impronta del codice: serve a trovare lo stato delle richieste `exec`
+    /// della coppia corrente senza caricare il codice.
+    #[serde(default)]
+    pub code_sha256: String,
     pub revision: u32,
     #[serde(default)]
     pub network: Vec<NetworkGrant>,

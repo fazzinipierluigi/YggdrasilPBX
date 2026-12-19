@@ -190,6 +190,129 @@ pub struct ExecGrantView {
     pub note: Option<String>,
 }
 
+/// Stato di un'approvazione `exec` nel database di controllo (pezzo 4b,
+/// §16.2): il tenant ne vede quattro ([`GrantStatus`]), la piattaforma tutti.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalStatus {
+    Pending,
+    Approved,
+    Refused,
+    Revoked,
+    /// Il codice o la richiesta sono cambiati: la coppia non è più corrente.
+    Superseded,
+    /// La richiesta è stata tolta o lo script cancellato.
+    Withdrawn,
+}
+
+/// Un file registrato all'approvazione (interprete `#!` o caricatore
+/// `PT_INTERP`). L'impronta è solo informativa (§16.6).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApprovedFile {
+    pub written_path: String,
+    pub canonical_path: String,
+    pub sha256_at_approval: String,
+}
+
+/// Il programma com'era all'approvazione (P3). Nessuna delle impronte
+/// ferma l'esecuzione: sono mostrate accanto a quelle attuali.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApprovedProgram {
+    pub canonical_path: String,
+    pub sha256_at_approval: String,
+    pub size: u64,
+    pub owner_uid: u32,
+    pub mode: u32,
+    #[serde(default)]
+    pub interpreter: Option<ApprovedFile>,
+    #[serde(default)]
+    pub loader: Option<ApprovedFile>,
+}
+
+/// Un'approvazione per la piattaforma (elenco e dettaglio, senza codice).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExecApprovalView {
+    pub id: String,
+    pub tenant: String,
+    pub script_id: String,
+    pub script_name: String,
+    pub exec_name: String,
+    pub revision: u32,
+    pub code_sha256: String,
+    pub request_sha256: String,
+    pub request: ExecGrant,
+    pub status: ApprovalStatus,
+    #[serde(default)]
+    pub program: Option<ApprovedProgram>,
+    pub requested_at: Timestamp,
+    pub requested_by: String,
+    #[serde(default)]
+    pub decided_at: Option<Timestamp>,
+    #[serde(default)]
+    pub decided_by: Option<String>,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+/// Nome di un controllo sul file del programma (P4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileCheckName {
+    AllowedDir,
+    RegularFile,
+    OwnerRoot,
+    NotWritable,
+    Ancestors,
+    Format,
+    Interpreter,
+    Loader,
+    ReadPaths,
+}
+
+/// Esito di un controllo sul file; `detail` è un testo nostro.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileCheck {
+    pub name: FileCheckName,
+    pub ok: bool,
+    #[serde(default)]
+    pub detail: Option<String>,
+}
+
+/// Il file com'è adesso, accanto a quello dell'approvazione.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProgramNow {
+    pub canonical_path: String,
+    pub sha256: String,
+    pub size: u64,
+    #[serde(default)]
+    pub interpreter_sha256: Option<String>,
+    #[serde(default)]
+    pub loader_sha256: Option<String>,
+}
+
+/// Dettaglio di un'approvazione: con il codice completo dello script se è
+/// ancora quello della richiesta (§16.3, P10).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExecApprovalDetail {
+    pub approval: ExecApprovalView,
+    /// `None` se il codice dello script è cambiato.
+    #[serde(default)]
+    pub code: Option<String>,
+    pub code_current: bool,
+    #[serde(default)]
+    pub checks: Vec<FileCheck>,
+    #[serde(default)]
+    pub current: Option<ProgramNow>,
+}
+
+/// Corpo di `approve`, `refuse` e `revoke`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApprovalDecision {
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
 /// Una riga dell'elenco: senza codice.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScriptSummary {
@@ -507,5 +630,127 @@ mod tests {
         let back: SandboxView =
             serde_json::from_value(serde_json::to_value(&sandbox).unwrap()).unwrap();
         assert_eq!(back, sandbox);
+    }
+
+    fn approval_view() -> ExecApprovalView {
+        let parsed: ScriptInput = serde_json::from_value(input()).unwrap();
+        ExecApprovalView {
+            id: "6761a1b2c3d4e5f607182940".into(),
+            tenant: "acme".into(),
+            script_id: "6761a1b2c3d4e5f607182931".into(),
+            script_name: "crm_moroso".into(),
+            exec_name: "cancello".into(),
+            revision: 3,
+            code_sha256: "ab".repeat(32),
+            request_sha256: "cd".repeat(32),
+            request: parsed.exec[0].clone(),
+            status: ApprovalStatus::Approved,
+            program: Some(ApprovedProgram {
+                canonical_path: "/usr/local/bin/apri-varco".into(),
+                sha256_at_approval: "ef".repeat(32),
+                size: 4096,
+                owner_uid: 0,
+                mode: 0o755,
+                interpreter: Some(ApprovedFile {
+                    written_path: "/bin/sh".into(),
+                    canonical_path: "/usr/bin/dash".into(),
+                    sha256_at_approval: "01".repeat(32),
+                }),
+                loader: None,
+            }),
+            requested_at: Timestamp(1_700_000_000_000),
+            requested_by: "mario".into(),
+            decided_at: Some(Timestamp(1_700_000_100_000)),
+            decided_by: Some("admin".into()),
+            note: None,
+        }
+    }
+
+    /// I sei stati delle approvazioni in snake_case sulla v1.
+    #[test]
+    fn approval_status_wire_names() {
+        let all = [
+            (ApprovalStatus::Pending, "pending"),
+            (ApprovalStatus::Approved, "approved"),
+            (ApprovalStatus::Refused, "refused"),
+            (ApprovalStatus::Revoked, "revoked"),
+            (ApprovalStatus::Superseded, "superseded"),
+            (ApprovalStatus::Withdrawn, "withdrawn"),
+        ];
+        for (status, name) in all {
+            assert_eq!(serde_json::to_value(status).unwrap(), json!(name));
+            let back: ApprovalStatus = serde_json::from_value(json!(name)).unwrap();
+            assert_eq!(back, status);
+        }
+        assert!(serde_json::from_value::<ApprovalStatus>(json!("changed")).is_err());
+        for (name, wire) in [
+            (FileCheckName::AllowedDir, "allowed_dir"),
+            (FileCheckName::RegularFile, "regular_file"),
+            (FileCheckName::OwnerRoot, "owner_root"),
+            (FileCheckName::NotWritable, "not_writable"),
+            (FileCheckName::Ancestors, "ancestors"),
+            (FileCheckName::Format, "format"),
+            (FileCheckName::Interpreter, "interpreter"),
+            (FileCheckName::Loader, "loader"),
+            (FileCheckName::ReadPaths, "read_paths"),
+        ] {
+            assert_eq!(serde_json::to_value(name).unwrap(), json!(wire));
+        }
+    }
+
+    /// Vista e dettaglio di un'approvazione vanno e tornano identici.
+    #[test]
+    fn approval_view_roundtrip() {
+        let view = approval_view();
+        let value = serde_json::to_value(&view).unwrap();
+        assert_eq!(value["status"], json!("approved"));
+        assert_eq!(value["request"]["path"], json!("/usr/local/bin/apri-varco"));
+        assert_eq!(
+            value["program"]["sha256_at_approval"],
+            json!("ef".repeat(32))
+        );
+        assert_eq!(value["requested_at"], json!("2023-11-14T22:13:20Z"));
+        let back: ExecApprovalView = serde_json::from_value(value).unwrap();
+        assert_eq!(back, view);
+
+        let detail = ExecApprovalDetail {
+            approval: view,
+            code: Some("function main() {}".into()),
+            code_current: true,
+            checks: vec![
+                FileCheck {
+                    name: FileCheckName::OwnerRoot,
+                    ok: true,
+                    detail: None,
+                },
+                FileCheck {
+                    name: FileCheckName::Format,
+                    ok: false,
+                    detail: Some("formato non ammesso".into()),
+                },
+            ],
+            current: Some(ProgramNow {
+                canonical_path: "/usr/local/bin/apri-varco".into(),
+                sha256: "ef".repeat(32),
+                size: 4096,
+                interpreter_sha256: None,
+                loader_sha256: Some("23".repeat(32)),
+            }),
+        };
+        let value = serde_json::to_value(&detail).unwrap();
+        assert_eq!(value["checks"][1]["name"], json!("format"));
+        let back: ExecApprovalDetail = serde_json::from_value(value).unwrap();
+        assert_eq!(back, detail);
+    }
+
+    #[test]
+    fn approval_decision_rejects_unknown_fields() {
+        let ok: ApprovalDecision = serde_json::from_value(json!({"note": "ok"})).unwrap();
+        assert_eq!(ok.note.as_deref(), Some("ok"));
+        let empty: ApprovalDecision = serde_json::from_value(json!({})).unwrap();
+        assert_eq!(empty.note, None);
+        assert!(
+            serde_json::from_value::<ApprovalDecision>(json!({"note": "x", "extra": 1})).is_err()
+        );
     }
 }

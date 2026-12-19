@@ -58,6 +58,8 @@ pub enum Section {
     Classes,
     Calls,
     PlatformTrunks,
+    /// Approvazioni degli script della piattaforma.
+    ScriptApprovals,
     Security,
     SipTls,
     Provisioning,
@@ -113,6 +115,7 @@ impl Section {
             Self::Classes => "Classi",
             Self::Calls => "Chiamate",
             Self::PlatformTrunks => "Trunk IP",
+            Self::ScriptApprovals => "Approvazioni",
             Self::Security => "Sicurezza",
             Self::SipTls => yggdrasil_ui::security::SIP_TLS_TITLE,
             Self::Provisioning => yggdrasil_ui::phones::PLATFORM_TITLE,
@@ -147,6 +150,7 @@ impl Section {
             Self::InboundRoutes => "Rotte in entrata",
             Self::DynamicRoutes => yggdrasil_ui::dynamic_routes::TITLE,
             Self::Classes => "Classi di servizio",
+            Self::ScriptApprovals => yggdrasil_ui::platform_scripts::TITLE,
             other => other.label(),
         }
     }
@@ -178,6 +182,7 @@ pub(crate) fn menu_for(identity: &Identity) -> Vec<Section> {
             Section::Status,
             Section::Calls,
             Section::PlatformTrunks,
+            Section::ScriptApprovals,
             Section::Security,
             Section::SipTls,
             Section::Provisioning,
@@ -389,6 +394,7 @@ impl Content {
             | Section::Actuators
             | Section::DynamicRoutes
             | Section::Scripts
+            | Section::ScriptApprovals
             | Section::PersonalTokens
             | Section::MyTokens => (Self::Empty, Vec::new()),
         }

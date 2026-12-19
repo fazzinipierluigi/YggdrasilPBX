@@ -467,6 +467,10 @@ async fn platform_shell_has_the_platform_entries() {
         ("/platform/", "Dashboard"),
         ("/platform/admin/tenants", "Tenant"),
         ("/platform/admin/trunks", "Trunk IP"),
+        (
+            "/platform/admin/script-approvals",
+            "Approvazioni degli script",
+        ),
         ("/platform/admin/calls", "Chiamate attive"),
         ("/platform/admin/security", "Sicurezza"),
         ("/platform/admin/backup", "Backup"),
@@ -494,6 +498,7 @@ async fn platform_shell_has_the_platform_entries() {
             "Dashboard",
             "Tenant",
             "Trunk IP",
+            "Approvazioni degli script",
             "Chiamate attive",
             "Sicurezza",
             "Backup",

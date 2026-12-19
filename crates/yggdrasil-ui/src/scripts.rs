@@ -137,8 +137,53 @@ pub const MODES: [(&str, &str); 4] = [
 ];
 
 pub const PROGRAMS_TITLE: &str = "Programmi";
-/// La `Card` «Programmi» del pezzo 4a: nessun controllo.
-pub const PROGRAMS_4A: &str = "Disponibile con l'approvazione della piattaforma";
+pub const PROGRAMS_DESCRIPTION: &str = "Programmi che lo script può lanciare con exec.run. Ogni richiesta aspetta l'approvazione della piattaforma e vale solo con questo codice e questi argomenti: se li cambi, torna in attesa.";
+pub const FIELD_PROGRAM_NAME: &str = "Nome nello script";
+pub const FIELD_PROGRAM_NAME_HINT: &str =
+    "Il nome che exec.run riceve: lettere ASCII, cifre e _, unico nello script.";
+pub const FIELD_PROGRAM_PATH: &str = "Percorso del programma";
+pub const FIELD_PROGRAM_PATH_HINT: &str = "Assoluto, sotto /usr/bin, /usr/sbin, /usr/local/bin, /usr/local/sbin, /bin, /sbin od /opt; di proprietà di root e non scrivibile da altri.";
+pub const FIELD_PROGRAM_ARGS: &str = "Argomenti";
+pub const FIELD_PROGRAM_ARGS_HINT: &str = "Una regola per argomento, in ordine: lo script deve passarne esattamente tanti. «Testo fisso» confronta l'argomento intero; «Espressione» è una regex che deve coincidere con tutto l'argomento.";
+pub const FIELD_ARG_KIND: &str = "Tipo";
+pub const FIELD_ARG_VALUE: &str = "Valore";
+pub const ARG_KINDS: [(&str, &str); 2] = [("literal", "Testo fisso"), ("pattern", "Espressione")];
+pub const ADD_ARG: &str = "Aggiungi argomento";
+pub const NO_ARGS: &str = "Nessun argomento: lo script lancia il programma senza argomenti.";
+pub const FIELD_READ_PATHS: &str = "File che il programma può leggere";
+pub const FIELD_READ_PATHS_HINT: &str = "Percorsi assoluti in sola lettura, oltre alle librerie di sistema. Mai cartelle del centralino, /home, /root, /tmp né /run.";
+pub const FIELD_READ_PATH: &str = "Percorso";
+pub const ADD_READ_PATH: &str = "Aggiungi percorso";
+pub const FIELD_PROGRAM_REASON: &str = "Motivo";
+pub const FIELD_PROGRAM_REASON_HINT: &str =
+    "La piattaforma lo legge per decidere: perché serve il programma e che cosa fa.";
+pub const ADD_PROGRAM: &str = "Aggiungi programma";
+pub const NO_PROGRAMS: &str = "Nessun programma: lo script non lancia nulla.";
+/// Dei programmi non validi nel loro insieme.
+pub const INVALID_PROGRAMS: &str = "Le richieste di programmi non sono valide: al più 4, con nomi diversi, percorsi sotto le cartelle ammesse e regole degli argomenti corrette";
+/// La riga è stata modificata e non ancora salvata.
+pub const PROGRAM_EDITED: &str = "Modificata: da salvare, poi serve una nuova approvazione";
+pub const PLATFORM_NOTE: &str = "Nota della piattaforma";
+
+/// Lo stato di una richiesta `exec` visto dal tenant.
+pub fn grant_status_label(status: yggdrasil_wire::scripts::GrantStatus) -> &'static str {
+    use yggdrasil_wire::scripts::GrantStatus;
+    match status {
+        GrantStatus::Pending => "In attesa della piattaforma",
+        GrantStatus::Approved => "Approvato",
+        GrantStatus::Refused => "Rifiutato",
+        GrantStatus::Revoked => "Revocato",
+    }
+}
+
+/// La libreria di `exec.run` (§16.4), una voce per riga: la chiamata, il
+/// risultato, i codici di `ExecError` e la nota sulle espressioni (P7).
+pub const EXEC_LIBRARY: [&str; 4] = [
+    "exec.run(nome, argomenti, { stdin }): lancia un programma richiesto e approvato; nome e argomenti (testi) devono rispettare la richiesta. Restituisce { exit, signal, stdout, stderr, timed_out, truncated }.",
+    "ExecError.code: not_granted (nome non richiesto), pending, refused, revoked (stato dell'approvazione), args (argomenti non conformi), exec_missing (programma sparito o non eseguibile), limit (troppe chiamate), timeout, sandbox.",
+    "Una regola «Espressione» deve coincidere con tutto l'argomento: a|b vale come (a|b). \\d ammette anche le cifre non latine: per sole cifre latine usa [0-9].",
+    "stdin al più 16 KiB; stdout e stderr si troncano (truncated) e tornano solo allo script.",
+];
 pub const OTHER_GRANTS: &str = "API del centralino e file: non disponibile in Fase 5.";
 
 // ---------------------------------------------------------------- uso ----
@@ -358,8 +403,6 @@ pub const LIMIT_REACHED: &str = "Al massimo 200 script per tenant.";
 pub const IN_USE: &str = "Lo script è usato da altri elementi: toglilo prima da lì.";
 /// Permessi non validi nel loro insieme (troppi, modalità «read»).
 pub const INVALID_GRANTS: &str = "I permessi non sono validi: al più 10 host e 10 credenziali; le credenziali si usano solo come intestazione, «basic» o parametro";
-/// Richieste di programmi nel pezzo 4a.
-pub const EXEC_NOT_AVAILABLE: &str = "I programmi sono disponibili con l'approvazione della piattaforma, non ancora in questa versione";
 /// Credenziali o host citati cambiati senza `Vault: Scrittura` (§13.3).
 pub const VAULT_WRITE_REQUIRED: &str = "Per cambiare le credenziali, o gli host che citano, serve il permesso «Credenziali: Scrittura».";
 /// Verifica senza isolamento (503 `sandbox_unavailable`).
@@ -379,7 +422,7 @@ pub const MESSAGES: &[&str] = &[
     LIMIT_REACHED,
     IN_USE,
     INVALID_GRANTS,
-    EXEC_NOT_AVAILABLE,
+    INVALID_PROGRAMS,
     VAULT_WRITE_REQUIRED,
     SANDBOX_UNAVAILABLE,
     CHECK_BUSY,

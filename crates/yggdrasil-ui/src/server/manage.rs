@@ -869,11 +869,19 @@ pub const MANAGE_MESSAGES: &[&str] = &[
     crate::scripts::LIMIT_REACHED,
     crate::scripts::IN_USE,
     crate::scripts::INVALID_GRANTS,
-    crate::scripts::EXEC_NOT_AVAILABLE,
+    crate::scripts::INVALID_PROGRAMS,
     crate::scripts::VAULT_WRITE_REQUIRED,
     crate::scripts::SANDBOX_UNAVAILABLE,
     crate::scripts::CHECK_BUSY,
     crate::scripts::MODIFIED,
+    // Approvazioni degli script della piattaforma (Fase 5, pezzo 4b).
+    crate::platform_scripts::NOT_FOUND,
+    crate::platform_scripts::PROGRAM_INVALID,
+    crate::platform_scripts::SUPERSEDED,
+    crate::platform_scripts::NOT_PENDING,
+    crate::platform_scripts::NOTE_REQUIRED,
+    crate::platform_scripts::NOTE_TOO_LONG,
+    crate::platform_scripts::STORE_DOWN,
     INVALID_RECORDING_RETENTION,
     INVALID_RECORD_MODE,
     MISSING_ANNOUNCE_SOUND,
@@ -1251,6 +1259,8 @@ mod backend {
         pub dynamic_routes: crate::server::dynamic_routes::DynamicRoutesBackend,
         /// Script (Fase 5, pezzo 4a).
         pub scripts: crate::server::scripts::ScriptsBackend,
+        /// Approvazioni degli script della piattaforma (Fase 5, pezzo 4b).
+        pub platform_scripts: crate::server::platform_scripts::PlatformScriptsBackend,
         /// Contatti personali dell'utente (Fase 3, pezzo 7).
         pub personal: crate::server::personal_contacts::PersonalContactsBackend,
         /// Non disturbare e stato manuale (Fase 4, pezzo 6).
