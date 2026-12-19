@@ -560,10 +560,12 @@ async fn service_main() {
             vault.key_path().to_path_buf(),
         ),
         limiter: Default::default(),
-        // Lista dei database e MongoDB del centralino: vuote fino al Task 5
-        // del piano dei database.
+        // Lista dei database e MongoDB del centralino: vuote qui, le riempie
+        // `services::script_db_networks::run` (lettura all'avvio, ricalcolo
+        // di `own_mongo` ogni 5 minuti).
         db_networks: Default::default(),
         own_mongo: Default::default(),
+        own_mongo_resolved: Default::default(),
     };
 
     let state = yggdrasil_server::AppState {
@@ -726,6 +728,15 @@ async fn service_main() {
     // consegne rimaste `pending`) e rilettura della cache, fino a
     // `shutdown_token`. Anche se Asterisk non risponde: la coda va svuotata.
     let webhooks = tokio::spawn(yggdrasil_server::webhooks::run(state.clone()));
+    // Database degli script: la lista della piattaforma e gli indirizzi del
+    // MongoDB del centralino (dall'URI, mai nel log), il primo giro prima
+    // di servire, poi ogni 5 minuti (ogni 10 secondi finché il MongoDB non
+    // è risolto), fino a `shutdown_token`.
+    yggdrasil_server::services::script_db_networks::first_refresh(&state, &mongo_uri).await;
+    let script_db_networks = tokio::spawn(yggdrasil_server::services::script_db_networks::run(
+        state.clone(),
+        mongo_uri.clone(),
+    ));
     // Backup pianificati, con lo stesso spegnimento.
     let backup_scheduler = tokio::spawn(yggdrasil_server::backup::schedule::run_backup_scheduler(
         state.backup.clone(),
@@ -819,6 +830,11 @@ async fn service_main() {
     }
     if let Err(error) = webhooks.await {
         tracing::error!("motore dei webhook terminato in modo anomalo: {error}");
+    }
+    if let Err(error) = script_db_networks.await {
+        tracing::error!(
+            "lista dei database degli script e MongoDB del centralino terminati in modo anomalo: {error}"
+        );
     }
     if let Err(error) = backup_scheduler.await {
         tracing::error!("pianificatore dei backup terminato in modo anomalo: {error}");

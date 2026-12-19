@@ -196,7 +196,9 @@ pub(super) async fn run(op: Op, t: String) -> Result<Value, ManageError> {
         | Op::PlatformSecuritySettingsSet { .. }
         | Op::PlatformSecurityCheck
         | Op::PlatformWebhookNetworksGet
-        | Op::PlatformWebhookNetworksSet { .. }) => super::security::run(op).await,
+        | Op::PlatformWebhookNetworksSet { .. }
+        | Op::ScriptDbNetworksGet
+        | Op::ScriptDbNetworksSet { .. }) => super::security::run(op).await,
         op @ (Op::SipTlsGet | Op::SipTlsSet { .. } | Op::SipTlsReload) => {
             super::sip_tls::run(op).await
         }

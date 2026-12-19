@@ -145,7 +145,7 @@ fn in_v6(ip: Ipv6Addr, nets: &[V6Net]) -> bool {
 /// L'IPv4 contenuto in un IPv6 mappato (`::ffff:0:0/96`), tradotto SIIT
 /// (`::ffff:0:0:0/96`), IPv4-compatibile (`::/96`, deprecato), NAT64
 /// (`64:ff9b::/96`) o 6to4 (`2002::/16`).
-fn embedded_v4(ip: Ipv6Addr) -> Option<Ipv4Addr> {
+pub(crate) fn embedded_v4(ip: Ipv6Addr) -> Option<Ipv4Addr> {
     if let Some(v4) = ip.to_ipv4_mapped() {
         return Some(v4);
     }

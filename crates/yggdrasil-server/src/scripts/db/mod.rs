@@ -9,11 +9,13 @@
 //! connessione, l'utente e la password non arrivano mai allo script, al
 //! registro, all'audit né al log.
 //!
-//! Qui la forma della lista della piattaforma ([`ScriptDbNetwork`]) e il
-//! parser delle stringhe di connessione ([`uri`]); gli altri moduli
-//! arrivano con i task seguenti del piano (`connect`, `bridge`,
-//! `own_mongo`, `pg`, `mysql`, `mssql`, `mongo`, `value`, `audit`, P4).
+//! Qui la forma della lista della piattaforma ([`ScriptDbNetwork`]), il
+//! parser delle stringhe di connessione ([`uri`]) e gli indirizzi del
+//! MongoDB del centralino ([`own_mongo`]); gli altri moduli arrivano con i
+//! task seguenti del piano (`connect`, `bridge`, `pg`, `mysql`, `mssql`,
+//! `mongo`, `value`, `audit`, P4).
 
+pub mod own_mongo;
 pub mod uri;
 
 use serde::{Deserialize, Serialize};

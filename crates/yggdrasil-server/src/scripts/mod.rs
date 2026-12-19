@@ -29,6 +29,7 @@ pub mod program;
 pub mod sandbox;
 
 use std::net::IpAddr;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, RwLock};
 
 use db::ScriptDbNetwork;
@@ -54,6 +55,13 @@ pub struct ScriptsShared {
     /// Indirizzi e porte del MongoDB del centralino, risolti (§11.5): mai
     /// raggiungibili da uno script, qualunque ammissione.
     pub own_mongo: SharedList<(IpAddr, u16)>,
+    /// `own_mongo` è stato risolto almeno una volta. Finché è `false`
+    /// l'insieme non è noto e si chiude per difetto: la lista della
+    /// piattaforma non accetta voci e nessuna connessione di database va
+    /// verso indirizzi non pubblici (`db::own_mongo::check` →
+    /// `Unknown`). Si imposta con `db::own_mongo::refresh` o
+    /// `db::own_mongo::set`.
+    pub own_mongo_resolved: Arc<AtomicBool>,
 }
 
 /// Il linguaggio di `init` per uno script (pezzo 5): i due enum dicono la
