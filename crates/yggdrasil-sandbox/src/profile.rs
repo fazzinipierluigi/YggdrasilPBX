@@ -270,7 +270,9 @@ pub enum DenyCond {
     /// int` nel kernel) uguale a uno dei valori (una regola `Eq` per valore).
     CmdIn(&'static [u32]),
     /// `open`, `openat`: l'argomento dei flag indicato apre in sola lettura
-    /// con `O_TRUNC` (`flags & (O_ACCMODE | O_TRUNC) == O_TRUNC`). Il kernel
+    /// o con il modo 3 («nessun accesso», per cui Landlock sotto l'ABI 3 non
+    /// chiede diritti) insieme a `O_TRUNC` (`flags & (O_ACCMODE | O_TRUNC)`
+    /// uguale a `O_TRUNC` o a `O_ACCMODE | O_TRUNC`). Il kernel
     /// tronca chiedendo solo il permesso DAC di scrittura, che l'uid del
     /// servizio ha sui propri file, mentre Landlock sotto l'ABI 3 controlla
     /// solo `ReadFile`. Le aperture in scrittura le decide Landlock

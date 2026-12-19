@@ -643,8 +643,9 @@
   dell'uid del servizio, senza passare da `kill`; Landlock lo media solo dall'ABI 6. `F_SETLEASE`
   e `F_NOTIFY` restano ammessi: il segnale va a chi li ha chiesti, mai ad altri.
 - **Troncamento all'apertura (revisione finale, secondo giro)**: `open` e `openat` → `EPERM` se
-  aprono in sola lettura con `O_TRUNC` (`flags & (O_ACCMODE|O_TRUNC) == O_TRUNC`, `MaskedEq` sui
-  32 bit bassi): il kernel tronca chiedendo solo il permesso DAC di scrittura, che l'uid del
+  aprono in sola lettura o con il modo 3 («nessun accesso», per cui Landlock sotto l'ABI 3 non
+  chiede diritti) insieme a `O_TRUNC` (`flags & (O_ACCMODE|O_TRUNC)` uguale a `O_TRUNC` o a
+  `O_ACCMODE|O_TRUNC`, due `MaskedEq` sui 32 bit bassi): il kernel tronca chiedendo solo il permesso DAC di scrittura, che l'uid del
   servizio ha sui propri file, e Landlock sotto l'ABI 3 vede solo `ReadFile`. Le aperture in
   scrittura con `O_TRUNC` restano (le decide Landlock: solo `/dev/null`, dove `O_TRUNC` non ha
   effetto; `2>/dev/null` delle shell funziona). `openat2`, che porta i flag in memoria, riceve

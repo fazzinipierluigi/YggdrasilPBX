@@ -531,13 +531,21 @@ fn deny_matchers(rule: &DenyRule, own_pid: u64) -> Result<Vec<SeccompRule>, Appl
             .iter()
             .map(|cmd| seccomp_rule(vec![cond(1, SeccompCmpOp::Eq, u64::from(*cmd))?]))
             .collect::<Result<_, _>>()?,
+        // Due regole in «o»: modo 0 (sola lettura) e modo 3 («nessun
+        // accesso», per cui Landlock sotto l'ABI 3 non chiede diritti), sempre
+        // con `O_TRUNC`.
         DenyCond::ReadOnlyTrunc(arg) => {
-            let mask = (libc::O_ACCMODE | libc::O_TRUNC) as u32;
-            vec![seccomp_rule(vec![cond(
-                arg,
-                SeccompCmpOp::MaskedEq(u64::from(mask)),
-                u64::from(libc::O_TRUNC as u32),
-            )?])?]
+            let mask = u64::from((libc::O_ACCMODE | libc::O_TRUNC) as u32);
+            [libc::O_TRUNC, libc::O_ACCMODE | libc::O_TRUNC]
+                .into_iter()
+                .map(|value| {
+                    seccomp_rule(vec![cond(
+                        arg,
+                        SeccompCmpOp::MaskedEq(mask),
+                        u64::from(value as u32),
+                    )?])
+                })
+                .collect::<Result<_, _>>()?
         }
         DenyCond::NotOwnProcess(which) => vec![
             seccomp_rule(vec![cond(0, SeccompCmpOp::Ne, u64::from(which))?])?,
@@ -1577,6 +1585,21 @@ mod tests {
                 }),
                 EPERM,
             ),
+            // Modo d'accesso 3 («nessun accesso», solo ioctl): Landlock
+            // sotto l'ABI 3 non chiede alcun diritto, il DAC passa per il
+            // proprietario e il kernel tronca.
+            (
+                "open(3|O_TRUNC)",
+                Box::new(|| unsafe { libc::syscall(libc::SYS_open, p, 3 | libc::O_TRUNC) }),
+                EPERM,
+            ),
+            (
+                "openat(3|O_TRUNC)",
+                Box::new(|| unsafe {
+                    libc::syscall(libc::SYS_openat, libc::AT_FDCWD, p, 3 | libc::O_TRUNC)
+                }),
+                EPERM,
+            ),
             (
                 "openat2",
                 Box::new(|| unsafe {
@@ -1627,8 +1650,8 @@ mod tests {
         }
         let len = std::fs::metadata(&file).unwrap().len();
         let _ = std::fs::remove_dir_all(&base);
-        assert_eq!(failed, Vec::<&str>::new());
-        assert_eq!(len, 9, "file troncato");
+        // Insieme: nel rosso si vede anche se il file è stato troncato.
+        assert_eq!((failed, len), (Vec::<&str>::new(), 9));
     }
 
     /// `fork` e `wait4` (una shell che lancia un comando) restano ammesse.
