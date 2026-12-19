@@ -29702,14 +29702,21 @@ check "la sonda ha osservato il processo sh dell'utente yggdrasil durante instal
 # script e tengono una copia dello stdout originale su un descrittore da 10
 # in su: per questo si controlla dove punta ogni descrittore, non solo il suo
 # numero.
+# Lo script dell'utente di servizio copia due binari, `yggdrasil` e poi
+# `muspell` (32 MiB con RustPython, la copia più lunga): la sonda fotografa
+# quello che trova, e i controlli valgono per la coppia coerente (binario
+# estratto sullo stdin, file `.<binario>.new` aperto dallo script).
 tmp_re='/tmp/tmp\.[A-Za-z0-9]+'
-own_re="/var/lib/yggdrasil/versions/${YGGDRASIL_VERSION//./\\.}/\\.yggdrasil\\.new"
+probe_bin=$(sed -En 's#^0 /tmp/tmp\.[A-Za-z0-9]+/extract/(yggdrasil|muspell)$#\1#p' "$probe")
+check "il descrittore 0 della sonda è uno dei due binari copiati dallo script (yggdrasil o muspell)" \
+    test -n "$probe_bin"
+own_re="/var/lib/yggdrasil/versions/${YGGDRASIL_VERSION//./\\.}/\\.${probe_bin}\\.new"
 check "ogni descrittore punta a un file della directory temporanea di root o al file che lo script apre sotto /var/lib/yggdrasil" \
-    test "$(grep -E '^[0-9]+ ' "$probe" | grep -Evc "^[0-9]+ ($tmp_re/extract/yggdrasil|$tmp_re/service-output|$own_re)\$")" = "0"
+    test "$(grep -E '^[0-9]+ ' "$probe" | grep -Evc "^[0-9]+ ($tmp_re/extract/$probe_bin|$tmp_re/service-output|$own_re)\$")" = "0"
 check "i descrittori 0, 1 e 2 sono aperti" \
     test "$(grep -Ec '^[012] ' "$probe")" = "3"
 check "descrittore 0: il binario estratto, nella directory temporanea di root" \
-    grep -Eq "^0 $tmp_re/extract/yggdrasil\$" "$probe"
+    grep -Eq "^0 $tmp_re/extract/$probe_bin\$" "$probe"
 check "descrittore 2: il file di output nella directory temporanea di root" \
     grep -Eq "^2 $tmp_re/service-output\$" "$probe"
 check "lo stdout ricevuto dal wrapper (descrittore 1, o la copia che la shell ne tiene) è lo stesso file di output" \
