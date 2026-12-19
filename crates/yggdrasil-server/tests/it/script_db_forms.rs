@@ -163,6 +163,9 @@ fn mysql_opts(server: &DbServer, tls_name: &str) -> mysql_async::Opts {
         .user(Some(server.user()))
         .pass(Some(server.password()))
         .db_name(Some(server.database()))
+        // Obbligatorio (Task 8): con il valore predefinito `true`, verso il
+        // loopback il driver si riconnette al socket Unix annunciato dal
+        // server, fuori dal controllo degli indirizzi (§11.1, §3, §11.5).
         .prefer_socket(false)
         .ssl_opts(ssl)
         .into()

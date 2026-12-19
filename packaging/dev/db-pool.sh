@@ -16,8 +16,9 @@
 # un flock su $POOL_DIR/.lock: due test non creano la stessa istanza insieme.
 #
 # Password di prova uguale per tutte le istanze (solo 127.0.0.1, dati
-# effimeri); nei controlli di salute e nei comandi `docker exec` resta nelle
-# variabili d'ambiente del container. I comandi dentro i container sono
+# effimeri); nei comandi `docker exec` viene dalle variabili d'ambiente del
+# container, ma `sqlcmd -P` e `mongo -p` la espandono negli argomenti del
+# processo, visibili con `ps` sull'host. I comandi dentro i container sono
 # `sh -c` POSIX: sul runner di GitHub /bin/sh è dash.
 #
 # Il certificato di prova (CA propria, SAN DNS db.yggdrasil.test, nessun IP)

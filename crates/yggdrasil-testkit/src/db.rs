@@ -9,8 +9,10 @@
 //!
 //! Senza docker o senza l'immagine i test **falliscono**: non si saltano.
 //! La creazione e la cancellazione passano da `docker exec` con un comando
-//! `sh -c` POSIX dentro il container (la password resta nelle variabili
-//! d'ambiente del container e non compare nella riga di comando).
+//! `sh -c` POSIX dentro il container: la password viene dalle variabili
+//! d'ambiente del container, ma `sqlcmd -P` e `mongo -p` la espandono negli
+//! argomenti del processo, visibili con `ps` sull'host (password solo di
+//! prova).
 
 use std::path::PathBuf;
 use std::process::Command;
