@@ -139,6 +139,7 @@ fn row_of(summary: ScriptSummary) -> ScriptRow {
         id: summary.id,
         name: summary.name,
         description: summary.description,
+        language: summary.language,
         revision: summary.revision,
         network_count: summary.network_count,
         credential_count: summary.credential_count,
@@ -274,10 +275,19 @@ fn ui_script_delete(tenant: String, id: String) -> ManageFuture<()> {
     })
 }
 
-fn ui_script_check(tenant: String, code: String) -> ManageFuture<ScriptCheck> {
+fn ui_script_check(
+    tenant: String,
+    code: String,
+    language: Option<String>,
+) -> ManageFuture<ScriptCheck> {
     Box::pin(async move {
         let guard = tenant_guard(&tenant, Some(SCRIPTS_SCRITTURA)).await?;
-        match service::check(&guard.state, &guard.ctx, Language::Javascript, &code).await {
+        let language = match language.as_deref() {
+            None | Some("") => Language::Javascript,
+            Some(code) => texts::language_of(code)
+                .ok_or_else(|| rejected("language", texts::INVALID_LANGUAGE))?,
+        };
+        match service::check(&guard.state, &guard.ctx, language, &code).await {
             Ok(()) => Ok(ScriptCheck {
                 ok: true,
                 message: None,

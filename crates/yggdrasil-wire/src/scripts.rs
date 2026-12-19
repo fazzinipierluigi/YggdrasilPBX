@@ -300,6 +300,10 @@ pub struct ExecApprovalDetail {
     #[serde(default)]
     pub code: Option<String>,
     pub code_current: bool,
+    /// Il linguaggio dello script, con il codice (`None` se il codice non
+    /// è più quello della richiesta).
+    #[serde(default)]
+    pub language: Option<Language>,
     #[serde(default)]
     pub checks: Vec<FileCheck>,
     #[serde(default)]
@@ -751,6 +755,7 @@ mod tests {
             approval: view,
             code: Some("function main() {}".into()),
             code_current: true,
+            language: Some(Language::Javascript),
             checks: vec![
                 FileCheck {
                     name: FileCheckName::OwnerRoot,

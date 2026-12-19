@@ -80,6 +80,16 @@ for binary in "${binaries[@]}"; do
     check_static "$release/$binary" || exit 1
 done
 
+# Budget di muspell (Fase 5, pezzo 5): con RustPython il binario statico deve
+# restare entro 36 MiB (37 748 736 byte). Controllo prima di copiare in /out.
+muspell_budget=37748736
+muspell_size=$(stat -c %s "$release/muspell")
+echo "muspell: $muspell_size byte (budget $muspell_budget)"
+if [ "$muspell_size" -gt "$muspell_budget" ]; then
+    echo "muspell supera il budget di 36 MiB ($muspell_size > $muspell_budget byte)" >&2
+    exit 1
+fi
+
 mkdir -p /out/tools
 cp "$release/yggdrasil" /out/yggdrasil
 cp "$release/muspell" /out/muspell

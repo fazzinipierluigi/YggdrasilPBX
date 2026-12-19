@@ -521,6 +521,12 @@ extract_release() {
         fi
     done
 
+    # La licenza PSF della libreria di Python incorporata in muspell.
+    if [ ! -f "$tmp/extract/licenses/PSF-LICENSE" ] || [ -L "$tmp/extract/licenses/PSF-LICENSE" ] ||
+        [ -L "$tmp/extract/licenses" ]; then
+        die "il tarball non contiene il file regolare licenses/PSF-LICENSE"
+    fi
+
     version=$(head -n 1 "$tmp/extract/VERSION")
     if ! [[ "$version" =~ ^[0-9A-Za-z.+-]+$ ]] || [[ "$version" == .* ]]; then
         die "VERSION non valida nel tarball"
@@ -588,6 +594,20 @@ rm -f "versions/$1/.muspell.new"
 cat >"versions/$1/.muspell.new"
 chmod 0755 "versions/$1/.muspell.new"
 mv -fT "versions/$1/.muspell.new" "versions/$1/muspell"
+'
+
+# Come MUSPELL_INSTALL_SCRIPT, per licenses/PSF-LICENSE: versions/<ver>/licenses
+# accanto ai binari (modo 0644).
+# shellcheck disable=SC2016 # È il testo di uno script: lo espande sh, non bash.
+LICENSE_INSTALL_SCRIPT='
+set -eu
+umask 022
+cd /var/lib/yggdrasil
+install -d -m 0755 versions "versions/$1" "versions/$1/licenses"
+rm -f "versions/$1/licenses/.PSF-LICENSE.new"
+cat >"versions/$1/licenses/.PSF-LICENSE.new"
+chmod 0644 "versions/$1/licenses/.PSF-LICENSE.new"
+mv -fT "versions/$1/licenses/.PSF-LICENSE.new" "versions/$1/licenses/PSF-LICENSE"
 '
 
 # Solo diagnosi, dopo un fallimento dello script qui sopra: dice quale voce
@@ -669,6 +689,7 @@ install_files() {
     # directory. (Non /dev/stdin come percorso: riaprirlo richiederebbe a
     # yggdrasil il permesso di lettura sul file di root.)
     if ! as_service_user "$tmp/extract/muspell" sh -c "$MUSPELL_INSTALL_SCRIPT" sh "$version" ||
+        ! as_service_user "$tmp/extract/licenses/PSF-LICENSE" sh -c "$LICENSE_INSTALL_SCRIPT" sh "$version" ||
         ! as_service_user "$tmp/extract/yggdrasil" sh -c "$SERVICE_INSTALL_SCRIPT" sh "$version"; then
         diagnose_service_paths
         die "installazione del binario come utente yggdrasil fallita sotto $data: root lì non scrive. Controllare le voci indicate e correggerle a mano."

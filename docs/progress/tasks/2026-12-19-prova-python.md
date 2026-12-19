@@ -198,3 +198,22 @@ isolamento né protocollo: misura dell'interprete, il budget della §18.2 si pro
 Non provato in questo task (lo dice la §26.3, ma richiede l'interprete in `muspell`, che arriva
 nel Task 4): una corsa sotto il filtro `run` su debian-12 e alpine-3.22 e
 `python_stdlib_survives_the_filter`.
+
+## Task 9: budget di muspell e licenza PSF nel tarball
+
+- `container-build-release.sh`: stampa la dimensione di `muspell` e esce con errore oltre
+  37 748 736 byte («muspell supera il budget di 36 MiB»), prima di copiare in `/out`.
+  `build-release.sh`: `licenses/PSF-LICENSE` (da `muspell/pylib/PSF-LICENSE`) nella lista ordinata
+  di `tar`. `install.sh`: verifica `licenses/PSF-LICENSE` nel tarball e la copia, come utente di
+  servizio, in `versions/<ver>/licenses/PSF-LICENSE` (0644). `install-test.sh` non controlla
+  l'elenco dei file del tarball: invariato. `bash -n` sui tre script: ok; `shellcheck` non
+  installato.
+- Build release nel worktree B (`build-site.sh`, poi `build-release.sh`): `muspell` 33 734 776 byte
+  (32,17 MiB, margine 4 013 960 B sul budget); tarball 100 462 705 byte; contenuto: VERSION,
+  licenses/PSF-LICENSE, muspell, yggdrasil, openrc launcher, openrc, service.
+- Prova negativa: stesso blocco del controllo con soglia 33 000 000 in una copia locale (fuori dal
+  commit): stampa «muspell supera il budget di 36 MiB (33734776 > 33000000 byte)», uscita 1.
+- Avvio fino a `ready` (release musl, `init` Python `run` inviato sullo stdin, 100 corse per
+  serie, cwd `/`, filtro attivo): serie 1 mediana 27,7 ms, p95 28,9 ms; serie 2 mediana 27,2 ms,
+  p95 28,5 ms (budget 40 ms). Misura con un driver Python ad hoc (non il binario di prova del
+  Task 1): tempo dall'avvio del processo alla cornice `ready`.

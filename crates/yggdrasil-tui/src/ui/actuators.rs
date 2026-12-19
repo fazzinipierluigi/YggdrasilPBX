@@ -957,6 +957,13 @@ fn run_lines(open: &RunOpen, mode: FlowMode) -> Vec<Line<'static>> {
                 }
             }
         }
+        if let Some(script) = &step.script {
+            lines.push(Line::raw(format!(
+                "      {} · {}",
+                yggdrasil_ui::scripts::run_script_label(&script.name, script.revision),
+                yggdrasil_ui::scripts::run_language_label(&script.language)
+            )));
+        }
         if !step.vars.is_empty() {
             let vars = step
                 .vars

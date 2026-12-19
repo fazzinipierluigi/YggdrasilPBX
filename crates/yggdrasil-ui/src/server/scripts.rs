@@ -16,8 +16,8 @@ use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 
 pub use yggdrasil_wire::scripts::{
-    ArgRule, CredentialGrant, CredentialMode, ExecGrant, ExecGrantView, GrantStatus, NetworkGrant,
-    SandboxView, Scheme, ScriptDetail, ScriptInput, ScriptPatchInput,
+    ArgRule, CredentialGrant, CredentialMode, ExecGrant, ExecGrantView, GrantStatus, Language,
+    NetworkGrant, SandboxView, Scheme, ScriptDetail, ScriptInput, ScriptPatchInput,
 };
 
 /// Una riga dell'elenco degli script (senza codice).
@@ -26,6 +26,7 @@ pub struct ScriptRow {
     pub id: String,
     pub name: String,
     pub description: String,
+    pub language: Language,
     pub revision: u32,
     pub network_count: u32,
     pub credential_count: u32,
@@ -119,8 +120,9 @@ mod backend {
         /// Tenant, id e JSON della modifica parziale (`ScriptPatchInput`).
         pub ui_script_update: fn(String, String, String) -> ManageFuture<ScriptSaved>,
         pub ui_script_delete: fn(String, String) -> ManageFuture<()>,
-        /// Tenant e codice.
-        pub ui_script_check: fn(String, String) -> ManageFuture<ScriptCheck>,
+        /// Tenant, codice e linguaggio (`javascript`, `python`; vuoto:
+        /// `javascript`).
+        pub ui_script_check: fn(String, String, Option<String>) -> ManageFuture<ScriptCheck>,
     }
 }
 
@@ -181,8 +183,12 @@ pub async fn ui_script_delete(tenant: String, id: String) -> Result<(), ManageEr
 }
 
 /// Verifica la sintassi di un codice non salvato: compila senza eseguire.
-/// `Scripts: Scrittura`.
+/// `Scripts: Scrittura`. `language` assente vale JavaScript.
 #[server(prefix = "/api", endpoint = "ui_script_check")]
-pub async fn ui_script_check(tenant: String, code: String) -> Result<ScriptCheck, ManageError> {
-    (backend()?.ui_script_check)(tenant, code).await
+pub async fn ui_script_check(
+    tenant: String,
+    code: String,
+    language: Option<String>,
+) -> Result<ScriptCheck, ManageError> {
+    (backend()?.ui_script_check)(tenant, code, language).await
 }

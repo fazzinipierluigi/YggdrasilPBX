@@ -772,6 +772,7 @@ fn script_row(script: &ScriptRecord, personal_data: bool) -> ScriptRunRow {
         id: script.id.clone(),
         name: script.name.clone(),
         revision: script.revision,
+        language: yggdrasil_ui::scripts::language_code(script.language).to_string(),
         sha: script.sha.clone(),
         http: script
             .http

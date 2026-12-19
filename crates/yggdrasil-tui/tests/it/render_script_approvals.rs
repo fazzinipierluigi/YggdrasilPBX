@@ -109,6 +109,7 @@ fn detail(status: ApprovalStatus, red: bool, current: bool) -> ExecApprovalDetai
         },
         code: current.then(|| CODE.to_string()),
         code_current: current,
+        language: current.then_some(yggdrasil_wire::scripts::Language::Javascript),
         checks: vec![
             check(FileCheckName::AllowedDir, true),
             check(FileCheckName::NotWritable, !red),
