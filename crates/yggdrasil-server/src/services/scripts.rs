@@ -57,6 +57,7 @@ use crate::scripts::child_language;
 use crate::scripts::sandbox::child_limits;
 use crate::tenant::{AppState, TenantContext};
 use crate::webhooks::net::{AddressClass, classify};
+use yggdrasil_ui::scripts::{language_code, language_of};
 
 pub use yggdrasil_wire::scripts::{
     ApprovalStatus, ArgRule, CredentialGrant, CredentialMode, ExecGrant, ExecGrantView,
@@ -160,25 +161,6 @@ pub fn check_language(value: &Value) -> Result<(), ServiceError> {
         None => Ok(()),
         Some(Value::String(name)) if language_of(name).is_some() => Ok(()),
         Some(_) => Err(ServiceError::invalid("language", LANGUAGE_INVALID)),
-    }
-}
-
-/// Il linguaggio col suo nome della v1.
-#[must_use]
-pub fn language_of(name: &str) -> Option<Language> {
-    match name {
-        "javascript" => Some(Language::Javascript),
-        "python" => Some(Language::Python),
-        _ => None,
-    }
-}
-
-/// Il nome della v1 del linguaggio.
-#[must_use]
-pub fn language_name(language: Language) -> &'static str {
-    match language {
-        Language::Javascript => "javascript",
-        Language::Python => "python",
     }
 }
 
@@ -1127,7 +1109,7 @@ pub async fn create(
         Ok((created, synced))
     })
     .await?;
-    let subject = format!("{} ({})", created.name, language_name(created.language));
+    let subject = format!("{} ({})", created.name, language_code(created.language));
     record_audit(state, tenant, actor, audit::SCRIPT_CREATE, &subject).await;
     tracing::info!(
         "script creato: tenant {}, id {}, nome {}",

@@ -68,6 +68,7 @@ pub(crate) fn script_error(error: ServiceError) -> ManageError {
             "network" => ManageError::at("network", texts::INVALID_GRANTS),
             "credentials" => ManageError::at("credentials", texts::INVALID_GRANTS),
             "exec" => ManageError::at("exec", texts::INVALID_PROGRAMS),
+            "language" => ManageError::at("language", texts::INVALID_LANGUAGE),
             _ => ManageError::at("payload", step_texts::INVALID_PAYLOAD),
         },
         ServiceError::FieldRows { field: "exec", .. } => {
@@ -331,6 +332,13 @@ mod tests {
             script_error(ServiceError::Internal).message,
             SERVICE_UNAVAILABLE
         );
+    }
+
+    #[test]
+    fn invalid_language_has_its_own_text() {
+        let error = script_error(ServiceError::invalid("language", "testo del dominio"));
+        assert_eq!(error.message, texts::INVALID_LANGUAGE);
+        assert_eq!(error.field.as_deref(), Some("language"));
     }
 
     #[test]

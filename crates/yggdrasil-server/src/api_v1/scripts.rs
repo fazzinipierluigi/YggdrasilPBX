@@ -32,8 +32,9 @@ use axum::routing::{delete, get, patch, post};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
-use utoipa::{IntoParams, OpenApi, ToSchema};
+use utoipa::{IntoParams, Modify, OpenApi, ToSchema};
 use yggdrasil_acl::{Level, Module};
+use yggdrasil_heimdall::limits::PYTHON_VERSION;
 use yggdrasil_wire::scripts::{CredentialGrant, NetworkGrant};
 
 /// Rotte del modulo.
@@ -151,7 +152,7 @@ programma già approvato dalla piattaforma (permesso `exec`). Niente `fetch`, \
 `field: \"language\"`. Si sceglie alla creazione e non si cambia: `PATCH` con `language` è 422 \
 «Il linguaggio di uno script non si cambia: crea un nuovo script». La verifica della sintassi \
 (`POST /api/v1/scripts/check` con `language`) usa il linguaggio dello script.\n\n\
-**Python**: Python 3.14 (RustPython 0.6.0), un processo isolato per passo, con la stessa \
+**Python**: Python {python_version}, un processo isolato per passo, con la stessa \
 libreria: lo script definisce `def main(vars):` (anche `async def`, eseguita fino alla fine \
 senza ciclo di eventi); `vars` è un dizionario di sola lettura; il ritorno è `None` oppure un \
 `dict` con `\"vars\"` e `\"destination\"` (valori convertiti in testo: `bool` → \
@@ -191,10 +192,28 @@ occupati per 2 secondi lo script si salva con `problems: [\"not_checked\"]`. La 
 ogni modifica del codice; l'audit registra «codice, revisione N», mai il contenuto. Uno script \
 usato da un passo non si cancella (409 `in_use` con `users`).";
 
+/// Segnaposto della versione di Python nella descrizione del tag.
+const PYTHON_VERSION_MARK: &str = "{python_version}";
+
+/// Mette [`PYTHON_VERSION`] nella descrizione del tag `scripts` (un
+/// attributo di `utoipa` non accetta una `const` composta).
+struct PythonVersion;
+
+impl Modify for PythonVersion {
+    fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
+        for tag in openapi.tags.iter_mut().flatten() {
+            if let Some(description) = tag.description.as_mut() {
+                *description = description.replace(PYTHON_VERSION_MARK, PYTHON_VERSION);
+            }
+        }
+    }
+}
+
 /// Documento OpenAPI del modulo.
 #[derive(OpenApi)]
 #[openapi(
     tags((name = "scripts", description = MODEL)),
+    modifiers(&PythonVersion),
     paths(list, create, get_one, update, delete_one, check, sandbox),
     components(schemas(
         ScriptBody,
@@ -215,8 +234,8 @@ pub struct Doc;
 // --- Risorse e corpi ---
 
 /// Linguaggio di uno script: si sceglie alla creazione e non si cambia.
-#[derive(Serialize, ToSchema)]
-#[serde(rename_all = "snake_case")]
+#[derive(ToSchema)]
+#[schema(rename_all = "snake_case")]
 #[allow(dead_code)]
 pub enum ScriptLanguageBody {
     Javascript,

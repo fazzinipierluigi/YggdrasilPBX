@@ -168,6 +168,7 @@ impl ServerScripts {
             id: request.script_id.clone(),
             name: String::new(),
             revision: 0,
+            // Segnaposto: sostituito dal linguaggio dello script appena letto.
             language: ScriptLanguage::Javascript,
             sha: String::new(),
             http: Vec::new(),

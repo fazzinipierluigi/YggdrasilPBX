@@ -840,6 +840,14 @@ fn openapi_script_language_enum() {
             "{schema}: {property}"
         );
     }
+    // Il dettaglio di un'approvazione porta il linguaggio, `null` se il
+    // codice non è più quello della richiesta.
+    let detail = &schemas["ApprovalDetailBody"]["properties"]["language"];
+    assert_eq!(
+        resolve(detail)["enum"],
+        json!(["javascript", "python"]),
+        "{detail}"
+    );
     // `PATCH` non ha `language`.
     assert!(schemas["ScriptPatchBody"]["properties"]["language"].is_null());
     let tags = document["tags"].as_array().unwrap();
@@ -852,11 +860,12 @@ fn openapi_script_language_enum() {
         "HttpError",
         "ExecError",
         "import",
-        "3.14 (RustPython 0.6.0)",
+        PYTHON_VERSION,
         IMMUTABLE,
     ] {
         assert!(text.contains(needle), "{needle}");
     }
+    assert!(!text.contains("{python_version}"), "{text}");
     for module in PYTHON_MODULES {
         assert!(text.contains(&format!("`{module}`")), "{module}");
     }

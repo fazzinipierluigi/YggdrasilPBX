@@ -12,6 +12,7 @@
 use super::error::ErrorBody;
 use super::extract::{V1Json, V1Platform, V1Query};
 use super::page::{Cursor, ListQuery, ListResponse};
+use super::scripts::ScriptLanguageBody;
 use super::{ApiError, V1Route};
 use crate::ClientAddr;
 use crate::services::script_approvals as service;
@@ -23,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use utoipa::{IntoParams, OpenApi, ToSchema};
 use yggdrasil_wire::Timestamp;
-use yggdrasil_wire::scripts::{ApprovalStatus, ExecApprovalDetail, ExecApprovalView};
+use yggdrasil_wire::scripts::{ApprovalStatus, ExecApprovalDetail, ExecApprovalView, Language};
 
 /// Rotte del modulo.
 pub const ROUTES: &[V1Route] = &[
@@ -64,7 +65,7 @@ platform!("POST /api/v1/platform/script-approvals/{id}/revoke");
 #[derive(OpenApi)]
 #[openapi(
     paths(list, get_one, approve, refuse, revoke),
-    components(schemas(ApprovalBody, ApprovalDetailBody, DecisionBody))
+    components(schemas(ApprovalBody, ApprovalDetailBody, DecisionBody, ScriptLanguageBody))
 )]
 pub struct Doc;
 
@@ -150,6 +151,10 @@ pub struct ApprovalDetailBody {
     /// `superseded`).
     pub code: Option<String>,
     pub code_current: bool,
+    /// Il linguaggio dello script (`javascript` o `python`), con il codice:
+    /// `null` se il codice non è più quello della richiesta (§14.1).
+    #[schema(value_type = Option<ScriptLanguageBody>)]
+    pub language: Option<Language>,
     /// I nove controlli sul file, nell'ordine `allowed_dir`, `regular_file`,
     /// `owner_root`, `not_writable`, `ancestors`, `format`, `interpreter`,
     /// `loader`, `read_paths`; ognuno `{name, ok, detail}`.
@@ -169,6 +174,7 @@ impl From<ExecApprovalDetail> for ApprovalDetailBody {
             approval: detail.approval.into(),
             code: detail.code,
             code_current: detail.code_current,
+            language: detail.language,
             checks: detail.checks.iter().map(json_of).collect(),
             current: detail.current.as_ref().map(json_of),
         }

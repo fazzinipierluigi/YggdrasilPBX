@@ -233,6 +233,7 @@ pub async fn launch(
     let init = ServerMsg::Init(Init {
         v: PROTOCOL_VERSION,
         mode: Mode::Exec,
+        // Segnaposto: il lanciatore non esegue codice di script, il campo non conta.
         language: Language::Javascript,
         code: String::new(),
         vars: Default::default(),
