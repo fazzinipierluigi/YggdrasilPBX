@@ -665,10 +665,17 @@ Testo fisso del riquadro **[scelta nostra]** (Ruling 15):
   la dimensione di `muspell` e **fallisce** se supera **36 MiB** (misurato ~33 MiB con il codice
   JavaScript di oggi; la variante con la libreria completa, 38 MiB, non passerebbe). Il JOURNAL
   annota la dimensione del tarball prima e dopo; atteso **+~10 MB compressi** (~+12 %).
-- Licenza: i sorgenti congelati vengono dalla libreria standard di CPython (licenza PSF):
+- Licenze: i sorgenti congelati vengono dalla libreria standard di CPython (licenza PSF):
   `muspell/pylib/PSF-LICENSE` nel repository e `licenses/PSF-LICENSE` nel tarball, nella lista
   ordinata di `tar` di `build-release.sh`; `install.sh` la copia nella cartella della versione.
-  RustPython è MIT come il progetto.
+  RustPython è MIT come il progetto, **ma il suo grafo no**: `malachite-base`, `-nz`, `-q` e
+  `-bigint` 0.12.0 sono **LGPL-3.0-only** e restano collegati staticamente in `muspell`
+  (decisione dell'utente, 2026-12-19: avvisi più sorgente pubblico); `mt19937` 3.3.0 è BSD a tre
+  clausole. Il tarball porta quindi anche `licenses/LGPL-3.0`, `licenses/GPL-3.0` (la LGPL-3.0
+  la incorpora) e `licenses/THIRD-PARTY.md` (versioni di `Cargo.lock`, avviso di `mt19937`,
+  paragrafo sul ricollegamento: sorgente completo con `Cargo.lock` su GitHub e
+  `packaging/build-release.sh`), sorgenti in `packaging/licenses/`; `install.sh` copia i quattro
+  file come `PSF-LICENSE`.
 - Nessun pacchetto nuovo nel container della release (`musl-gcc` serve già a rquickjs).
 
 ## 26. Prove

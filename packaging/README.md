@@ -52,7 +52,7 @@ YGGDRASIL_SIGNING_KEY=/percorso/chiave.priv packaging/build-release.sh
 Artefatti in `packaging/dist/` (git-ignored):
 
 - `yggdrasil-VERSIONE-linux-x86_64.tar.gz`: tarball firmato (firma ed25519 in coda al flusso
-  gzip). Contiene sette file: `VERSION`, `licenses/PSF-LICENSE` (licenza PSF della libreria Python incorporata in `muspell`, 0644), `muspell` (l'esecutore isolato degli script, ADR-0008,
+  gzip). Contiene dieci file: `VERSION`, `licenses/PSF-LICENSE` (licenza PSF della libreria Python incorporata in `muspell`), `licenses/LGPL-3.0`, `licenses/GPL-3.0` e `licenses/THIRD-PARTY.md` (malachite, LGPL-3.0, collegata in `muspell`: testi, versioni, ricollegamento; tutti 0644), `muspell` (l'esecutore isolato degli script, ADR-0008,
   0755), `yggdrasil` (binario), `yggdrasil.service`, `yggdrasil.openrc` e
   `yggdrasil-openrc-launcher.sh`, con proprietario 0/0, ordine dei file e
   mtime fissi (`SOURCE_DATE_EPOCH`, altrimenti la data dell'ultimo commit) e gzip senza nome e

@@ -1621,8 +1621,8 @@ check "muspell installato è identico a quello del tarball firmato" \
 check "current -> versions/$YGGDRASIL_VERSION" \
     test "$(readlink /var/lib/yggdrasil/current)" = "versions/$YGGDRASIL_VERSION"
 check "current è di yggdrasil" test "$(stat -c '%U:%G' /var/lib/yggdrasil/current)" = "yggdrasil:yggdrasil"
-check "nessun residuo di installazione (current.new, .yggdrasil.new, .muspell.new, .PSF-LICENSE.new)" \
-    test -z "$(find /var/lib/yggdrasil -name 'current.new' -o -name '.yggdrasil.new' -o -name '.muspell.new' -o -name '.PSF-LICENSE.new')"
+check "nessun residuo di installazione (current.new, .yggdrasil.new, .muspell.new, licenses/.*.new)" \
+    test -z "$(find /var/lib/yggdrasil -name 'current.new' -o -name '.yggdrasil.new' -o -name '.muspell.new' -o -path '*/licenses/.*.new')"
 check "/var/lib/yggdrasil/asterisk yggdrasil:yggdrasil 750" owner_mode_is "$asterisk_data" "yggdrasil:yggdrasil 750"
 check "tutto sotto /var/lib/yggdrasil è yggdrasil:yggdrasil (root lì non crea nulla)" all_owned_by_service
 # I genitori delle directory su cui root agisce ancora sono di root e non
@@ -28868,6 +28868,20 @@ check "segreto f5e-crm (token con il marcatore) -> 201 (stato $ui_status)" test 
 check "la chiave del portafoglio esiste" wait_for 10 test -f /var/lib/yggdrasil/vault/master.key
 F5E_PID=$(svc_pid)
 check "PID del servizio ($F5E_PID)" test -n "$F5E_PID"
+f5e_licenses_ok() {
+    local d f
+    d=$(realpath /var/lib/yggdrasil/current)/licenses
+    for f in PSF-LICENSE LGPL-3.0 GPL-3.0 THIRD-PARTY.md; do
+        [ -f "$d/$f" ] && [ ! -L "$d/$f" ] && [ -s "$d/$f" ] || return 1
+        [ "$(stat -c '%U:%G %a' "$d/$f")" = "yggdrasil:yggdrasil 644" ] || return 1
+    done
+    head -n 1 "$d/LGPL-3.0" | grep -qx 'GNU LESSER GENERAL PUBLIC LICENSE' &&
+        head -n 1 "$d/GPL-3.0" | grep -qx 'GNU GENERAL PUBLIC LICENSE' &&
+        grep -q 'malachite-nz.*0.12.0' "$d/THIRD-PARTY.md" &&
+        grep -q 'mt19937' "$d/THIRD-PARTY.md" &&
+        grep -q 'https://github.com/fazzinipierluigi/YggdrasilPBX' "$d/THIRD-PARTY.md"
+}
+check "licenze installate accanto a muspell: PSF-LICENSE, LGPL-3.0, GPL-3.0 e THIRD-PARTY.md (malachite, mt19937, ricollegamento), file regolari di yggdrasil, 0644" f5e_licenses_ok
 check "GET /api/v1/scripts/sandbox: available true entro 30 s dall'avvio" wait_for 30 f5e_sandbox_ok
 check "utente f5e-privacy (tenant-admin e privacy-admin dati dalla piattaforma: vede variabili e messaggi del registro)" f5e_make_privacy
 f5e_nets_put() {
