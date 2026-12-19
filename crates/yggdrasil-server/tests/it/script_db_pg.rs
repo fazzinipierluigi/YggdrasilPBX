@@ -809,6 +809,97 @@ function main(vars) {{
     assert_eq!(psql(pg.db(), "SELECT id FROM t"), "11");
 }
 
+#[tokio::test]
+async fn pg_batch_transaction_pinned_when_keywords_slip() {
+    // Difesa a valle: il controllo della prima parola è saltato (solo nei
+    // test), quindi COMMIT, ROLLBACK e ROLLBACK TO arrivano al server a metà
+    // `batch`. La transazione fissata (id e segno) se ne accorge: `ROLLBACK`,
+    // connessione chiusa, errore per tutto il `batch`, nessun esito parziale.
+    yggdrasil_server::scripts::db::bypass_transaction_keyword_check(true);
+    let pg = Pg::new();
+    pg.setup("CREATE TABLE t (id int)");
+    let ops = r#"
+      () => db.batch("crm", [{ sql: "INSERT INTO t VALUES (1)", params: [] },
+                             { sql: "COMMIT", params: [] },
+                             { sql: "INSERT INTO t VALUES (2)", params: [] }]),
+      () => db.batch("crm", [{ sql: "INSERT INTO t VALUES (3)", params: [] },
+                             { sql: "ROLLBACK", params: [] },
+                             { sql: "INSERT INTO t VALUES (4)", params: [] }]),
+      () => db.batch("crm", [{ sql: "INSERT INTO t VALUES (5)", params: [] },
+                             { sql: "SAVEPOINT s", params: [] },
+                             { sql: "INSERT INTO t VALUES (6)", params: [] },
+                             { sql: "ROLLBACK TO SAVEPOINT s", params: [] },
+                             { sql: "INSERT INTO t VALUES (7)", params: [] }]),
+      () => db.batch("crm", [{ sql: "INSERT INTO t VALUES (8)", params: [] },
+                             { sql: "SAVEPOINT s", params: [] },
+                             { sql: "INSERT INTO t VALUES (9)", params: [] },
+                             { sql: "RELEASE SAVEPOINT s", params: [] }]),
+    "#;
+    let run = prepare(&pg, &js(ops, ALL), Opts::default()).await;
+    let (r, _) = run.results().await;
+    assert_eq!(
+        codes(&r),
+        [
+            "invalid_request",
+            "invalid_request",
+            "invalid_request",
+            "ok"
+        ]
+    );
+    for result in &r.as_array().unwrap()[..3] {
+        assert!(
+            result["message"]
+                .as_str()
+                .unwrap()
+                .contains("transazione del batch chiusa o cambiata"),
+            "{result}"
+        );
+        assert!(result["index"].is_null(), "{result}");
+    }
+    assert_eq!(r[3]["ok"], json!({ "affected": [1, 0, 1, 0] }));
+    // Del primo resta solo quello che il COMMIT infilato ha già committato;
+    // il resto del `batch` non è mai partito. Gli altri: nulla, poi 8 e 9.
+    assert_eq!(
+        psql(
+            pg.db(),
+            "SELECT string_agg(id::text, ',' ORDER BY id) FROM t"
+        ),
+        "1,8,9"
+    );
+
+    // `execute` che lascia un blocco aperto: controllo a valle, `ROLLBACK`,
+    // connessione chiusa; la prossima operazione riapre.
+    let ops = r#"
+      () => db.execute("crm", "BEGIN"),
+      () => db.execute("crm", "INSERT INTO t VALUES (10)"),
+    "#;
+    let run = prepare(&pg, &js(ops, ALL), Opts::default()).await;
+    let (r, _) = run.results().await;
+    assert_eq!(codes(&r), ["invalid_request", "ok"]);
+    assert!(
+        r[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("transazione lasciata aperta"),
+        "{r}"
+    );
+    assert_eq!(pg.count("t"), 4);
+}
+
+#[tokio::test]
+async fn db_record_sql_masked_with_first_grant_password() {
+    // La prima operazione del permesso porta la password nel testo: il
+    // registro la maschera (il permesso entra nella maschera durante
+    // l'operazione, m1).
+    let pg = Pg::new();
+    let ops = format!("() => db.query(\"crm\", \"SELECT '{}' AS x\")", pg.password);
+    let run = prepare(&pg, &js(&ops, ALL), Opts::default()).await;
+    let (r, outcome) = run.results().await;
+    assert_eq!(r[0]["ok"]["rows"], json!([{ "x": "***" }]));
+    let sql = outcome.record.db[0].sql.as_deref().unwrap();
+    assert_eq!(sql, "SELECT '***' AS x");
+}
+
 // ---------------------------------------------------------------- audit ----
 
 #[tokio::test(flavor = "multi_thread")]

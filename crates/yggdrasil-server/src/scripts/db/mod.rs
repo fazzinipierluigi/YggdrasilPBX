@@ -188,8 +188,10 @@ pub struct DbMediator {
     connects: usize,
     run_bytes: usize,
     /// L'operazione in corso con il suo inizio: se il passo scade, va nel
-    /// registro come `timeout` ([`DbMediator::interrupted`]).
-    pending: Option<(Instant, ScriptDbRecord)>,
+    /// registro come `timeout` ([`DbMediator::interrupted`]); con il testo
+    /// SQL da rimascherare (il permesso entra nella maschera durante
+    /// l'operazione).
+    pending: Option<(Instant, ScriptDbRecord, String)>,
 }
 
 impl fmt::Debug for DbMediator {
@@ -313,6 +315,16 @@ fn raw_password(value: &str) -> Option<&str> {
     userinfo.split_once(':').map(|(_, password)| password)
 }
 
+/// Il testo SQL per il registro: maschera dei testi, al più
+/// `MAX_LOGGED_DB_SQL` byte.
+fn logged_sql(text: &str, mask: &Mediator<'_>) -> Option<String> {
+    (!text.is_empty()).then(|| truncate_bytes(&mask.mask_text(text), MAX_LOGGED_DB_SQL))
+}
+
+/// Solo per i test della difesa a valle del `batch` di PostgreSQL.
+#[cfg(feature = "test-fixtures")]
+pub use self::pg::bypass_transaction_keyword_check;
+
 /// Un testo dei dati che coincide per intero con una credenziale della
 /// corsa diventa `***`; ogni altro resta com'è (§20.3: mai sottostringhe nei
 /// dati, che lo script può riscrivere nel database).
@@ -365,8 +377,9 @@ impl DbMediator {
 
     /// La voce del registro dell'operazione interrotta dallo scadere del
     /// passo (il futuro di [`DbMediator::handle`] è caduto), con `timeout`.
-    pub fn interrupted(&mut self) -> Option<ScriptDbRecord> {
-        let (started, mut record) = self.pending.take()?;
+    pub(crate) fn interrupted(&mut self, mask: &Mediator<'_>) -> Option<ScriptDbRecord> {
+        let (started, mut record, text) = self.pending.take()?;
+        record.sql = logged_sql(&text, mask);
         record.error = Some(DbCode::Timeout.as_str().to_string());
         record.duration_ms = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
         Some(record)
@@ -389,8 +402,7 @@ impl DbMediator {
             op: req.op().to_string(),
             verb,
             sha,
-            sql: (!text.is_empty())
-                .then(|| truncate_bytes(&mask.mask_text(&text), MAX_LOGGED_DB_SQL)),
+            sql: logged_sql(&text, mask),
             params: param_count(&req),
             rows: None,
             affected: None,
@@ -401,11 +413,14 @@ impl DbMediator {
             error: None,
             message: None,
         };
-        self.pending = Some((started, record.clone()));
+        self.pending = Some((started, record.clone(), text.clone()));
         let result = self
             .mediate(grant, timeout_ms, &req, mask, &mut record)
             .await;
         self.pending = None;
+        // Di nuovo: alla prima operazione del permesso `state()` ha appena
+        // aggiunto stringa, password e utente alla maschera (m1).
+        record.sql = logged_sql(&text, mask);
         record.duration_ms = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
         let reply = match result {
             Ok(value) => Ok(value),
@@ -578,6 +593,13 @@ impl DbMediator {
         // Controllo delle transazioni rifiutato prima dell'apertura e
         // dell'audit: nulla arriva al server.
         pg::refuse_transaction_control_in(req)?;
+        // Una connessione chiusa da noi (transazione rotta, controllo a
+        // valle) non si riusa: la prossima apertura conta.
+        if let Some(Conn::Pg(conn)) = &self.states[at].conn
+            && conn.is_closed()
+        {
+            self.states[at].conn = None;
+        }
         // Apertura alla prima operazione del permesso (o dopo una chiusura).
         if self.states[at].conn.is_none() {
             self.connects += 1;

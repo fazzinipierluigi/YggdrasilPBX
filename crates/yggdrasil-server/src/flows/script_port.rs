@@ -318,7 +318,7 @@ impl ServerScripts {
                 {
                     record.http.push(entry);
                 }
-                if let Some(entry) = dbs.interrupted()
+                if let Some(entry) = dbs.interrupted(&mediator)
                     && record.db.len() < MAX_LOGGED_DB_OPS
                 {
                     record.db.push(entry);

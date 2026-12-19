@@ -61,13 +61,24 @@ const CANCEL_WAIT: Duration = Duration::from_secs(1);
 
 // ------------------------------------------------- controllo transazioni ----
 
-/// Il testo dopo spazi, commenti (`-- …` fino a fine riga, `/* … */`
-/// annidati come in PostgreSQL) e parentesi aperte.
+/// Il testo dopo il rumore che il lexer di PostgreSQL scarta prima della
+/// prima parola dell'enunciato:
+/// - spazi (anche quelli Unicode, che il server leggerebbe come parte di un
+///   identificatore: qui si saltano, quindi il controllo è più severo);
+/// - `;` in testa (la grammatica scarta gli enunciati vuoti);
+/// - commenti `-- …` fino a `\n` **o** `\r` (`non_newline [^\n\r]`);
+/// - commenti `/* … */` annidati;
+/// - parentesi aperte (`(COMMIT` per il server è un errore di sintassi: qui
+///   rifiutato, più severo).
+///
+/// Ogni altro byte in testa (BOM, `\`, cifre, `$`) per il server comincia
+/// un identificatore o un errore, mai una parola chiave: qui la parola è
+/// vuota, quindi non è un verbo di controllo, e il server la rifiuta.
 fn skip_noise(mut sql: &str) -> &str {
     loop {
-        let trimmed = sql.trim_start_matches(|c: char| c.is_whitespace() || c == '(');
+        let trimmed = sql.trim_start_matches(|c: char| c.is_whitespace() || c == '(' || c == ';');
         if let Some(rest) = trimmed.strip_prefix("--") {
-            sql = rest.split_once('\n').map_or("", |(_, after)| after);
+            sql = rest.find(['\n', '\r']).map_or("", |end| &rest[end..]);
         } else if trimmed.starts_with("/*") {
             sql = after_block_comment(trimmed);
         } else {
@@ -151,8 +162,32 @@ pub(crate) fn refuse_transaction_control_in(req: &DbRequest) -> Result<(), DbFai
     }
 }
 
+/// Solo per i test della difesa a valle del `batch`: salta il controllo
+/// della prima parola, così un enunciato di controllo arriva al server.
+#[cfg(feature = "test-fixtures")]
+static BYPASS_KEYWORD_CHECK: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Solo per i test (nextest: un processo per test): vedi
+/// [`BYPASS_KEYWORD_CHECK`].
+#[cfg(feature = "test-fixtures")]
+pub fn bypass_transaction_keyword_check(on: bool) {
+    BYPASS_KEYWORD_CHECK.store(on, std::sync::atomic::Ordering::SeqCst);
+}
+
+fn keyword_check_bypassed() -> bool {
+    #[cfg(feature = "test-fixtures")]
+    {
+        BYPASS_KEYWORD_CHECK.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    #[cfg(not(feature = "test-fixtures"))]
+    {
+        false
+    }
+}
+
 fn refuse_transaction_control(sql: &str) -> Result<(), DbFail> {
-    if is_transaction_control(sql) {
+    if !keyword_check_bypassed() && is_transaction_control(sql) {
         Err(DbFail::invalid(
             "controllo delle transazioni non ammesso: usa batch".to_string(),
         ))
@@ -1003,6 +1038,31 @@ pub(crate) struct QueryOut {
     pub truncated: bool,
 }
 
+/// Id della transazione e segno del `batch` (impostato in un giro solo):
+/// legge `txid_current()` e il segno precedente, poi imposta il segno
+/// `next` con `set_config(…, true)` (come `SET LOCAL`: sparisce con la
+/// transazione e con un `ROLLBACK TO` a un punto di salvataggio
+/// precedente).
+async fn batch_mark(
+    tx: &tokio_postgres::Transaction<'_>,
+    next: usize,
+) -> Result<(Option<String>, Option<String>), tokio_postgres::Error> {
+    let messages = tx
+        .simple_query(&format!(
+            "SELECT txid_current()::text, current_setting('yggdrasil.batch', true); \
+             SELECT set_config('yggdrasil.batch', '{next}', true)"
+        ))
+        .await?;
+    let first = messages.iter().find_map(|m| match m {
+        tokio_postgres::SimpleQueryMessage::Row(row) => Some((
+            row.get(0).map(str::to_string),
+            row.get(1).filter(|v| !v.is_empty()).map(str::to_string),
+        )),
+        _ => None,
+    });
+    Ok(first.unwrap_or((None, None)))
+}
+
 /// Una connessione a PostgreSQL di una corsa.
 pub(crate) struct PgConn {
     client: Client,
@@ -1013,6 +1073,8 @@ pub(crate) struct PgConn {
     budget: WireBudget,
     /// Un'operazione è in corso: alla caduta si annulla sul server.
     busy: bool,
+    /// Chiusa da [`PgConn::close`]: nessun altro giro sul server.
+    closed: bool,
 }
 
 impl fmt::Debug for PgConn {
@@ -1089,6 +1151,7 @@ impl PgConn {
             tls,
             budget,
             busy: false,
+            closed: false,
         };
         conn.busy = true;
         let session = conn.client.batch_execute("SET TIME ZONE 'UTC'").await;
@@ -1224,10 +1287,11 @@ impl PgConn {
     /// restare in un blocco di transazione. Il driver non espone lo stato di
     /// `ReadyForQuery`: fuori da un blocco ogni enunciato è il primo della
     /// sua transazione e `now()` coincide con `statement_timestamp()`. Un
-    /// blocco aperto (o abortito, l'interrogazione fallisce) → `ROLLBACK`,
-    /// connessione chiusa, `invalid_request`.
-    /// Dopo un errore di rete, TLS o tempo la connessione si chiude comunque
-    /// e quell'errore resta.
+    /// blocco aperto (o abortito: 25P02) → `ROLLBACK`, connessione chiusa,
+    /// `invalid_request`. Se è il controllo a fallire per rete, TLS o tempo,
+    /// connessione chiusa e quel codice. Dopo un errore di rete, TLS o tempo
+    /// dell'operazione la connessione si chiude comunque e quell'errore
+    /// resta; dopo una chiusura nostra (batch) non c'è altro da controllare.
     async fn ensure_no_transaction<T>(
         &mut self,
         outcome: &Result<T, DbFail>,
@@ -1237,19 +1301,31 @@ impl PgConn {
         {
             return Ok(());
         }
+        if self.closed {
+            return Ok(());
+        }
         self.busy = true;
-        let open = self
+        let checked = self
             .client
             .simple_query("SELECT now() <> statement_timestamp()")
-            .await
-            .map(|messages| {
-                messages.iter().any(|m| match m {
-                    tokio_postgres::SimpleQueryMessage::Row(row) => row.get(0) != Some("f"),
-                    _ => false,
-                })
-            })
-            .unwrap_or(true);
+            .await;
         self.busy = false;
+        let open = match checked {
+            Ok(messages) => messages.iter().any(|m| match m {
+                tokio_postgres::SimpleQueryMessage::Row(row) => row.get(0) != Some("f"),
+                _ => false,
+            }),
+            Err(error) => {
+                let fail = fail_of(&error, &self.budget);
+                if matches!(fail.code, DbCode::Network | DbCode::Tls | DbCode::Timeout) {
+                    self.close();
+                    return Err(fail);
+                }
+                // Blocco abortito (25P02) o altro errore del server: la
+                // sessione non è pulita.
+                true
+            }
+        };
         if !open {
             return Ok(());
         }
@@ -1264,7 +1340,10 @@ impl PgConn {
         let budget = self.budget.clone();
         let pg = |e: tokio_postgres::Error| fail_of(&e, &budget);
         let tx = self.client.transaction().await.map_err(pg)?;
+        // La transazione del `batch` fissata: id e segno (`SET LOCAL`).
+        let pinned = batch_mark(&tx, 0).await.map_err(pg)?;
         let mut affected = Vec::with_capacity(statements.len());
+        let mut broken = false;
         for (index, (sql, params)) in statements.iter().enumerate() {
             let at = |mut fail: DbFail| {
                 fail.index = u32::try_from(index).ok();
@@ -1278,9 +1357,36 @@ impl PgConn {
                 .map_err(pg)
                 .map_err(at)?;
             affected.push(n);
+            // Difesa a valle del controllo della prima parola: stessa
+            // transazione (un `COMMIT`/`ROLLBACK` ne apre un'altra) e segno
+            // dell'enunciato precedente (un `ROLLBACK TO` lo riporta
+            // indietro).
+            let mark = batch_mark(&tx, index + 1).await.map_err(pg)?;
+            if mark != (pinned.0.clone(), Some(index.to_string())) {
+                broken = true;
+                break;
+            }
+        }
+        if broken {
+            // `ROLLBACK` in coda alla caduta di `tx`, poi chiusura: nessun
+            // esito parziale.
+            drop(tx);
+            let _ = self.client.batch_execute("ROLLBACK").await;
+            self.busy = false;
+            self.close();
+            return Err(DbFail::invalid(
+                "transazione del batch chiusa o cambiata da un enunciato: annullata e \
+                 connessione chiusa"
+                    .to_string(),
+            ));
         }
         tx.commit().await.map_err(pg)?;
         Ok(affected)
+    }
+
+    /// Chiusa da [`PgConn::close`]?
+    pub(crate) fn is_closed(&self) -> bool {
+        self.closed
     }
 
     /// Chiude la connessione: se un'operazione era in corso la annulla sul
@@ -1289,6 +1395,7 @@ impl PgConn {
     /// caduta né il tempo scaduto possono attendere), poi ferma il task della
     /// connessione, che chiude il flusso.
     pub(crate) fn close(&mut self) {
+        self.closed = true;
         if self.busy
             && let Ok(runtime) = tokio::runtime::Handle::try_current()
         {
@@ -1401,6 +1508,12 @@ mod tests {
             "((begin",
             "/*x*/set/*y*/transaction isolation level serializable",
             "\t\nCoMmIt;",
+            ";COMMIT",
+            ";;  commit",
+            "; ;ROLLBACK",
+            "-- x\rROLLBACK",
+            "--\r\nROLLBACK",
+            "-- x\r\n;BEGIN",
         ] {
             assert!(is_transaction_control(sql), "{sql}");
         }
@@ -1417,6 +1530,107 @@ mod tests {
             "/* aperto",
         ] {
             assert!(!is_transaction_control(sql), "{sql}");
+        }
+    }
+
+    /// Fuzz leggero a tabella: ogni rumore che il lexer di PostgreSQL scarta
+    /// in testa (spazi, `;`, commenti a riga chiusi da `\n` o `\r`, commenti
+    /// a blocco annidati), combinato con ogni verbo in ogni grafia, è
+    /// rifiutato. E ogni forma non rifiutata non comincia, per il server,
+    /// con un verbo di controllo.
+    #[test]
+    fn transaction_control_survives_server_noise() {
+        let noise = [
+            "",
+            " ",
+            "\t",
+            "\n",
+            "\r",
+            "\r\n",
+            "\x0b",
+            "\x0c",
+            ";",
+            "; ;",
+            ";\n;",
+            "--x\n",
+            "--x\r",
+            "--\r\n",
+            "-- ; COMMIT\n",
+            "/**/",
+            "/*/ */",
+            "/* /* */ */",
+            "/* -- */",
+            ";--x\r/*a*/;",
+            " ( ",
+        ];
+        let verbs = [
+            "begin",
+            "start transaction",
+            "commit",
+            "end",
+            "rollback",
+            "abort",
+            "savepoint s",
+            "release s",
+            "prepare transaction 'x'",
+            "commit prepared 'x'",
+            "rollback prepared 'x'",
+            "set transaction read write",
+            "set session characteristics as transaction read write",
+        ];
+        for prefix in noise {
+            for verb in verbs {
+                let title: String = verb
+                    .split(' ')
+                    .map(|w| {
+                        let mut c = w.chars();
+                        c.next()
+                            .map(|f| f.to_ascii_uppercase().to_string() + c.as_str())
+                            .unwrap_or_default()
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                for form in [verb.to_string(), verb.to_ascii_uppercase(), title] {
+                    let sql = format!("{prefix}{form}");
+                    assert!(is_transaction_control(&sql), "{sql:?}");
+                    let sql = format!("{prefix}{form};");
+                    assert!(is_transaction_control(&sql), "{sql:?}");
+                }
+            }
+        }
+        // Non rifiutati: per il server la prima parola non è un verbo di
+        // controllo (o la forma è un errore di sintassi).
+        for (sql, server) in [
+            ("\u{feff}BEGIN", "identificatore «\u{feff}begin»: errore"),
+            ("\\COMMIT", "carattere non valido: errore"),
+            ("1COMMIT", "numero seguito da parola: errore"),
+            ("$1 COMMIT", "parametro: errore"),
+            ("\"COMMIT\"", "identificatore citato: errore"),
+            ("/* COMMIT", "commento non chiuso: errore"),
+            ("/* a /* b */ COMMIT", "commento non chiuso: errore"),
+            ("-- COMMIT", "solo commento: enunciato vuoto"),
+            (
+                "-- x\u{2028}COMMIT",
+                "commento fino a \\n o \\r: tutto commento",
+            ),
+            (
+                "WITH x AS (SELECT 1) COMMIT",
+                "WITH solo prima di DML: errore",
+            ),
+            (
+                "PREPARE p AS SELECT 1",
+                "PREPARE di un enunciato, non di una transazione",
+            ),
+            ("SET SESSION search_path = public", "parametro di sessione"),
+            ("COMMITTED", "identificatore"),
+            ("BEGINNING", "identificatore"),
+            (
+                "CALL p()",
+                "procedura: COMMIT dentro solo fuori da un blocco",
+            ),
+            ("DO $$BEGIN NULL; END$$", "blocco anonimo"),
+        ] {
+            assert!(!is_transaction_control(sql), "{sql:?}: {server}");
         }
     }
 

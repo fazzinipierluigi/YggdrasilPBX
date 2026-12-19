@@ -686,10 +686,14 @@ e sessioni); ogni scrittura è atomica sul singolo documento.
 PostgreSQL, come la §18.1: in `execute` e in ogni enunciato di `batch` il controllo delle
 transazioni (`BEGIN`, `START`, `COMMIT`, `END`, `ROLLBACK`, `ABORT`, `SAVEPOINT`, `RELEASE`,
 `PREPARE TRANSACTION`, `COMMIT`/`ROLLBACK PREPARED`, `SET TRANSACTION`, `SET SESSION
-CHARACTERISTICS`; dopo spazi, commenti anche annidati e parentesi, maiuscole o minuscole) →
+CHARACTERISTICS`; dopo spazi, `;` vuoti, commenti `--` chiusi da `\n` o `\r`, commenti a
+blocco annidati e parentesi, maiuscole o minuscole) →
 `invalid_request` prima di aprire la connessione e dell'audit; un enunciato per chiamata (il
 protocollo esteso rifiuta il resto); dopo ogni scrittura, se la sessione resta in un blocco di
-transazione, `ROLLBACK`, connessione chiusa e `invalid_request`.
+transazione, `ROLLBACK`, connessione chiusa e `invalid_request`. Il `batch` fissa la sua
+transazione (`txid_current()` e un segno `set_config(…, true)` dopo ogni enunciato): un id o un
+segno cambiati (`COMMIT`, `ROLLBACK`, `ROLLBACK TO` sfuggiti al controllo) → `ROLLBACK`,
+connessione chiusa, `invalid_request` per tutto il `batch`.
 
 ## 17. Tipi
 
