@@ -3,8 +3,10 @@
 Importato da Rust dopo Landlock e prima del filtro seccomp, insieme ai moduli
 ammessi agli script. `_lockdown` chiude gli import e toglie i builtin e le
 funzioni fuori dal filtro (P4); `install` (P5, §12.2, §12.3) mette nei globali
-dello script `log`, `http`, `exec`, `HttpError`, `ExecError`, chiudendo le
-native di Rust senza lasciarle in nessun modulo.
+dello script `log`, `http`, `exec`, `db`, `HttpError`, `ExecError`, `DbError`,
+chiudendo le native di Rust senza lasciarle in nessun modulo. `db` è la
+libreria dei database (Fase 5, pezzo 6, §16 della spec dei database), uguale a
+quella di JavaScript.
 
 Non è una barriera (§29.3): per introspezione lo script arriva a `sys`, ai
 moduli già caricati e a queste funzioni. Ogni garanzia sta nell'isolamento
@@ -107,6 +109,9 @@ _isinstance = isinstance
 _setattr = object.__setattr__
 _tuple = tuple
 _isfinite = math.isfinite
+_hasattr = hasattr
+_getattr = getattr
+_len = len
 
 
 class HttpError(Exception):
@@ -123,6 +128,25 @@ class ExecError(Exception):
     def __init__(self, code):
         super().__init__("programma non eseguito: " + _str(code))
         self.code = code
+
+
+class DbError(Exception):
+    """Operazione sul database non riuscita (§20.1 della spec dei database).
+
+    `.code` è il codice del server o di Rust; `.sqlstate` e `.index` ci sono
+    se il server li dà, altrimenti `None`; `.message` è lo stesso testo di
+    `str(e)`, come `e.message` in JavaScript.
+    """
+
+    def __init__(self, code, message=None, sqlstate=None, index=None):
+        text = "operazione sul database non riuscita: " + _str(code)
+        if message is not None:
+            text = text + ": " + _str(message)
+        super().__init__(text)
+        self.code = code
+        self.message = text
+        self.sqlstate = sqlstate
+        self.index = index
 
 
 def _read_only(self, name, value=None):
@@ -163,6 +187,52 @@ class ExecResult:
         return "<ExecResult exit=%r signal=%r>" % (self.exit, self.signal)
 
 
+# Attributi del risultato di `db` (P7 del piano): ognuno solo se il server
+# lo manda.
+_DB_FIELDS = (
+    "rows",
+    "columns",
+    "truncated",
+    "affected",
+    "docs",
+    "count",
+    "inserted_ids",
+    "matched",
+    "modified",
+    "upserted_id",
+    "deleted",
+)
+
+# Attributi mostrati da `repr`, come numero (le liste come lunghezza).
+_DB_REPR = ("rows", "docs", "affected", "count", "inserted_ids", "matched", "deleted")
+
+
+class _DbResult:
+    """Risultato di un'operazione `db`, di sola lettura; le righe e i
+    documenti sono `dict`."""
+
+    __slots__ = _DB_FIELDS
+    __setattr__ = _read_only
+    __delattr__ = _read_only
+
+    def __init__(self, reply):
+        if _isinstance(reply, _dict):
+            for name in _DB_FIELDS:
+                if name in reply:
+                    _setattr(self, name, reply[name])
+
+    def __repr__(self):
+        # Mai i valori delle righe: solo quante sono.
+        for name in _DB_REPR:
+            if _hasattr(self, name):
+                value = _getattr(self, name)
+                if _isinstance(value, _list):
+                    value = _len(value)
+                if _type(value) is _int:
+                    return "DbResult(%s=%d)" % (name, value)
+        return "DbResult()"
+
+
 def _library(name, **functions):
     """Oggetto di sola lettura con le funzioni date come attributi."""
     attributes = {k: staticmethod(f) for k, f in functions.items()}
@@ -200,9 +270,77 @@ def _finite(value):
     return value
 
 
+def _db_text(value):
+    if _type(value) is not _str:
+        raise DbError("invalid_request")
+    return value
+
+
+def _db_object(value):
+    if not _isinstance(value, _dict):
+        raise DbError("invalid_request")
+    return value
+
+
+def _db_params(value):
+    if value is None:
+        return []
+    if not _isinstance(value, (_list, _tuple)):
+        raise DbError("invalid_request")
+    return _list(value)
+
+
+def _db_whole(value):
+    if value is not None and _type(value) is not _int:
+        raise DbError("invalid_request")
+    return value
+
+
+def _db_flag(value):
+    if _type(value) is not _bool:
+        raise DbError("invalid_request")
+    return value
+
+
+def _db_call(native, name, timeout_ms, req):
+    """Una cornice `db` (§15.3 della spec dei database). Solo comodità, come
+    `request`: tipi controllati qui, intervalli e forma in Rust, tutto il
+    resto nel server. `NaN` e `±Infinity` nei valori diventano `None`, come
+    `JSON.stringify`; un `timeout_ms` infinito non è valido."""
+    _db_text(name)
+    if timeout_ms is not None:
+        if not _is_number(timeout_ms):
+            raise DbError("invalid_request")
+        try:
+            timeout_ms = _float(timeout_ms)
+        except OverflowError:
+            raise DbError("invalid_request") from None
+        if not _isfinite(timeout_ms):
+            raise DbError("invalid_request")
+    # Le opzioni assenti non vanno nella cornice.
+    req = {k: v for k, v in req.items() if v is not None}
+    try:
+        # `ensure_ascii`: un surrogato isolato arriva a Rust come `\udXXX`,
+        # che `serde_json` rifiuta (`invalid_request`).
+        request = _dumps(
+            {"grant": name, "timeout_ms": timeout_ms, "req": _finite(req)},
+            separators=(",", ":"),
+            allow_nan=False,
+        )
+    except (TypeError, ValueError, RecursionError):
+        raise DbError("invalid_request") from None
+    reply = _loads(native(request))
+    err = reply.get("err")
+    if err is not None:
+        raise DbError(
+            err.get("code"), err.get("message"), err.get("sqlstate"), err.get("index")
+        )
+    return _DbResult(reply.get("ok"))
+
+
 def install(natives, g):
     """Mette la libreria nei globali `g` dello script (§12.2)."""
-    native_log, native_http, native_exec = natives
+    native_log, native_http, native_exec, native_db = natives
 
     def info(text):
         native_log("info", _str(text))
@@ -283,8 +421,101 @@ def install(natives, g):
             raise ExecError(reply["err"])
         return ExecResult(reply)
 
+    # `db` (§16 della spec dei database): il primo argomento è il nome del
+    # permesso, le opzioni sono argomenti per nome come in `http.request`.
+    def query(name, sql, params=None, *, max_rows=None, timeout_ms=None):
+        return _db_call(native_db, name, timeout_ms, {
+            "op": "query",
+            "sql": _db_text(sql),
+            "params": _db_params(params),
+            "max_rows": _db_whole(max_rows),
+        })
+
+    def execute(name, sql, params=None, *, timeout_ms=None):
+        return _db_call(native_db, name, timeout_ms, {
+            "op": "execute",
+            "sql": _db_text(sql),
+            "params": _db_params(params),
+        })
+
+    def batch(name, statements, *, timeout_ms=None):
+        if not _isinstance(statements, (_list, _tuple)):
+            raise DbError("invalid_request")
+        listed = []
+        for statement in statements:
+            statement = _db_object(statement)
+            listed.append({
+                "sql": _db_text(statement.get("sql")),
+                "params": _db_params(statement.get("params")),
+            })
+        return _db_call(native_db, name, timeout_ms, {
+            "op": "batch",
+            "statements": listed,
+        })
+
+    def find(name, collection, filter, *, projection=None, sort=None, skip=None,
+             limit=None, timeout_ms=None):
+        return _db_call(native_db, name, timeout_ms, {
+            "op": "find",
+            "collection": _db_text(collection),
+            "filter": _db_object(filter),
+            "projection": None if projection is None else _db_object(projection),
+            "sort": None if sort is None else _db_object(sort),
+            "skip": _db_whole(skip),
+            "limit": _db_whole(limit),
+        })
+
+    def count(name, collection, filter, *, timeout_ms=None):
+        return _db_call(native_db, name, timeout_ms, {
+            "op": "count",
+            "collection": _db_text(collection),
+            "filter": _db_object(filter),
+        })
+
+    def insert(name, collection, documents, *, timeout_ms=None):
+        if _isinstance(documents, (_list, _tuple)):
+            documents = [_db_object(d) for d in documents]
+        else:
+            documents = [_db_object(documents)]
+        return _db_call(native_db, name, timeout_ms, {
+            "op": "insert",
+            "collection": _db_text(collection),
+            "documents": documents,
+        })
+
+    def update(name, collection, filter, update, *, many=False, upsert=False,
+               timeout_ms=None):
+        return _db_call(native_db, name, timeout_ms, {
+            "op": "update",
+            "collection": _db_text(collection),
+            "filter": _db_object(filter),
+            "update": _db_object(update),
+            "many": _db_flag(many),
+            "upsert": _db_flag(upsert),
+        })
+
+    def delete(name, collection, filter, *, many=False, timeout_ms=None):
+        return _db_call(native_db, name, timeout_ms, {
+            "op": "delete",
+            "collection": _db_text(collection),
+            "filter": _db_object(filter),
+            "many": _db_flag(many),
+        })
+
     g["log"] = _library("log", info=info, warn=warn)
     g["http"] = _library("http", request=request)
     g["exec"] = _library("exec", run=run)
+    g["db"] = _library(
+        "db",
+        query=query,
+        execute=execute,
+        batch=batch,
+        find=find,
+        count=count,
+        insert=insert,
+        update=update,
+        delete=delete,
+    )
     g["HttpError"] = HttpError
     g["ExecError"] = ExecError
+    g["DbError"] = DbError
