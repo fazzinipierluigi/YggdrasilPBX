@@ -962,7 +962,15 @@ pub fn db_network_confirm(op: &Op) -> Option<Confirm> {
     let added = networks.last()?;
     Some(Confirm::new(
         webhook_texts::db_network_confirm_title(&added.network, &added.ports),
-        vec![webhook_texts::DB_NETWORK_CONFIRM_DESCRIPTION.to_string()],
+        vec![
+            // I tenant anche qui: un campo vuoto ammette la rete per tutti.
+            format!(
+                "{}: {}",
+                webhook_texts::COL_TENANTS,
+                webhook_texts::tenants_label(&added.tenants)
+            ),
+            webhook_texts::DB_NETWORK_CONFIRM_DESCRIPTION.to_string(),
+        ],
         "ammetti",
         Then::Call {
             done: webhook_texts::DB_NETWORKS_SAVED.to_string(),

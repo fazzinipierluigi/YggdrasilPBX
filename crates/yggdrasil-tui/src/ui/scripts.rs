@@ -72,7 +72,7 @@ const DELETED_DONE: &str = "Script eliminato";
 const REVISION: &str = "Revisione";
 const NETWORK_HINT: &str = "Una riga per host: schema (https, http o, per i database, postgres, mysql, mssql, mongodb; anche postgresql, mariadb, sqlserver), host e porta facoltativa, per esempio «https crm.example.com 443» o «postgres db.example.com».";
 const CREDENTIALS_HINT: &str = "Una riga per credenziale: nome nello script, credenziale del portafoglio, modalità (bearer, basic, header:Nome-Intestazione, query:parametro) e host separati da virgole, per esempio «crm crm_token bearer crm.example.com».";
-const DATABASES_HINT: &str = "Una riga per database: nome nello script, segreto di tipo Database del portafoglio (per nome o identificatore) e host separati da virgole, presi dalla rete con lo schema del motore, per esempio «crm crm_db db.example.com».";
+const DATABASES_HINT: &str = "Una riga per database: nome nello script, segreto di tipo Database del portafoglio (per nome o identificatore) e host separati da virgole, presi dalla rete con lo schema del motore, per esempio «crm crm_db db.example.com». Un segreto di un altro tipo lo rifiuta il salvataggio.";
 /// I segreti di tipo Database del portafoglio, nel suggerimento del campo.
 const DATABASE_SECRETS: &str = "Segreti di tipo Database";
 const PROGRAMS_HINT: &str = "Un programma per blocco, blocchi separati da una riga vuota. Righe del blocco: «nome …», «percorso …», «argomento testo …» o «argomento regola …» (uno per argomento, in ordine), «lettura …» (facoltativa, una per percorso) e «motivo …». Una richiesta cambiata torna in attesa.";
@@ -859,29 +859,28 @@ fn sandbox_lines(sandbox: &SandboxView) -> Vec<Line<'static>> {
     lines
 }
 
+/// I permessi di una riga dell'elenco, in breve perché l'elenco stia in 80
+/// colonne: «Rete 2 Cred 1 DB 1» (i database solo se ce ne sono). Le
+/// etichette intere stanno nella scheda.
 fn grants_line(row: &ScriptRow) -> String {
-    let mut line = format!(
-        "{} · {}",
-        texts::network_badge(row.network_count),
-        texts::credentials_badge(row.credential_count)
-    );
+    let mut line = format!("Rete {} Cred {}", row.network_count, row.credential_count);
     if row.database_count > 0 {
-        line.push_str(&format!(
-            " · {}",
-            texts::databases_badge(row.database_count)
-        ));
+        line.push_str(&format!(" DB {}", row.database_count));
     }
     line
 }
 
-/// Larghezza della colonna dei permessi nell'elenco.
-const GRANTS_WIDTH: usize = 36;
+/// Larghezze delle colonne dell'elenco: con «Usato da N» la riga sta in 60
+/// colonne, lo spazio del contenuto a 80 colonne con il menu.
+const NAME_WIDTH: usize = 16;
+const LANGUAGE_WIDTH: usize = 10;
+const GRANTS_WIDTH: usize = 20;
 
 fn row_line(row: &ScriptRow) -> Line<'static> {
     Line::raw(format!(
         "{} {} {} {}",
-        fit(&row.name, 24),
-        fit(texts::language_name(row.language), 10),
+        fit(&row.name, NAME_WIDTH),
+        fit(texts::language_name(row.language), LANGUAGE_WIDTH),
         fit(&grants_line(row), GRANTS_WIDTH),
         texts::used_by_badge(row.used_by_count)
     ))
@@ -1139,8 +1138,8 @@ impl Kind for Scripts {
     fn header(_list: &ScriptsPage) -> String {
         format!(
             "{} {} {} {}",
-            fit(texts::COL_NAME, 24),
-            fit(texts::COL_LANGUAGE, 10),
+            fit(texts::COL_NAME, NAME_WIDTH),
+            fit(texts::COL_LANGUAGE, LANGUAGE_WIDTH),
             fit(texts::COL_GRANTS, GRANTS_WIDTH),
             texts::COL_USED_BY
         )

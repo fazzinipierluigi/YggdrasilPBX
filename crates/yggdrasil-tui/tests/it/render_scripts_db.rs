@@ -432,7 +432,28 @@ fn tui_db_schemes_in_network() {
     open(&mut app, Section::Scripts.label());
     reply(&mut app, Fetch::List, to_json(&page()));
     let out = draw(&app, 140, 24);
-    assert!(out.contains(&texts::databases_badge(1)), "{out}");
+    assert!(out.contains("DB 1"), "{out}");
+}
+
+/// L'elenco sta in 80 colonne anche con i permessi più larghi: «Usato da»
+/// resta visibile, intero.
+#[test]
+fn tui_scripts_list_fits_80_columns() {
+    let mut wide = row();
+    wide.name = "un_nome_di_script_molto_lungo".to_string();
+    wide.network_count = 10;
+    wide.credential_count = 10;
+    wide.database_count = 4;
+    wide.used_by_count = 12;
+    let mut list = page();
+    list.items = vec![wide];
+    let mut app = tenant(writer());
+    open(&mut app, Section::Scripts.label());
+    reply(&mut app, Fetch::List, to_json(&list));
+    let out = draw(&app, 80, 24);
+    assert!(out.contains(texts::COL_USED_BY), "{out}");
+    assert!(out.contains(&texts::used_by_badge(12)), "{out}");
+    assert!(out.contains("DB 4"), "{out}");
 }
 
 /// La scheda: i permessi di database (nome, segreto per nome, host) e i
@@ -520,7 +541,7 @@ fn db_ops(personal_data: bool) -> Vec<ScriptDbRow> {
 
 /// Il dettaglio di un'esecuzione con le operazioni `db` di uno script,
 /// aperto dalla scheda di un attuatore.
-fn run_screen(personal_data: bool) -> String {
+fn run_screen(personal_data: bool, width: u16) -> String {
     use crate::render_actuators::{detail_open, run_detail, run_row, sample_steps};
     let mut app = detail_open(AccessLevel::Lettura, sample_steps());
     let actions = press(&mut app, KeyCode::Char('r'));
@@ -567,7 +588,7 @@ fn run_screen(personal_data: bool) -> String {
         Purpose::Actuator(*call),
         Ok(to_json(&RunDetailView { run, personal_data })),
     );
-    draw(&app, 160, 60)
+    draw(&app, width, 60)
 }
 
 /// Le operazioni `db` nel dettaglio: permesso e motore, operazione e verbo,
@@ -575,7 +596,7 @@ fn run_screen(personal_data: bool) -> String {
 /// `PersonalData: Lettura`, altrimenti la nota.
 #[test]
 fn tui_run_detail_shows_db_ops() {
-    let out = run_screen(false);
+    let out = run_screen(false, 160);
     assert!(out.contains(texts::RUN_DB), "{out}");
     assert!(
         out.contains("crm (PostgreSQL) · query SELECT · 3 righe, 120 byte · 12 ms"),
@@ -588,13 +609,17 @@ fn tui_run_detail_shows_db_ops() {
     assert!(out.contains(&texts::RUN_DB_HIDDEN[..40]), "{out}");
     assert!(!out.contains("SELECT nome FROM clienti"), "{out}");
 
-    let out = run_screen(true);
+    let out = run_screen(true, 160);
     assert!(
         out.contains("SELECT nome FROM clienti WHERE id = $1"),
         "{out}"
     );
     assert!(out.contains("relazione clienti inesistente"), "{out}");
     assert!(!out.contains(&texts::RUN_DB_HIDDEN[..40]), "{out}");
+
+    // A 80 colonne la riga va a capo ma resta leggibile.
+    let out = run_screen(false, 80);
+    assert!(out.contains("crm (PostgreSQL) · query SELECT"), "{out}");
 }
 
 fn platform() -> App {
@@ -689,6 +714,10 @@ fn tui_platform_script_db_tab() {
             "10.30.0.0/24",
             &[5432]
         )),
+        "{out}"
+    );
+    assert!(
+        out.contains(&format!("{}: acme", webhook_texts::COL_TENANTS)),
         "{out}"
     );
     let actions = press(&mut app, KeyCode::Enter);
