@@ -7,7 +7,7 @@ degli argomenti, `read_paths`), in un lanciatore `muspell exec` isolato (Landloc
 lettura, seccomp a lista negata con `EPERM`, rlimit, niente rete né file scrivibili); raccolta
 `script_exec_approvals` nel database di controllo, 5 rotte v1 della piattaforma, pagina e schermata
 «Approvazioni degli script», controllo 19 esteso, prova f5d casi 23-34. Suite `--all` 5952 test verdi
-(2 saltati); giro completo su debian-12 7628 verifiche OK, 0 FALLITO; alpine-3.22 ALPINE_TODO.
+(2 saltati); giro completo su debian-12 7628 verifiche OK, 0 FALLITO; alpine-3.22 7629 verifiche OK, 0 FALLITO al secondo giro (il primo si era fermato su un controllo di telefonia instabile, il PAI dell'INVITE del trunk con registrazione, codice non toccato dal pezzo).
 **Prossima azione: Fase 5, pezzo 5 — Python.** Prima: pezzi 1-3 chiusi il 2026-12-17, 4a il 2026-12-18)
 
 ## Fase corrente

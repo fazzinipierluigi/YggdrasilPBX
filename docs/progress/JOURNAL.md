@@ -5793,7 +5793,7 @@ note. Prossima azione: **Fase 5, in attesa dell'utente**, e la prova visiva sopr
   - Terzo giro (`418b8cb8`): `O_TRUNC` con modo d'accesso 3 troncava davvero (9 byte a 0); ora
     `ReadOnlyTrunc` ha due `MaskedEq`, per i modi 0 e 3, e dà `EPERM`.
 - **Prove:** suite `--all` 5952 test verdi (2 saltati); giri completi con tutte le sezioni: debian-12
-  7628 verifiche OK, 0 FALLITO; alpine-3.22 ALPINE_TODO. Prova f5d: casi 23-34 verdi (715 verifiche su
+  7628 verifiche OK, 0 FALLITO; alpine-3.22 7629 verifiche OK, 0 FALLITO al secondo giro (il primo si era fermato su un controllo di telefonia instabile, il PAI dell'INVITE del trunk con registrazione, codice non toccato dal pezzo). Prova f5d: casi 23-34 verdi (715 verifiche su
   debian-12 e 717 su alpine-3.22 prima dell'ondata di correzioni), con `f5d-exec-pulizia` in
   `install-test.sh` per cancellare le approvazioni del caso 34.
 - **Backlog della Fase 11:**
