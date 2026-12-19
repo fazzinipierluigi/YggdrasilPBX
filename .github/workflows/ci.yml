@@ -137,6 +137,9 @@ jobs:
       # Solo i moduli `script_db_*` del server, 4 test alla volta (regola dei
       # test con i container dei database). Stesso tetto di `gate`.
       - name: Test dei database
+        # Il pool MongoDB dei test (8 container per predefinito) si somma ai
+        # cinque motori del pool dei database: sul runner da 16 GB ne bastano 4.
         env:
           YGG_TEST_TIMEOUT: "3600"
+          YGG_TEST_MONGO_POOL_SIZE: "4"
         run: packaging/dev/test.sh -p yggdrasil-server --locked --profile ci -E 'test(/^script_db_/)' --test-threads=4
