@@ -27948,8 +27948,8 @@ for line in open(sys.argv[1], encoding="utf-8"):
 print(eval(sys.argv[2]))' /root/f5d-dump.txt "$1"
 }
 echo "   | audit script.*: $(f5d_audit 'a' | cut -c1-1500)"
-check "l'audit ha script.create con soggetto f5d_moroso e script.update di f5d_moroso con «codice, revisione 2»" \
-    test "$(f5d_audit '(a.count(("script.create", "f5d_moroso")), any(x == "script.update" and y.startswith("f5d_moroso") and "codice, revisione 2" in y for x, y in a))')" = "(1, True)"
+check "l'audit ha script.create con soggetto «f5d_moroso (javascript)» e script.update di f5d_moroso con «codice, revisione 2»" \
+    test "$(f5d_audit '(a.count(("script.create", "f5d_moroso (javascript)")), any(x == "script.update" and y.startswith("f5d_moroso") and "codice, revisione 2" in y for x, y in a))')" = "(1, True)"
 check "l'audit non scrive il codice: nessun «http.request» né «/f5d/» in una voce script.*" \
     not grep -qE '^voce .*"action":"script\.[a-z_]+".*(http\.request|/f5d/)' /root/f5d-dump.txt
 check "scripts e flow_runs: nessun valore Bearer in chiaro" not grep -qE '^(script|esecuzione) .*Bearer [^*]' /root/f5d-dump.txt

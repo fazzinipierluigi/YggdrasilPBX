@@ -29,6 +29,15 @@
 //! esito, durata, numero di richieste e di `exec`; stderr di `muspell` a
 //! `debug`, mascherato, al più 16 KiB. Di un `exec` mai argomenti, `stdin`
 //! né uscite, né nel log né nel registro (solo i byte di `stdout`).
+//!
+//! Script Python (pezzo 5, spec `2026-12-19-phase5-python-design.md` §11.5,
+//! §15, Ruling P10): `init.language` viene dallo script letto al passo. Una
+//! crescita della memoria che RustPython fa con `realloc` in un percorso
+//! non fallibile esaurisce il tetto dell'allocatore e `muspell` finisce con
+//! SIGABRT e «memory allocation of N bytes failed» su stderr: per uno
+//! script Python quella morte è `memory`. Lo script sceglie cosa scrivere
+//! su stderr, quindi può solo dare un'etichetta diversa alla propria
+//! morte per SIGABRT; per JavaScript SIGABRT resta `script`.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -51,11 +60,11 @@ use yggdrasil_heimdall::scripts::{Script, find_script};
 use yggdrasil_sandbox::client::{ClientError, ExitInfo, ScriptChild};
 use yggdrasil_sandbox::frame::FrameError;
 use yggdrasil_sandbox::proto::{
-    ChildMsg, ErrorKind, ExecResponse, Init, Language, LogLevel, Mode, PROTOCOL_VERSION,
-    ReplyError, ServerMsg,
+    ChildMsg, ErrorKind, ExecResponse, Init, LogLevel, Mode, PROTOCOL_VERSION, ReplyError,
+    ServerMsg,
 };
+use yggdrasil_wire::scripts::Language as ScriptLanguage;
 
-use crate::scripts::ScriptsShared;
 use crate::scripts::exec::{
     EXEC_MARGIN, ExecApprovalSource, ExecCode, LIMITER_WAIT, MIN_EXEC_TIME, authorize, check_name,
     launch,
@@ -63,6 +72,7 @@ use crate::scripts::exec::{
 use crate::scripts::mediate::{HttpAsk, Mediator};
 use crate::scripts::program::verify_program;
 use crate::scripts::sandbox::child_limits;
+use crate::scripts::{ScriptsShared, child_language};
 use crate::webhooks::WebhooksShared;
 
 /// La corsa si ferma questo tempo prima della scadenza del passo, così il
@@ -76,6 +86,9 @@ const STDERR_WAIT: Duration = Duration::from_millis(200);
 const MAX_ERROR_CHARS: usize = 512;
 /// Caratteri del nome di una richiesta `exec` nel registro.
 const MAX_EXEC_NAME_CHARS: usize = 64;
+/// Inizio della riga che l'allocatore di Rust scrive prima di `abort`
+/// quando un'allocazione non fallibile non riesce (P10).
+const ALLOC_FAILED: &str = "memory allocation of ";
 
 /// Dove `ServerScripts` legge gli script del tenant.
 pub trait ScriptSource: Send + Sync {
@@ -155,7 +168,7 @@ impl ServerScripts {
             id: request.script_id.clone(),
             name: String::new(),
             revision: 0,
-            language: yggdrasil_wire::scripts::Language::Javascript,
+            language: ScriptLanguage::Javascript,
             sha: String::new(),
             http: Vec::new(),
             exec: Vec::new(),
@@ -263,6 +276,8 @@ impl ServerScripts {
             Duration::from_millis(SCRIPT_EXIT_GRACE_MS)
                 .min(stop_at.saturating_duration_since(Instant::now()))
         };
+        // Lo stderr si legge una volta sola (P10 o log di `debug`).
+        let mut stderr: Option<String> = None;
         let result = match end {
             Err(_) => {
                 if let Some(entry) = mediator.interrupted()
@@ -294,7 +309,23 @@ impl ServerScripts {
             }
             Ok(End::Broken) => {
                 let exit = child.wait_exit(grace()).await;
-                Err(self.exit_failure(&request.script_id, exit, record))
+                // P10: solo per Python e solo per SIGABRT si legge stderr
+                // prima di decidere.
+                let alloc_failed = if script.language == ScriptLanguage::Python
+                    && exit.signal == Some(libc::SIGABRT)
+                {
+                    let text = read_stderr(&mut child, stop_at).await;
+                    let failed = text.as_deref().is_some_and(allocation_failed);
+                    stderr = text;
+                    failed
+                } else {
+                    false
+                };
+                if alloc_failed {
+                    Err(fail(record, StepErrorCode::Memory, "memory", None, None))
+                } else {
+                    Err(self.exit_failure(&request.script_id, exit, record))
+                }
             }
             Ok(End::Failed(code)) => {
                 let exit = child.wait_exit(grace()).await;
@@ -314,10 +345,11 @@ impl ServerScripts {
             }
         };
         // Lo stderr serve solo a capire un fallimento, e mai oltre `stop_at`.
-        let wait = STDERR_WAIT.min(stop_at.saturating_duration_since(Instant::now()));
+        if result.is_err() && stderr.is_none() {
+            stderr = read_stderr(&mut child, stop_at).await;
+        }
         if result.is_err()
-            && let Ok(stderr) =
-                tokio::time::timeout(wait, child.read_stderr_capped(STDERR_CAP)).await
+            && let Some(stderr) = stderr
             && !stderr.trim().is_empty()
         {
             tracing::debug!(
@@ -362,6 +394,22 @@ impl ServerScripts {
     fn warn(&self, script_id: &str, what: &str) {
         tracing::warn!(tenant = %self.tenant, script = %script_id, "script: {what}");
     }
+}
+
+/// Al più [`STDERR_CAP`] byte di stderr di `muspell`, attesi al più
+/// [`STDERR_WAIT`] e mai oltre `stop_at`; `None` se il tempo scade.
+async fn read_stderr(child: &mut ScriptChild, stop_at: Instant) -> Option<String> {
+    let wait = STDERR_WAIT.min(stop_at.saturating_duration_since(Instant::now()));
+    tokio::time::timeout(wait, child.read_stderr_capped(STDERR_CAP))
+        .await
+        .ok()
+}
+
+/// Lo stderr di un `muspell` morto per SIGABRT dice che il tetto
+/// dell'allocatore è finito: una riga comincia con [`ALLOC_FAILED`] (gli
+/// avvisi di Python scritti prima dell'abort la precedono).
+fn allocation_failed(stderr: &str) -> bool {
+    stderr.lines().any(|line| line.starts_with(ALLOC_FAILED))
 }
 
 /// Scrive l'errore nel registro e restituisce il codice.
@@ -434,7 +482,7 @@ async fn converse(
     let init = ServerMsg::Init(Init {
         v: PROTOCOL_VERSION,
         mode: Mode::Run,
-        language: Language::Javascript,
+        language: child_language(script.language),
         code: script.code.clone(),
         vars: request.vars.clone(),
         deadline_ms: u64::try_from(remaining.as_millis()).unwrap_or(u64::MAX),

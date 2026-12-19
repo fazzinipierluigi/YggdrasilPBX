@@ -42,17 +42,17 @@ fn muspell() -> PathBuf {
     )
 }
 
-struct Sx {
-    fx: Fx,
-    state: AppState,
-    admin: Actor,
+pub(crate) struct Sx {
+    pub(crate) fx: Fx,
+    pub(crate) state: AppState,
+    pub(crate) admin: Actor,
     data: tempfile::TempDir,
 }
 
 /// Il servizio con il portafoglio e, con `isolated`, l'isolamento confermato
 /// da una sonda vera di `muspell`; senza, lo stato predefinito (mai
 /// verificato: gli script non girano).
-async fn sfx(isolated: bool) -> Sx {
+pub(crate) async fn sfx(isolated: bool) -> Sx {
     let fx = fixture().await;
     yggdrasil_db::apply_pending(&fx.tenant.db, &VAULT_MIGRATIONS)
         .await
@@ -93,7 +93,7 @@ async fn probed(master_key: PathBuf) -> ScriptsShared {
 }
 
 impl Sx {
-    fn tenant(&self) -> &TenantContext {
+    pub(crate) fn tenant(&self) -> &TenantContext {
         &self.fx.tenant
     }
 
@@ -115,7 +115,7 @@ impl Sx {
         .id
     }
 
-    async fn create(
+    pub(crate) async fn create(
         &self,
         input: ScriptInput,
         may_use_secrets: bool,
@@ -148,7 +148,7 @@ impl Sx {
     }
 }
 
-fn input(value: Value) -> ScriptInput {
+pub(crate) fn input(value: Value) -> ScriptInput {
     serde_json::from_value(value).unwrap()
 }
 
@@ -262,9 +262,9 @@ async fn create_get_update_delete_with_audit() {
     }
     let created_entry = entries
         .iter()
-        .find(|entry| entry.action == "script.create" && entry.subject == "crm_moroso")
+        .find(|entry| entry.action == "script.create")
         .unwrap();
-    assert_eq!(created_entry.subject, "crm_moroso");
+    assert_eq!(created_entry.subject, "crm_moroso (javascript)");
     let updates: Vec<&str> = entries
         .iter()
         .filter(|entry| entry.action == "script.update")
@@ -968,7 +968,7 @@ fn prog() -> Value {
     exec_body("prog", "/usr/bin/echo", json!([{"literal": "--varco"}]))
 }
 
-async fn control_records(
+pub(crate) async fn control_records(
     sx: &Sx,
     script: &str,
 ) -> Vec<yggdrasil_heimdall::exec_approvals::ExecApproval> {
@@ -988,7 +988,7 @@ async fn control_records(
         .unwrap()
 }
 
-async fn decide(
+pub(crate) async fn decide(
     sx: &Sx,
     record: &yggdrasil_heimdall::exec_approvals::ExecApproval,
     to: yggdrasil_wire::scripts::ApprovalStatus,

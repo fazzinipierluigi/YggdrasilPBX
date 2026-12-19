@@ -40,20 +40,20 @@ use yggdrasil_wire::scripts::{
 };
 use zeroize::Zeroizing;
 
-const SECRET: &str = "SEGRETO-SCRIPT-41c7e2";
-const OTHER_SECRET: &str = "ALTRO-SEGRETO-9d02b5";
-const SECRET_ID: &str = "6760a1b2c3d4e5f607182930";
-const OTHER_SECRET_ID: &str = "6760a1b2c3d4e5f607182931";
+pub(crate) const SECRET: &str = "SEGRETO-SCRIPT-41c7e2";
+pub(crate) const OTHER_SECRET: &str = "ALTRO-SEGRETO-9d02b5";
+pub(crate) const SECRET_ID: &str = "6760a1b2c3d4e5f607182930";
+pub(crate) const OTHER_SECRET_ID: &str = "6760a1b2c3d4e5f607182931";
 /// Un valore con i caratteri che JSON e percent-encoding trasformano.
-const ODD_SECRET: &str = "ab/cd+\u{e8}\"x\\y\u{1f600}";
-const ODD_SECRET_ID: &str = "6760a1b2c3d4e5f607182932";
+pub(crate) const ODD_SECRET: &str = "ab/cd+\u{e8}\"x\\y\u{1f600}";
+pub(crate) const ODD_SECRET_ID: &str = "6760a1b2c3d4e5f607182932";
 /// Una parte di [`SECRET`]: mascherata per prima non deve lasciarne il resto.
 const INNER_SECRET: &str = "SEGRETO-SCRIPT";
 const INNER_SECRET_ID: &str = "6760a1b2c3d4e5f607182933";
 
 // ------------------------------------------------------------ ambiente ----
 
-fn muspell() -> PathBuf {
+pub(crate) fn muspell() -> PathBuf {
     PathBuf::from(
         std::env::var("YGGDRASIL_TEST_MUSPELL")
             .expect("YGGDRASIL_TEST_MUSPELL mancante: lanciare con packaging/dev/test.sh"),
@@ -61,7 +61,7 @@ fn muspell() -> PathBuf {
 }
 
 /// Cartella dei dati con `vault/master.key`, come in produzione.
-fn data_dir() -> tempfile::TempDir {
+pub(crate) fn data_dir() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(dir.path().join("vault")).unwrap();
     let key = dir.path().join("vault/master.key");
@@ -71,7 +71,7 @@ fn data_dir() -> tempfile::TempDir {
 }
 
 /// Stato degli script dopo una sonda riuscita di `program`.
-async fn probed(program: PathBuf, dir: &Path) -> ScriptsShared {
+pub(crate) async fn probed(program: PathBuf, dir: &Path) -> ScriptsShared {
     let sandbox = SandboxState::new(program, dir.join("vault/master.key"));
     let status = sandbox.probe_now().await;
     assert!(status.available, "sonda non riuscita: {status:?}");
@@ -83,7 +83,7 @@ async fn probed(program: PathBuf, dir: &Path) -> ScriptsShared {
 }
 
 /// Loopback ammesso; ogni `*.test` al loopback IPv4, `v6.test` a `::1`.
-fn webhooks() -> WebhooksShared {
+pub(crate) fn webhooks() -> WebhooksShared {
     let shared = WebhooksShared::default();
     shared.set_policy(DestinationPolicy {
         allow_loopback: true,
@@ -114,7 +114,7 @@ impl ScriptSource for MemScripts {
 
 /// Il portafoglio del test: `SECRET_ID` → [`SECRET`], `OTHER_SECRET_ID` →
 /// [`OTHER_SECRET`].
-struct MemSecrets;
+pub(crate) struct MemSecrets;
 
 impl SecretPort for MemSecrets {
     fn resolve<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<SecretValue, ()>> {
@@ -148,7 +148,7 @@ impl SecretPort for PanicSecrets {
     }
 }
 
-fn grant(host: &str, scheme: Scheme, port: Option<u16>) -> NetworkGrant {
+pub(crate) fn grant(host: &str, scheme: Scheme, port: Option<u16>) -> NetworkGrant {
     NetworkGrant {
         host: host.to_string(),
         scheme,
@@ -156,7 +156,7 @@ fn grant(host: &str, scheme: Scheme, port: Option<u16>) -> NetworkGrant {
     }
 }
 
-fn credential(
+pub(crate) fn credential(
     name: &str,
     secret_id: &str,
     mode: CredentialMode,
@@ -170,7 +170,11 @@ fn credential(
     }
 }
 
-fn script(code: &str, network: Vec<NetworkGrant>, credentials: Vec<CredentialGrant>) -> Script {
+pub(crate) fn script(
+    code: &str,
+    network: Vec<NetworkGrant>,
+    credentials: Vec<CredentialGrant>,
+) -> Script {
     let now = DateTime::now();
     Script {
         id: ObjectId::new(),
@@ -191,7 +195,7 @@ fn script(code: &str, network: Vec<NetworkGrant>, credentials: Vec<CredentialGra
 }
 
 /// La porta del tenant `acme` con il solo `script` e il portafoglio dato.
-fn port_with(
+pub(crate) fn port_with(
     shared: &ScriptsShared,
     script: &Script,
     secrets: Arc<dyn SecretPort>,
@@ -229,11 +233,11 @@ impl ExecApprovalSource for NoApprovals {
     }
 }
 
-fn port(shared: &ScriptsShared, script: &Script) -> ServerScripts {
+pub(crate) fn port(shared: &ScriptsShared, script: &Script) -> ServerScripts {
     port_with(shared, script, Arc::new(MemSecrets))
 }
 
-fn request(script: &Script, outputs: &[&str]) -> ScriptRun {
+pub(crate) fn request(script: &Script, outputs: &[&str]) -> ScriptRun {
     ScriptRun {
         script_id: script.id.to_hex(),
         vars: [("caller.number".to_string(), "3990001122".to_string())].into(),
@@ -243,7 +247,7 @@ fn request(script: &Script, outputs: &[&str]) -> ScriptRun {
 }
 
 #[allow(clippy::result_large_err)]
-async fn run(
+pub(crate) async fn run(
     port: &ServerScripts,
     script: &Script,
     outputs: &[&str],
@@ -268,28 +272,28 @@ function main(vars) {{
     )
 }
 
-fn esito(outcome: &Result<ScriptOutcome, ScriptFailure>) -> String {
+pub(crate) fn esito(outcome: &Result<ScriptOutcome, ScriptFailure>) -> String {
     match outcome {
         Ok(outcome) => outcome.vars.get("esito").cloned().unwrap_or_default(),
         Err(failure) => panic!("corsa fallita: {failure:?} {:?}", failure.record.error),
     }
 }
 
-const STEP: Duration = Duration::from_secs(10);
+pub(crate) const STEP: Duration = Duration::from_secs(10);
 
 // ------------------------------------------------- server HTTP di prova ----
 
 #[derive(Clone)]
-struct Seen {
+pub(crate) struct Seen {
     /// `Authorization` delle richieste a `/seen`.
-    auth: Arc<Mutex<Vec<String>>>,
+    pub(crate) auth: Arc<Mutex<Vec<String>>>,
     /// Richieste ricevute su qualunque percorso.
-    hits: Arc<AtomicUsize>,
+    pub(crate) hits: Arc<AtomicUsize>,
     /// Richieste ricevute su `/ok`.
-    ok_hits: Arc<AtomicUsize>,
+    pub(crate) ok_hits: Arc<AtomicUsize>,
     /// Richieste in attesa su `/hold` e il cancello che le libera.
-    held: Arc<AtomicUsize>,
-    gate: Arc<tokio::sync::Semaphore>,
+    pub(crate) held: Arc<AtomicUsize>,
+    pub(crate) gate: Arc<tokio::sync::Semaphore>,
 }
 
 impl Default for Seen {
@@ -336,7 +340,7 @@ async fn echo(request: Request) -> Response {
 
 /// `text` come lo scrive `json_encode` di PHP (`\/`, non ASCII come
 /// `\uXXXX`), con l'esadecimale minuscolo o maiuscolo.
-fn php_json(text: &str, upper: bool) -> String {
+pub(crate) fn php_json(text: &str, upper: bool) -> String {
     let mut out = String::new();
     for c in text.chars() {
         match c {
@@ -448,7 +452,7 @@ fn app(seen: Seen) -> Router {
         .with_state(seen)
 }
 
-async fn serve_on(addr: SocketAddr, seen: Seen) -> SocketAddr {
+pub(crate) async fn serve_on(addr: SocketAddr, seen: Seen) -> SocketAddr {
     let listener = tokio::net::TcpListener::bind(addr).await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
@@ -457,14 +461,14 @@ async fn serve_on(addr: SocketAddr, seen: Seen) -> SocketAddr {
     addr
 }
 
-async fn serve(seen: Seen) -> u16 {
+pub(crate) async fn serve(seen: Seen) -> u16 {
     serve_on((Ipv4Addr::LOCALHOST, 0).into(), seen).await.port()
 }
 
 // --------------------------------------------------- processi del test ----
 
 /// `(pid, ppid, pgrp, stato, nome)` di ogni processo.
-fn processes() -> Vec<(i32, i32, i32, String, String)> {
+pub(crate) fn processes() -> Vec<(i32, i32, i32, String, String)> {
     let mut out = Vec::new();
     let Ok(entries) = std::fs::read_dir("/proc") else {
         return out;
@@ -493,7 +497,7 @@ fn processes() -> Vec<(i32, i32, i32, String, String)> {
 }
 
 /// Gruppi dei processi `muspell` vivi figli di questo processo di prova.
-fn muspell_groups() -> Vec<i32> {
+pub(crate) fn muspell_groups() -> Vec<i32> {
     let me = i32::try_from(std::process::id()).unwrap();
     processes()
         .into_iter()
@@ -503,14 +507,14 @@ fn muspell_groups() -> Vec<i32> {
 }
 
 /// Processi vivi (non zombie) del gruppo `pgid`.
-fn group_members(pgid: i32) -> usize {
+pub(crate) fn group_members(pgid: i32) -> usize {
     processes()
         .into_iter()
         .filter(|(_, _, pgrp, state, _)| *pgrp == pgid && state != "Z")
         .count()
 }
 
-async fn wait_for(mut condition: impl FnMut() -> bool, limit: Duration) -> bool {
+pub(crate) async fn wait_for(mut condition: impl FnMut() -> bool, limit: Duration) -> bool {
     let started = Instant::now();
     while started.elapsed() < limit {
         if condition() {
@@ -522,7 +526,7 @@ async fn wait_for(mut condition: impl FnMut() -> bool, limit: Duration) -> bool 
 }
 
 /// Attende un `muspell` vivo e ne restituisce il gruppo.
-async fn one_muspell_group() -> i32 {
+pub(crate) async fn one_muspell_group() -> i32 {
     let mut found = None;
     assert!(
         wait_for(
@@ -538,7 +542,7 @@ async fn one_muspell_group() -> i32 {
     found.unwrap()
 }
 
-async fn assert_group_gone(pgid: i32) {
+pub(crate) async fn assert_group_gone(pgid: i32) {
     assert!(
         wait_for(|| group_members(pgid) == 0, Duration::from_secs(1)).await,
         "processi del gruppo {pgid} ancora vivi dopo 1 s"
@@ -548,7 +552,7 @@ async fn assert_group_gone(pgid: i32) {
 // ------------------------------------------------------- finto muspell ----
 
 /// Cornice del protocollo come argomento di `printf` (ogni byte in ottale).
-fn printf_frame(msg: &Value) -> String {
+pub(crate) fn printf_frame(msg: &Value) -> String {
     let json = serde_json::to_vec(msg).unwrap();
     let mut bytes = u32::try_from(json.len()).unwrap().to_be_bytes().to_vec();
     bytes.extend_from_slice(&json);
@@ -556,7 +560,7 @@ fn printf_frame(msg: &Value) -> String {
     format!("printf '{escaped}'")
 }
 
-fn ready_frame() -> String {
+pub(crate) fn ready_frame() -> String {
     printf_frame(&json!({ "t": "ready", "landlock_abi": 6, "seccomp": true, "no_new_privs": true }))
 }
 
@@ -564,7 +568,7 @@ fn ready_frame() -> String {
 /// sonda come quello vero (`ready` con le due `open` rifiutate, poi morte
 /// per SIGSYS) e nel modo `run` esegue `run_body`. Lo `head` iniziale attende
 /// `init`.
-fn fake_muspell(dir: &Path, data: &Path, run_body: &str) -> PathBuf {
+pub(crate) fn fake_muspell(dir: &Path, data: &Path, run_body: &str) -> PathBuf {
     let probe = printf_frame(&json!({
         "t": "ready", "landlock_abi": 6, "seccomp": true, "no_new_privs": true,
         "probe": [
@@ -581,7 +585,9 @@ fn fake_muspell(dir: &Path, data: &Path, run_body: &str) -> PathBuf {
     path
 }
 
-async fn fake_shared(run_body: &str) -> (tempfile::TempDir, tempfile::TempDir, ScriptsShared) {
+pub(crate) async fn fake_shared(
+    run_body: &str,
+) -> (tempfile::TempDir, tempfile::TempDir, ScriptsShared) {
     let data = data_dir();
     let bin = tempfile::tempdir().unwrap();
     let program = fake_muspell(bin.path(), data.path(), run_body);

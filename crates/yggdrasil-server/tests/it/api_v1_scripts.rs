@@ -27,7 +27,7 @@ use yggdrasil_wire::scripts::Language;
 const LONG: &str = "abcdefghij0123456789";
 const CODE: &str = "function main(vars) { return { vars: { moroso: \"no\" } }; }";
 
-struct Env {
+pub(crate) struct Env {
     cfx: ConfigFx,
     router: Router,
     admin: Auth,
@@ -36,7 +36,7 @@ struct Env {
 
 /// La v1 con il portafoglio; con `isolated` l'isolamento confermato da una
 /// sonda vera di `muspell`, senza lo stato mai verificato.
-async fn env(isolated: bool) -> Env {
+pub(crate) async fn env(isolated: bool) -> Env {
     let cfx = config_fixture().await;
     yggdrasil_db::apply_pending(&cfx.acme().db, &yggdrasil_vault::VAULT_MIGRATIONS)
         .await
@@ -76,7 +76,7 @@ async fn env(isolated: bool) -> Env {
 }
 
 impl Env {
-    async fn call(&self, method: &str, uri: &str, body: Option<Value>) -> Reply {
+    pub(crate) async fn call(&self, method: &str, uri: &str, body: Option<Value>) -> Reply {
         send(&self.router, method, uri, &self.admin, body).await
     }
 
