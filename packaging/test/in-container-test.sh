@@ -28394,7 +28394,7 @@ echo "== f5e. script Python: verifica e creazione col linguaggio, passo script i
 # chiamanti 0699887901 e 0699887902, porte 5154-5157, 18114 e 18115, nomi
 # f5e* (script, instradamenti, rotte, attuatore; utente e ruolo f5e-privacy,
 # audio f5e_lungo, segreto f5e-crm, rete SIPP_ALT_IP/32 aperta per acme, voci
-# di /etc/hosts f5e-crm.test e f5e-bloccato.test, file /var/tmp/f5e).
+# di /etc/hosts f5e-crm.test, file /var/tmp/f5e).
 f5e_tmp=/var/tmp/f5e
 f5e_port=18114
 f5e_port2=18115
@@ -28753,8 +28753,17 @@ def main(vars):
     dati = open("/var/lib/yggdrasil/vault/master.key").read()
     return {"vars": {"c": dati}}
 """,
-    "intro": r"""def main(vars):
-    subs = object.__subclasses__()
+    "intro": r"""def tutte(c, visti):
+    for s in type.__subclasses__(c):
+        if id(s) not in visti:
+            visti[id(s)] = s
+            tutte(s, visti)
+
+
+def main(vars):
+    visti = {}
+    tutte(object, visti)
+    subs = list(visti.values())
     names = [c.__name__ for c in subs]
     sys = [c for c in subs if c.__name__ == "BuiltinImporter"][0].find_spec.__func__.__globals__["sys"]
     mods = sys.modules
@@ -28789,6 +28798,51 @@ def main(vars):
     return None
 """,
     "js1s": "function main(vars) {\n  const t = Date.now();\n  while (Date.now() - t < 1000) {}\n  return { vars: {} };\n}\n",
+    "libreria": r"""import time, datetime, hashlib, json, re, base64, binascii, math, struct
+
+def main(v):
+    failed = []
+    def call(name, f, *a, **k):
+        try:
+            f(*a, **k)
+        except Exception as e:
+            failed.append(name + ":" + type(e).__name__)
+    t = time.time()
+    st = time.gmtime(t)
+    args = {
+        "asctime": (st,), "ctime": (t,), "gmtime": (t,), "localtime": (t,),
+        "mktime": (time.localtime(t),), "strftime": ("%Y-%m-%d %H:%M:%S %Z %z", st),
+        "strptime": ("2026-12-19", "%Y-%m-%d"),
+        "clock_gettime": (time.CLOCK_MONOTONIC,), "clock_gettime_ns": (time.CLOCK_REALTIME,),
+        "struct_time": ((2026, 12, 19, 0, 0, 0, 0, 0, 0),),
+    }
+    names = sorted(n for n in dir(time) if not n.startswith("_") and callable(getattr(time, n)))
+    for n in names:
+        call("time." + n, getattr(time, n), *args.get(n, ()))
+    D = datetime.datetime
+    now = D.now()
+    for name, f in [
+        ("now", lambda: D.now()), ("now_utc", lambda: D.now(datetime.timezone.utc)),
+        ("utcnow", lambda: D.utcnow()), ("today", lambda: D.today()),
+        ("astimezone", lambda: now.astimezone()), ("fromtimestamp", lambda: D.fromtimestamp(t)),
+        ("utcfromtimestamp", lambda: D.utcfromtimestamp(t)), ("timestamp", lambda: now.timestamp()),
+        ("strftime", lambda: now.strftime("%Y-%m-%d %H:%M:%S %Z %z %c")),
+        ("strptime", lambda: D.strptime("2026-12-19 10:00", "%Y-%m-%d %H:%M")),
+        ("date.today", lambda: datetime.date.today()), ("isoformat", lambda: now.isoformat()),
+        ("fromisoformat", lambda: D.fromisoformat("2026-12-19T10:00:00+01:00")),
+        ("ctime", lambda: now.ctime()), ("timetuple", lambda: now.timetuple()),
+    ]:
+        call("datetime." + name, f)
+    for name in sorted(hashlib.algorithms_available):
+        call("hashlib.new." + name, lambda: hashlib.new(name, b"x").digest(16) if name.startswith("shake") else hashlib.new(name, b"x").hexdigest())
+    call("json", lambda: json.loads(json.dumps({"a": [1, 2.5, None, "à"]}, indent=2)))
+    call("re", lambda: (re.compile(r"(\w+)@(\w+)").search("a b@c").groups(), re.sub(r"\s+", " ", "a  b"), re.findall(r"\d", "a1b2"), re.split(",", "a,b"), re.fullmatch(r"[a-z]+", "abc")))
+    call("base64", lambda: (base64.b64decode(base64.b64encode(b"x")), base64.urlsafe_b64encode(b"\xff"), base64.b32encode(b"x"), base64.b16encode(b"x"), base64.a85encode(b"x"), base64.b85encode(b"x")))
+    call("binascii", lambda: (binascii.crc32(b"x"), binascii.unhexlify("00ff"), binascii.b2a_base64(b"x")))
+    call("math", lambda: (math.sqrt(2), math.log(10), math.exp(1), math.sin(1), math.pow(2, 10), math.factorial(20), math.gcd(12, 18), math.isqrt(99), math.fsum([0.1] * 10), math.atan2(1, 1), math.hypot(3, 4), math.lgamma(5)))
+    call("struct", lambda: (struct.unpack("<IHd", struct.pack("<IHd", 1, 2, 3.0)), struct.calcsize("q")))
+    return {"vars": {"r": ",".join(failed), "n": str(len(names))}}
+""",
     "prog": r"""def esegui(args):
     try:
         return ("ok", exec.run("prog", args))
@@ -29069,8 +29123,8 @@ f5e_before=$(f5e_nruns f5e_prova)
 check "il buono chiama $f5e_did_lab: risponde A" f5e_pv f5epg call "$f5e_did_lab" 20
 check "il buono chiude" f5e_pv f5epg bye
 f5e_as "$f5e_ck_privacy" f5e_show_last f5e_prova
-check "registro (f5e-privacy): lo script è finito (goto A), letto = no, FileIO assente" \
-    f5e_as "$f5e_ck_privacy" wait_for 20 f5e_new_run_is f5e_prova "$f5e_before" 'd["outcome"] == "goto" and d["fallback"] is False and '"$f5e_vars"'["letto"] == "no" and '"$f5e_vars"'["fileio"] == "false"'
+check "registro (f5e-privacy): lo script è finito (goto A), letto = no, FileIO assente fra tutte le sottoclassi, nessun tentativo di lettura riuscito" \
+    f5e_as "$f5e_ck_privacy" wait_for 20 f5e_new_run_is f5e_prova "$f5e_before" 'd["outcome"] == "goto" and d["fallback"] is False and '"$f5e_vars"'["letto"] == "no" and '"$f5e_vars"'["fileio"] == "false" and ": letto" not in '"$f5e_vars"'["dettagli"]'
 check "il server e Asterisk sono vivi con gli stessi PID ($f5e_alive_ref) e /healthz risponde 200" f5d_alive "$f5e_alive_ref"
 check "nessun processo muspell residuo entro 2 s" wait_for 2 f5d_no_muspell
 
@@ -29166,6 +29220,17 @@ echo "   | passi script (linguaggio:esito:durata in ms):$f5e_durations"
 check "le 10 corse sono Python, ok, con passo script sotto 1 s (mediana $(tr ' ' '\n' <<<"$f5e_durations" | awk -F: 'NF == 3 { print $3 }' | sort -n | awk '{ v[NR] = $1 } END { print v[int((NR + 1) / 2)] }') ms, massimo $(tr ' ' '\n' <<<"$f5e_durations" | awk -F: 'NF == 3 && $3 + 0 > m { m = $3 + 0 } END { print m + 0 }') ms)" \
     test "$(tr ' ' '\n' <<<"$f5e_durations" | awk -F: 'NF == 3 && $1 == "python" && $2 == "ok" && $3 + 0 < 1000 { n++ } END { print n + 0 }')" = "10"
 
+echo "-- 14b. libreria standard sotto il filtro, con il muspell della release (musl): time, datetime, hashlib, json, re, base64, binascii, math, struct in un passo reale -> result ok, nessuna morte per SIGSYS"
+check "POST f5e_libreria (lo script di python_stdlib_survives_the_filter) -> 201" f5e_script f5e_libreria "$(f5e_json 'script("libreria", network=[])')"
+check "f5e_prova: script f5e_libreria con timeout_s 10 e outputs r e n, poi goto A" f5e_lab 'lab(step("libreria", timeout_s=10, outputs=["r", "n"]))'
+f5e_before=$(f5e_nruns f5e_prova)
+check "il buono chiama $f5e_did_lab: risponde A" f5e_pv f5epg call "$f5e_did_lab" 20
+check "il buono chiude" f5e_pv f5epg bye
+f5e_as "$f5e_ck_privacy" f5e_show_last f5e_prova
+check "registro (f5e-privacy): passo script ok, goto A, le sole eccezioni attese (strptime vuole _strptime, fuori dalla libreria congelata), n funzioni di time" \
+    f5e_as "$f5e_ck_privacy" wait_for 20 f5e_new_run_is f5e_prova "$f5e_before" 'd["outcome"] == "goto" and d["fallback"] is False and d["steps"][0]["result"] == "ok" and '"$f5e_vars"'["r"] == "time.strptime:ImportError,datetime.strptime:ImportError" and int('"$f5e_vars"'["n"]) > 10'
+check "nessun processo muspell residuo entro 2 s" wait_for 2 f5d_no_muspell
+
 echo "-- 15. limitatore misto: 10 chiamate contemporanee su $f5e_did_limit (attuatore $f5e_act_limit: script Python da 1 s, script JavaScript da 1 s, audio di 15 s) -> tutte servite"
 check "POST f5e_py1s (Python, 1 s di calcolo) -> 201" f5e_script f5e_py1s "$(f5e_json 'script("py1s", network=[])')"
 check "POST f5e_js1s (JavaScript, 1 s di calcolo) -> 201" f5e_script f5e_js1s "$(f5e_json 'script("js1s", network=[], language="javascript")')"
@@ -29193,6 +29258,7 @@ echo "-- 16. il marcatore non compare: risposte v1 della sezione, giornale del s
 check "marcatore assente da risposte, giornale, audit, scripts e flow_runs" test "$(f5e_leaks)" = "0"
 check "MongoDB: script, esecuzioni e audit script.* presenti (la prova non è vuota)" \
     grep -qE '^script=[1-9][0-9]* esecuzioni=[1-9][0-9]* audit=[0-9]+ audit-script=[1-9][0-9]*' /root/f5e-dump.txt
+check "in tutta la sezione nessuna morte per SIGSYS: il giornale non ha avvisi di violazione dell'isolamento (casi 1-15)" f5e_no_sigsys
 echo "   | audit script.*: $(f5e_audit 'a' | cut -c1-1500)"
 check "l'audit ha script.create con soggetto «f5e_moroso (python)» e il linguaggio dei due script di f5e_limite («f5e_py1s (python)», «f5e_js1s (javascript)»)" \
     test "$(f5e_audit '(a.count(("script.create", "f5e_moroso (python)")), a.count(("script.create", "f5e_py1s (python)")), a.count(("script.create", "f5e_js1s (javascript)")))')" = "(1, 1, 1)"
@@ -29211,7 +29277,7 @@ for f5e_name in f5e_route f5e_prova f5e_limite; do
     ui_status=$(f5e_v "pulizia-$f5e_name" DELETE "/api/v1/${f5e_kind[$f5e_name]}/${f5e_id[$f5e_name]}" "$f5e_admin")
     check "DELETE di $f5e_name (${f5e_kind[$f5e_name]}) -> 204 (stato $ui_status)" test "$ui_status" = "204"
 done
-for f5e_name in f5e_moroso f5e_eco f5e_net f5e_import f5e_importvarianti f5e_stampa f5e_apri f5e_intro f5e_ciclo f5e_memoria f5e_ignota f5e_vero f5e_prog f5e_banale f5e_py1s f5e_js1s; do
+for f5e_name in f5e_moroso f5e_eco f5e_net f5e_import f5e_importvarianti f5e_stampa f5e_apri f5e_intro f5e_ciclo f5e_memoria f5e_ignota f5e_vero f5e_prog f5e_libreria f5e_banale f5e_py1s f5e_js1s; do
     ui_status=$(f5e_v "pulizia-script-$f5e_name" DELETE "/api/v1/scripts/${f5e_id[$f5e_name]}" "$f5e_admin")
     check "DELETE dello script $f5e_name -> 204 (stato $ui_status)" test "$ui_status" = "204"
 done
