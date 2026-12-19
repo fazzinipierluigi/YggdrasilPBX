@@ -648,7 +648,10 @@
   (`PT_INTERP`, sotto `/lib`, `/lib64`, `/usr/lib`, `/usr/lib64`: P3); lettura delle librerie di
   sistema e dei pochi file di configurazione di base (`/etc/ld.so.cache`,
   `/etc/ld-musl-x86_64.path`, `/etc/localtime`, …); `read_paths` approvati in sola lettura, mai
-  dentro né sopra le cartelle vietate (P6); `/dev/null` in lettura e scrittura; rete negata
+  dentro né sopra le cartelle vietate (P6: `/var/lib/yggdrasil`, `/etc/yggdrasil`,
+  `/var/log/yggdrasil`, `/run`, `/srv/yggdrasil-import`, `/proc`, `/sys`, `/dev`, `/home`,
+  `/root`, `/tmp`, `/var/tmp`; `/srv/yggdrasil-import`, con le importazioni di ogni tenant,
+  aggiunta dalla revisione finale del 2026-12-19 dopo il giro su `packaging/`); `/dev/null` in lettura e scrittura; rete negata
   (ABI ≥ 4). Il programma gira senza rete e senza file scrivibili.
 - **Conseguenze**: un processo in più per `exec` (il lanciatore); chi cerca il testo letterale
   della spec per l'audit di piattaforma non lo trova (P2); un programma di terze parti che

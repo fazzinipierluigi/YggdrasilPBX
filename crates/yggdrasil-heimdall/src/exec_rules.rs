@@ -41,12 +41,26 @@ pub const PROGRAM_DIRS: &[&str] = &[
     "/opt",
 ];
 
-/// Cartelle vietate ai `read_paths`, né dentro né antenati (P6).
+/// Cartelle vietate ai `read_paths`, né dentro né antenati (P6). Le prime
+/// cinque sono tutte le cartelle con dati o segreti del servizio create da
+/// `packaging/install.sh`:
+/// - `/var/lib/yggdrasil` (righe 641-662): `vault/master.key`, `backups`,
+///   `exports`, `firmware`, `versions/`, dati e spool di Asterisk (`asterisk`,
+///   `asterisk-var`: registrazioni, segreteria);
+/// - `/etc/yggdrasil` (riga 681): `config.toml`, `yggdrasil.env`, il
+///   lanciatore OpenRC e la configurazione di Asterisk (`asterisk`, riga 688);
+/// - `/var/log/yggdrasil` (riga 689): log del servizio, di sicurezza e di
+///   Asterisk;
+/// - `/run` (con `/run/yggdrasil`, `RuntimeDirectory` della unit:
+///   `tui.sock`);
+/// - `/srv/yggdrasil-import` (riga 693): file di importazione di ogni tenant
+///   (contatti CSV, audio).
 pub const FORBIDDEN_READ_DIRS: &[&str] = &[
     "/var/lib/yggdrasil",
     "/etc/yggdrasil",
     "/var/log/yggdrasil",
     "/run",
+    "/srv/yggdrasil-import",
     "/proc",
     "/sys",
     "/dev",
@@ -385,13 +399,25 @@ mod tests {
             "/etc/yggdrasil/x",
             "/home/a",
             "/tmp",
+            "/srv",
+            "/srv/yggdrasil-import",
+            "/srv/yggdrasil-import/acme/contatti.csv",
+            "/var/lib/yggdrasil/backups",
+            "/etc/yggdrasil/asterisk",
+            "/var/log/yggdrasil/asterisk.log",
+            "/run/yggdrasil/tui.sock",
         ] {
             assert!(!read_path_allowed(bad), "{bad}");
             let mut request = grant();
             request.read_paths = vec![bad.to_string()];
             assert_eq!(paths(&rows(request)), ["exec.0.read_paths.0"], "{bad}");
         }
-        for good in ["/etc/apri-varco.conf", "/opt/app/conf"] {
+        for good in [
+            "/etc/apri-varco.conf",
+            "/opt/app/conf",
+            "/srv/altro",
+            "/srv/yggdrasil-importx",
+        ] {
             assert!(read_path_allowed(good), "{good}");
         }
     }
