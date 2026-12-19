@@ -16,6 +16,9 @@
 //! 4. Filtro seccomp `run` e `ready` ([`crate::lock_down_and_ready`]).
 //! 5. Solo ora la compilazione del codice dello script, con il nome `script`;
 //!    `check` si ferma qui.
+//! 6. `install` del prelude (P5) con le native di [`crate::py_api`] mette
+//!    `log`, `http`, `exec`, `HttpError`, `ExecError` nei globali dello
+//!    script; poi il livello superiore e `main(vars)`.
 //!
 //! L'elenco degli `import` ammessi è una comodità, non una barriera (§29.3):
 //! l'introspezione raggiunge comunque solo codice già nel binario.
@@ -24,7 +27,7 @@
 //! il server uccide il processo; `RLIMIT_CPU` resta l'ultima difesa.
 
 use std::collections::BTreeMap;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use rustpython_vm::builtins::{
     PyBaseExceptionRef, PyCode, PyCoroutine, PyDict, PyDictRef, PyFloat, PyInt, PyList,
@@ -39,7 +42,8 @@ use rustpython_vm::{
 };
 use yggdrasil_sandbox::proto::{ChildMsg, ErrorKind, Init, Mode};
 
-use crate::{EXIT_OK, EXIT_PROTOCOL, error, fail_sandbox, io, lock_down_and_ready};
+use crate::api::Api;
+use crate::{EXIT_OK, EXIT_PROTOCOL, error, fail_sandbox, io, lock_down_and_ready, py_api};
 
 /// Moduli che uno script può importare (§13.1), in quest'ordine.
 pub const ALLOWED_MODULES: &[&str] = &[
@@ -83,7 +87,7 @@ pub const MAX_VALUE_BYTES: usize = 4096;
 const SCRIPT_FILE: &str = "script";
 /// Valore di `TZ` del modo Python: UTC senza file di fuso.
 const UTC_TZ: &str = "UTC0";
-/// Modulo congelato con `_lockdown` (e, dal Task 5, `install`).
+/// Modulo congelato con `_lockdown` e `install`.
 const PRELUDE: &str = "_muspell_prelude";
 
 /// `py_freeze!` non dice a cargo quali file legge: questi due inclusi rifanno
@@ -130,8 +134,9 @@ pub fn new_interpreter(_init: &Init) -> Result<Interpreter, i32> {
 /// Modi `run` e `check` dopo Landlock: interprete, import, chiusura, filtro,
 /// `ready`, codice.
 pub fn run(init: Init, abi: u8, started: Instant) -> i32 {
-    // La scadenza serve alle native `http`/`exec` (Task 5).
-    let _ = started;
+    // Fine del tempo del passo per `http` (§11.6): `Api` non manda la
+    // cornice a tempo esaurito e taglia `timeout_ms` al tempo rimasto.
+    let deadline = started + Duration::from_millis(init.deadline_ms);
     // Fuso esplicito in forma POSIX: la libc legge il fuso una volta, prima del
     // filtro, e poi lo tiene (senza `TZ` glibc rilegge `/etc/localtime` a ogni
     // `mktime`/`strftime`, cioè `stat` sotto il filtro → SIGSYS). Stessa ora
@@ -143,7 +148,7 @@ pub fn run(init: Init, abi: u8, started: Instant) -> i32 {
         Ok(interpreter) => interpreter,
         Err(code) => return code,
     };
-    let code = interpreter.enter(|vm| session(vm, &init, abi));
+    let code = interpreter.enter(|vm| session(vm, &init, abi, deadline));
     // Nessuna distruzione dell'interprete: il processo esce subito, e nessun
     // `__del__` dello script gira dopo il messaggio finale.
     std::mem::forget(interpreter);
@@ -154,9 +159,11 @@ pub fn run(init: Init, abi: u8, started: Instant) -> i32 {
 struct Prepared {
     /// `json.dumps` per i contenitori restituiti in `vars`.
     dumps: PyObjectRef,
+    /// `_muspell_prelude.install(natives, g)`.
+    install: PyObjectRef,
 }
 
-fn session(vm: &VirtualMachine, init: &Init, abi: u8) -> i32 {
+fn session(vm: &VirtualMachine, init: &Init, abi: u8, deadline: Instant) -> i32 {
     let prepared = match prepare(vm) {
         Ok(prepared) => prepared,
         Err(exc) => {
@@ -172,7 +179,7 @@ fn session(vm: &VirtualMachine, init: &Init, abi: u8) -> i32 {
     let (outcome, keep) = match compile(vm, &init.code) {
         Err(msg) => (*msg, None),
         Ok(_) if init.mode == Mode::Check => (ChildMsg::Checked(Default::default()), None),
-        Ok(code) => execute(vm, &prepared, init, code),
+        Ok(code) => execute(vm, &prepared, init, deadline, code),
     };
     // I globali dello script restano vivi fino all'uscita (nessun `__del__`
     // dopo il messaggio finale).
@@ -194,10 +201,11 @@ fn prepare(vm: &VirtualMachine) -> PyResult<Prepared> {
         .iter()
         .map(|name| vm.ctx.new_str(*name).into())
         .collect();
+    let install = prelude.get_attr("install", vm)?;
     prelude
         .get_attr("_lockdown", vm)?
         .call((vm.ctx.new_tuple(allowed),), vm)?;
-    Ok(Prepared { dumps })
+    Ok(Prepared { dumps, install })
 }
 
 /// Compila il codice dello script senza eseguirlo; un errore è `syntax` con
@@ -233,10 +241,12 @@ fn execute(
     vm: &VirtualMachine,
     prepared: &Prepared,
     init: &Init,
+    deadline: Instant,
     code: PyRef<PyCode>,
 ) -> (ChildMsg, Option<PyDictRef>) {
     let globals = vm.ctx.new_dict();
-    let outcome = call_main(vm, prepared, init, code, &globals).unwrap_or_else(|msg| *msg);
+    let outcome =
+        call_main(vm, prepared, init, deadline, code, &globals).unwrap_or_else(|msg| *msg);
     (outcome, Some(globals))
 }
 
@@ -244,6 +254,7 @@ fn call_main(
     vm: &VirtualMachine,
     prepared: &Prepared,
     init: &Init,
+    deadline: Instant,
     code: PyRef<PyCode>,
     globals: &PyDictRef,
 ) -> Step<ChildMsg> {
@@ -253,6 +264,11 @@ fn call_main(
         .map_err(fail)?;
     globals
         .set_item("__name__", vm.ctx.new_str("__main__").into(), vm)
+        .map_err(fail)?;
+    let natives = py_api::natives(vm, Api::new(init, deadline));
+    prepared
+        .install
+        .call((natives, globals.clone()), vm)
         .map_err(fail)?;
     let vars = frozen_vars(vm, &init.vars).map_err(fail)?;
     let scope = Scope::new(

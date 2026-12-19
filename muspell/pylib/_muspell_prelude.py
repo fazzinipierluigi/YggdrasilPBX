@@ -2,8 +2,9 @@
 
 Importato da Rust dopo Landlock e prima del filtro seccomp, insieme ai moduli
 ammessi agli script. `_lockdown` chiude gli import e toglie i builtin e le
-funzioni fuori dal filtro (P4); l'installazione delle native (P5) arriva con il
-Task 5.
+funzioni fuori dal filtro (P4); `install` (P5, §12.2, §12.3) mette nei globali
+dello script `log`, `http`, `exec`, `HttpError`, `ExecError`, chiudendo le
+native di Rust senza lasciarle in nessun modulo.
 
 Non è una barriera (§29.3): per introspezione lo script arriva a `sys`, ai
 moduli già caricati e a queste funzioni. Ogni garanzia sta nell'isolamento
@@ -14,6 +15,8 @@ moduli già caricati e a queste funzioni. Ogni garanzia sta nell'isolamento
 import builtins
 import sys
 import time
+from json import dumps as _dumps
+from json import loads as _loads
 
 # Builtin tolti (§11.4): stdout è il protocollo, niente file né terminale.
 _REMOVED_BUILTINS = ("print", "input", "open", "help", "breakpoint", "exit", "quit")
@@ -81,3 +84,173 @@ def _lockdown(allowed):
         return original(name, globals, locals, fromlist, level)
 
     builtins.__import__ = __import__
+
+
+# --- Libreria dello script (§12.2, P5) ---------------------------------------
+#
+# Solo comodità, come il prelude di JavaScript (`lib_api.rs`): normalizza gli
+# argomenti nella forma che Rust si aspetta. I controlli veri sono in Rust
+# (forma con `deny_unknown_fields`, conteggi) e nel server (permessi, limiti,
+# URL, credenziali, maschera dei segreti).
+
+# Nomi presi ora: lo script può cambiare `builtins` solo per sé.
+_str = str
+_int = int
+_float = float
+_bool = bool
+_dict = dict
+_list = list
+_type = type
+_isinstance = isinstance
+_setattr = object.__setattr__
+
+
+class HttpError(Exception):
+    """Richiesta HTTP non riuscita; `.code` è il codice del server o di Rust."""
+
+    def __init__(self, code):
+        super().__init__("richiesta HTTP non riuscita: " + _str(code))
+        self.code = code
+
+
+class ExecError(Exception):
+    """Programma non eseguito; `.code` è il codice del server o di Rust."""
+
+    def __init__(self, code):
+        super().__init__("programma non eseguito: " + _str(code))
+        self.code = code
+
+
+def _read_only(self, name, value=None):
+    raise AttributeError("oggetto di sola lettura")
+
+
+class Response:
+    """Risposta di `http.request`, di sola lettura."""
+
+    __slots__ = ("status", "headers", "body")
+    __setattr__ = _read_only
+    __delattr__ = _read_only
+
+    def __init__(self, status, headers, body):
+        _setattr(self, "status", status)
+        _setattr(self, "headers", headers)
+        _setattr(self, "body", body)
+
+    def json(self):
+        return _loads(self.body)
+
+    def __repr__(self):
+        return "<Response %d>" % self.status
+
+
+class ExecResult:
+    """Esito di `exec.run`, di sola lettura."""
+
+    __slots__ = ("exit", "signal", "stdout", "stderr", "timed_out", "truncated")
+    __setattr__ = _read_only
+    __delattr__ = _read_only
+
+    def __init__(self, reply):
+        for name in ExecResult.__slots__:
+            _setattr(self, name, reply[name])
+
+    def __repr__(self):
+        return "<ExecResult exit=%r signal=%r>" % (self.exit, self.signal)
+
+
+def _library(name, **functions):
+    """Oggetto di sola lettura con le funzioni date come attributi."""
+    attributes = {k: staticmethod(f) for k, f in functions.items()}
+    attributes.update(
+        __slots__=(),
+        __setattr__=_read_only,
+        __delattr__=_read_only,
+    )
+    return _type(name, (), attributes)()
+
+
+def _is_number(value):
+    return _type(value) in (_int, _float) and value >= 0
+
+
+def install(natives, g):
+    """Mette la libreria nei globali `g` dello script (§12.2)."""
+    native_log, native_http, native_exec = natives
+
+    def info(text):
+        native_log("info", _str(text))
+
+    def warn(text):
+        native_log("warn", _str(text))
+
+    def request(url, *, method="GET", headers=None, body=None, credential=None,
+                timeout_ms=None):
+        if _type(url) is not _str or _type(method) is not _str:
+            raise HttpError("invalid_request")
+        pairs = []
+        content_type = False
+        if headers is not None:
+            if not _isinstance(headers, _dict):
+                raise HttpError("invalid_request")
+            for name, value in _list(headers.items()):
+                name = _str(name)
+                pairs.append([name, _str(value)])
+                if name.lower() == "content-type":
+                    content_type = True
+        if body is not None:
+            if _type(body) is _str:
+                pass
+            elif _isinstance(body, (_dict, _list)):
+                try:
+                    body = _dumps(body, separators=(",", ":"), ensure_ascii=False)
+                except (TypeError, ValueError, RecursionError):
+                    raise HttpError("invalid_request") from None
+                if not content_type:
+                    pairs.append(["Content-Type", "application/json"])
+            else:
+                raise HttpError("invalid_request")
+        if credential is not None and _type(credential) is not _str:
+            raise HttpError("invalid_request")
+        if timeout_ms is not None and not _is_number(timeout_ms):
+            raise HttpError("invalid_request")
+        # `ensure_ascii`: un surrogato isolato arriva a Rust come `\udXXX`,
+        # che `serde_json` rifiuta (`invalid_request`), come `Infinity`.
+        reply = _loads(native_http(_dumps({
+            "method": method.upper(),
+            "url": url,
+            "headers": pairs,
+            "body": body,
+            "credential": credential,
+            "timeout_ms": timeout_ms,
+        })))
+        if reply.get("err") is not None:
+            raise HttpError(reply["err"])
+        received = {}
+        for name, value in reply["headers"]:
+            name = name.lower()
+            received[name] = received[name] + ", " + value if name in received else value
+        return Response(reply["status"], received, reply["body"])
+
+    def run(name, args, *, stdin=""):
+        if _type(name) is not _str or _type(args) is not _list:
+            raise ExecError("args")
+        for arg in args:
+            if _type(arg) is not _str:
+                raise ExecError("args")
+        if stdin is not None and _type(stdin) is not _str:
+            raise ExecError("args")
+        reply = _loads(native_exec(_dumps({
+            "name": name,
+            "args": _list(args),
+            "stdin": stdin if stdin else None,
+        })))
+        if reply.get("err") is not None:
+            raise ExecError(reply["err"])
+        return ExecResult(reply)
+
+    g["log"] = _library("log", info=info, warn=warn)
+    g["http"] = _library("http", request=request)
+    g["exec"] = _library("exec", run=run)
+    g["HttpError"] = HttpError
+    g["ExecError"] = ExecError

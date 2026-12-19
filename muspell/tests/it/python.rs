@@ -1,6 +1,7 @@
 //! Modo Python di `muspell` (Fase 5, pezzo 5): dipendenze, `Cargo.lock` e
 //! libreria congelata (Task 1, P1, P2); interprete, isolamento e modi `run` e
-//! `check` (Task 4): binario vero, il test fa da server.
+//! `check` (Task 4); libreria `log`, `http`, `exec` (Task 5): binario vero, il
+//! test fa da server.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::process::ExitStatusExt;
@@ -8,9 +9,12 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
-use yggdrasil_sandbox::proto::{ChildMsg, ErrorKind, Init, Language, Mode, ServerMsg};
+use yggdrasil_sandbox::proto::{
+    ChildMsg, ErrorKind, ExecResponse, HttpResponse, Init, Language, LogLevel, Mode, ReplyError,
+    ServerMsg,
+};
 
-use crate::{assert_ready, init, run_init, show, spawn};
+use crate::{Child, assert_ready, init, run_init, show, spawn};
 
 /// `Cargo.lock` del workspace, letto alla compilazione del test.
 const CARGO_LOCK: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../Cargo.lock"));
@@ -922,26 +926,22 @@ fn python_infinite_loop_is_killed() {
     );
 }
 
-/// Script della §12.1 con la risposta del CRM finta nello script (la
-/// libreria `http` arriva con il Task 5): tempo fino a `ready` e fino al
-/// risultato, 10 corse.
+/// Script della §12.1 (con la funzione d'appoggio `quote`): tempo fino a
+/// `ready` e fino alla prima cornice `http`, cioè dentro `main(vars)`, 10
+/// corse; la risposta del CRM la dà il test.
 #[test]
 fn python_startup_is_within_budget() {
     let code = r#"
-import json
-
-class Risposta:
-    status = 200
-    def json(self):
-        return json.loads('{"premium": false, "fatture": [{"scaduta": true, "giorni": 40}, {"scaduta": true, "giorni": 31}, {"scaduta": true, "giorni": 90}]}')
-
 def quote(s):
     return "".join(c if c.isalnum() else "%%%02X" % ord(c) for c in s)
 
 def main(vars):
-    url = "https://crm.example.com/clienti/" + quote(vars["caller.number"])
-    r = Risposta()
+    r = http.request(
+        "https://crm.example.com/clienti/" + quote(vars["caller.number"]),
+        credential="crm",
+    )
     if r.status != 200:
+        log.warn("CRM: %d" % r.status)
         return None
     c = r.json()
     scadute = len([f for f in c["fatture"] if f["scaduta"] and f["giorni"] > 30])
@@ -949,28 +949,29 @@ def main(vars):
         return {"vars": {"moroso": "si"}, "destination": "amministrazione"}
     return {"vars": {"moroso": "no"}}
 "#;
+    let crm = r#"{"premium": false, "fatture": [{"scaduta": true, "giorni": 40}, {"scaduta": true, "giorni": 31}, {"scaduta": true, "giorni": 90}]}"#;
     let mut ready = Vec::new();
-    let mut done = Vec::new();
+    let mut first_http = Vec::new();
     for _ in 0..10 {
         let mut init = py_init(Mode::Run, code);
         init.outputs = vec!["moroso".to_owned()];
         init.destinations = vec!["amministrazione".to_owned()];
+        init.http_grants = vec!["crm".to_owned()];
         let started = Instant::now();
         let mut child = spawn(&["run"]);
         child.send(&ServerMsg::Init(init));
         assert_ready(child.recv().as_ref());
         ready.push(started.elapsed());
-        let msg = child.recv();
-        done.push(started.elapsed());
-        assert!(
-            matches!(&msg, Some(ChildMsg::Result { vars, .. }) if vars["moroso"] == "si"),
-            "{}",
-            show(msg.as_slice())
-        );
-        let exit = child.finish();
-        assert_eq!(exit.code, Some(0), "{exit:?}");
+        let id = expect_http(&mut child).0;
+        first_http.push(started.elapsed());
+        reply_http(&mut child, id, 200, &[], crm);
+        let msgs = py_finish(child);
+        assert_eq!(result_vars(&msgs)["moroso"], "si", "{}", show(&msgs));
     }
-    for (name, times) in [("ready", &mut ready), ("risultato", &mut done)] {
+    for (name, times) in [
+        ("ready", &mut ready),
+        ("prima cornice http", &mut first_http),
+    ] {
         times.sort();
         eprintln!(
             "avvio Python fino a {name}: mediana {:?}, p95 {:?}, massimo {:?}",
@@ -1061,3 +1062,476 @@ const NATIVES: &[&str] = &[
     "_blake2",
     "_struct",
 ];
+
+// --- Libreria `log`, `http`, `exec` (Task 5, §12.2, P5) --------------------
+
+/// Funzione Python `natives_of(f)`: le native (`log`, `http`, `exec`) chiuse
+/// nella funzione `f` della libreria, raggiunte per introspezione (§12.3: il
+/// prelude non è una barriera).
+const NATIVES_OF: &str = r#"
+def natives_of(f):
+    return [
+        c.cell_contents
+        for c in (f.__closure__ or ())
+        if type(c.cell_contents).__name__ == "builtin_function_or_method"
+        and getattr(c.cell_contents, "__name__", None) in ("log", "http", "exec")
+    ]
+"#;
+
+/// Processo Python avviato con `tweak` su `init`, dopo `ready`.
+fn py_child(code: &str, tweak: impl FnOnce(&mut Init)) -> Child {
+    let mut init = py_init(Mode::Run, code);
+    tweak(&mut init);
+    let mut child = spawn(&["run"]);
+    child.send(&ServerMsg::Init(init));
+    assert_ready(child.recv().as_ref());
+    child
+}
+
+/// Messaggi fino all'uscita, che dev'essere 0.
+fn py_finish(mut child: Child) -> Vec<ChildMsg> {
+    let msgs = child.recv_all();
+    let exit = child.finish();
+    assert_eq!(
+        (exit.code, exit.signal),
+        (Some(0), None),
+        "{exit:?} {}",
+        show(&msgs)
+    );
+    msgs
+}
+
+/// Campi della prossima cornice, che dev'essere `http`.
+#[allow(clippy::type_complexity)]
+fn expect_http(
+    child: &mut Child,
+) -> (
+    u32,
+    String,
+    String,
+    Vec<(String, String)>,
+    Option<String>,
+    Option<String>,
+    u64,
+) {
+    match child.recv() {
+        Some(ChildMsg::Http {
+            id,
+            method,
+            url,
+            headers,
+            body,
+            credential,
+            timeout_ms,
+        }) => (id, method, url, headers, body, credential, timeout_ms),
+        other => panic!("atteso http: {}", show(other.as_slice())),
+    }
+}
+
+fn reply_http(child: &mut Child, id: u32, status: u16, headers: &[(&str, &str)], body: &str) {
+    child.send(&ServerMsg::HttpReply {
+        id,
+        ok: Some(HttpResponse {
+            status,
+            headers: headers
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect(),
+            body: body.to_owned(),
+        }),
+        err: None,
+    });
+}
+
+fn reply_http_err(child: &mut Child, id: u32, code: &str) {
+    child.send(&ServerMsg::HttpReply {
+        id,
+        ok: None,
+        err: Some(ReplyError {
+            code: code.to_owned(),
+        }),
+    });
+}
+
+fn no_frames(msgs: &[ChildMsg]) {
+    assert!(
+        !msgs
+            .iter()
+            .any(|m| matches!(m, ChildMsg::Http { .. } | ChildMsg::Exec { .. })),
+        "{}",
+        show(msgs)
+    );
+}
+
+#[test]
+fn python_log_lines_and_cap() {
+    let msgs = py_run(
+        "def main(v):\n    log.warn(\"y\" * 600)\n    log.info(12)\n    for i in range(1, 50):\n        log.info(\"riga %d\" % i)\n",
+        &[],
+    );
+    let logs: Vec<(LogLevel, String)> = msgs
+        .iter()
+        .filter_map(|m| match m {
+            ChildMsg::Log { level, text } => Some((*level, text.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(logs.len(), 51, "{}", show(&msgs));
+    assert_eq!(logs[0], (LogLevel::Warn, "y".repeat(500)));
+    assert_eq!(logs[1], (LogLevel::Info, "12".to_owned()));
+    assert_eq!(logs[2], (LogLevel::Info, "riga 1".to_owned()));
+    assert_eq!(logs[49], (LogLevel::Info, "riga 48".to_owned()));
+    assert_eq!(logs[50].0, LogLevel::Warn);
+    assert!(logs[50].1.contains("50"), "{}", logs[50].1);
+    assert!(matches!(msgs.last(), Some(ChildMsg::Result { .. })));
+}
+
+#[test]
+fn python_http_request_frame() {
+    let code = r#"
+def main(v):
+    r = http.request(
+        "https://crm.example.com/c",
+        method="post",
+        headers={"X-A": "1"},
+        body={"k": 1},
+        credential="crm",
+        timeout_ms=500,
+    )
+    s = http.request(
+        "https://crm.example.com/d",
+        headers={"content-type": "text/plain"},
+        body=[1, "è"],
+    )
+    t = http.request("https://crm.example.com/e", body="testo")
+    return {"vars": {"s": "%d %d %d" % (r.status, s.status, t.status)}}
+"#;
+    let mut child = py_child(code, |init| init.outputs = vec!["s".to_owned()]);
+    let (id, method, url, headers, body, credential, timeout_ms) = expect_http(&mut child);
+    assert_eq!(method, "POST");
+    assert_eq!(url, "https://crm.example.com/c");
+    assert_eq!(
+        headers,
+        [
+            ("X-A".to_owned(), "1".to_owned()),
+            ("Content-Type".to_owned(), "application/json".to_owned()),
+        ]
+    );
+    assert_eq!(body.as_deref(), Some(r#"{"k":1}"#));
+    assert_eq!(credential.as_deref(), Some("crm"));
+    assert_eq!(timeout_ms, 500);
+    reply_http(&mut child, id, 200, &[], "");
+
+    let (id, method, _, headers, body, credential, timeout_ms) = expect_http(&mut child);
+    assert_eq!(method, "GET");
+    assert_eq!(
+        headers,
+        [("content-type".to_owned(), "text/plain".to_owned())]
+    );
+    assert_eq!(body.as_deref(), Some(r#"[1,"è"]"#));
+    assert_eq!(credential, None);
+    assert!(timeout_ms > 500 && timeout_ms <= 4900, "{timeout_ms}");
+    reply_http(&mut child, id, 201, &[], "");
+
+    let (id, _, _, headers, body, _, _) = expect_http(&mut child);
+    assert!(headers.is_empty(), "{headers:?}");
+    assert_eq!(body.as_deref(), Some("testo"));
+    reply_http(&mut child, id, 202, &[], "");
+
+    let msgs = py_finish(child);
+    assert_eq!(result_vars(&msgs)["s"], "200 201 202", "{}", show(&msgs));
+}
+
+#[test]
+fn python_http_response_object() {
+    let code = r#"
+def main(v):
+    r = http.request("https://crm.example.com/c")
+    out = []
+    def attempt(name, f):
+        try:
+            f()
+            out.append(name + ":scritto")
+        except AttributeError:
+            out.append(name + ":AttributeError")
+    def assign():
+        r.status = 200
+    def remove():
+        del r.body
+    def add():
+        r.altro = 1
+    attempt("status", assign)
+    attempt("del", remove)
+    attempt("nuovo", add)
+    return {"vars": {
+        "status": r.status,
+        "tipo": type(r.status).__name__,
+        "h": r.headers["x-a"],
+        "nomi": ",".join(sorted(r.headers)),
+        "body": r.body,
+        "json": r.json()["n"],
+        "ro": ",".join(out),
+    }}
+"#;
+    let mut child = py_child(code, |init| {
+        init.outputs = ["status", "tipo", "h", "nomi", "body", "json", "ro"]
+            .map(str::to_owned)
+            .to_vec();
+    });
+    let id = expect_http(&mut child).0;
+    reply_http(
+        &mut child,
+        id,
+        404,
+        &[("X-A", "1"), ("x-a", "2"), ("Server", "prova")],
+        r#"{"n": 7}"#,
+    );
+    let msgs = py_finish(child);
+    let v = result_vars(&msgs);
+    assert_eq!(v["status"], "404");
+    assert_eq!(v["tipo"], "int");
+    assert_eq!(v["h"], "1, 2");
+    assert_eq!(v["nomi"], "server,x-a");
+    assert_eq!(v["body"], r#"{"n": 7}"#);
+    assert_eq!(v["json"], "7");
+    assert_eq!(
+        v["ro"],
+        "status:AttributeError,del:AttributeError,nuovo:AttributeError"
+    );
+}
+
+#[test]
+fn python_http_error_codes() {
+    let code = r#"
+def main(v):
+    out = []
+    try:
+        http.request("https://altro.example.com/")
+        out.append("eseguito")
+    except HttpError as e:
+        out.append("%s|%s|%s|%s" % (isinstance(e, Exception), type(e).__name__, e.code, str(e)))
+    for kw in [{"headers": 5}, {"body": 3}, {"credential": 1}, {"timeout_ms": -1}, {"method": 1}]:
+        try:
+            http.request("https://x.example.com/", **kw)
+            out.append("eseguito")
+        except HttpError as e:
+            out.append(e.code)
+    try:
+        http.request(5)
+        out.append("eseguito")
+    except HttpError as e:
+        out.append(e.code)
+    return {"vars": {"r": "\n".join(out)}}
+"#;
+    let mut child = py_child(code, |init| init.outputs = vec!["r".to_owned()]);
+    let id = expect_http(&mut child).0;
+    reply_http_err(&mut child, id, "not_granted");
+    let msgs = py_finish(child);
+    no_frames(&msgs);
+    assert_eq!(
+        result_vars(&msgs)["r"],
+        [
+            "True|HttpError|not_granted|richiesta HTTP non riuscita: not_granted",
+            "invalid_request",
+            "invalid_request",
+            "invalid_request",
+            "invalid_request",
+            "invalid_request",
+            "invalid_request",
+        ]
+        .join("\n")
+    );
+}
+
+#[test]
+fn python_http_limit_counted_in_rust() {
+    let code = format!(
+        r#"{NATIVES_OF}
+def main(v):
+    global http
+    for i in range(10):
+        http.request("https://crm.example.com/%d" % i)
+    out = []
+    try:
+        http.request("https://crm.example.com/11")
+        out.append("eseguito")
+    except HttpError as e:
+        out.append(e.code)
+    natives = (natives_of(log.info)[0], natives_of(http.request)[0], natives_of(exec.run)[0])
+    sys = {REACH_SYS}
+    fresh = {{}}
+    sys.modules["_muspell_prelude"].install(natives, fresh)
+    http = fresh["http"]
+    try:
+        http.request("https://crm.example.com/12")
+        out.append("eseguito")
+    except fresh["HttpError"] as e:
+        out.append(e.code)
+    out.append(natives[1]('{{"method":"GET","url":"https://x/","headers":[],"body":null,"credential":null,"timeout_ms":null}}'))
+    return {{"vars": {{"r": "\n".join(out)}}}}
+"#
+    );
+    let mut child = py_child(&code, |init| init.outputs = vec!["r".to_owned()]);
+    for _ in 0..10 {
+        let id = expect_http(&mut child).0;
+        reply_http(&mut child, id, 200, &[], "");
+    }
+    let msgs = py_finish(child);
+    no_frames(&msgs);
+    assert_eq!(
+        result_vars(&msgs)["r"],
+        "limit\nlimit\n{\"err\":\"limit\"}",
+        "{}",
+        show(&msgs)
+    );
+}
+
+#[test]
+fn python_exec_run_frame_and_result() {
+    let code = r#"
+def main(v):
+    r = exec.run("cancello", ["--varco", "12"], stdin="dati")
+    out = [repr([r.exit, r.signal, r.stdout, r.stderr, r.timed_out, r.truncated])]
+    try:
+        r.exit = 1
+        out.append("scritto")
+    except AttributeError:
+        out.append("AttributeError")
+    try:
+        exec.run("altro", [])
+        out.append("eseguito")
+    except ExecError as e:
+        out.append("%s|%s|%s|%s" % (isinstance(e, Exception), type(e).__name__, e.code, str(e)))
+    return {"vars": {"r": "\n".join(out)}}
+"#;
+    let mut child = py_child(code, |init| {
+        init.outputs = vec!["r".to_owned()];
+        init.exec_grants = vec!["cancello".to_owned(), "altro".to_owned()];
+    });
+    let Some(ChildMsg::Exec {
+        id,
+        grant,
+        args,
+        stdin,
+    }) = child.recv()
+    else {
+        panic!("atteso exec");
+    };
+    assert_eq!(grant, "cancello");
+    assert_eq!(args, ["--varco", "12"]);
+    assert_eq!(stdin.as_deref(), Some("dati"));
+    child.send(&ServerMsg::ExecReply {
+        id,
+        ok: Some(ExecResponse {
+            exit: Some(0),
+            signal: None,
+            stdout: "ok\n".to_owned(),
+            stderr: "attenzione\n".to_owned(),
+            timed_out: false,
+            truncated: true,
+        }),
+        err: None,
+    });
+    let Some(ChildMsg::Exec {
+        id: second,
+        grant,
+        args,
+        stdin,
+    }) = child.recv()
+    else {
+        panic!("atteso il secondo exec");
+    };
+    assert_ne!(second, id);
+    assert_eq!(grant, "altro");
+    assert!(args.is_empty());
+    assert_eq!(stdin, None);
+    child.send(&ServerMsg::ExecReply {
+        id: second,
+        ok: None,
+        err: Some(ReplyError {
+            code: "pending".to_owned(),
+        }),
+    });
+    let msgs = py_finish(child);
+    assert_eq!(
+        result_vars(&msgs)["r"],
+        [
+            r"[0, None, 'ok\n', 'attenzione\n', False, True]",
+            "AttributeError",
+            "True|ExecError|pending|programma non eseguito: pending",
+        ]
+        .join("\n"),
+        "{}",
+        show(&msgs)
+    );
+}
+
+#[test]
+fn python_exec_bad_args_no_frame() {
+    let code = r#"
+def main(v):
+    calls = [
+        lambda: exec.run(1, []),
+        lambda: exec.run("p", "x"),
+        lambda: exec.run("p", [1]),
+        lambda: exec.run("p", ["a", None]),
+        lambda: exec.run("p", ("a",)),
+        lambda: exec.run("p", [], stdin=3),
+    ]
+    out = []
+    for f in calls:
+        try:
+            f()
+            out.append("eseguito")
+        except ExecError as e:
+            out.append(e.code)
+    return {"vars": {"r": ",".join(out)}}
+"#;
+    let msgs = py_run(code, &["r"]);
+    no_frames(&msgs);
+    assert_eq!(result_vars(&msgs)["r"], ["args"; 6].join(","));
+}
+
+#[test]
+fn python_exec_shadows_builtin() {
+    let code = r#"
+def main(v):
+    try:
+        exec("x = 1")
+        r = "eseguito"
+    except TypeError:
+        r = "TypeError"
+    return {"vars": {"r": r}}
+"#;
+    let msgs = py_run(code, &["r"]);
+    no_frames(&msgs);
+    assert_eq!(result_vars(&msgs)["r"], "TypeError");
+}
+
+#[test]
+fn python_natives_not_importable() {
+    let code = format!(
+        r#"{NATIVES_OF}
+def main(v):
+    sys = {REACH_SYS}
+    natives = natives_of(log.info) + natives_of(log.warn) + natives_of(http.request) + natives_of(exec.run)
+    found = []
+    for name, module in list(sys.modules.items()):
+        values = getattr(module, "__dict__", None) or {{}}
+        for key, value in list(values.items()):
+            if any(value is n for n in natives):
+                found.append(name + "." + key)
+    return {{"vars": {{
+        "nomi": ",".join(n.__name__ for n in natives),
+        "trovate": ",".join(found),
+        "moduli": ",".join(repr(n.__module__) for n in natives),
+        "importabili": ",".join(str(n.__module__ in sys.modules) for n in natives),
+    }}}}
+"#
+    );
+    let msgs = py_run(&code, &["nomi", "trovate", "moduli", "importabili"]);
+    let v = result_vars(&msgs);
+    assert_eq!(v["nomi"], "log,log,http,exec", "{v:?}");
+    assert_eq!(v["trovate"], "", "{v:?}");
+    assert_eq!(v["importabili"], "False,False,False,False", "{v:?}");
+}
