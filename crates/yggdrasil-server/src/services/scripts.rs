@@ -15,6 +15,11 @@
 //! si salva senza verifica (`problems: ["sandbox_unavailable"]`, §10.6);
 //! con il limitatore pieno si salva con `not_checked`. Nessuna di queste
 //! vie esegue il codice: `check` compila soltanto.
+//!
+//! Python (pezzo 5, spec `2026-12-19-phase5-python-design.md` §14, §22): la
+//! verifica usa il linguaggio dello script; il linguaggio si sceglie alla
+//! creazione e non si cambia (`PATCH` con `language` è 422 col messaggio
+//! dedicato); l'audit `script.create` lo registra accanto al nome.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::IpAddr;
@@ -32,8 +37,8 @@ use yggdrasil_heimdall::limits::{
     MAX_SCRIPT_HTTP_REQUESTS, MAX_SCRIPT_LOG_CHARS, MAX_SCRIPT_LOG_LINES,
     MAX_SCRIPT_NETWORK_GRANTS, MAX_SCRIPT_OUTPUTS, MAX_SCRIPT_PROCESSES_PER_TENANT,
     MAX_SCRIPT_PROCESSES_PLATFORM, MAX_SCRIPT_REQUEST_BODY, MAX_SCRIPT_RESPONSE_BODY,
-    MAX_SCRIPT_RESULT_BYTES, MAX_SCRIPTS_PER_TENANT, SCRIPT_CHECK_TIMEOUT_S, SCRIPT_HEAP_MB,
-    SCRIPT_STACK_KB, SCRIPT_TIMEOUT_S,
+    MAX_SCRIPT_RESULT_BYTES, MAX_SCRIPTS_PER_TENANT, PYTHON_MODULES, PYTHON_VERSION,
+    SCRIPT_CHECK_TIMEOUT_S, SCRIPT_HEAP_MB, SCRIPT_STACK_KB, SCRIPT_TIMEOUT_S,
 };
 use yggdrasil_heimdall::scripts::{
     self as store, Script, ScriptDraft, ScriptHead, ScriptsError, update_script_from,
@@ -48,9 +53,11 @@ use super::actuators::{parse_id, timestamp};
 use super::page::{Page, PageRequest};
 use super::users::{record_audit, with_admin_lock};
 use super::{ServiceError, audit, vault};
+use crate::scripts::child_language;
 use crate::scripts::sandbox::child_limits;
 use crate::tenant::{AppState, TenantContext};
 use crate::webhooks::net::{AddressClass, classify};
+use yggdrasil_ui::scripts::{language_code, language_of};
 
 pub use yggdrasil_wire::scripts::{
     ApprovalStatus, ArgRule, CredentialGrant, CredentialMode, ExecGrant, ExecGrantView,
@@ -72,7 +79,7 @@ pub const PROBLEM_HOST_WITHOUT_NETWORK: &str = "host_without_network";
 const MAX_PAGE: u32 = 200;
 /// Caratteri della descrizione.
 const MAX_DESCRIPTION_CHARS: usize = 500;
-/// Byte di stderr di `muspell check` tenuti per il log di `debug`.
+/// Byte di stderr di `muspell check` letti per misurarli nel log.
 const STDERR_CAP: usize = 16 * 1024;
 /// Attesa dell'uscita di `muspell check` dopo l'esito.
 const EXIT_GRACE: Duration = Duration::from_millis(200);
@@ -89,6 +96,8 @@ riprova fra poco.";
 const CHECK_BUSY: &str = "Troppi script in esecuzione: riprova la verifica fra poco.";
 const SANDBOX_BROKEN: &str = "La verifica del codice non è riuscita: l'isolamento degli script \
 non ha risposto come previsto.";
+const LANGUAGE_IMMUTABLE: &str = "Il linguaggio di uno script non si cambia: crea un nuovo script";
+const LANGUAGE_INVALID: &str = "Linguaggio non valido: «javascript» o «python».";
 
 // ---------------------------------------------------------------------------
 // Forma del corpo (serde): i 422 dedicati
@@ -145,6 +154,16 @@ fn dedicated(value: &Value) -> Result<(), ServiceError> {
     Ok(())
 }
 
+/// Il 422 di un `language` diverso da `javascript`/`python` (§22): serde
+/// direbbe solo «unknown variant», senza il campo.
+pub fn check_language(value: &Value) -> Result<(), ServiceError> {
+    match value.get("language") {
+        None => Ok(()),
+        Some(Value::String(name)) if language_of(name).is_some() => Ok(()),
+        Some(_) => Err(ServiceError::invalid("language", LANGUAGE_INVALID)),
+    }
+}
+
 fn shape_error(error: &serde_json::Error) -> ServiceError {
     tracing::debug!("script: corpo non valido: {error}");
     let field = field_of(error);
@@ -159,12 +178,17 @@ fn shape_error(error: &serde_json::Error) -> ServiceError {
 /// testo di serde.
 pub fn parse_input(value: Value) -> Result<ScriptInput, ServiceError> {
     dedicated(&value)?;
+    check_language(&value)?;
     serde_json::from_value(value).map_err(|error| shape_error(&error))
 }
 
-/// Come [`parse_input`], per una modifica.
+/// Come [`parse_input`], per una modifica; `language` non si cambia
+/// (§14.2): 422 col messaggio dedicato, qualunque sia il valore.
 pub fn parse_patch(value: Value) -> Result<ScriptPatchInput, ServiceError> {
     dedicated(&value)?;
+    if value.get("language").is_some() {
+        return Err(ServiceError::invalid("language", LANGUAGE_IMMUTABLE));
+    }
     serde_json::from_value(value).map_err(|error| shape_error(&error))
 }
 
@@ -470,8 +494,14 @@ enum Checked {
     Broken,
 }
 
-/// `muspell check` su `code` (vedi il commento del modulo).
-async fn run_check(state: &AppState, tenant: &TenantContext, code: &str) -> Checked {
+/// `muspell check` su `code` nel linguaggio `language` (vedi il commento
+/// del modulo).
+async fn run_check(
+    state: &AppState,
+    tenant: &TenantContext,
+    language: Language,
+    code: &str,
+) -> Checked {
     let scripts = &state.scripts;
     if !scripts.sandbox.status().available {
         return Checked::Unavailable;
@@ -494,7 +524,7 @@ async fn run_check(state: &AppState, tenant: &TenantContext, code: &str) -> Chec
             return Checked::Broken;
         }
     };
-    let outcome = tokio::time::timeout(limit, check_dialogue(&mut child, code)).await;
+    let outcome = tokio::time::timeout(limit, check_dialogue(&mut child, language, code)).await;
     let checked = match outcome {
         Ok(checked) => checked,
         Err(_) => {
@@ -513,22 +543,23 @@ async fn run_check(state: &AppState, tenant: &TenantContext, code: &str) -> Chec
     if matches!(checked, Checked::Broken)
         && let Ok(stderr) =
             tokio::time::timeout(EXIT_GRACE, child.read_stderr_capped(STDERR_CAP)).await
-        && !stderr.trim().is_empty()
+        && !stderr.is_empty()
     {
+        // Solo la misura, come per le corse: mai il testo.
         tracing::debug!(
             tenant = tenant.slug.as_str(),
-            "script: stderr di muspell check: {}",
-            stderr.trim()
+            stderr_bytes = stderr.len(),
+            "script: stderr di muspell check non registrato"
         );
     }
     checked
 }
 
-async fn check_dialogue(child: &mut ScriptChild, code: &str) -> Checked {
+async fn check_dialogue(child: &mut ScriptChild, language: Language, code: &str) -> Checked {
     let init = proto::ServerMsg::Init(Init {
         v: PROTOCOL_VERSION,
         mode: Mode::Check,
-        language: proto::Language::Javascript,
+        language: child_language(language),
         code: code.to_string(),
         vars: BTreeMap::new(),
         deadline_ms: u64::from(SCRIPT_CHECK_TIMEOUT_S) * 1000,
@@ -561,7 +592,7 @@ async fn check_dialogue(child: &mut ScriptChild, code: &str) -> Checked {
             line,
             column,
         }) => {
-            // Il testo di QuickJS resta nel log: la risposta dice dove.
+            // Il testo dell'interprete resta nel log: la risposta dice dove.
             tracing::debug!("script: errore di sintassi: {message}");
             Checked::Syntax(match (line, column) {
                 (Some(line), Some(column)) => {
@@ -586,9 +617,10 @@ async fn check_dialogue(child: &mut ScriptChild, code: &str) -> Checked {
 async fn check_for_save(
     state: &AppState,
     tenant: &TenantContext,
+    language: Language,
     code: &str,
 ) -> Result<bool, ServiceError> {
-    match run_check(state, tenant, code).await {
+    match run_check(state, tenant, language, code).await {
         Checked::Ok => Ok(false),
         Checked::Syntax(message) => Err(ServiceError::invalid("code", message)),
         Checked::Unavailable | Checked::Busy | Checked::Broken => Ok(true),
@@ -605,11 +637,8 @@ pub async fn check(
     language: Language,
     code: &str,
 ) -> Result<(), ServiceError> {
-    match language {
-        Language::Javascript => {}
-    }
     validate_code(code)?;
-    match run_check(state, tenant, code).await {
+    match run_check(state, tenant, language, code).await {
         Checked::Ok => Ok(()),
         Checked::Syntax(message) => Err(ServiceError::invalid("code", message)),
         Checked::Unavailable => Err(sandbox_unavailable(state)),
@@ -658,6 +687,8 @@ fn limits_view() -> ScriptLimitsView {
         max_result_bytes: n(MAX_SCRIPT_RESULT_BYTES),
         max_processes_platform: n(MAX_SCRIPT_PROCESSES_PLATFORM),
         max_processes_per_tenant: n(MAX_SCRIPT_PROCESSES_PER_TENANT),
+        python_modules: PYTHON_MODULES.iter().map(|m| (*m).to_owned()).collect(),
+        python_version: PYTHON_VERSION.to_owned(),
     }
 }
 
@@ -1064,7 +1095,7 @@ pub async fn create(
         unchecked: false,
     };
     validate_draft(&draft)?;
-    draft.unchecked = check_for_save(state, tenant, &draft.code).await?;
+    draft.unchecked = check_for_save(state, tenant, draft.language, &draft.code).await?;
     let by = actor.audit_name();
     // La sincronizzazione delle richieste sta nello stesso lock del
     // salvataggio: due salvataggi insieme non lasciano il codice corrente
@@ -1079,7 +1110,8 @@ pub async fn create(
         Ok((created, synced))
     })
     .await?;
-    record_audit(state, tenant, actor, audit::SCRIPT_CREATE, &created.name).await;
+    let subject = format!("{} ({})", created.name, language_code(created.language));
+    record_audit(state, tenant, actor, audit::SCRIPT_CREATE, &subject).await;
     tracing::info!(
         "script creato: tenant {}, id {}, nome {}",
         tenant.slug.as_str(),
@@ -1172,7 +1204,7 @@ pub async fn update(
     }
     validate_draft(&draft)?;
     if draft.code != before.code {
-        draft.unchecked = check_for_save(state, tenant, &draft.code).await?;
+        draft.unchecked = check_for_save(state, tenant, draft.language, &draft.code).await?;
     }
     let by = actor.audit_name();
     let credentials_changed = draft.credentials != before.credentials;

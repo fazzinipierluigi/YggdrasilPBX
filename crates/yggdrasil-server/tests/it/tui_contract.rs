@@ -2852,6 +2852,7 @@ async fn tenant_people(c: &mut Contract, admin: &mut Client, root: &mut Client, 
         admin,
         Op::ScriptCheck {
             code: script_code.to_string(),
+            language: Default::default(),
         },
     )
     .await;

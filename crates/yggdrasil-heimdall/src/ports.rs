@@ -152,6 +152,7 @@ mod tests {
             id: "6761a1b2c3d4e5f607182931".into(),
             name: "crm_moroso".into(),
             revision: 2,
+            language: yggdrasil_wire::scripts::Language::Javascript,
             sha: "0123456789ab".into(),
             http: vec![],
             exec: vec![],

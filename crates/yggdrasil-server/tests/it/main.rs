@@ -122,6 +122,7 @@ mod script_approvals_service;
 mod script_exec;
 mod script_port;
 mod script_program;
+mod script_python;
 mod scripts_backup;
 mod scripts_logs;
 mod scripts_service;

@@ -78,6 +78,8 @@ impl ScriptPort for UnavailableScripts {
                     id: request.script_id,
                     name: String::new(),
                     revision: 0,
+                    // Segnaposto: nessuno script letto, nessun linguaggio da riportare.
+                    language: yggdrasil_wire::scripts::Language::Javascript,
                     sha: String::new(),
                     http: Vec::new(),
                     exec: Vec::new(),

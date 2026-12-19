@@ -671,9 +671,11 @@ print("tenant-beta-creato");
 # - f5d-dump (f5d, script isolati): le collezioni scripts e flow_runs e l audit
 #   di acme, un documento EJSON per riga ("script ", "esecuzione ", "voce "),
 #   dopo una riga di conteggi;
-# - f5d-exec-pulizia <tenant> (f5d, programmi approvati): toglie da
-#   yggdrasil_control le approvazioni script_exec_approvals del tenant (nessuna
-#   rotta le cancella) e scrive "rimaste=<quante>";
+# - f5d-exec-pulizia <tenant> [prefisso] (f5d e f5e, programmi approvati):
+#   toglie da yggdrasil_control le approvazioni script_exec_approvals del
+#   tenant (nessuna rotta le cancella), con il prefisso solo quelle degli
+#   script il cui nome comincia così (f5e), e scrive "rimaste=<quante dello
+#   stesso insieme>";
 # - fm-copia <numero> (16i): la copia dello stato «attivo» del follow-me
 #   (follow_me.active_copy) dell'interno di acme, "copia=true" o
 #   "copia=false" ("copia=assente" senza follow-me): la v1 dà lo stato di
@@ -1008,8 +1010,14 @@ if (op === "utenti") {
     audit.forEach(e => print("voce " + EJSON.stringify(e)));
 } else if (op === "f5d-exec-pulizia") {
     const approvals = conn.getDB("yggdrasil_control").script_exec_approvals;
-    approvals.deleteMany({tenant: arg});
-    print("rimaste=" + approvals.countDocuments({tenant: arg}));
+    // arg: «<tenant>» oppure «<tenant> <prefisso del nome dello script>».
+    const parti = arg.split(" ");
+    const filtro = {tenant: parti[0]};
+    if (parti.length > 1 && parti[1] !== "") {
+        filtro.script_name = {$regex: "^" + parti[1].replace(/[.*+?^${}()|[\]\\]/g, "\\$&")};
+    }
+    approvals.deleteMany(filtro);
+    print("rimaste=" + approvals.countDocuments(filtro));
 } else if (op === "elimina") {
     // Backup (16n): cancella tutte le collezioni del database <arg>, indici
     // compresi (il ruolo dell applicazione non ha dropDatabase, ma può

@@ -68,6 +68,7 @@ pub(crate) fn script_error(error: ServiceError) -> ManageError {
             "network" => ManageError::at("network", texts::INVALID_GRANTS),
             "credentials" => ManageError::at("credentials", texts::INVALID_GRANTS),
             "exec" => ManageError::at("exec", texts::INVALID_PROGRAMS),
+            "language" => ManageError::at("language", texts::INVALID_LANGUAGE),
             _ => ManageError::at("payload", step_texts::INVALID_PAYLOAD),
         },
         ServiceError::FieldRows { field: "exec", .. } => {
@@ -139,6 +140,7 @@ fn row_of(summary: ScriptSummary) -> ScriptRow {
         id: summary.id,
         name: summary.name,
         description: summary.description,
+        language: summary.language,
         revision: summary.revision,
         network_count: summary.network_count,
         credential_count: summary.credential_count,
@@ -274,10 +276,19 @@ fn ui_script_delete(tenant: String, id: String) -> ManageFuture<()> {
     })
 }
 
-fn ui_script_check(tenant: String, code: String) -> ManageFuture<ScriptCheck> {
+fn ui_script_check(
+    tenant: String,
+    code: String,
+    language: Option<String>,
+) -> ManageFuture<ScriptCheck> {
     Box::pin(async move {
         let guard = tenant_guard(&tenant, Some(SCRIPTS_SCRITTURA)).await?;
-        match service::check(&guard.state, &guard.ctx, Language::Javascript, &code).await {
+        let language = match language.as_deref() {
+            None | Some("") => Language::Javascript,
+            Some(code) => texts::language_of(code)
+                .ok_or_else(|| rejected("language", texts::INVALID_LANGUAGE))?,
+        };
+        match service::check(&guard.state, &guard.ctx, language, &code).await {
             Ok(()) => Ok(ScriptCheck {
                 ok: true,
                 message: None,
@@ -321,6 +332,13 @@ mod tests {
             script_error(ServiceError::Internal).message,
             SERVICE_UNAVAILABLE
         );
+    }
+
+    #[test]
+    fn invalid_language_has_its_own_text() {
+        let error = script_error(ServiceError::invalid("language", "testo del dominio"));
+        assert_eq!(error.message, texts::INVALID_LANGUAGE);
+        assert_eq!(error.field.as_deref(), Some("language"));
     }
 
     #[test]

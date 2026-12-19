@@ -30,8 +30,8 @@ use yggdrasil_ui::server::{
     ScriptsPage, SecretChoice,
 };
 use yggdrasil_wire::scripts::{
-    ArgRule, CredentialGrant, CredentialMode, ExecGrant, ExecGrantView, NetworkGrant, SandboxView,
-    Scheme, ScriptDetail, ScriptInput, ScriptPatchInput,
+    ArgRule, CredentialGrant, CredentialMode, ExecGrant, ExecGrantView, Language, NetworkGrant,
+    SandboxView, Scheme, ScriptDetail, ScriptInput, ScriptPatchInput,
 };
 
 use crate::protocol::Op;
@@ -55,8 +55,6 @@ const PROGRAM_ROWS: u16 = 8;
 const CREDENTIAL_ROWS: u16 = 3;
 /// L'identificatore che chiede i soli dati dell'editor (script nuovo).
 const NEW: &str = "new";
-/// Il codice di uno script nuovo.
-const NEW_CODE: &str = "function main(vars) {\n  return { vars: {} };\n}\n";
 
 const CHECK_HINT: &str = "verifica";
 const CREATED_DONE: &str = "Script creato";
@@ -477,6 +475,7 @@ fn editor_overlay(view: &ScriptEditorView) -> FormOverlay {
     }
     intro.extend(sandbox_notice(&view.sandbox));
     let value = |get: fn(&ScriptDetail) -> String| detail.map(get).unwrap_or_default();
+    let language = detail.map_or(Language::Javascript, |d| d.language);
     let mut fields = vec![
         Field::text("name", texts::FIELD_NAME)
             .with_value(value(|d| d.name.clone()))
@@ -485,20 +484,35 @@ fn editor_overlay(view: &ScriptEditorView) -> FormOverlay {
         Field::text("description", texts::FIELD_DESCRIPTION)
             .with_value(value(|d| d.description.clone()))
             .max_chars(MAX_DESCRIPTION_CHARS),
+    ];
+    if detail.is_none() {
+        // Il linguaggio si sceglie alla creazione (Ruling 13).
+        fields.push(
+            Field::select("language", texts::LANGUAGE_LABEL, texts::language_options())
+                .with_value(texts::language_code(language))
+                .hint(texts::LANGUAGE_HINT),
+        );
+    } else {
+        // In modifica è in sola lettura: non si cambia.
+        intro.push(format!(
+            "{}: {}",
+            texts::LANGUAGE_LABEL,
+            texts::language_name(language)
+        ));
+    }
+    fields.extend([
         Field::multiline("code", texts::FIELD_CODE, CODE_ROWS)
-            .with_value(detail.map_or_else(|| NEW_CODE.to_string(), |d| d.code.clone()))
-            .hint(format!(
-                "{} {} {CODE_KEYS_HINT}",
-                texts::FIELD_CODE_HINT,
-                texts::CONSOLE_NOTE
-            )),
+            .with_value(
+                detail.map_or_else(|| texts::template(language).to_string(), |d| d.code.clone()),
+            )
+            .hint(code_hint(language)),
         Field::multiline("network", texts::NETWORK_TITLE, NETWORK_ROWS)
             .with_value(value(|d| format_network(&d.network)))
             .hint(format!("{} {NETWORK_HINT}", texts::NETWORK_DESCRIPTION)),
         Field::multiline("exec", texts::PROGRAMS_TITLE, PROGRAM_ROWS)
             .with_value(detail.map_or_else(String::new, |d| format_programs(&requests(&d.exec))))
             .hint(format!("{} {PROGRAMS_HINT}", texts::PROGRAMS_DESCRIPTION)),
-    ];
+    ]);
     let credentials = detail.map(|d| d.credentials.clone()).unwrap_or_default();
     if view.can_use_secrets {
         fields.push(
@@ -541,6 +555,40 @@ fn editor_overlay(view: &ScriptEditorView) -> FormOverlay {
     )
 }
 
+/// Il suggerimento del campo del codice, per linguaggio.
+fn code_hint(language: Language) -> String {
+    let note = match language {
+        Language::Javascript => texts::CONSOLE_NOTE,
+        Language::Python => texts::PYTHON_NOTE,
+    };
+    format!("{} {note} {CODE_KEYS_HINT}", texts::code_hint(language))
+}
+
+/// Il linguaggio scelto nel modulo (JavaScript se il valore è ignoto).
+fn chosen_language(form: &Form) -> Language {
+    texts::language_of(form.value("language")).unwrap_or_default()
+}
+
+/// In creazione il modello segue la scelta, ma solo se il codice è ancora
+/// quello di un modello: il codice scritto resta (come l'`AlertDialog` del
+/// pannello, qui senza domanda).
+pub fn sync(save: &ScriptSave, form: &mut Form) {
+    if save.id.is_some() || form.field("language").is_none() {
+        return;
+    }
+    let language = chosen_language(form);
+    let code = form.value("code").to_string();
+    let untouched = [Language::Javascript, Language::Python]
+        .into_iter()
+        .any(|other| other != language && code == texts::template(other));
+    if let Some(field) = form.field_mut("code") {
+        if untouched {
+            field.value = texts::template(language).to_string();
+        }
+        field.hint = Some(code_hint(language));
+    }
+}
+
 /// Operazione dai valori del modulo; le regole sono del servizio, che
 /// risponde con i testi del pannello (o con gli errori come dati).
 pub fn op(save: &ScriptSave, form: &Form) -> Result<Op, ManageError> {
@@ -572,7 +620,7 @@ pub fn op(save: &ScriptSave, form: &Form) -> Result<Op, ManageError> {
             input: ScriptInput {
                 name,
                 description,
-                language: Default::default(),
+                language: chosen_language(form),
                 code,
                 network,
                 credentials: credentials.unwrap_or_default(),
@@ -664,7 +712,7 @@ fn row_line(row: &ScriptRow) -> Line<'static> {
     Line::raw(format!(
         "{} {} {} {}",
         fit(&row.name, 24),
-        fit(texts::LANGUAGE_JAVASCRIPT, 10),
+        fit(texts::language_name(row.language), 10),
         fit(&grants_line(row), 26),
         texts::used_by_badge(row.used_by_count)
     ))
@@ -707,7 +755,7 @@ fn detail_lines(view: &ScriptEditorView) -> Vec<Line<'static>> {
     lines.extend([
         item(texts::COL_NAME, detail.name.clone()),
         item(texts::FIELD_DESCRIPTION, none(&detail.description)),
-        item(texts::COL_LANGUAGE, texts::LANGUAGE_JAVASCRIPT),
+        item(texts::COL_LANGUAGE, texts::language_name(detail.language)),
         item(REVISION, detail.revision.to_string()),
     ]);
     if !detail.problems.is_empty() {
@@ -784,6 +832,15 @@ fn detail_lines(view: &ScriptEditorView) -> Vec<Line<'static>> {
         ),
     ]));
     lines.extend(code_lines(&detail.code));
+    if detail.language == Language::Python {
+        lines.push(Line::raw(""));
+        lines.push(heading(texts::PYTHON_LIMITS_TITLE));
+        lines.extend(
+            texts::python_limits()
+                .into_iter()
+                .map(|limit| Line::raw(format!("  • {limit}"))),
+        );
+    }
     lines
 }
 
@@ -930,10 +987,11 @@ impl Kind for Scripts {
     fn detail_key(key: KeyEvent, opened: &Opened<Self>) -> Option<DetailKey> {
         match key.code {
             KeyCode::Char('v') => {
-                let code = opened.detail.detail.as_ref()?.code.clone();
+                let script = opened.detail.detail.as_ref()?;
+                let (code, language) = (script.code.clone(), script.language);
                 Some(DetailKey::Fetch {
                     code: KeyCode::Char('v'),
-                    ops: vec![Op::ScriptCheck { code }],
+                    ops: vec![Op::ScriptCheck { code, language }],
                 })
             }
             _ => None,

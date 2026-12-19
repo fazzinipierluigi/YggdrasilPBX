@@ -98,6 +98,14 @@ install -m 0755 "$dist/yggdrasil" "$stage/yggdrasil"
 # Esecutore isolato degli script (ADR-0008): stessa versione di yggdrasil,
 # accanto a lui in versions/<ver>/ (il server lo cerca accanto a se stesso).
 install -m 0755 "$dist/muspell" "$stage/muspell"
+# Licenze dei componenti incorporati in muspell: libreria standard di Python
+# (PSF), malachite (LGPL-3.0, che incorpora la GPL-3.0) e l'elenco delle terze
+# parti con l'avviso del ricollegamento.
+install -d -m 0755 "$stage/licenses"
+install -m 0644 "$repo/muspell/pylib/PSF-LICENSE" "$stage/licenses/PSF-LICENSE"
+for f in LGPL-3.0 GPL-3.0 THIRD-PARTY.md; do
+    install -m 0644 "$here/licenses/$f" "$stage/licenses/$f"
+done
 install -m 0644 "$here/yggdrasil.service" "$stage/yggdrasil.service"
 install -m 0755 "$here/yggdrasil.openrc" "$stage/yggdrasil.openrc"
 install -m 0755 "$here/yggdrasil-openrc-launcher.sh" "$stage/yggdrasil-openrc-launcher.sh"
@@ -109,7 +117,7 @@ chmod 0644 "$stage/VERSION"
 # gzip senza nome e data.
 epoch="${SOURCE_DATE_EPOCH:-$(git -C "$repo" log -1 --format=%ct)}"
 tar --owner=0 --group=0 --numeric-owner --sort=name --mtime="@$epoch" \
-    -C "$stage" -cf - VERSION muspell yggdrasil yggdrasil-openrc-launcher.sh yggdrasil.openrc yggdrasil.service \
+    -C "$stage" -cf - VERSION licenses/GPL-3.0 licenses/LGPL-3.0 licenses/PSF-LICENSE licenses/THIRD-PARTY.md muspell yggdrasil yggdrasil-openrc-launcher.sh yggdrasil.openrc yggdrasil.service \
     | gzip -n > "$unsigned"
 rm -rf "$stage" "$dist/yggdrasil" "$dist/muspell"
 

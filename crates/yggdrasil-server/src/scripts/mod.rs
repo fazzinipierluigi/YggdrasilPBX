@@ -35,3 +35,17 @@ pub struct ScriptsShared {
     pub sandbox: SandboxState,
     pub limiter: ScriptLimiter,
 }
+
+/// Il linguaggio di `init` per uno script (pezzo 5): i due enum dicono la
+/// stessa cosa, uno nel protocollo con `muspell`, l'altro nella risorsa.
+#[must_use]
+pub fn child_language(
+    language: yggdrasil_wire::scripts::Language,
+) -> yggdrasil_sandbox::proto::Language {
+    use yggdrasil_sandbox::proto::Language as Child;
+    use yggdrasil_wire::scripts::Language;
+    match language {
+        Language::Javascript => Child::Javascript,
+        Language::Python => Child::Python,
+    }
+}

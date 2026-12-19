@@ -467,8 +467,10 @@ impl Submit {
     /// Campi che seguono i valori di altri campi (il valore di un tasto
     /// segue il tipo).
     fn sync(&self, form: &mut Form) {
-        if let Self::Key(save) = self {
-            phone_keys::sync(save, form);
+        match self {
+            Self::Key(save) => phone_keys::sync(save, form),
+            Self::Script(save) => scripts::sync(save, form),
+            _ => {}
         }
     }
 

@@ -67,6 +67,7 @@ fn row() -> ScriptRow {
         id: "s1".to_string(),
         name: "crm_moroso".to_string(),
         description: "Chiede al CRM se il chiamante è moroso".to_string(),
+        language: yggdrasil_wire::scripts::Language::Javascript,
         revision: 3,
         network_count: 2,
         credential_count: 1,
@@ -674,7 +675,10 @@ fn check_key_verifies_the_saved_code() {
     let mut app = detail_open(level(AccessLevel::Scrittura), true);
     let actions = press(&mut app, KeyCode::Char('v'));
     assert!(
-        ops(&actions).contains(&Op::ScriptCheck { code: CODE.into() }),
+        ops(&actions).contains(&Op::ScriptCheck {
+            code: CODE.into(),
+            language: Default::default()
+        }),
         "{actions:?}"
     );
     reply(

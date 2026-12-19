@@ -1225,6 +1225,9 @@ pub enum Op {
     /// eseguire (`Scripts: Scrittura`).
     ScriptCheck {
         code: String,
+        /// Il linguaggio del codice (JavaScript se manca).
+        #[serde(default)]
+        language: yggdrasil_wire::scripts::Language,
     },
     /// Stato dell'isolamento (esito dell'ultima sonda) e limiti
     /// (`Scripts: Elenco`).
@@ -3029,7 +3032,10 @@ mod tests {
                 patch: ScriptPatchInput::default(),
             },
             Op::ScriptDelete { id: s() },
-            Op::ScriptCheck { code: s() },
+            Op::ScriptCheck {
+                code: s(),
+                language: Default::default(),
+            },
             Op::ScriptSandbox,
             Op::MyTokensList { after: s() },
             Op::MyTokenGet { id: s() },
@@ -3464,8 +3470,22 @@ mod tests {
             serde_json::json!({"op": "script_sandbox"})
         );
         assert_eq!(
-            serde_json::to_value(Op::ScriptCheck { code: "x".into() }).unwrap(),
-            serde_json::json!({"op": "script_check", "code": "x"})
+            serde_json::to_value(Op::ScriptCheck {
+                code: "x".into(),
+                language: Default::default(),
+            })
+            .unwrap(),
+            serde_json::json!({"op": "script_check", "code": "x", "language": "javascript"})
+        );
+        // Senza `language` (TUI più vecchia) vale JavaScript.
+        let old: Op =
+            serde_json::from_value(serde_json::json!({"op": "script_check", "code": "x"})).unwrap();
+        assert_eq!(
+            old,
+            Op::ScriptCheck {
+                code: "x".into(),
+                language: Default::default(),
+            }
         );
     }
 

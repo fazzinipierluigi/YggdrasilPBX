@@ -141,6 +141,8 @@ async fn routes_and_codes() {
     assert_eq!(detail.status, StatusCode::OK, "{}", detail.body);
     assert_eq!(detail.body["code"], CODE);
     assert_eq!(detail.body["code_current"], true);
+    // Chi approva sa in che linguaggio è il codice (§14.1).
+    assert_eq!(detail.body["language"], "javascript");
     assert_eq!(detail.body["checks"].as_array().unwrap().len(), 9);
     assert_eq!(detail.body["checks"][0]["name"], "allowed_dir");
     assert_eq!(detail.body["current"]["sha256"].as_str().unwrap().len(), 64);
@@ -190,6 +192,11 @@ async fn routes_and_codes() {
         .call("GET", &format!("{BASE}?status=superseded"), None)
         .await;
     assert_eq!(listed.body["items"].as_array().unwrap().len(), 1);
+    // Codice cambiato: né codice né linguaggio.
+    let stale = env.call("GET", &format!("{BASE}/{good}"), None).await;
+    assert_eq!(stale.body["code_current"], false, "{}", stale.body);
+    assert!(stale.body["code"].is_null());
+    assert!(stale.body["language"].is_null(), "{}", stale.body);
 
     // Approva, rifiuta, revoca su uno script nuovo.
     env.script("nuovo", "/usr/bin/true").await;

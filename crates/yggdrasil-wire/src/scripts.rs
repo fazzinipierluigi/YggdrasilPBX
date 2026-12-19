@@ -10,12 +10,13 @@
 use crate::Timestamp;
 use serde::{Deserialize, Serialize};
 
-/// Linguaggio di uno script: solo JavaScript nel pezzo 4.
+/// Linguaggio di uno script: JavaScript (pezzo 4) o Python (pezzo 5).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Language {
     #[default]
     Javascript,
+    Python,
 }
 
 /// Schema di un permesso di rete.
@@ -299,6 +300,10 @@ pub struct ExecApprovalDetail {
     #[serde(default)]
     pub code: Option<String>,
     pub code_current: bool,
+    /// Il linguaggio dello script, con il codice (`None` se il codice non
+    /// è più quello della richiesta).
+    #[serde(default)]
+    pub language: Option<Language>,
     #[serde(default)]
     pub checks: Vec<FileCheck>,
     #[serde(default)]
@@ -419,6 +424,10 @@ pub struct ScriptLimitsView {
     pub max_result_bytes: u32,
     pub max_processes_platform: u32,
     pub max_processes_per_tenant: u32,
+    /// Moduli che uno script Python può importare (spec Python, §13.1).
+    pub python_modules: Vec<String>,
+    /// Versione del linguaggio Python degli script.
+    pub python_version: String,
 }
 
 /// Stato dell'isolamento (esito dell'ultima sonda) e limiti.
@@ -459,6 +468,35 @@ mod tests {
                         "read_paths": ["/etc/apri-varco.conf"],
                         "reason": "Apre il varco con il relè della centralina" } ]
         })
+    }
+
+    #[test]
+    fn script_language_wire_names() {
+        assert_eq!(
+            serde_json::to_value(Language::Javascript).unwrap(),
+            json!("javascript")
+        );
+        assert_eq!(
+            serde_json::to_value(Language::Python).unwrap(),
+            json!("python")
+        );
+        assert!(serde_json::from_value::<Language>(json!("bash")).is_err());
+        assert_eq!(Language::default(), Language::Javascript);
+    }
+
+    #[test]
+    fn script_input_python_roundtrip() {
+        let mut value = input();
+        value["language"] = json!("python");
+        let parsed: ScriptInput = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(parsed.language, Language::Python);
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), value);
+    }
+
+    /// Il linguaggio non si cambia con una modifica.
+    #[test]
+    fn script_patch_rejects_language() {
+        assert!(serde_json::from_value::<ScriptPatchInput>(json!({"language": "python"})).is_err());
     }
 
     /// La creazione del §13.2 (e del §16.1) si legge e si riscrive identica;
@@ -717,6 +755,7 @@ mod tests {
             approval: view,
             code: Some("function main() {}".into()),
             code_current: true,
+            language: Some(Language::Javascript),
             checks: vec![
                 FileCheck {
                     name: FileCheckName::OwnerRoot,

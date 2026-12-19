@@ -123,15 +123,15 @@
 **Interfaces:**
 - Produces: `py::ALLOWED_MODULES` (14 nomi dei Valori, in quest'ordine); `py::NATIVE_MODULES` (12 nomi); `py::frozen()`; `muspell/pylib/MANIFEST`.
 
-- [ ] **Step 1: Ricognizione** con `codebase-memory-mcp`: `isolated`, `read_init`, `lock_down_and_ready` di `muspell/src/main.rs`; `js::run`, `new_runtime`; `lib_api::Api` e `install`; `proto::Init`, `ChildLimits`, `Language`; in `muspell/tests/it/main.rs` l'imbracatura comune. Annotare nel documento della prova.
-- [ ] **Step 2: Test del lock e della libreria** (`muspell/tests/it/python.rs`): `rustpython_lock_is_pinned` (legge `../Cargo.lock` con `include_str!`, asserisce che ogni pacchetto `rustpython-ruff_*` ha versione `0.16.5`, che `malachite-bigint` compare una sola volta con `0.12.0`, che `rustpython-vm` e `rustpython-stdlib` sono `0.6.0`); `pylib_files_are_the_documented_ones` (P2: elenco del `MANIFEST` uguale all'elenco dei Valori più `_muspell_prelude.py`; SHA-256 di ogni file uguale; nessun altro `.py` in `muspell/pylib/`).
-- [ ] **Step 3: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p muspell python::`. Atteso: FAIL (file assenti).
-- [ ] **Step 4: Dipendenze e `Cargo.lock`.** Aggiungere le due dipendenze; `cargo fetch`; allineare il lock con P1 (comandi `cargo update -p rustpython-ruff_python_ast@0.16.10 --precise 0.16.5` e simili per i cinque `rustpython-ruff_*`, poi i `malachite-*` 0.15 portati a 0.12.0 o tolti dal grafo); `cargo tree -p muspell -d` senza duplicati di `malachite-*`/`rustpython-*`, copiato nel documento della prova. Profilo di sviluppo dei Valori in `Cargo.toml`.
-- [ ] **Step 5: Libreria congelata.** `update.sh` (P2) eseguito sul `Lib` del registro; `_muspell_prelude.py` provvisorio (solo docstring); `PSF-LICENSE` copiato; `py.rs` con `frozen()` e le costanti. `python3 -m py_compile` su ogni file di `muspell/pylib/`, `bash -n muspell/pylib/update.sh`.
-- [ ] **Step 6: Eseguire e vedere passare.** Lo stesso comando dello Step 3. Atteso: PASS.
-- [ ] **Step 7: Prova nel container della release.** Build musl di `muspell` con `packaging/build-release.sh` (o con il solo `container-build-release.sh` se il piano di build lo permette senza il resto): dimensione del binario (attesa ≤ 36 MiB), dimensione del tarball prima e dopo, compressa; tempo di compilazione. Annotare nel documento con la tabella della §6.2 della spec. Un esito oltre il budget ferma il piano: si torna alla spec.
-- [ ] **Step 8: fmt e clippy puliti**
-- [ ] **Step 9: Commit.** `feat: RustPython 0.6.0 in muspell, lock allineato e libreria congelata`
+- [x] **Step 1: Ricognizione** con `codebase-memory-mcp`: `isolated`, `read_init`, `lock_down_and_ready` di `muspell/src/main.rs`; `js::run`, `new_runtime`; `lib_api::Api` e `install`; `proto::Init`, `ChildLimits`, `Language`; in `muspell/tests/it/main.rs` l'imbracatura comune. Annotare nel documento della prova.
+- [x] **Step 2: Test del lock e della libreria** (`muspell/tests/it/python.rs`): `rustpython_lock_is_pinned` (legge `../Cargo.lock` con `include_str!`, asserisce che ogni pacchetto `rustpython-ruff_*` ha versione `0.16.5`, che `malachite-bigint` compare una sola volta con `0.12.0`, che `rustpython-vm` e `rustpython-stdlib` sono `0.6.0`); `pylib_files_are_the_documented_ones` (P2: elenco del `MANIFEST` uguale all'elenco dei Valori più `_muspell_prelude.py`; SHA-256 di ogni file uguale; nessun altro `.py` in `muspell/pylib/`).
+- [x] **Step 3: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p muspell python::`. Atteso: FAIL (file assenti).
+- [x] **Step 4: Dipendenze e `Cargo.lock`.** Aggiungere le due dipendenze; `cargo fetch`; allineare il lock con P1 (comandi `cargo update -p rustpython-ruff_python_ast@0.16.10 --precise 0.16.5` e simili per i cinque `rustpython-ruff_*`, poi i `malachite-*` 0.15 portati a 0.12.0 o tolti dal grafo); `cargo tree -p muspell -d` senza duplicati di `malachite-*`/`rustpython-*`, copiato nel documento della prova. Profilo di sviluppo dei Valori in `Cargo.toml`.
+- [x] **Step 5: Libreria congelata.** `update.sh` (P2) eseguito sul `Lib` del registro; `_muspell_prelude.py` provvisorio (solo docstring); `PSF-LICENSE` copiato; `py.rs` con `frozen()` e le costanti. `python3 -m py_compile` su ogni file di `muspell/pylib/`, `bash -n muspell/pylib/update.sh`.
+- [x] **Step 6: Eseguire e vedere passare.** Lo stesso comando dello Step 3. Atteso: PASS.
+- [x] **Step 7: Prova nel container della release.** Build musl di `muspell` con `packaging/build-release.sh` (o con il solo `container-build-release.sh` se il piano di build lo permette senza il resto): dimensione del binario (attesa ≤ 36 MiB), dimensione del tarball prima e dopo, compressa; tempo di compilazione. Annotare nel documento con la tabella della §6.2 della spec. Un esito oltre il budget ferma il piano: si torna alla spec.
+- [x] **Step 8: fmt e clippy puliti**
+- [x] **Step 9: Commit.** `feat: RustPython 0.6.0 in muspell, lock allineato e libreria congelata`
 
 ### Task 2: Contratti del linguaggio (A, dopo il Task 1; poi si crea B)
 
@@ -145,13 +145,13 @@
 - Produces (wire): `Language::Python`; `ScriptLimitsView { …, python_modules: Vec<String>, python_version: String }`.
 - Produces (heimdall): `runs::ScriptRecord.language: Language` (`serde(default)`); `limits::{PYTHON_MODULES: &[&str], PYTHON_VERSION: &str = "3.14 (RustPython 0.6.0)"}`.
 
-- [ ] **Step 1: Test dei contratti.** sandbox: `language_wire_names` (`"javascript"`, `"python"`, `"bash"` rifiutato); `every_message_roundtrips_and_denies_unknown_fields` esteso con `Init` Python. wire: `script_language_wire_names`, `script_input_python_roundtrip`, `script_patch_rejects_language` (`{"language":"python"}` → errore di serde). heimdall: `script_record_language_defaults_javascript` (documento senza `language` → `Javascript`), `script_limits_are_the_documented_ones` esteso con i 14 moduli e la versione. `muspell`: in `python.rs` `python_init_is_accepted_until_task_4` (Init Python → `error` `sandbox` con il testo, uscita 3; si toglie nel Task 4).
-- [ ] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-sandbox --all-features proto`, `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-wire script_`, `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-heimdall runs limits`. Atteso: FAIL.
-- [ ] **Step 3: Implementare** i Produces; `services/scripts.rs::check` con un ramo `Language::Python` che per ora risponde 422 `field: "language"` «disponibile con il pezzo 5» (tolto nel Task 8); `SandboxView` riempito con le costanti di heimdall.
-- [ ] **Step 4: Eseguire e vedere passare.** Gli stessi comandi, più `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p muspell python::` e `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server scripts_ wire_invariance`. Atteso: PASS.
-- [ ] **Step 5: fmt e clippy puliti**
-- [ ] **Step 6: Commit.** `feat: linguaggio python nei contratti degli script`
-- [ ] **Step 7: Worktree B** `.claude/worktrees/phase5-python-b` da `feat/phase5-python` (archivio di Asterisk collegato, `target/site` copiato).
+- [x] **Step 1: Test dei contratti.** sandbox: `language_wire_names` (`"javascript"`, `"python"`, `"bash"` rifiutato); `every_message_roundtrips_and_denies_unknown_fields` esteso con `Init` Python. wire: `script_language_wire_names`, `script_input_python_roundtrip`, `script_patch_rejects_language` (`{"language":"python"}` → errore di serde). heimdall: `script_record_language_defaults_javascript` (documento senza `language` → `Javascript`), `script_limits_are_the_documented_ones` esteso con i 14 moduli e la versione. `muspell`: in `python.rs` `python_init_is_accepted_until_task_4` (Init Python → `error` `sandbox` con il testo, uscita 3; si toglie nel Task 4).
+- [x] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-sandbox --all-features proto`, `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-wire script_`, `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-heimdall runs limits`. Atteso: FAIL.
+- [x] **Step 3: Implementare** i Produces; `services/scripts.rs::check` con un ramo `Language::Python` che per ora risponde 422 `field: "language"` «disponibile con il pezzo 5» (tolto nel Task 8); `SandboxView` riempito con le costanti di heimdall.
+- [x] **Step 4: Eseguire e vedere passare.** Gli stessi comandi, più `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p muspell python::` e `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server scripts_ wire_invariance`. Atteso: PASS.
+- [x] **Step 5: fmt e clippy puliti**
+- [x] **Step 6: Commit.** `feat: linguaggio python nei contratti degli script`
+- [x] **Step 7: Worktree B** `.claude/worktrees/phase5-python-b` da `feat/phase5-python` (archivio di Asterisk collegato, `target/site` copiato).
 
 ### Task 3: Stato comune delle native e allocatore con tetto (A, dopo il Task 2)
 
@@ -163,12 +163,12 @@
 **Interfaces:**
 - Produces: `api::Api::{new(&Init, Instant), log(&mut self, &str, &str), http(&mut self, &str) -> String, exec(&mut self, &str) -> String}` con le firme di oggi; `alloc::{CappedAlloc, set_cap(usize), live() -> usize}`.
 
-- [ ] **Step 1: Test dell'allocatore** (unità, con un'istanza locale di `CappedAlloc` e non il globale): `capped_alloc_refuses_over_cap` (cap 1 MiB, `alloc` di 2 MiB → nullo, `live` invariato); `capped_alloc_realloc_accounting` (crescita conta la differenza, rifiuto lascia il blocco vecchio leggibile, riduzione sottrae); `capped_alloc_dealloc_returns_budget`; `uncapped_by_default` (`CAP == usize::MAX`).
-- [ ] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p muspell alloc`. Atteso: FAIL.
-- [ ] **Step 3: Implementare** `alloc.rs` e l'estrazione di `api.rs` (spostamento, nessuna riga di logica cambiata: il diff di `lib_api.rs` toglie, quello di `api.rs` aggiunge le stesse righe).
-- [ ] **Step 4: Eseguire e vedere passare.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p muspell alloc`, poi l'intero crate: `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p muspell`. Atteso: PASS, nessun test JavaScript cambiato. Annotare nel log il tempo d'avvio JavaScript prima e dopo l'allocatore (atteso invariato entro 0,1 ms).
-- [ ] **Step 5: fmt e clippy puliti**
-- [ ] **Step 6: Commit.** `refactor: stato comune delle native e allocatore con tetto in muspell`
+- [x] **Step 1: Test dell'allocatore** (unità, con un'istanza locale di `CappedAlloc` e non il globale): `capped_alloc_refuses_over_cap` (cap 1 MiB, `alloc` di 2 MiB → nullo, `live` invariato); `capped_alloc_realloc_accounting` (crescita conta la differenza, rifiuto lascia il blocco vecchio leggibile, riduzione sottrae); `capped_alloc_dealloc_returns_budget`; `uncapped_by_default` (`CAP == usize::MAX`).
+- [x] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p muspell alloc`. Atteso: FAIL.
+- [x] **Step 3: Implementare** `alloc.rs` e l'estrazione di `api.rs` (spostamento, nessuna riga di logica cambiata: il diff di `lib_api.rs` toglie, quello di `api.rs` aggiunge le stesse righe).
+- [x] **Step 4: Eseguire e vedere passare.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p muspell alloc`, poi l'intero crate: `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p muspell`. Atteso: PASS, nessun test JavaScript cambiato. Annotare nel log il tempo d'avvio JavaScript prima e dopo l'allocatore (atteso invariato entro 0,1 ms).
+- [x] **Step 5: fmt e clippy puliti**
+- [x] **Step 6: Commit.** `refactor: stato comune delle native e allocatore con tetto in muspell`
 
 ### Task 4: Interprete Python, isolamento e modi `run`/`check` (A, dopo il Task 3)
 
@@ -179,7 +179,7 @@
 **Interfaces:**
 - Produces: `py::run(init: Init, abi: u8, started: Instant) -> i32` (come `js::run`); `py::new_interpreter(&Init) -> Result<Interpreter, i32>`; `py::convert_result(...)`.
 
-- [ ] **Step 1: Test** (binario vero, imbracatura di `main.rs`, il test fa da server):
+- [x] **Step 1: Test** (binario vero, imbracatura di `main.rs`, il test fa da server):
   - `python_trivial_run` (`def main(v): return {"vars": {"a": "1"}}` → `ready` con ABI ≥ 1, `result` `{a: "1"}`);
   - `python_ready_before_compilation` (codice con `SyntaxError`: prima `ready`, poi `error` `syntax`);
   - `python_check_never_executes_code` (`check` di `http.request("https://x")` al primo livello → solo `ready` e `checked`);
@@ -202,11 +202,12 @@
   - `python_startup_is_within_budget` (10 corse dello script della §12.1 con risposta HTTP finta: tempo fino alla prima cornice `http` < 250 ms ciascuna; mediana e p95 stampati con `--no-capture` nel log del task);
   - `python_native_modules_are_the_documented_ones` (`sys.builtin_module_names` letto prima della chiusura tramite una corsa di sola sonda del test: uguale ai nativi dei Valori più gli integrati di `rustpython-vm`, elenco fissato nel test);
   - togliere `python_init_is_accepted_until_task_4`.
-- [ ] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p muspell python::`. Atteso: FAIL.
-- [ ] **Step 3: Implementare** `py.rs` con l'ordine degli Invarianti; impostazioni dell'interprete della §11.2 della spec; nativi filtrati per nome da `stdlib_module_defs`; import anticipati dei 14 moduli (sotto Landlock); `_lockdown`; `lock_down_and_ready`; compilazione con nome `script`; `vars` come `MappingProxyType` costruito da Rust; `main` e conversione.
-- [ ] **Step 4: Eseguire e vedere passare.** Lo stesso comando; poi `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p muspell` (JavaScript invariato). Atteso: PASS.
-- [ ] **Step 5: fmt e clippy puliti**
-- [ ] **Step 6: Commit.** `feat: interprete Python isolato in muspell (run e check)`
+- [x] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p muspell python::`. Atteso: FAIL.
+- [x] **Step 3: Implementare** `py.rs` con l'ordine degli Invarianti; impostazioni dell'interprete della §11.2 della spec; nativi filtrati per nome da `stdlib_module_defs`; import anticipati dei 14 moduli (sotto Landlock); `_lockdown`; `lock_down_and_ready`; compilazione con nome `script`; `vars` come `MappingProxyType` costruito da Rust; `main` e conversione.
+- [x] **Step 4: Eseguire e vedere passare.** Lo stesso comando; poi `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p muspell` (JavaScript invariato). Atteso: PASS.
+- [x] **Step 5: fmt e clippy puliti**
+- [x] **Step 6: Commit.** `feat: interprete Python isolato in muspell (run e check)`
+- [x] Step 7: Build musl della release: libm vuota di musl in container-build-release.sh, muspell statico sotto 36 MiB, prova sotto il filtro col binario musl
 
 ### Task 5: Libreria Python: `log`, `http`, `exec` (A, dopo il Task 4)
 
@@ -218,7 +219,7 @@
 **Interfaces:**
 - Produces: globali dello script `log`, `http`, `exec`, `HttpError`, `ExecError` con le firme della §12.2 della spec.
 
-- [ ] **Step 1: Test** (server finto dell'imbracatura):
+- [x] **Step 1: Test** (server finto dell'imbracatura):
   - `python_log_lines_and_cap` (51 righe → 50 cornici `log` e una nota; `log.warn` → livello `warn`; testo oltre 500 caratteri tagliato);
   - `python_http_request_frame` (`http.request(url, method="post", headers={"X-A": "1"}, body={"k": 1}, credential="crm", timeout_ms=500)` → cornice `http` con metodo `POST`, `Content-Type: application/json` aggiunto, corpo JSON, credenziale, `timeout_ms` ≤ tempo rimasto);
   - `python_http_response_object` (risposta finta 404 con intestazioni ripetute → `status == 404`, `headers["x-a"] == "1, 2"`, `body`, `json()`; assegnazione a `r.status` → `AttributeError`);
@@ -228,11 +229,11 @@
   - `python_exec_bad_args_no_frame` (`exec.run(1, [])`, `exec.run("p", "x")`, `exec.run("p", [1])`, `stdin=3` → `ExecError("args")` senza cornice);
   - `python_exec_shadows_builtin` (`exec("1")` → `TypeError`);
   - `python_natives_not_importable` (nessun nome di modulo in `sys.modules` raggiunto per introspezione espone le tre native come attributo; asserzione sul test: le funzioni non hanno `__module__` di un modulo importabile).
-- [ ] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p muspell python::`. Atteso: FAIL.
-- [ ] **Step 3: Implementare** `py_api.rs` e il prelude; il prelude si compila prima del filtro (Task 4) e `install` si chiama dopo `ready`, prima del codice dello script.
-- [ ] **Step 4: Eseguire e vedere passare.** Lo stesso comando, poi l'intero crate. Atteso: PASS.
-- [ ] **Step 5: fmt e clippy puliti**
-- [ ] **Step 6: Commit.** `feat: libreria log, http ed exec per gli script Python`
+- [x] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p muspell python::`. Atteso: FAIL.
+- [x] **Step 3: Implementare** `py_api.rs` e il prelude; il prelude si compila prima del filtro (Task 4) e `install` si chiama dopo `ready`, prima del codice dello script.
+- [x] **Step 4: Eseguire e vedere passare.** Lo stesso comando, poi l'intero crate. Atteso: PASS.
+- [x] **Step 5: fmt e clippy puliti**
+- [x] **Step 6: Commit.** `feat: libreria log, http ed exec per gli script Python`
 
 ### Task 6: Pannello (B, dopo il Task 2, parallelo ai Task 3-5)
 
@@ -240,13 +241,13 @@
 - Modify: `crates/yggdrasil-ui/src/scripts.rs` (`LANGUAGE_PYTHON`, `LANGUAGE_LABEL`, modelli JavaScript e Python, testi del riquadro «Limiti di Python» della §23.2, testi dell'`AlertDialog` di P11), `crates/yggdrasil-ui/src/pages/scripts.rs` (colonna con il `Badge` giusto, `Select` in creazione, `Badge` in modifica, modello per linguaggio, «Libreria» per linguaggio, «Verifica» con il linguaggio), `crates/yggdrasil-ui/src/pages/platform_scripts.rs` (`Badge` del linguaggio nel dettaglio), il dettaglio della corsa che mostra la voce `script` (linguaggio, P8)
 - Test: `crates/yggdrasil-server/tests/it/ui_scripts.rs` e `ui_platform_scripts.rs` (rendering SSR delle pagine, come nel pezzo 4)
 
-- [ ] **Step 1: Ricognizione** con `codebase-memory-mcp`: `ScriptEditor`, la griglia dell'elenco (`GridColumn` `language`), `ui_script_check`, la pagina delle approvazioni della piattaforma, il dettaglio della corsa.
-- [ ] **Step 2: Test di rendering**: `list_shows_python_badge`; `new_script_has_language_select` (due opzioni, predefinito JavaScript); `edit_script_language_is_read_only` (nessun `Select`, `Badge` «Python»); `python_library_card_lists_limits` (i 14 moduli, «niente estensioni C», `log.info` al posto di `print`, UTC); `switch_language_with_edited_code_asks` (P11); `approval_detail_shows_language`.
-- [ ] **Step 3: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server ui_scripts ui_platform_scripts`. Atteso: FAIL.
-- [ ] **Step 4: Implementare** con i soli componenti dei Global Constraints.
-- [ ] **Step 5: Eseguire e vedere passare.** Lo stesso comando. Atteso: PASS. Controllo visivo con la demo locale (`run-demo.sh`) se disponibile, annotato nel log.
-- [ ] **Step 6: fmt e clippy puliti**
-- [ ] **Step 7: Commit.** `feat(ui): script Python nel pannello`
+- [x] **Step 1: Ricognizione** con `codebase-memory-mcp`: `ScriptEditor`, la griglia dell'elenco (`GridColumn` `language`), `ui_script_check`, la pagina delle approvazioni della piattaforma, il dettaglio della corsa.
+- [x] **Step 2: Test di rendering**: `list_shows_python_badge`; `new_script_has_language_select` (due opzioni, predefinito JavaScript); `edit_script_language_is_read_only` (nessun `Select`, `Badge` «Python»); `python_library_card_lists_limits` (i 14 moduli, «niente estensioni C», `log.info` al posto di `print`, UTC); `switch_language_with_edited_code_asks` (P11); `approval_detail_shows_language`.
+- [x] **Step 3: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server ui_scripts ui_platform_scripts`. Atteso: FAIL.
+- [x] **Step 4: Implementare** con i soli componenti dei Global Constraints.
+- [x] **Step 5: Eseguire e vedere passare.** Lo stesso comando. Atteso: PASS. Controllo visivo con la demo locale (`run-demo.sh`) se disponibile, annotato nel log.
+- [x] **Step 6: fmt e clippy puliti**
+- [x] **Step 7: Commit.** `feat(ui): script Python nel pannello`
 
 ### Task 7: TUI (B, dopo il Task 6)
 
@@ -254,12 +255,12 @@
 - Modify: `crates/yggdrasil-tui/src/ui/scripts.rs` (colonna, campo a scelta «Linguaggio» in creazione, sola lettura in modifica, righe dei limiti di Python nel dettaglio), `crates/yggdrasil-tui/src/ui/script_approvals.rs` (linguaggio nel dettaglio), il dettaglio della corsa (P8)
 - Test: `crates/yggdrasil-tui/tests/it/render_scripts_python.rs`
 
-- [ ] **Step 1: Test di rendering**: `tui_list_shows_python`, `tui_create_has_language_choice`, `tui_edit_language_read_only`, `tui_python_detail_shows_limits`, `tui_approval_shows_language`, `tui_run_detail_shows_language`.
-- [ ] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-tui scripts_python`. Atteso: FAIL.
-- [ ] **Step 3: Implementare** (nessuna operazione nuova in `protocol.rs`: `op_name_is_the_wire_tag_for_every_variant` invariato).
-- [ ] **Step 4: Eseguire e vedere passare.** Lo stesso comando, più `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-tui render_scripts`. Atteso: PASS.
-- [ ] **Step 5: fmt e clippy puliti**
-- [ ] **Step 6: Commit.** `feat(tui): script Python nella TUI`
+- [x] **Step 1: Test di rendering**: `tui_list_shows_python`, `tui_create_has_language_choice`, `tui_edit_language_read_only`, `tui_python_detail_shows_limits`, `tui_approval_shows_language`, `tui_run_detail_shows_language`.
+- [x] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-tui scripts_python`. Atteso: FAIL.
+- [x] **Step 3: Implementare** (nessuna operazione nuova in `protocol.rs`: `op_name_is_the_wire_tag_for_every_variant` invariato).
+- [x] **Step 4: Eseguire e vedere passare.** Lo stesso comando, più `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-tui render_scripts`. Atteso: PASS.
+- [x] **Step 5: fmt e clippy puliti**
+- [x] **Step 6: Commit.** `feat(tui): script Python nella TUI`
 
 ### Task 8: Server: servizi, `ServerScripts`, v1 (A, dopo il Task 5 e l'unione di B)
 
@@ -267,8 +268,8 @@
 - Modify: `crates/yggdrasil-server/src/services/scripts.rs` (`check` per linguaggio, messaggio di `PATCH` con `language`, audit `script.create` col linguaggio), `crates/yggdrasil-server/src/flows/script_port.rs` (`init.language` dallo script, `ScriptRecord.language`, P10), `crates/yggdrasil-server/src/api_v1/scripts.rs` (enum e descrizione OpenAPI, 422 per `language` sconosciuto), `crates/yggdrasil-server/src/{ui_scripts.rs,ui_platform_scripts.rs,tui_channel/scripts.rs}` (solo il campo, se serve)
 - Test: `crates/yggdrasil-server/tests/it/script_python.rs`
 
-- [ ] **Step 0: Unione di B** in A (`git merge` locale di `feat/phase5-python-b` se B lavora su un branch proprio, o dei commit di B), giro dei test di UI e TUI dei Task 6-7, rimozione del worktree B.
-- [ ] **Step 1: Test** (Mongo del pool, `muspell` vero, server HTTP di prova locale):
+- [x] **Step 0: Unione di B** in A (`git merge` locale di `feat/phase5-python-b` se B lavora su un branch proprio, o dei commit di B), giro dei test di UI e TUI dei Task 6-7, rimozione del worktree B.
+- [x] **Step 1: Test** (Mongo del pool, `muspell` vero, server HTTP di prova locale):
   - `create_python_script` (201, `language: "python"`, audit con il linguaggio); `unknown_language_is_422`; `patch_language_is_422` (messaggio dei Valori);
   - `check_python_ok_and_syntax_error` (200; 422 «riga R, colonna C: errore di sintassi.»; codice JavaScript dichiarato Python → 422);
   - `python_step_runs_with_python_init` (corsa di un passo con uno script Python: `result`, registro con `language: python`);
@@ -278,37 +279,37 @@
   - `mixed_languages_share_limiter` (9 corse dello stesso tenant, metà Python e metà JavaScript: la nona attende);
   - `approval_not_shared_across_scripts_with_same_code` (Review Focus 6);
   - `sandbox_view_lists_python_modules`; OpenAPI: `openapi_script_language_enum`.
-- [ ] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server script_python`. Atteso: FAIL.
-- [ ] **Step 3: Implementare**; togliere il 422 provvisorio del Task 2.
-- [ ] **Step 4: Eseguire e vedere passare.** Lo stesso comando, più `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server scripts_ script_port api_v1_scripts openapi`. Atteso: PASS.
-- [ ] **Step 5: fmt e clippy puliti**
-- [ ] **Step 6: Commit.** `feat: script Python nel server, nella v1 e nel registro`
+- [x] **Step 2: Eseguire e vedere fallire.** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server script_python`. Atteso: FAIL.
+- [x] **Step 3: Implementare**; togliere il 422 provvisorio del Task 2.
+- [x] **Step 4: Eseguire e vedere passare.** Lo stesso comando, più `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh -p yggdrasil-server scripts_ script_port api_v1_scripts openapi`. Atteso: PASS.
+- [x] **Step 5: fmt e clippy puliti**
+- [x] **Step 6: Commit.** `feat: script Python nel server, nella v1 e nel registro`
 
 ### Task 9: Distribuzione: budget e licenza (B, dopo il Task 7)
 
 **Files:**
 - Modify: `packaging/container-build-release.sh` (dimensione di `muspell` stampata; uscita con errore oltre 37 748 736 byte, messaggio «muspell supera il budget di 36 MiB»), `packaging/build-release.sh` (`licenses/PSF-LICENSE` da `muspell/pylib/PSF-LICENSE` nella lista ordinata di `tar`), `packaging/install.sh` (verifica e copia di `licenses/` nella cartella della versione), `packaging/install-test.sh` se controlla l'elenco dei file del tarball
 
-- [ ] **Step 1: Ricognizione**: dove `build-release.sh` costruisce la lista di `tar` e dove `install.sh` verifica il contenuto del tarball; se una prova d'installazione conta i file.
-- [ ] **Step 2: Implementare**; `bash -n` sui tre script; `shellcheck` non installato, annotato.
-- [ ] **Step 3: Prova del budget**: build della release nel worktree B (archivio di Asterisk collegato, `target/site` copiato); dimensione di `muspell` e del tarball annotate nel log del task; prova negativa del controllo con una soglia temporanea abbassata a mano in una copia locale dello script (non nel commit), annotata.
-- [ ] **Step 4: Commit.** `build: budget di muspell e licenza PSF nel tarball`
+- [x] **Step 1: Ricognizione**: dove `build-release.sh` costruisce la lista di `tar` e dove `install.sh` verifica il contenuto del tarball; se una prova d'installazione conta i file.
+- [x] **Step 2: Implementare**; `bash -n` sui tre script; `shellcheck` non installato, annotato.
+- [x] **Step 3: Prova del budget**: build della release nel worktree B (archivio di Asterisk collegato, `target/site` copiato); dimensione di `muspell` e del tarball annotate nel log del task; prova negativa del controllo con una soglia temporanea abbassata a mano in una copia locale dello script (non nel commit), annotata.
+- [x] **Step 4: Commit.** `build: budget di muspell e licenza PSF nel tarball`
 
 ### Task 10: Prova end-to-end f5e (A, dopo il Task 8)
 
 **Files:**
 - Modify: `packaging/test/in-container-test.sh` (sezione `f5e`, `[f5e]=16c` nelle dipendenze, `f5e` in `known` e nel commento di testa con l'elenco delle sezioni), `packaging/test/sipp/whreceiver.py` (percorsi `/f5e/*`), `packaging/install-test.sh` (`f5d-exec-pulizia` con prefisso, P12)
 
-- [ ] **Step 1: Ricognizione.** Rileggere la f5d (aiuti `f5d_v`, `f5d_422`, `v_get`, `f5d_id`, chiamate al DID, lettura del registro e del giornale, installazione di `f5d-prog`, approvazione con `platform_cookie`, pulizia). Scegliere interni, DID e porte liberi (P12) e scriverli nel commento di testa della f5e.
-- [ ] **Step 2: Scrivere i casi 1-17** della §26.2 della spec con gli aiuti condivisi; per il caso 13 la funzione d'installazione di `f5d-prog` resa riusabile; il caso 14 legge la durata dei passi dal registro e stampa mediana e massimo.
-- [ ] **Step 3: `bash -n packaging/test/in-container-test.sh`**, `python3 -m py_compile packaging/test/sipp/whreceiver.py`; `shellcheck` non installato, annotato.
-- [ ] **Step 4: Prova.** Tarball ricostruito come nei Global Constraints, poi `E2E_SECTIONS=f5e` su debian-12 e, finita quella, su alpine-3.22. Poi `E2E_SECTIONS=f5d,f5e` su debian-12 (la f5d non cambia, la pulizia condivisa sì). Atteso: 0 FALLITO.
-- [ ] **Step 5: Commit.** `test(e2e): sezione f5e per gli script Python`
+- [x] **Step 1: Ricognizione.** Rileggere la f5d (aiuti `f5d_v`, `f5d_422`, `v_get`, `f5d_id`, chiamate al DID, lettura del registro e del giornale, installazione di `f5d-prog`, approvazione con `platform_cookie`, pulizia). Scegliere interni, DID e porte liberi (P12) e scriverli nel commento di testa della f5e.
+- [x] **Step 2: Scrivere i casi 1-17** della §26.2 della spec con gli aiuti condivisi; per il caso 13 la funzione d'installazione di `f5d-prog` resa riusabile; il caso 14 legge la durata dei passi dal registro e stampa mediana e massimo.
+- [x] **Step 3: `bash -n packaging/test/in-container-test.sh`**, `python3 -m py_compile packaging/test/sipp/whreceiver.py`; `shellcheck` non installato, annotato.
+- [x] **Step 4: Prova.** Tarball ricostruito come nei Global Constraints, poi `E2E_SECTIONS=f5e` su debian-12 e, finita quella, su alpine-3.22. Poi `E2E_SECTIONS=f5d,f5e` su debian-12 (la f5d non cambia, la pulizia condivisa sì). Atteso: 0 FALLITO.
+- [x] **Step 5: Commit.** `test(e2e): sezione f5e per gli script Python`
 
 ### Task 11: Suite completa, documenti, merge (da solo, ultimo)
 
-- [ ] **Step 1:** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh --all` in primo piano. Atteso: tutto verde, nessun test di `muspell`, di `ServerScripts` o di Python saltato.
-- [ ] **Step 2:** tarball ricostruito (`build-site.sh`, poi `build-release.sh`, entrambi con `YGGDRASIL_SIGNING_KEY`), giri completi di `packaging/install-test.sh` su debian-12 e poi alpine-3.22 (con la 16s se il kernel lo permette). Atteso: 0 FALLITO.
-- [ ] **Step 3:** revisione finale del branch (con il Review Focus, la §29 della spec, gli Invarianti e P1-P12) e ondata di correzioni.
-- [ ] **Step 4:** documenti: `docs/progress/STATE.md` (pezzo 5 chiuso, prossima azione pezzo 6), `docs/progress/JOURNAL.md` (voce «Fase 5, pezzo 5» con misure finali di dimensione e avvio, prove, Ruling P1-P12, scostamenti dalla spec, backlog della §31), `docs/roadmap.md` (pezzo 5 chiuso), `docs/mongodb.md` (`language` di `scripts` con `python`, `flow_runs.script.language`), documentazione d'installazione e d'uso (Python negli script: moduli ammessi, limiti, licenza PSF nel tarball); ADR-0008 «Pezzo 5» aggiornata con eventuali scostamenti.
-- [ ] **Step 5:** merge locale in `develop`, rimozione dei worktree e del branch.
+- [x] **Step 1:** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh --all` in primo piano. Atteso: tutto verde, nessun test di `muspell`, di `ServerScripts` o di Python saltato.
+- [x] **Step 2:** tarball ricostruito (`build-site.sh`, poi `build-release.sh`, entrambi con `YGGDRASIL_SIGNING_KEY`), giri completi di `packaging/install-test.sh` su debian-12 e poi alpine-3.22 (con la 16s se il kernel lo permette). Atteso: 0 FALLITO.
+- [x] **Step 3:** revisione finale del branch (con il Review Focus, la §29 della spec, gli Invarianti e P1-P12) e ondata di correzioni.
+- [x] **Step 4:** documenti: `docs/progress/STATE.md` (pezzo 5 chiuso, prossima azione pezzo 6), `docs/progress/JOURNAL.md` (voce «Fase 5, pezzo 5» con misure finali di dimensione e avvio, prove, Ruling P1-P12, scostamenti dalla spec, backlog della §31), `docs/roadmap.md` (pezzo 5 chiuso), `docs/mongodb.md` (`language` di `scripts` con `python`, `flow_runs.script.language`), documentazione d'installazione e d'uso (Python negli script: moduli ammessi, limiti, licenza PSF nel tarball); ADR-0008 «Pezzo 5» aggiornata con eventuali scostamenti.
+- [x] **Step 5:** merge locale in `develop`, rimozione dei worktree e del branch.

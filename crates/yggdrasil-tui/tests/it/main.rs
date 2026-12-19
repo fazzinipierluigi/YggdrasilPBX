@@ -23,6 +23,7 @@ mod render_presence;
 mod render_recordings;
 mod render_script_approvals;
 mod render_scripts;
+mod render_scripts_python;
 mod render_security;
 mod render_sip_tls;
 mod render_tftp;

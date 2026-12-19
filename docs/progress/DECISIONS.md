@@ -693,16 +693,23 @@
     nome; nessun percorso di ricerca su disco.
   - **Interprete costruito dopo Landlock e prima di seccomp** (decisione dell'utente, punto 2):
     la costruzione fa `getcwd`, `stat` e `open` di file guida, `import time` prova
-    `/etc/localtime`; Landlock nega le aperture, quindi l'ora degli script è UTC. Nessuna riga
-    dello script è codice prima del filtro.
+    `/etc/localtime`; Landlock nega le aperture e `muspell` imposta `TZ=UTC0` prima
+    dell'interprete (glibc rileggerebbe `/etc/localtime` a ogni `mktime`), quindi l'ora degli
+    script è UTC. Nessuna riga dello script è codice prima del filtro.
+    `sys.executable`, `prefix`, `exec_prefix`, `base_prefix` e `_stdlib_dir` restano leggibili.
   - Filtro `run` **invariato**: le funzioni che chiedono altre chiamate (`time.sleep`,
-    `time.get_clock_info`) sono tolte; tolti anche `print`, `input`, `open`, `help`,
+    `get_clock_info`, `clock_getres`, `clock_settime`, `clock_settime_ns`) sono tolte;
+    `strptime` dà `ImportError` (`_strptime` non congelato); tolti anche `print`, `input`, `open`, `help`,
     `breakpoint`, `exit`, `quit` (stdout è il protocollo).
   - L'elenco degli `import` è una **comodità, non una barriera** (decisione dell'utente, punto 3):
     per introspezione lo script raggiunge i moduli integrati già caricati, cioè solo codice già
-    nel binario.
-  - Memoria: allocatore con tetto a `heap_mb` (64 MiB) nel solo modo Python; `MemoryError` e
-    l'`abort` con «memory allocation» diventano `memory`. Tempo: nessuna interruzione interna,
+    nel binario. Fra questi `_testinternalcapi`, sempre presente in RustPython 0.6.0 e con
+    `type_assign_specific_version_unsafe` (confusione di tipo dentro il processo): rischio
+    accettato al punto 1, da ricontrollare a ogni aggiornamento di RustPython.
+  - Memoria: allocatore con tetto a `heap_mb` (64 MiB) sopra i byte vivi a `set_cap`, cioè
+    interprete compreso (~55,7 MiB allo script), nel solo modo Python; `MemoryError` e
+    l'`abort` con «memory allocation of » su una riga qualunque dei primi 16 KiB di stderr
+    diventano `memory`. Lo stderr non entra nel log (solo `stderr_bytes`). Tempo: nessuna interruzione interna,
     il server uccide il gruppo allo scadere (`timeout`).
   - Linguaggio scelto alla creazione e immutabile: l'approvazione `exec` resta legata ai byte
     del codice.
@@ -711,8 +718,14 @@
   (`marshal`, `compile`) in un interprete difettoso darebbe codice nativo dentro il processo, che
   resta chiuso da Landlock e seccomp (nessun file, socket, `execve`, memoria eseguibile, `write`
   solo su 0-2) con le cornici validate dal server come da un nemico.
-- **Conseguenze**: `muspell` passa da 2 a ~33 MiB (budget 36 MiB, controllato dalla build della
-  release); +~1 minuto di compilazione release; +0,2 ms di caricamento anche per i passi
+  - Build musl: cartella con la sola `libm.a` vuota e
+    `CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-L native=…"` (`pymath` collega `-lm`).
+  - Licenze nel tarball: `licenses/PSF-LICENSE`, più `LGPL-3.0`, `GPL-3.0` e `THIRD-PARTY.md` per
+    `malachite` (LGPL-3.0-only, collegato staticamente) e `mt19937` (BSD); decisione dell'utente
+    «avvisi + sorgente pubblico» (il sorgente MIT completo con `Cargo.lock` permette il
+    ricollegamento). `install.sh` verifica e installa la cartella `licenses/`.
+- **Conseguenze**: `muspell` passa da 2 a 32,17 MiB (33 734 776 B; budget 36 MiB, controllato
+  dalla build della release); +~1 minuto di compilazione release; +0,2 ms di caricamento anche per i passi
   JavaScript.
 - **Scartate**: binario separato `muspell-py`; libreria standard completa (+6 MB compressi);
   CPython incorporato (estensioni C, libpython); filtro allargato a `nanosleep`, `clock_getres`,

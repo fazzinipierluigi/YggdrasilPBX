@@ -135,6 +135,25 @@ pub const MAX_SCRIPT_RESULT_BYTES: usize = 4096;
 pub const MAX_SCRIPT_PROCESSES_PLATFORM: usize = 32;
 /// Processi `muspell` insieme per tenant.
 pub const MAX_SCRIPT_PROCESSES_PER_TENANT: usize = 8;
+/// Moduli standard che uno script Python può importare (spec Python, §13.1).
+pub const PYTHON_MODULES: &[&str] = &[
+    "json",
+    "re",
+    "datetime",
+    "time",
+    "math",
+    "base64",
+    "binascii",
+    "hashlib",
+    "string",
+    "struct",
+    "collections",
+    "functools",
+    "itertools",
+    "operator",
+];
+/// Versione del linguaggio Python degli script.
+pub const PYTHON_VERSION: &str = "3.14 (RustPython 0.6.0)";
 /// Il processo esce al più questi millisecondi dopo il messaggio finale,
 /// poi il server uccide il gruppo.
 pub const SCRIPT_EXIT_GRACE_MS: u64 = 200;
@@ -192,6 +211,27 @@ mod tests {
         assert_eq!(MAX_SCRIPT_PROCESSES_PLATFORM, 32);
         assert_eq!(MAX_SCRIPT_PROCESSES_PER_TENANT, 8);
         assert_eq!(SCRIPT_EXIT_GRACE_MS, 200);
+        assert_eq!(
+            PYTHON_MODULES,
+            [
+                "json",
+                "re",
+                "datetime",
+                "time",
+                "math",
+                "base64",
+                "binascii",
+                "hashlib",
+                "string",
+                "struct",
+                "collections",
+                "functools",
+                "itertools",
+                "operator",
+            ]
+        );
+        assert_eq!(PYTHON_MODULES.len(), 14);
+        assert_eq!(PYTHON_VERSION, "3.14 (RustPython 0.6.0)");
     }
 
     /// Il predefinito di `timeout_s` letto da `yggdrasil-wire` è quello del

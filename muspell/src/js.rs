@@ -23,7 +23,7 @@ use rquickjs::promise::PromiseState;
 use rquickjs::{Coerced, Context, Ctx, Error as JsError, FromJs, Object, Runtime, Value, qjs};
 use yggdrasil_sandbox::proto::{ChildMsg, ErrorKind, Init, Mode};
 
-use crate::{EXIT_OK, EXIT_PROTOCOL, error, fail_sandbox, io, lib_api, lock_down_and_ready};
+use crate::{EXIT_OK, EXIT_PROTOCOL, api, error, fail_sandbox, io, lib_api, lock_down_and_ready};
 
 const MIB: usize = 1024 * 1024;
 /// Soglia del GC di QuickJS.
@@ -108,7 +108,7 @@ fn call_main<'js>(
     interrupted: &Cell<bool>,
 ) -> Step<Value<'js>> {
     let exception = |e: JsError| Box::new(failure(ctx, e, interrupted, ErrorKind::Exception));
-    lib_api::install(ctx, lib_api::Api::new(init, deadline)).map_err(exception)?;
+    lib_api::install(ctx, api::Api::new(init, deadline)).map_err(exception)?;
     let vars = frozen_vars(ctx, &init.vars).map_err(exception)?;
     let compiled = compile(ctx, &init.code)
         .map_err(|e| Box::new(failure(ctx, e, interrupted, ErrorKind::Syntax)))?;

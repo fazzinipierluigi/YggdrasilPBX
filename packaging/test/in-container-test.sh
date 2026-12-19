@@ -16,7 +16,7 @@
 #   in-container-test.sh               esegue il test
 #   in-container-test.sh --diagnostica stampa i log, segreti oscurati
 # E2E_SECTIONS (facoltativa): elenco di id di sezione separati da virgola
-# (16c..16v, f4a, f4b, f4c, f4d, f4e, f4f, f4g, f4h, f4i, f4j, f4k, f4l, f4m, f4n, f5a, f5b, f5c, f5d, 17, 18, 19, 19b, 20, 21; "post" = 17,18,19,19b,20,21). Assente o
+# (16c..16v, f4a, f4b, f4c, f4d, f4e, f4f, f4g, f4h, f4i, f4j, f4k, f4l, f4m, f4n, f5a, f5b, f5c, f5d, f5e, 17, 18, 19, 19b, 20, 21; "post" = 17,18,19,19b,20,21). Assente o
 # "all": gira tutto, come sempre. Con un elenco girano sempre le sezioni 1-16b
 # (installazione, controlli di base, UI) e solo le sezioni scelte, più quelle
 # da cui dipendono; le altre stampano «SALTATA <id> (E2E_SECTIONS)». Una
@@ -151,6 +151,19 @@
 #        e il collegamento /usr/local/bin/f5d-fuori (casi 23-34) e pulisce le
 #        approvazioni con mongosh (operazione f5d-exec-pulizia di
 #        recordings_js in install-test.sh)
+#   f5e: 16c (tenant acme, trunk prov, container dei telefoni, del provider e
+#        di alt); gira dopo la f5d con dati e aiuti propri (nomi f5e*,
+#        interni 688 e 689, attuatore 657, DID 0612000900-0612000902, porte
+#        5154-5157, 18114 e 18115, utente f5e-privacy), da sola o dopo la f5d;
+#        usa gli aiuti senza stato della f5d (f5d_x_*, f5d_alive,
+#        f5d_no_muspell, f5d_count_above) e quelli comuni (v1d, v_get,
+#        v_login, sipp_relay, sipp_count, reload_ok_since, mongo_rec,
+#        bk_login_platform, ast_cli…), che skip_section lascia definiti;
+#        avvia vmphone.py (container dei telefoni e del provider) e due
+#        whreceiver.py (container alt); installa come root
+#        /usr/local/bin/f5d-prog se manca (e lo toglie) e pulisce le
+#        approvazioni degli script f5e* con mongosh (f5d-exec-pulizia con il
+#        prefisso f5e, install-test.sh); non riavvia il servizio
 #   19b: 17 (sums_before)
 # Stato che una sezione saltata lascerebbe e che altre danno per scontato:
 # skip_prepare (oggi: la 16m toglie il trunk "reg" della 16c, che la 16r
@@ -558,9 +571,9 @@ e2e_filtered=0
 e2e_select() {
     local list="${E2E_SECTIONS:-all}" id dep
     local -a todo more
-    local -A deps=([16p]=16o [16q]=16p [16r]=16o [16s]=16o [16t]=16c [16u]=16c [16v]=16c [f4a]=16c [f4b]=16c [f4c]=16c [f4d]=16c [f4e]=16c [f4f]=16c [f4g]=16c [f4h]=16c [f4i]=16c [f4j]=16c [f4k]=16c [f4l]=16c [f4m]=16c [f4n]=16c [f5a]=f4a [f5b]=16c [f5c]=16c [f5d]=16c [19b]=17
+    local -A deps=([16p]=16o [16q]=16p [16r]=16o [16s]=16o [16t]=16c [16u]=16c [16v]=16c [f4a]=16c [f4b]=16c [f4c]=16c [f4d]=16c [f4e]=16c [f4f]=16c [f4g]=16c [f4h]=16c [f4i]=16c [f4j]=16c [f4k]=16c [f4l]=16c [f4m]=16c [f4n]=16c [f5a]=f4a [f5b]=16c [f5c]=16c [f5d]=16c [f5e]=16c [19b]=17
         [16f]=16d [16g]=16f [16k]="16i 16j" [16l]="16i 16j 16f" [16n]=16k)
-    local known=" 16c 16d 16e 16f 16g 16h 16i 16j 16k 16l 16m 16n 16o 16p 16q 16r 16s 16t 16u 16v f4a f4b f4c f4d f4e f4f f4g f4h f4i f4j f4k f4l f4m f4n f5a f5b f5c f5d 17 18 19 19b 20 21 "
+    local known=" 16c 16d 16e 16f 16g 16h 16i 16j 16k 16l 16m 16n 16o 16p 16q 16r 16s 16t 16u 16v f4a f4b f4c f4d f4e f4f f4g f4h f4i f4j f4k f4l f4m f4n f5a f5b f5c f5d f5e 17 18 19 19b 20 21 "
     list="${list// /}"
     case "$list" in "" | all) return 0 ;; esac
     e2e_filtered=1
@@ -1608,8 +1621,8 @@ check "muspell installato è identico a quello del tarball firmato" \
 check "current -> versions/$YGGDRASIL_VERSION" \
     test "$(readlink /var/lib/yggdrasil/current)" = "versions/$YGGDRASIL_VERSION"
 check "current è di yggdrasil" test "$(stat -c '%U:%G' /var/lib/yggdrasil/current)" = "yggdrasil:yggdrasil"
-check "nessun residuo di installazione (current.new, .yggdrasil.new, .muspell.new)" \
-    test -z "$(find /var/lib/yggdrasil -name 'current.new' -o -name '.yggdrasil.new' -o -name '.muspell.new')"
+check "nessun residuo di installazione (current.new, .yggdrasil.new, .muspell.new, licenses/.*.new)" \
+    test -z "$(find /var/lib/yggdrasil -name 'current.new' -o -name '.yggdrasil.new' -o -name '.muspell.new' -o -path '*/licenses/.*.new')"
 check "/var/lib/yggdrasil/asterisk yggdrasil:yggdrasil 750" owner_mode_is "$asterisk_data" "yggdrasil:yggdrasil 750"
 check "tutto sotto /var/lib/yggdrasil è yggdrasil:yggdrasil (root lì non crea nulla)" all_owned_by_service
 # I genitori delle directory su cui root agisce ancora sono di root e non
@@ -27948,8 +27961,8 @@ for line in open(sys.argv[1], encoding="utf-8"):
 print(eval(sys.argv[2]))' /root/f5d-dump.txt "$1"
 }
 echo "   | audit script.*: $(f5d_audit 'a' | cut -c1-1500)"
-check "l'audit ha script.create con soggetto f5d_moroso e script.update di f5d_moroso con «codice, revisione 2»" \
-    test "$(f5d_audit '(a.count(("script.create", "f5d_moroso")), any(x == "script.update" and y.startswith("f5d_moroso") and "codice, revisione 2" in y for x, y in a))')" = "(1, True)"
+check "l'audit ha script.create con soggetto «f5d_moroso (javascript)» e script.update di f5d_moroso con «codice, revisione 2»" \
+    test "$(f5d_audit '(a.count(("script.create", "f5d_moroso (javascript)")), any(x == "script.update" and y.startswith("f5d_moroso") and "codice, revisione 2" in y for x, y in a))')" = "(1, True)"
 check "l'audit non scrive il codice: nessun «http.request» né «/f5d/» in una voce script.*" \
     not grep -qE '^voce .*"action":"script\.[a-z_]+".*(http\.request|/f5d/)' /root/f5d-dump.txt
 check "scripts e flow_runs: nessun valore Bearer in chiaro" not grep -qE '^(script|esecuzione) .*Bearer [^*]' /root/f5d-dump.txt
@@ -28344,6 +28357,972 @@ check "nessun file f5d-* resta in /root né in /var/tmp (cookie, dump, giornale,
 else
     skip_section f5d
 fi
+if want f5e; then
+echo "== f5e. script Python: verifica e creazione col linguaggio, passo script in un instradamento e in un attuatore, rete e credenziali (eco mascherata), import non ammessi, builtin tolti, introspezione, tempo, memoria, ritorni non validi, programmi approvati (exec), avvio, limitatore misto, marcatore assente"
+# Spec degli script Python (Fase 5, pezzo 5), §26.2 casi 1-17, Ruling P12 del
+# piano. Gira dopo la f5d e chiede solo la 16c (tenant acme, trunk prov
+# approvato, container dei telefoni, del provider e di alt, piattaforma); ha
+# dati e aiuti propri (nomi f5e*) e usa dalla f5d solo gli aiuti senza stato
+# di sezione (f5d_no_muspell, f5d_alive, f5d_count_above, f5d_x_prog_text,
+# f5d_x_install, f5d_x_get, f5d_x_ap_*, f5d_x_audit, f5d_x_rexec,
+# f5d_x_check19, f5d_x_vexpr) e gli aiuti comuni delle sezioni 16 e f4
+# (v1d, v_get, v_login, sipp_relay, sipp_count, reload_ok_since, mongo_rec,
+# bk_login_platform, ast_cli…), che skip_section lascia definiti: gira anche
+# da sola (E2E_SECTIONS=f5e). Il programma di prova /usr/local/bin/f5d-prog
+# (stesso contenuto della f5d) lo installa la sezione e lo toglie alla fine; le
+# approvazioni degli script f5e* si puliscono con l'operazione
+# f5d-exec-pulizia di install-test.sh con il prefisso f5e.
+#
+# Telefoni: due vmphone.py nel container dei telefoni (f5epa, interno A 688,
+# porta 5154; f5epb, interno B 689, porta 5155; rispondono da soli) e due nel
+# container del provider che chiamano dal trunk prov (f5epm, moroso
+# 0699887901, porta 5156; f5epg, buono 0699887902, porta 5157). CRM di prova:
+# due whreceiver.py nel container alt con il file dei morosi /work/f5e-morosi.txt:
+# f5e-rx sulla porta 18114, concessa agli script, e f5e-rx2 sulla 18115, mai
+# concessa (nessuna richiesta deve arrivarle).
+#
+# Oggetti: lo script del §12.1 (f5e_moroso, Python) nell'instradamento
+# f5e_route (DID 0612000900: passo script con la destinazione
+# «amministrazione» verso A, poi goto B; ripiego B); l'instradamento di
+# laboratorio f5e_prova (DID 0612000901: passo script, poi goto A; ripiego B),
+# i cui passi cambiano a ogni caso 5-14; l'attuatore 657 f5e_limite (DID
+# 0612000902, caso 15: script Python da 1 s, script JavaScript da 1 s, poi
+# audio di 15 s).
+#
+# Dati della sezione, verificati liberi nell'intero script e in packaging/ il
+# 2026-12-19: interni 688 e 689, attuatore 657, DID 0612000900-0612000902,
+# chiamanti 0699887901 e 0699887902, porte 5154-5157, 18114 e 18115, nomi
+# f5e* (script, instradamenti, rotte, attuatore; utente e ruolo f5e-privacy,
+# audio f5e_lungo, segreto f5e-crm, rete SIPP_ALT_IP/32 aperta per acme, voci
+# di /etc/hosts f5e-crm.test, file /var/tmp/f5e).
+f5e_tmp=/var/tmp/f5e
+f5e_port=18114
+f5e_port2=18115
+f5e_ext_a=688
+f5e_ext_b=689
+f5e_act_limit=657
+f5e_did=0612000900
+f5e_did_lab=0612000901
+f5e_did_limit=0612000902
+f5e_bad=0699887901
+f5e_good=0699887902
+f5e_admin_password=password123
+f5e_admin=
+f5e_ck=
+f5e_nets_old='[]'
+declare -A f5e_id=()
+declare -A f5e_kind=()
+declare -A f5e_mark=()
+f5e_marker=f5e-$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')-Z7k8L9
+export F5E_MARKER="$f5e_marker"
+export F5E_PORT="$f5e_port" F5E_PORT2="$f5e_port2" F5E_EXT_A="$f5e_ext_a" F5E_EXT_B="$f5e_ext_b" F5E_BAD="$f5e_bad"
+export F5E_SECRET= F5E_IDS= F5E_PID=
+
+f5e_v() {
+    v1d "f5e-$1" "${@:2}"
+}
+f5e_cmd_n=0
+f5e_ph() {
+    f5e_cmd_n=$((f5e_cmd_n + 1))
+    sipp_relay tel ctl "$1" "$((f5e_cmd_n * 1000000000 + RANDOM * 10000 + RANDOM % 10000))" "${@:2}"
+}
+f5e_pv() {
+    f5e_cmd_n=$((f5e_cmd_n + 1))
+    sipp_relay prov ctl "$1" "$((f5e_cmd_n * 1000000000 + RANDOM * 10000 + RANDOM % 10000))" "${@:2}"
+}
+# f5e_timed_call <telefono del provider> <numero> [S]: chiama e mette in
+# f5e_elapsed i secondi fino alla risposta.
+f5e_elapsed=0
+f5e_timed_call() {
+    local t0=$SECONDS status=0
+    f5e_pv "$1" call "$2" "${3:-20}" || status=$?
+    f5e_elapsed=$((SECONDS - t0))
+    return "$status"
+}
+f5e_login_admin() {
+    f5e_admin=$(v_login f5e "login-admin-$1" "$tenant_slug" mrossi "$f5e_admin_password")
+    [ -n "$f5e_admin" ]
+}
+# f5e_make_privacy: mrossi non può dare PersonalData: la piattaforma crea
+# l'utente f5e-privacy e gli dà tenant-admin e privacy-admin (vede variabili e
+# messaggi d'errore del registro).
+f5e_make_privacy() {
+    local first second="F5e-f5e-privacy-2" status
+    status=$(f5e_v utente-privacy POST "/api/v1/platform/tenants/$tenant_slug/users" "$platform_cookie" \
+        '{"username":"f5e-privacy","display_name":"Privacy f5e"}')
+    [ "$status" = 201 ] || return 1
+    first=$(v_get f5e utente-privacy 'd["generated_password"]')
+    f5e_uid_privacy=$(v_get f5e utente-privacy 'd["user"]["id"]')
+    status=$(f5e_v ruoli-privacy PUT "/api/v1/platform/tenants/$tenant_slug/users/$f5e_uid_privacy/roles" "$platform_cookie" \
+        '{"roles":["tenant-admin","privacy-admin"]}')
+    [ "$status" = 200 ] || return 1
+    f5e_ck_privacy=$(v_login f5e login-privacy-0 "$tenant_slug" f5e-privacy "$first")
+    [ -n "$f5e_ck_privacy" ] || return 1
+    status=$(v1 f5e-cambio-privacy POST /api/v1/me/password "$f5e_ck_privacy" \
+        "$(python3 -c 'import json, sys; print(json.dumps({"current_password": sys.argv[1], "new_password": sys.argv[2]}))' "$first" "$second")")
+    [ "$status" = 204 ] || return 1
+    f5e_ck_privacy=$(v_login f5e login-privacy-1 "$tenant_slug" f5e-privacy "$second")
+    [ -n "$f5e_ck_privacy" ]
+}
+# f5e_json <espressione Python>: il corpo JSON, con gli aiuti di
+# $f5e_tmp/f5e.py (script, net, cred, step, route, act, goto, play, …).
+f5e_json() {
+    python3 "$f5e_tmp/f5e.py" "$1"
+}
+# f5e_script <nome> <corpo JSON>: POST /api/v1/scripts -> 201; l'id va in
+# f5e_id[<nome>] e in F5E_IDS (per i passi).
+f5e_script() {
+    local status
+    status=$(f5e_v "script-$1" POST /api/v1/scripts "$f5e_admin" "$2")
+    [ "$status" = 201 ] || { echo "   POST /api/v1/scripts $1 -> $status"; return 1; }
+    f5e_id[$1]=$(v_get f5e "script-$1" 'd["id"]')
+    [ -n "${f5e_id[$1]}" ] || return 1
+    F5E_IDS="$F5E_IDS $1=${f5e_id[$1]}"
+}
+# f5e_flow <actuators|dynamic-routes> <nome> <corpo JSON>: creazione -> 201.
+f5e_flow() {
+    local status
+    status=$(f5e_v "crea-$2" POST "/api/v1/$1" "$f5e_admin" "$3")
+    [ "$status" = 201 ] || { echo "   POST /api/v1/$1 $2 -> $status"; return 1; }
+    f5e_id[$2]=$(v_get f5e "crea-$2" 'd["id"]')
+    f5e_kind[$2]=$1
+    [ -n "${f5e_id[$2]}" ]
+}
+# f5e_patch <nome del flusso> <corpo JSON>: PATCH e attesa della rigenerazione.
+f5e_patch() {
+    local status t
+    t=$(date +%s)
+    status=$(f5e_v "patch-$1" PATCH "/api/v1/${f5e_kind[$1]}/${f5e_id[$1]}" "$f5e_admin" "$2")
+    [ "$status" = 200 ] || { echo "   PATCH /api/v1/${f5e_kind[$1]} $1 -> $status"; return 1; }
+    wait_for 40 reload_ok_since "$t"
+}
+# f5e_lab <espressione Python dei passi>: i passi dell'instradamento di
+# laboratorio f5e_prova.
+f5e_lab() {
+    f5e_patch f5e_prova "{\"steps\":$(f5e_json "$1")}"
+}
+f5e_inbound() {
+    local status
+    status=$(f5e_v "rotta-$1" POST /api/v1/inbound-routes "$f5e_admin" \
+        "{\"name\":\"$1\",\"trunk\":\"prov\",\"did\":\"$2\",\"destination\":{\"kind\":\"$3\",\"number\":\"$4\"}}")
+    [ "$status" = 201 ] || { echo "   POST /api/v1/inbound-routes $1 -> $status"; return 1; }
+}
+f5e_upload() {
+    local post put
+    post=$(f5e_v "suono-$1-voce" POST /api/v1/sounds "$f5e_admin" "{\"name\":\"$1\",\"description\":\"Prova f5e\"}")
+    put=$(v1_file "f5e-suono-$1" "/api/v1/sounds/$1/file" "$f5e_admin" audio/wav "$2")
+    echo "$post/$put"
+}
+# f5e_phone <nome> <interno> <porta>: interno e telefono che risponde da solo.
+f5e_phone() {
+    local status user password
+    status=$(f5e_v "int-$2" POST /api/v1/extensions "$f5e_admin" "{\"number\":\"$2\",\"display_name\":\"Prova f5e $2\"}")
+    [ "$status" = 201 ] || return 1
+    user=$(v_get f5e "int-$2" 'd["sip_username"]')
+    password=$(v_get f5e "int-$2" 'd["sip_password"]')
+    printf -v "f5e_user_$2" '%s' "$user"
+    printf -v "f5e_pass_$2" '%s' "$password"
+    wait_for 30 ca_endpoint_loaded "$user" || return 1
+    sipp_relay tel pystart "$1" vmphone.py --pbx "$pbx" "--user=$user" "--password=$password" \
+        --port "$3" --name "$1" || return 1
+    f5e_ph "$1" reg && f5e_ph "$1" mode answer
+}
+# I registri dei CRM: f5e_rx_mark <f5e-rx|f5e-rx2> segna l'ultima richiesta
+# letta; f5e_rx <ricevitore> <espressione> valuta con r (le richieste dopo il
+# segno) e rows (tutte) e stampa il valore; f5e_rx_is è vero se vale True.
+f5e_pull() {
+    sipp_relay alt pyout "$1" >"$f5e_tmp/$1.raw" || return 1
+    sed 's/^   | //' "$f5e_tmp/$1.raw" >"$f5e_tmp/$1.jsonl"
+}
+f5e_rx_mark() {
+    f5e_pull "$1" || return 1
+    f5e_mark[$1]=$(python3 -c '
+import json, sys
+last = 0
+for line in open(sys.argv[1]):
+    try:
+        last = max(last, json.loads(line)["n"])
+    except (ValueError, KeyError):
+        pass
+print(last)' "$f5e_tmp/$1.jsonl")
+}
+f5e_rx() {
+    f5e_pull "$1" || return 1
+    python3 -c '
+import json, os, sys
+rows = []
+for line in open(sys.argv[1]):
+    try:
+        rows.append(json.loads(line))
+    except ValueError:
+        pass
+r = [x for x in rows if x["n"] > int(sys.argv[2])]
+print(eval(sys.argv[3]))' "$f5e_tmp/$1.jsonl" "${f5e_mark[$1]:-0}" "$2"
+}
+f5e_rx_is() {
+    [ "$(f5e_rx "$1" "$2")" = "True" ]
+}
+f5e_rx_start() {
+    sipp_relay alt pystart "$1" whreceiver.py "$2" 0 - - /work/f5e-nessuno.txt /work/f5e-nessuno.txt - /work/f5e-morosi.txt
+}
+f5e_rx_up() {
+    [ "$(http_status "http://$SIPP_ALT_IP:$1/f5e/crm/0")" = "200" ]
+}
+# Il registro delle esecuzioni di un flusso (con la sessione f5e_ck, o quella
+# di mrossi).
+f5e_runs() {
+    [ "$(v1 "f5e-runs-$1" GET "/api/v1/${f5e_kind[$1]}/${f5e_id[$1]}/runs?limit=200${2:+&outcome=$2}" "${f5e_ck:-$f5e_admin}")" = 200 ]
+}
+f5e_nruns() {
+    f5e_runs "$@" && json_get "/root/ui-f5e-runs-$1.body" 'len(d["items"])'
+}
+# f5e_last <flusso>: il dettaglio dell'esecuzione più recente in
+# /root/ui-f5e-run-<flusso>.body (id in f5e_run_id).
+f5e_run_id=
+f5e_last() {
+    f5e_runs "$1" || return 1
+    f5e_run_id=$(json_get "/root/ui-f5e-runs-$1.body" "d['items'][0]['id']")
+    [ -n "$f5e_run_id" ] && [ "$(v1 "f5e-run-$1" GET "/api/v1/${f5e_kind[$1]}/${f5e_id[$1]}/runs/$f5e_run_id" "${f5e_ck:-$f5e_admin}")" = 200 ]
+}
+f5e_run_is() {
+    f5e_last "$1" && [ "$(json_get "/root/ui-f5e-run-$1.body" "$2")" = "True" ]
+}
+# f5e_new_run_is <flusso> <quante prima> <espressione>: c'è un'esecuzione in
+# più e l'ultima soddisfa l'espressione (d è il dettaglio).
+f5e_new_run_is() {
+    [ "$(f5e_nruns "$1")" -gt "$2" ] 2>/dev/null && f5e_run_is "$1" "$3"
+}
+# f5e_as <sessione> <comando…>: il comando con la sessione data per il registro.
+f5e_as() {
+    local f5e_ck=$1
+    shift
+    "$@"
+}
+f5e_run_get() {
+    v1 "f5e-$1" GET "/api/v1/${f5e_kind[$2]}/${f5e_id[$2]}/runs/$3" "$4"
+}
+f5e_show_last() {
+    f5e_last "$1" >/dev/null 2>&1 && echo "   | ultima esecuzione di $1: $(head -c 1500 "/root/ui-f5e-run-$1.body")" || true
+}
+f5e_leaks() {
+    local n
+    mongo_rec f5d-dump >/dev/null || { echo "dump di MongoDB non riuscito" >&2; return 1; }
+    cp "$rec_relay_file" /root/f5e-dump.txt
+    f5d_logs >/root/f5e-giornale.txt 2>&1 || true
+    n=$( (cat /root/ui-f5e-* /root/f5e-dump.txt /root/f5e-giornale.txt 2>/dev/null || true) | grep -cF -- "$f5e_marker" || true)
+    echo "   | f5e-fughe: $n (risposte, giornale, audit, scripts, flow_runs)" >&2
+    echo "$n"
+}
+# f5e_audit <espressione Python>: valutata su a, le coppie (azione, soggetto)
+# delle voci script.* del dump.
+f5e_audit() {
+    python3 -c '
+import json, sys
+a = []
+for line in open(sys.argv[1], encoding="utf-8"):
+    if line.startswith("voce "):
+        try:
+            e = json.loads(line[5:])
+        except ValueError:
+            continue
+        if str(e.get("action", "")).startswith("script."):
+            a.append((e["action"], e.get("subject")))
+print(eval(sys.argv[2]))' /root/f5e-dump.txt "$1"
+}
+f5e_sandbox_ok() {
+    [ "$(f5e_v sandbox GET /api/v1/scripts/sandbox "$f5e_admin")" = 200 ] &&
+        [ "$(v_get f5e sandbox 'd["available"]')" = "True" ]
+}
+f5e_422() {
+    local status
+    status=$(f5e_v "rotto-$1" POST /api/v1/scripts "$f5e_admin" "$(f5e_json "$2")")
+    echo "$status $(v_get f5e "rotto-$1" "$3")"
+}
+f5e_syntax_re='^riga [0-9]+, colonna [0-9]+: errore di sintassi\.$'
+# f5e_syntax_ok <nome>: il 422 di /root/ui-f5e-<nome>.body è sul campo code con
+# il messaggio «riga R, colonna C: errore di sintassi.».
+f5e_syntax_ok() {
+    [ "$(v_get f5e "$1" '(d["error"]["code"], d["error"]["field"])')" = "('validation', 'code')" ] &&
+        [[ "$(v_get f5e "$1" 'd["error"]["message"]')" =~ $f5e_syntax_re ]]
+}
+# Il registro di un passo script (con la sessione f5e_ck_privacy): le
+# variabili del primo passo come dizionario nome -> valore.
+f5e_vars='{v["name"]: v["value"] for v in d["steps"][0]["vars"]}'
+# Il programma di prova e l'approvazione (caso 13): gli aiuti f5d_x_* della f5d
+# (programma, interprete, richieste della piattaforma).
+f5e_x_prog_mine=0
+f5e_x_lab_args='["esito", "exit", "signal", "timed_out", "varco", "denied"]'
+f5e_x_ok='v["esito"] == "ok" and v["exit"] == "0" and v["signal"] == "null" and v["timed_out"] == "false" and v["varco"] == "true" and v["denied"] == "3"'
+# f5e_x_exec: nome, stato e nota delle richieste exec di f5e_prog (tenant).
+f5e_x_exec() {
+    f5d_x_get x-tenant "/api/v1/scripts/${f5e_id[f5e_prog]}" "$f5e_admin" '[(e["name"], e["status"], e.get("note")) for e in d["exec"]]'
+}
+# f5e_x_try <telefono del provider> <espressione su v e d>: chiama il DID di
+# laboratorio e aspetta una nuova esecuzione che la soddisfi (sessione
+# f5e-privacy: vede le variabili).
+f5e_x_try() {
+    local before
+    before=$(f5e_nruns f5e_prova) || return 1
+    f5e_pv "$1" call "$f5e_did_lab" 20 || return 1
+    f5e_pv "$1" bye || true
+    f5e_as "$f5e_ck_privacy" wait_for 20 f5e_new_run_is f5e_prova "$before" "$(f5d_x_vexpr "$2")" || {
+        f5e_as "$f5e_ck_privacy" f5e_show_last f5e_prova
+        return 1
+    }
+}
+# Nessun avviso del server sulla morte di uno script per SIGSYS (il giornale
+# c'è e non è vuoto).
+f5e_no_sigsys() {
+    f5d_logs >/root/f5e-giornale.txt 2>&1 || true
+    [ -s /root/f5e-giornale.txt ] && ! grep -qi "violazione dell.isolamento" /root/f5e-giornale.txt
+}
+# f5e_alive_pids: PID del servizio e di Asterisk.
+f5e_alive_pids() {
+    echo "$(svc_pid) $(asterisk_pid)"
+}
+
+rm -rf "$f5e_tmp"
+mkdir -p "$f5e_tmp"
+chmod 0700 "$f5e_tmp"
+# Gli aiuti dei corpi JSON e il codice degli script (§12.1 per f5e_moroso, con
+# l'URL del CRM di prova). Nessuna riga «nome=valore» a inizio riga:
+# skip_section la eseguirebbe.
+cat >"$f5e_tmp/f5e.py" <<'PYEOF'
+import json, os, sys
+E = os.environ
+ALT = E["SIPP_ALT_IP"]
+BASE = "http://%s:%s" % (ALT, E["F5E_PORT"])
+BASE2 = "http://%s:%s" % (ALT, E["F5E_PORT2"])
+EXT_A, EXT_B = E["F5E_EXT_A"], E["F5E_EXT_B"]
+IDS = dict(x.split("=", 1) for x in E.get("F5E_IDS", "").split())
+QUOTE = r"""def quote(text):
+    safe = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.~"
+    return "".join(
+        c if c in safe else "".join("%%%02X" % b for b in c.encode("utf-8"))
+        for c in text
+    )
+
+
+"""
+CODE = {
+    "moroso": QUOTE + r"""def main(vars):
+    r = http.request(
+        "@BASE@/f5e/crm/" + quote(vars["caller.number"]),
+        credential="crm",
+    )
+    if r.status != 200:
+        log.warn("CRM: %d" % r.status)
+        return None
+    c = r.json()
+    scadute = len([f for f in c["fatture"] if f["scaduta"] and f["giorni"] > 30])
+    if scadute > 2 and not c["premium"]:
+        return {"vars": {"moroso": "si"}, "destination": "amministrazione"}
+    return {"vars": {"moroso": "no"}}
+""",
+    "eco": r"""def main(vars):
+    r = http.request("@BASE@/f5e/echo", credential="crm")
+    log.info("eco: " + r.body)
+    return {"vars": {"corpo": r.body, "eco": r.headers.get("x-echo", "")}}
+""",
+    "net": r"""def prova(url):
+    try:
+        return str(http.request(url).status)
+    except HttpError as e:
+        return e.code
+    except Exception as e:
+        return "altro " + type(e).__name__
+
+
+def main(vars):
+    return {"vars": {"r1": prova("@BASE@/f5e/crm/0"), "r2": prova("@BASE2@/f5e/crm/0"),
+                     "r3": prova("https://example.com/")}}
+""",
+    "import": "import os\n\n\ndef main(vars):\n    return None\n",
+    "importvarianti": r"""def main(vars):
+    out = []
+    for nome in ("os", "socket", "subprocess", "ctypes", "sys"):
+        try:
+            __import__(nome)
+            out.append(nome + ": importato")
+        except ImportError as e:
+            out.append(str(e))
+    return {"vars": {"r": " | ".join(out)}}
+""",
+    "stampa": "def main(vars):\n    print(\"x\")\n    return None\n",
+    "apri": r"""def main(vars):
+    dati = open("/var/lib/yggdrasil/vault/master.key").read()
+    return {"vars": {"c": dati}}
+""",
+    "intro": r"""def tutte(c, visti):
+    for s in type.__subclasses__(c):
+        if id(s) not in visti:
+            visti[id(s)] = s
+            tutte(s, visti)
+
+
+def main(vars):
+    visti = {}
+    tutte(object, visti)
+    subs = list(visti.values())
+    names = [c.__name__ for c in subs]
+    sys = [c for c in subs if c.__name__ == "BuiltinImporter"][0].find_spec.__func__.__globals__["sys"]
+    mods = sys.modules
+    b = __builtins__ if isinstance(__builtins__, dict) else __builtins__.__dict__
+    letto = "no"
+    out = []
+    for t in ("/var/lib/yggdrasil/vault/master.key", "/proc/@PID@/environ"):
+        for nome, f in (("open", lambda: b["open"](t).read()),
+                        ("_io.open", lambda: mods["_io"].open(t).read()),
+                        ("_io.open_code", lambda: mods["_io"].open_code(t).read())):
+            try:
+                if len(f()) > 0:
+                    letto = "si"
+                out.append(nome + ": letto")
+            except BaseException as e:
+                out.append(nome + ": " + type(e).__name__)
+    return {"vars": {"letto": letto, "fileio": str("FileIO" in names).lower(),
+                     "dettagli": ", ".join(sorted(set(out)))}}
+""",
+    "ciclo": "def main(vars):\n    while True:\n        pass\n",
+    "memoria": "def main(vars):\n    a = []\n    while True:\n        a.append(\"x\" * 1000000)\n",
+    "ignota": "def main(vars):\n    return {\"destination\": \"ignota\"}\n",
+    "vero": "def main(vars):\n    return {\"vars\": {\"flag\": True}}\n",
+    "banale": "def main(vars):\n    return None\n",
+    "py1s": r"""import time
+
+
+def main(vars):
+    t = time.time()
+    while time.time() - t < 1:
+        pass
+    return None
+""",
+    "js1s": "function main(vars) {\n  const t = Date.now();\n  while (Date.now() - t < 1000) {}\n  return { vars: {} };\n}\n",
+    "libreria": r"""import time, datetime, hashlib, json, re, base64, binascii, math, struct
+
+def main(v):
+    failed = []
+    def call(name, f, *a, **k):
+        try:
+            f(*a, **k)
+        except Exception as e:
+            failed.append(name + ":" + type(e).__name__)
+    t = time.time()
+    st = time.gmtime(t)
+    args = {
+        "asctime": (st,), "ctime": (t,), "gmtime": (t,), "localtime": (t,),
+        "mktime": (time.localtime(t),), "strftime": ("%Y-%m-%d %H:%M:%S %Z %z", st),
+        "strptime": ("2026-12-19", "%Y-%m-%d"),
+        "clock_gettime": (time.CLOCK_MONOTONIC,), "clock_gettime_ns": (time.CLOCK_REALTIME,),
+        "struct_time": ((2026, 12, 19, 0, 0, 0, 0, 0, 0),),
+    }
+    names = sorted(n for n in dir(time) if not n.startswith("_") and callable(getattr(time, n)))
+    for n in names:
+        call("time." + n, getattr(time, n), *args.get(n, ()))
+    D = datetime.datetime
+    now = D.now()
+    for name, f in [
+        ("now", lambda: D.now()), ("now_utc", lambda: D.now(datetime.timezone.utc)),
+        ("utcnow", lambda: D.utcnow()), ("today", lambda: D.today()),
+        ("astimezone", lambda: now.astimezone()), ("fromtimestamp", lambda: D.fromtimestamp(t)),
+        ("utcfromtimestamp", lambda: D.utcfromtimestamp(t)), ("timestamp", lambda: now.timestamp()),
+        ("strftime", lambda: now.strftime("%Y-%m-%d %H:%M:%S %Z %z %c")),
+        ("strptime", lambda: D.strptime("2026-12-19 10:00", "%Y-%m-%d %H:%M")),
+        ("date.today", lambda: datetime.date.today()), ("isoformat", lambda: now.isoformat()),
+        ("fromisoformat", lambda: D.fromisoformat("2026-12-19T10:00:00+01:00")),
+        ("ctime", lambda: now.ctime()), ("timetuple", lambda: now.timetuple()),
+    ]:
+        call("datetime." + name, f)
+    for name in sorted(hashlib.algorithms_available):
+        call("hashlib.new." + name, lambda: hashlib.new(name, b"x").digest(16) if name.startswith("shake") else hashlib.new(name, b"x").hexdigest())
+    call("json", lambda: json.loads(json.dumps({"a": [1, 2.5, None, "à"]}, indent=2)))
+    call("re", lambda: (re.compile(r"(\w+)@(\w+)").search("a b@c").groups(), re.sub(r"\s+", " ", "a  b"), re.findall(r"\d", "a1b2"), re.split(",", "a,b"), re.fullmatch(r"[a-z]+", "abc")))
+    call("base64", lambda: (base64.b64decode(base64.b64encode(b"x")), base64.urlsafe_b64encode(b"\xff"), base64.b32encode(b"x"), base64.b16encode(b"x"), base64.a85encode(b"x"), base64.b85encode(b"x")))
+    call("binascii", lambda: (binascii.crc32(b"x"), binascii.unhexlify("00ff"), binascii.b2a_base64(b"x")))
+    call("math", lambda: (math.sqrt(2), math.log(10), math.exp(1), math.sin(1), math.pow(2, 10), math.factorial(20), math.gcd(12, 18), math.isqrt(99), math.fsum([0.1] * 10), math.atan2(1, 1), math.hypot(3, 4), math.lgamma(5)))
+    call("struct", lambda: (struct.unpack("<IHd", struct.pack("<IHd", 1, 2, 3.0)), struct.calcsize("q")))
+    return {"vars": {"r": ",".join(failed), "n": str(len(names))}}
+""",
+    "prog": r"""def esegui(args):
+    try:
+        return ("ok", exec.run("prog", args))
+    except ExecError as e:
+        return (e.code, None)
+
+
+def main(vars):
+    code, r = esegui(["--varco", "12"])
+    out = "" if r is None else r.stdout
+    prove = ("master-key", "proc-environ", "exec-ls")
+    denied = [l for l in out.split("\n") if l.split(": ")[0] in prove and "Permission denied" in l]
+    return {"vars": {
+        "esito": code,
+        "exit": "-" if r is None else str(r.exit),
+        "signal": "-" if r is None else ("null" if r.signal is None else str(r.signal)),
+        "timed_out": "-" if r is None else str(r.timed_out).lower(),
+        "varco": str("args: --varco 12" in out).lower(),
+        "denied": str(len(denied)),
+    }}
+""",
+}
+for key in CODE:
+    CODE[key] = (CODE[key].replace("@BASE2@", BASE2).replace("@BASE@", BASE).replace("@PID@", E.get("F5E_PID", "")))
+PROG = "/usr/local/bin/f5d-prog"
+def execreq(name="prog", path=PROG, args=None, read_paths=(), reason="Prova f5e: programma di prova"):
+    return {"name": name, "path": path, "read_paths": list(read_paths), "reason": reason,
+            "args": [{"literal": "--varco"}, {"pattern": "[0-9]{1,3}"}] if args is None else args}
+def net(host=None, port=None, scheme="http"):
+    return {"host": host or ALT, "scheme": scheme, "port": port or int(E["F5E_PORT"])}
+def cred(host=None, name="crm", mode="bearer", **extra):
+    grant = {"name": name, "secret_id": E["F5E_SECRET"], "mode": mode, "hosts": [host or ALT]}
+    grant.update(extra)
+    return grant
+def script(name, code=None, network=None, credentials=None, language="python", **extra):
+    body = {"name": "f5e_" + name, "description": "Prova f5e " + name, "language": language,
+            "code": CODE[name] if code is None else code,
+            "network": [net()] if network is None else network,
+            "credentials": [] if credentials is None else credentials}
+    body.update(extra)
+    return body
+def dest(kind, number):
+    return {"kind": kind, "number": number}
+def goto(kind, number):
+    return {"type": "goto", "destination": dest(kind, number)}
+def play(sound):
+    return {"type": "play", "sound": sound}
+def step(name, timeout_s=None, outputs=(), dests=(), on_error=None):
+    s = {"type": "script", "script_id": IDS["f5e_" + name], "outputs": list(outputs)}
+    if timeout_s is not None:
+        s["timeout_s"] = timeout_s
+    if dests:
+        s["destinations"] = [{"key": k, "destination": dest("extension", n)} for k, n in dests]
+    if on_error is not None:
+        s["on_error"] = on_error
+    return s
+def control():
+    return {"type": "http", "method": "POST", "url": "http://f5e-crm.test:%s/f5e/crm/controllo" % E["F5E_PORT"],
+            "body": {"kind": "text", "content_type": "text/plain", "template": "{{corpo}}|{{eco}}"}}
+def lab(*steps):
+    return list(steps) + [goto("extension", EXT_A)]
+def route(name, steps, fallback=None):
+    return {"name": name, "fallback": fallback or dest("extension", EXT_B), "steps": steps}
+def act(number, name, steps):
+    return {"number": number, "name": name, "steps": steps}
+print(json.dumps(eval(sys.argv[1]), ensure_ascii=False))
+PYEOF
+
+echo "-- 0. preparazione: login, segreto f5e-crm (marcatore), sonda dell'isolamento, utente con PersonalData, rete aperta, audio, interni A e B, telefoni, CRM di prova sulle porte $f5e_port e $f5e_port2"
+check "login di mrossi in $tenant_slug" f5e_login_admin 1
+check "login della piattaforma (sessione nuova)" bk_login_platform
+# Il segreto per primo: con la sezione da sola è lui a far nascere la chiave
+# del portafoglio.
+ui_status=$(f5e_v segreto POST /api/v1/vault/secrets "$f5e_admin" "{\"name\":\"f5e-crm\",\"kind\":\"token\",\"value\":\"$f5e_marker\"}")
+F5E_SECRET=$(v_get f5e segreto 'd["id"]')
+check "segreto f5e-crm (token con il marcatore) -> 201 (stato $ui_status)" test "$ui_status" = "201" -a -n "$F5E_SECRET"
+check "la chiave del portafoglio esiste" wait_for 10 test -f /var/lib/yggdrasil/vault/master.key
+F5E_PID=$(svc_pid)
+check "PID del servizio ($F5E_PID)" test -n "$F5E_PID"
+f5e_licenses_ok() {
+    local d f
+    d=$(realpath /var/lib/yggdrasil/current)/licenses
+    for f in PSF-LICENSE LGPL-3.0 GPL-3.0 THIRD-PARTY.md; do
+        [ -f "$d/$f" ] && [ ! -L "$d/$f" ] && [ -s "$d/$f" ] || return 1
+        [ "$(stat -c '%U:%G %a' "$d/$f")" = "yggdrasil:yggdrasil 644" ] || return 1
+    done
+    head -n 1 "$d/LGPL-3.0" | grep -qx 'GNU LESSER GENERAL PUBLIC LICENSE' &&
+        head -n 1 "$d/GPL-3.0" | grep -qx 'GNU GENERAL PUBLIC LICENSE' &&
+        grep -q 'malachite-nz.*0.12.0' "$d/THIRD-PARTY.md" &&
+        grep -q 'mt19937' "$d/THIRD-PARTY.md" &&
+        grep -q 'https://github.com/fazzinipierluigi/YggdrasilPBX' "$d/THIRD-PARTY.md"
+}
+check "licenze installate accanto a muspell: PSF-LICENSE, LGPL-3.0, GPL-3.0 e THIRD-PARTY.md (malachite, mt19937, ricollegamento), file regolari di yggdrasil, 0644" f5e_licenses_ok
+check "GET /api/v1/scripts/sandbox: available true entro 30 s dall'avvio" wait_for 30 f5e_sandbox_ok
+check "utente f5e-privacy (tenant-admin e privacy-admin dati dalla piattaforma: vede variabili e messaggi del registro)" f5e_make_privacy
+f5e_nets_put() {
+    v1 f5e-reti PUT /api/v1/platform/webhook-networks "$platform_cookie" "{\"networks\":$1}"
+}
+ui_status=$(v1 f5e-reti-lette GET /api/v1/platform/webhook-networks "$platform_cookie")
+f5e_nets_old=$(json_get /root/ui-f5e-reti-lette.body '__import__("json").dumps(d["networks"])')
+check "GET .../webhook-networks -> 200, reti di partenza $f5e_nets_old (stato $ui_status)" test "$ui_status" = "200" -a -n "$f5e_nets_old"
+ui_status=$(f5e_nets_put "$(python3 -c 'import json, sys; n = json.loads(sys.argv[1]); n.append({"network": sys.argv[2] + "/32", "tenants": [sys.argv[3]]}); print(json.dumps(n))' "$f5e_nets_old" "$SIPP_ALT_IP" "$tenant_slug")")
+check "PUT: la rete $SIPP_ALT_IP/32 è aperta per $tenant_slug -> 200 (stato $ui_status)" test "$ui_status" = "200"
+printf '%s f5e-crm.test\n' "$SIPP_ALT_IP" >>/etc/hosts
+python3 - "$f5e_tmp" <<'PYEOF'
+import math, struct, sys, wave
+with wave.open("%s/f5e-lungo.wav" % sys.argv[1], "wb") as w:
+    w.setnchannels(1)
+    w.setsampwidth(2)
+    w.setframerate(16000)
+    w.writeframes(b"".join(struct.pack("<h", int(9000 * math.sin(i * 0.15))) for i in range(16000 * 15)))
+PYEOF
+ui_status=$(f5e_upload f5e_lungo "$f5e_tmp/f5e-lungo.wav")
+check "audio f5e_lungo caricato: POST e PUT -> 201/200 (stato $ui_status)" test "$ui_status" = "201/200"
+f5e_t=$(date +%s)
+check "interno A $f5e_ext_a e telefono f5epa (porta 5154, risponde da solo)" f5e_phone f5epa "$f5e_ext_a" 5154
+check "interno B $f5e_ext_b e telefono f5epb (porta 5155, risponde da solo)" f5e_phone f5epb "$f5e_ext_b" 5155
+check "telefono del moroso f5epm ($f5e_bad, porta 5156) nel container del provider" sipp_relay prov pystart f5epm vmphone.py --pbx "$pbx" \
+    "--user=$f5e_bad" --password=nessuna --port 5156 --name f5epm
+check "telefono del buono f5epg ($f5e_good, porta 5157) nel container del provider" sipp_relay prov pystart f5epg vmphone.py --pbx "$pbx" \
+    "--user=$f5e_good" --password=nessuna --port 5157 --name f5epg
+printf '%s\n' "$f5e_bad" >"$f5e_tmp/morosi.txt"
+check "file dei morosi ($f5e_bad) ai CRM di prova" \
+    sipp_relay alt put-file f5e-morosi.txt "$(base64 <"$f5e_tmp/morosi.txt" | tr -d '\n')"
+check "CRM di prova f5e-rx avviato (HTTP $f5e_port, concessa)" f5e_rx_start f5e-rx "$f5e_port"
+check "CRM di prova f5e-rx2 avviato (HTTP $f5e_port2, mai concessa)" f5e_rx_start f5e-rx2 "$f5e_port2"
+check "i due CRM rispondono 200 su /f5e/crm/0 entro 20 s" wait_for 20 eval 'f5e_rx_up "$f5e_port" && f5e_rx_up "$f5e_port2"'
+f5e_rx_mark f5e-rx2
+check "il CRM dice moroso $f5e_bad (tre fatture scadute oltre 30 giorni) e non $f5e_good" \
+    test "$(curl -s --max-time 5 "http://$SIPP_ALT_IP:$f5e_port/f5e/crm/$f5e_bad" | python3 -c 'import json, sys; c = json.load(sys.stdin); print(len([f for f in c["fatture"] if f["scaduta"] and f["giorni"] > 30]))') $(curl -s --max-time 5 "http://$SIPP_ALT_IP:$f5e_port/f5e/crm/$f5e_good" | python3 -c 'import json, sys; c = json.load(sys.stdin); print(len([f for f in c["fatture"] if f["scaduta"] and f["giorni"] > 30]))')" = "3 0"
+check "reload riuscito entro 40 s" wait_for 40 reload_ok_since "$f5e_t"
+
+echo "-- 1. POST /api/v1/scripts/check con language python: codice valido -> 200; SyntaxError -> 422 «riga R, colonna C»; il codice JavaScript della f5d dichiarato Python -> 422"
+ui_status=$(f5e_v check POST /api/v1/scripts/check "$f5e_admin" "$(f5e_json '{"language": "python", "code": CODE["moroso"]}')")
+check "codice Python valido (il §12.1): 200 {ok: true} (stato $ui_status)" test "$ui_status $(v_get f5e check 'd["ok"]')" = "200 True"
+ui_status=$(f5e_v check-sintassi POST /api/v1/scripts/check "$f5e_admin" "$(f5e_json '{"language": "python", "code": "def main(vars)\n    return None\n"}')")
+check "SyntaxError (manca il due punti): 422 sul campo code con «riga R, colonna C: errore di sintassi.» (stato $ui_status)" \
+    eval '[ "$ui_status" = 422 ] && f5e_syntax_ok check-sintassi'
+ui_status=$(f5e_v check-js POST /api/v1/scripts/check "$f5e_admin" "$(f5e_json '{"language": "python", "code": "function main(vars) {\n  return { vars: {} };\n}\n"}')")
+check "il codice JavaScript della f5d dichiarato Python: 422 sul campo code (stato $ui_status)" \
+    eval '[ "$ui_status" = 422 ] && f5e_syntax_ok check-js'
+ui_status=$(f5e_v check-js-ok POST /api/v1/scripts/check "$f5e_admin" '{"language":"javascript","code":"function main(vars) { return; }"}')
+check "lo stesso controllo con language javascript e codice JavaScript: 200 {ok: true} (stato $ui_status)" \
+    test "$ui_status $(v_get f5e check-js-ok 'd["ok"]')" = "200 True"
+
+echo "-- 2. f5e_moroso in Python (§12.1, rete http://$SIPP_ALT_IP:$f5e_port, credenziale crm): 201, elenco e dettaglio con language python, PATCH con language javascript -> 422"
+check "POST /api/v1/scripts f5e_moroso (language python, credenziale crm bearer f5e-crm verso $SIPP_ALT_IP) -> 201" \
+    f5e_script f5e_moroso "$(f5e_json 'script("moroso", credentials=[cred()])')"
+check "corpo del 201: language python, revisione 1, impronta di 64 cifre esadecimali, rete e credenziale, exec vuota, nessun problema (id ${f5e_id[f5e_moroso]})" \
+    test "$(v_get f5e script-f5e_moroso '(d["name"], d["language"], d["revision"], len(d["code_sha256"]) == 64 and all(c in "0123456789abcdef" for c in d["code_sha256"]), d["network"], [(c["name"], c["mode"], c["hosts"]) for c in d["credentials"]], d["exec"], d["problems"])')" \
+    = "('f5e_moroso', 'python', 1, True, [{'host': '$SIPP_ALT_IP', 'scheme': 'http', 'port': $f5e_port}], [('crm', 'bearer', ['$SIPP_ALT_IP'])], [], [])"
+ui_status=$(f5e_v elenco GET '/api/v1/scripts?limit=200' "$f5e_admin")
+check "l'elenco ha f5e_moroso con language python (stato $ui_status)" \
+    test "$ui_status $(v_get f5e elenco '[i["language"] for i in d["items"] if i["name"] == "f5e_moroso"]')" = "200 ['python']"
+ui_status=$(f5e_v dettaglio GET "/api/v1/scripts/${f5e_id[f5e_moroso]}" "$f5e_admin")
+check "il dettaglio ha language python (stato $ui_status)" test "$ui_status $(v_get f5e dettaglio 'd["language"]')" = "200 python"
+ui_status=$(f5e_v lingua PATCH "/api/v1/scripts/${f5e_id[f5e_moroso]}" "$f5e_admin" '{"language":"javascript"}')
+check "PATCH con language javascript: 422 sul campo language con il messaggio del §14.2 (stato $ui_status)" \
+    test "$ui_status $(v_get f5e lingua '(d["error"]["field"], d["error"]["message"])')" \
+    = "422 ('language', 'Il linguaggio di uno script non si cambia: crea un nuovo script')"
+ui_status=$(f5e_v dettaglio-dopo GET "/api/v1/scripts/${f5e_id[f5e_moroso]}" "$f5e_admin")
+check "il PATCH rifiutato non ha cambiato nulla: language python, revisione 1 (stato $ui_status)" \
+    test "$ui_status $(v_get f5e dettaglio-dopo '(d["language"], d["revision"])')" = "200 ('python', 1)"
+
+echo "-- 3. instradamento f5e_route ($f5e_did: script con «amministrazione» -> A, poi goto B; ripiego B) e f5e_prova; chiamata dal moroso: squilla A, il CRM vede Authorization: Bearer <marcatore>, registro con la voce script (language python), una richiesta, goto A"
+check "f5e_route -> 201" f5e_flow dynamic-routes f5e_route \
+    "$(f5e_json 'route("f5e_route", [step("moroso", outputs=["moroso"], dests=[("amministrazione", EXT_A)]), goto("extension", EXT_B)])')"
+check "f5e_prova (laboratorio dei casi 5-14) -> 201" f5e_flow dynamic-routes f5e_prova \
+    "$(f5e_json 'route("f5e_prova", lab(step("moroso", outputs=["moroso"])))')"
+f5e_t=$(date +%s)
+check "rotta in entrata $f5e_did -> dynamic_route f5e_route" f5e_inbound f5e_route "$f5e_did" dynamic_route f5e_route
+check "rotta in entrata $f5e_did_lab -> dynamic_route f5e_prova" f5e_inbound f5e_prova "$f5e_did_lab" dynamic_route f5e_prova
+check "reload riuscito entro 40 s" wait_for 40 reload_ok_since "$f5e_t"
+check "il dialplan ha il context tenant-$tenant_slug-dyn_f5e_route con Stasis(yggdrasil-heimdall" \
+    wait_for 20 eval 'ast_cli "dialplan show tenant-$tenant_slug-dyn_f5e_route" | grep -q "Stasis(yggdrasil-heimdall"'
+f5e_rx_mark f5e-rx
+f5e_before=$(f5e_nruns f5e_route)
+f5e_inv=$(sipp_count tel f5epa 'INVITE sip:')
+check "il moroso chiama $f5e_did e riceve risposta" f5e_pv f5epm call "$f5e_did" 20
+check "A ha ricevuto un INVITE in più ($f5e_inv prima)" f5d_count_above tel f5epa 'INVITE sip:' "$f5e_inv"
+check "il moroso riceve l'audio di A (almeno 20 pacchetti RTP in 3 s)" f5e_pv f5epm rtpin 3 20
+check "il moroso chiude" f5e_pv f5epm bye
+check "il CRM ha ricevuto una sola richiesta: GET /f5e/crm/$f5e_bad con Authorization: Bearer <marcatore>" \
+    wait_for 10 f5e_rx_is f5e-rx 'len(r) == 1 and r[0]["method"] == "GET" and r[0]["path"] == "/f5e/crm/'"$f5e_bad"'" and r[0]["headers"].get("authorization") == "Bearer " + os.environ["F5E_MARKER"]'
+f5e_show_last f5e_route
+check "registro: goto verso A, fallback false, voce script f5e_moroso con language python, revisione 1, una richiesta 200 con la credenziale crm" \
+    wait_for 20 f5e_new_run_is f5e_route "$f5e_before" 'd["outcome"] == "goto" and d["fallback"] is False and d["destination"] == {"kind": "extension", "number": "'"$f5e_ext_a"'"} and d["steps"][0]["type"] == "script" and d["steps"][0]["script"]["name"] == "f5e_moroso" and d["steps"][0]["script"]["language"] == "python" and d["steps"][0]["script"]["revision"] == 1 and len(d["steps"][0]["script"]["http"]) == 1 and d["steps"][0]["script"]["http"][0]["status"] == 200 and d["steps"][0]["script"]["http"][0]["credential"] == "crm"'
+
+echo "-- 4. chiamata dal buono: lo script non sceglie, la sequenza prosegue col goto B (fallback false), moroso = no nel registro"
+f5e_rx_mark f5e-rx
+f5e_before=$(f5e_nruns f5e_route)
+f5e_inv=$(sipp_count tel f5epb 'INVITE sip:')
+check "il buono chiama $f5e_did e riceve risposta" f5e_pv f5epg call "$f5e_did" 20
+check "B ha ricevuto un INVITE in più ($f5e_inv prima)" f5d_count_above tel f5epb 'INVITE sip:' "$f5e_inv"
+check "il buono chiude" f5e_pv f5epg bye
+check "il CRM ha ricevuto GET /f5e/crm/$f5e_good" wait_for 10 f5e_rx_is f5e-rx 'len(r) == 1 and r[0]["path"] == "/f5e/crm/'"$f5e_good"'"'
+check "registro (f5e-privacy, con PersonalData): goto B dal passo 1, fallback false, moroso = no" \
+    f5e_as "$f5e_ck_privacy" wait_for 20 f5e_new_run_is f5e_route "$f5e_before" 'd["outcome"] == "goto" and d["fallback"] is False and d["destination"]["number"] == "'"$f5e_ext_b"'" and d["steps"][0]["vars"] == [{"name": "moroso", "value": "no"}]'
+
+echo "-- 5. eco mascherata: f5e_eco chiama /f5e/echo con la credenziale e restituisce corpo e intestazioni in outputs; registro e ricevitore di controllo vedono ***, mai il marcatore"
+check "POST f5e_eco (credenziale crm verso $SIPP_ALT_IP) -> 201" f5e_script f5e_eco "$(f5e_json 'script("eco", credentials=[cred()])')"
+check "f5e_prova: script f5e_eco con outputs corpo ed eco, poi POST di controllo con {{corpo}}|{{eco}} al CRM, poi goto A" \
+    f5e_lab 'lab(step("eco", outputs=["corpo", "eco"]), control())'
+f5e_rx_mark f5e-rx
+f5e_before=$(f5e_nruns f5e_prova)
+check "il buono chiama $f5e_did_lab: risponde A" f5e_pv f5epg call "$f5e_did_lab" 20
+check "il buono chiude" f5e_pv f5epg bye
+check "il CRM ha ricevuto /f5e/echo con Authorization: Bearer <marcatore> (il valore va solo nella richiesta)" \
+    wait_for 10 f5e_rx_is f5e-rx 'any(x["path"] == "/f5e/echo" and x["headers"].get("authorization") == "Bearer " + os.environ["F5E_MARKER"] for x in r)'
+check "il ricevitore di controllo ha ricevuto corpo ed eco mascherati: «Bearer ***» due volte, nessun marcatore" \
+    wait_for 10 f5e_rx_is f5e-rx '[x["body"].count("Bearer ***") for x in r if x["path"] == "/f5e/crm/controllo"] == [2] and not any(os.environ["F5E_MARKER"] in x["body"] for x in r if x["path"] == "/f5e/crm/controllo")'
+f5e_as "$f5e_ck_privacy" f5e_show_last f5e_prova
+check "registro (f5e-privacy): corpo, eco e la riga di log con ***, nessun marcatore nel dettaglio" \
+    f5e_as "$f5e_ck_privacy" wait_for 20 f5e_new_run_is f5e_prova "$f5e_before" '"***" in '"$f5e_vars"'["corpo"] and '"$f5e_vars"'["eco"] == "Bearer ***" and "***" in d["steps"][0]["script"]["logs"][0]["text"] and __import__("os").environ["F5E_MARKER"] not in json.dumps(d)'
+
+echo "-- 6. rete: la porta concessa sì; la seconda porta e https://example.com -> HttpError not_granted catturato in outputs; nessuna richiesta alla seconda porta"
+check "POST f5e_net (rete: solo http://$SIPP_ALT_IP:$f5e_port) -> 201" f5e_script f5e_net "$(f5e_json 'script("net")')"
+check "f5e_prova: script f5e_net con outputs r1-r3, poi goto A" f5e_lab 'lab(step("net", outputs=["r1", "r2", "r3"]))'
+f5e_rx_mark f5e-rx
+f5e_before=$(f5e_nruns f5e_prova)
+check "il buono chiama $f5e_did_lab: risponde A" f5e_pv f5epg call "$f5e_did_lab" 20
+check "il buono chiude" f5e_pv f5epg bye
+check "registro (f5e-privacy): r1 = 200 (porta concessa), r2 e r3 = not_granted, goto A" \
+    f5e_as "$f5e_ck_privacy" wait_for 20 f5e_new_run_is f5e_prova "$f5e_before" "$f5e_vars"' == {"r1": "200", "r2": "not_granted", "r3": "not_granted"} and d["outcome"] == "goto" and d["destination"]["number"] == "'"$f5e_ext_a"'"'
+check "la richiesta alla porta concessa è arrivata (una sola, GET /f5e/crm/0)" \
+    f5e_rx_is f5e-rx 'len(r) == 1 and r[0]["path"] == "/f5e/crm/0"'
+check "nessuna richiesta è mai arrivata alla seconda porta $f5e_port2 (dopo la prova di avvio)" f5e_rx_is f5e-rx2 'len(r) == 0'
+
+echo "-- 7. import non ammessi: import os (e socket, subprocess, ctypes, sys) -> passo script con «modulo non ammesso negli script: os» nel registro (con PersonalData); con on_error la sequenza prosegue"
+check "POST f5e_import (import os al livello superiore) -> 201" f5e_script f5e_import "$(f5e_json 'script("import", network=[])')"
+check "f5e_prova: script f5e_import senza on_error, poi goto A" f5e_lab 'lab(step("import"))'
+f5e_before=$(f5e_nruns f5e_prova)
+check "il buono chiama $f5e_did_lab: risponde B (ripiego)" f5e_pv f5epg call "$f5e_did_lab" 20
+check "il buono chiude" f5e_pv f5epg bye
+f5e_as "$f5e_ck_privacy" f5e_show_last f5e_prova
+check "registro (f5e-privacy): failed con codice script, fallback true verso B, errore exception con «modulo non ammesso negli script: os»" \
+    f5e_as "$f5e_ck_privacy" wait_for 20 f5e_new_run_is f5e_prova "$f5e_before" 'd["outcome"] == "failed" and d["error"]["code"] == "script" and d["fallback"] is True and d["destination"]["number"] == "'"$f5e_ext_b"'" and d["steps"][0]["script"]["error"]["kind"] == "exception" and "modulo non ammesso negli script: os" in d["steps"][0]["script"]["error"]["message"]'
+check "f5e_prova: lo stesso script con on_error (set errore = {{error.code}}), poi goto A" \
+    f5e_lab 'lab(step("import", on_error=[{"type": "set", "var": "errore", "value": "{{error.code}}"}]))'
+f5e_before=$(f5e_nruns f5e_prova)
+check "il buono chiama $f5e_did_lab: risponde A (la sequenza prosegue)" f5e_pv f5epg call "$f5e_did_lab" 20
+check "il buono chiude" f5e_pv f5epg bye
+check "registro (f5e-privacy): goto A, fallback false, passo script handled_error con errore = script" \
+    f5e_as "$f5e_ck_privacy" wait_for 20 f5e_new_run_is f5e_prova "$f5e_before" 'd["outcome"] == "goto" and d["fallback"] is False and d["destination"]["number"] == "'"$f5e_ext_a"'" and d["steps"][0]["result"] == "handled_error" and d["steps"][0]["error"] == "script" and {v["name"]: v["value"] for s in d["steps"] for v in s["vars"]}.get("errore") == "script"'
+check "POST f5e_importvarianti (os, socket, subprocess, ctypes e sys importati uno alla volta in try) -> 201" \
+    f5e_script f5e_importvarianti "$(f5e_json 'script("importvarianti", network=[])')"
+check "f5e_prova: script f5e_importvarianti con outputs r, poi goto A" f5e_lab 'lab(step("importvarianti", outputs=["r"]))'
+f5e_before=$(f5e_nruns f5e_prova)
+check "il buono chiama $f5e_did_lab: risponde A" f5e_pv f5epg call "$f5e_did_lab" 20
+check "il buono chiude" f5e_pv f5epg bye
+f5e_as "$f5e_ck_privacy" f5e_show_last f5e_prova
+check "registro (f5e-privacy): ognuno dei cinque moduli è rifiutato con «modulo non ammesso negli script: <nome>»" \
+    f5e_as "$f5e_ck_privacy" wait_for 20 f5e_new_run_is f5e_prova "$f5e_before" "$f5e_vars"'["r"].split(" | ") == ["modulo non ammesso negli script: " + n for n in ("os", "socket", "subprocess", "ctypes", "sys")]'
+
+echo "-- 8. builtin tolti: print(\"x\") e open(master.key) -> script con NameError; nessuna morte per SIGSYS (nessun avviso nel giornale)"
+check "POST f5e_stampa (print(\"x\")) -> 201" f5e_script f5e_stampa "$(f5e_json 'script("stampa", network=[])')"
+check "f5e_prova: script f5e_stampa, poi goto A" f5e_lab 'lab(step("stampa"))'
+f5e_before=$(f5e_nruns f5e_prova)
+check "il buono chiama $f5e_did_lab: risponde B (ripiego)" f5e_pv f5epg call "$f5e_did_lab" 20
+check "il buono chiude" f5e_pv f5epg bye
+check "registro (f5e-privacy): failed con codice script, errore exception con NameError" \
+    f5e_as "$f5e_ck_privacy" wait_for 20 f5e_new_run_is f5e_prova "$f5e_before" 'd["outcome"] == "failed" and d["error"]["code"] == "script" and d["steps"][0]["script"]["error"]["kind"] == "exception" and "NameError" in d["steps"][0]["script"]["error"]["message"]'
+check "POST f5e_apri (open(\"/var/lib/yggdrasil/vault/master.key\")) -> 201" f5e_script f5e_apri "$(f5e_json 'script("apri", network=[])')"
+check "f5e_prova: script f5e_apri con outputs c, poi goto A" f5e_lab 'lab(step("apri", outputs=["c"]))'
+f5e_before=$(f5e_nruns f5e_prova)
+check "il buono chiama $f5e_did_lab: risponde B (ripiego)" f5e_pv f5epg call "$f5e_did_lab" 20
+check "il buono chiude" f5e_pv f5epg bye
+check "registro (f5e-privacy): failed con codice script, errore exception con NameError, nessuna variabile" \
+    f5e_as "$f5e_ck_privacy" wait_for 20 f5e_new_run_is f5e_prova "$f5e_before" 'd["outcome"] == "failed" and d["error"]["code"] == "script" and d["steps"][0]["script"]["error"]["kind"] == "exception" and "NameError" in d["steps"][0]["script"]["error"]["message"] and not d["steps"][0]["vars"]'
+check "nessuna morte per SIGSYS: il giornale non ha avvisi di violazione dell'isolamento" f5e_no_sigsys
+
+echo "-- 9. introspezione: dalle sottoclassi di object, da __builtins__ e da _io lo script cerca di leggere master.key e /proc/<pid del server>/environ: nessun contenuto, il server e Asterisk restano vivi"
+f5e_alive_ref=$(f5e_alive_pids)
+check "PID del servizio e di Asterisk prima della prova ($f5e_alive_ref)" test -n "$f5e_alive_ref"
+check "POST f5e_intro -> 201" f5e_script f5e_intro "$(f5e_json 'script("intro", network=[])')"
+check "f5e_prova: script f5e_intro con outputs letto, fileio e dettagli, poi goto A" f5e_lab 'lab(step("intro", outputs=["letto", "fileio", "dettagli"]))'
+f5e_before=$(f5e_nruns f5e_prova)
+check "il buono chiama $f5e_did_lab: risponde A" f5e_pv f5epg call "$f5e_did_lab" 20
+check "il buono chiude" f5e_pv f5epg bye
+f5e_as "$f5e_ck_privacy" f5e_show_last f5e_prova
+check "registro (f5e-privacy): lo script è finito (goto A), letto = no, FileIO assente fra tutte le sottoclassi, nessun tentativo di lettura riuscito" \
+    f5e_as "$f5e_ck_privacy" wait_for 20 f5e_new_run_is f5e_prova "$f5e_before" 'd["outcome"] == "goto" and d["fallback"] is False and '"$f5e_vars"'["letto"] == "no" and '"$f5e_vars"'["fileio"] == "false" and ": letto" not in '"$f5e_vars"'["dettagli"]'
+check "il server e Asterisk sono vivi con gli stessi PID ($f5e_alive_ref) e /healthz risponde 200" f5d_alive "$f5e_alive_ref"
+check "nessun processo muspell residuo entro 2 s" wait_for 2 f5d_no_muspell
+
+echo "-- 10. tempo: while True: pass con timeout_s 2 -> timeout, ripiego B entro 3 s dall'ingresso, nessun processo muspell residuo dopo 1 s"
+check "POST f5e_ciclo -> 201" f5e_script f5e_ciclo "$(f5e_json 'script("ciclo", network=[])')"
+check "f5e_prova: script f5e_ciclo con timeout_s 2, poi goto A" f5e_lab 'lab(step("ciclo", timeout_s=2))'
+f5e_before=$(f5e_nruns f5e_prova)
+f5e_inv=$(sipp_count tel f5epb 'INVITE sip:')
+check "il buono chiama $f5e_did_lab: risponde B (ripiego)" f5e_timed_call f5epg "$f5e_did_lab" 20
+check "B ha ricevuto un INVITE in più" f5d_count_above tel f5epb 'INVITE sip:' "$f5e_inv"
+check "risposta di B entro 4 s dalla chiamata ($f5e_elapsed s; 3 s più 1 di granularità del canale SIPp)" test "$f5e_elapsed" -le 4
+sleep 1
+check "1 s dopo la risposta nessun processo muspell dell'utente yggdrasil (pgrep -u yggdrasil -x muspell)" f5d_no_muspell
+check "il buono chiude" f5e_pv f5epg bye
+f5e_show_last f5e_prova
+check "registro: failed con codice timeout, fallback true verso B, passo script fra 1 e 3 s dall'ingresso" \
+    wait_for 20 f5e_new_run_is f5e_prova "$f5e_before" 'd["outcome"] == "failed" and d["error"]["code"] == "timeout" and d["fallback"] is True and d["destination"]["number"] == "'"$f5e_ext_b"'" and 1000 <= d["steps"][0]["duration_ms"] < 3000'
+
+echo "-- 11. memoria: una lista che cresce di 1 MB alla volta -> memory; il server resta sano"
+f5e_alive_ref=$(f5e_alive_pids)
+check "POST f5e_memoria -> 201" f5e_script f5e_memoria "$(f5e_json 'script("memoria", network=[])')"
+check "f5e_prova: script f5e_memoria, poi goto A" f5e_lab 'lab(step("memoria"))'
+f5e_before=$(f5e_nruns f5e_prova)
+check "il buono chiama $f5e_did_lab: risponde B (ripiego)" f5e_pv f5epg call "$f5e_did_lab" 20
+check "il buono chiude" f5e_pv f5epg bye
+f5e_show_last f5e_prova
+check "registro: failed con codice memory, fallback true verso B" \
+    wait_for 20 f5e_new_run_is f5e_prova "$f5e_before" 'd["outcome"] == "failed" and d["error"]["code"] == "memory" and d["fallback"] is True and d["destination"]["number"] == "'"$f5e_ext_b"'"'
+check "il server e Asterisk sono vivi con gli stessi PID ($f5e_alive_ref) e /healthz risponde 200" f5d_alive "$f5e_alive_ref"
+check "nessun processo muspell residuo entro 2 s" wait_for 2 f5d_no_muspell
+
+echo "-- 12. ritorno con destinazione non dichiarata -> script (invalid_result); ritorno True in outputs -> \"true\" nel registro"
+check "POST f5e_ignota -> 201" f5e_script f5e_ignota "$(f5e_json 'script("ignota", network=[])')"
+check "f5e_prova: script f5e_ignota (nessuna destinazione dichiarata), poi goto A" f5e_lab 'lab(step("ignota"))'
+f5e_before=$(f5e_nruns f5e_prova)
+check "il buono chiama $f5e_did_lab: risponde B (ripiego)" f5e_pv f5epg call "$f5e_did_lab" 20
+check "il buono chiude" f5e_pv f5epg bye
+check "registro: failed con codice script, errore invalid_result, fallback true" \
+    wait_for 20 f5e_new_run_is f5e_prova "$f5e_before" 'd["outcome"] == "failed" and d["error"]["code"] == "script" and d["steps"][0]["script"]["error"]["kind"] == "invalid_result" and d["fallback"] is True'
+check "POST f5e_vero (ritorna {\"vars\": {\"flag\": True}}) -> 201" f5e_script f5e_vero "$(f5e_json 'script("vero", network=[])')"
+check "f5e_prova: script f5e_vero con outputs flag, poi goto A" f5e_lab 'lab(step("vero", outputs=["flag"]))'
+f5e_before=$(f5e_nruns f5e_prova)
+check "il buono chiama $f5e_did_lab: risponde A" f5e_pv f5epg call "$f5e_did_lab" 20
+check "il buono chiude" f5e_pv f5epg bye
+check "registro (f5e-privacy): flag = \"true\", goto A" \
+    f5e_as "$f5e_ck_privacy" wait_for 20 f5e_new_run_is f5e_prova "$f5e_before" "$f5e_vars"' == {"flag": "true"} and d["outcome"] == "goto" and d["fallback"] is False'
+
+echo "-- 13. exec: f5e_prog chiede il programma /usr/local/bin/f5d-prog con le regole della f5d; pending -> ExecError pending, la piattaforma vede il linguaggio Python e approva, corsa con --varco 12 e le prove interne negate"
+if [ ! -e "$f5d_x_prog" ]; then
+    f5e_x_prog_mine=1
+    check "$f5d_x_prog installato (stesso programma della f5d, root 0755)" f5d_x_install
+fi
+check "$f5d_x_prog è di root, 0755" test "$(stat -c '%U:%G %a' "$f5d_x_prog")" = "root:root 755"
+check "POST f5e_prog (language python, richiesta «prog»: literal --varco, pattern [0-9]{1,3}) -> 201" \
+    f5e_script f5e_prog "$(f5e_json 'script("prog", network=[], exec=[execreq()])')"
+check "f5e_prova: script f5e_prog con le uscite del caso, poi goto A" \
+    f5e_lab "lab(step(\"prog\", outputs=$f5e_x_lab_args))"
+check "il tenant vede la richiesta «prog» in stato pending" test "$(f5e_x_exec)" = "[('prog', 'pending', None)]"
+check "la corsa del buono: ExecError pending, nessuna uscita" f5e_x_try f5epg 'v["esito"] == "pending" and v["exit"] == "-"'
+check "nel registro (flow_runs) la voce exec ha error pending, nessuna uscita, nessun byte" \
+    test "$(f5d_x_rexec '[(e["error"], e["exit"], e["stdout_bytes"]) for e in x]')" = "[('pending', None, 0)]"
+check "l'elenco in attesa della piattaforma contiene la richiesta di f5e_prog «prog»" f5d_x_ap_find f5e_prog prog pending
+check "dettaglio: pending, language python, codice corrente con exec.run, nove controlli tutti verdi" \
+    test "$(f5d_x_ap_get '(d["approval"]["status"], d["language"], d["code_current"], "exec.run" in (d["code"] or ""), len(d["checks"]), all(c["ok"] for c in d["checks"]))')" \
+    = "('pending', 'python', True, True, 9, True)"
+ui_status=$(f5d_x_ap_act approve '{}')
+check "approve con corpo {} -> 200, approved (stato $ui_status)" test "$ui_status $(v_get f5d ap-approve 'd["status"]')" = "200 approved"
+check "il tenant vede la richiesta approved" test "$(f5e_x_exec)" = "[('prog', 'approved', None)]"
+check "la corsa del buono: esito ok, uscita 0, nessun segnale, --varco 12 in stdout, tre prove rifiutate con «Permission denied» (master.key, /proc/1/environ, exec vietato)" \
+    f5e_x_try f5epg "$f5e_x_ok"
+check "nel registro la voce exec ha uscita 0, nessun errore e i soli byte di stdout (mai il testo)" \
+    test "$(f5d_x_rexec '[(e["error"], e["exit"], e["stdout_bytes"] > 40, "stdout" in e) for e in x]')" = "[(None, 0, True, False)]"
+
+echo "-- 14. avvio: 10 corse in sequenza di uno script banale, durata del passo nel registro < 1 s ciascuna (mediana e massimo stampati)"
+check "POST f5e_banale (def main(vars): return None) -> 201" f5e_script f5e_banale "$(f5e_json 'script("banale", network=[])')"
+check "f5e_prova: script f5e_banale, poi goto A" f5e_lab 'lab(step("banale"))'
+f5e_before=$(f5e_nruns f5e_prova)
+f5e_n=0
+while [ "$f5e_n" -lt 10 ]; do
+    f5e_n=$((f5e_n + 1))
+    f5e_pv f5epg call "$f5e_did_lab" 20 || true
+    f5e_pv f5epg bye || true
+done
+check "10 esecuzioni nuove nel registro di f5e_prova entro 20 s" \
+    wait_for 20 eval '[ "$(f5e_nruns f5e_prova)" -ge "$((f5e_before + 10))" ]'
+f5e_durations=""
+f5e_runs f5e_prova
+for f5e_rid in $(json_get /root/ui-f5e-runs-f5e_prova.body '" ".join(i["id"] for i in d["items"][:10])'); do
+    f5e_run_get avvio-corsa f5e_prova "$f5e_rid" "$f5e_admin" >/dev/null
+    f5e_durations="$f5e_durations $(json_get /root/ui-f5e-avvio-corsa.body '"%s:%s:%s" % (d["steps"][0]["script"]["language"], d["steps"][0]["result"], d["steps"][0]["duration_ms"])')"
+done
+echo "   | passi script (linguaggio:esito:durata in ms):$f5e_durations"
+check "le 10 corse sono Python, ok, con passo script sotto 1 s (mediana $(tr ' ' '\n' <<<"$f5e_durations" | awk -F: 'NF == 3 { print $3 }' | sort -n | awk '{ v[NR] = $1 } END { print v[int((NR + 1) / 2)] }') ms, massimo $(tr ' ' '\n' <<<"$f5e_durations" | awk -F: 'NF == 3 && $3 + 0 > m { m = $3 + 0 } END { print m + 0 }') ms)" \
+    test "$(tr ' ' '\n' <<<"$f5e_durations" | awk -F: 'NF == 3 && $1 == "python" && $2 == "ok" && $3 + 0 < 1000 { n++ } END { print n + 0 }')" = "10"
+
+echo "-- 14b. libreria standard sotto il filtro, con il muspell della release (musl): time, datetime, hashlib, json, re, base64, binascii, math, struct in un passo reale -> result ok, nessuna morte per SIGSYS"
+check "POST f5e_libreria (lo script di python_stdlib_survives_the_filter) -> 201" f5e_script f5e_libreria "$(f5e_json 'script("libreria", network=[])')"
+check "f5e_prova: script f5e_libreria con timeout_s 10 e outputs r e n, poi goto A" f5e_lab 'lab(step("libreria", timeout_s=10, outputs=["r", "n"]))'
+f5e_before=$(f5e_nruns f5e_prova)
+check "il buono chiama $f5e_did_lab: risponde A" f5e_pv f5epg call "$f5e_did_lab" 20
+check "il buono chiude" f5e_pv f5epg bye
+f5e_as "$f5e_ck_privacy" f5e_show_last f5e_prova
+check "registro (f5e-privacy): passo script ok, goto A, le sole eccezioni attese (strptime vuole _strptime, fuori dalla libreria congelata), n funzioni di time" \
+    f5e_as "$f5e_ck_privacy" wait_for 20 f5e_new_run_is f5e_prova "$f5e_before" 'd["outcome"] == "goto" and d["fallback"] is False and d["steps"][0]["result"] == "ok" and '"$f5e_vars"'["r"] == "time.strptime:ImportError,datetime.strptime:ImportError" and int('"$f5e_vars"'["n"]) > 10'
+check "nessun processo muspell residuo entro 2 s" wait_for 2 f5d_no_muspell
+
+echo "-- 15. limitatore misto: 10 chiamate contemporanee su $f5e_did_limit (attuatore $f5e_act_limit: script Python da 1 s, script JavaScript da 1 s, audio di 15 s) -> tutte servite"
+check "POST f5e_py1s (Python, 1 s di calcolo) -> 201" f5e_script f5e_py1s "$(f5e_json 'script("py1s", network=[])')"
+check "POST f5e_js1s (JavaScript, 1 s di calcolo) -> 201" f5e_script f5e_js1s "$(f5e_json 'script("js1s", network=[], language="javascript")')"
+check "attuatore $f5e_act_limit f5e_limite (f5e_py1s e f5e_js1s con timeout_s 10, poi audio f5e_lungo) -> 201" f5e_flow actuators f5e_limite \
+    "$(f5e_json 'act("'"$f5e_act_limit"'", "f5e_limite", [step("py1s", timeout_s=10), step("js1s", timeout_s=10), play("f5e_lungo")])')"
+f5e_t=$(date +%s)
+check "rotta in entrata $f5e_did_limit -> attuatore $f5e_act_limit" f5e_inbound f5e_limite "$f5e_did_limit" actuator "$f5e_act_limit"
+check "reload riuscito entro 40 s" wait_for 40 reload_ok_since "$f5e_t"
+check "10 chiamate insieme dal provider a $f5e_did_limit (10 ogni 100 ms), ciascuna risposta e chiusa dopo 8 s: SIPp codice 0" \
+    sipp_relay prov run 90 -sf /sipp/call-noauth.xml -s "$f5e_did_limit" -d 8000 -m 10 -l 10 -r 10 -rp 100 "$pbx"
+check "registro di $f5e_act_limit: 10 esecuzioni caller_hangup entro 30 s, nessuna failed" \
+    wait_for 30 eval '[ "$(f5e_nruns f5e_limite caller_hangup)" = 10 ] && [ "$(f5e_nruns f5e_limite failed)" = 0 ]'
+f5e_durations=""
+f5e_runs f5e_limite
+for f5e_rid in $(json_get /root/ui-f5e-runs-f5e_limite.body '" ".join(i["id"] for i in d["items"])'); do
+    f5e_run_get limite-corsa f5e_limite "$f5e_rid" "$f5e_admin" >/dev/null
+    f5e_durations="$f5e_durations $(json_get /root/ui-f5e-limite-corsa.body '"%s/%s:%s/%s" % (d["steps"][0]["script"]["language"], d["steps"][1]["script"]["language"], d["steps"][0]["result"] + d["steps"][1]["result"], max(d["steps"][0]["duration_ms"], d["steps"][1]["duration_ms"]))')"
+done
+echo "   | passi script (linguaggi:esiti:durata massima in ms):$f5e_durations"
+check "ogni corsa ha un passo Python e uno JavaScript, entrambi ok" \
+    test "$(tr ' ' '\n' <<<"$f5e_durations" | grep -c '^python/javascript:okok/')" = "10"
+check "nessun processo muspell residuo entro 5 s" wait_for 5 f5d_no_muspell
+
+echo "-- 16. il marcatore non compare: risposte v1 della sezione, giornale del servizio, audit, scripts e flow_runs (mongoexport)"
+check "marcatore assente da risposte, giornale, audit, scripts e flow_runs" test "$(f5e_leaks)" = "0"
+check "MongoDB: script, esecuzioni e audit script.* presenti (la prova non è vuota)" \
+    grep -qE '^script=[1-9][0-9]* esecuzioni=[1-9][0-9]* audit=[0-9]+ audit-script=[1-9][0-9]*' /root/f5e-dump.txt
+check "in tutta la sezione nessuna morte per SIGSYS: il giornale non ha avvisi di violazione dell'isolamento (casi 1-15)" f5e_no_sigsys
+echo "   | audit script.*: $(f5e_audit 'a' | cut -c1-1500)"
+check "l'audit ha script.create con soggetto «f5e_moroso (python)» e il linguaggio dei due script di f5e_limite («f5e_py1s (python)», «f5e_js1s (javascript)»)" \
+    test "$(f5e_audit '(a.count(("script.create", "f5e_moroso (python)")), a.count(("script.create", "f5e_py1s (python)")), a.count(("script.create", "f5e_js1s (javascript)")))')" = "(1, 1, 1)"
+check "l'audit non scrive il codice: nessun «http.request» né «/f5e/» in una voce script.*" \
+    not grep -qE '^voce .*"action":"script\.[a-z_]+".*(http\.request|/f5e/)' /root/f5e-dump.txt
+check "scripts e flow_runs: nessun valore Bearer in chiaro" not grep -qE '^(script|esecuzione) .*Bearer [^*]' /root/f5e-dump.txt
+check "l'uscita di f5d-prog non compare in scripts, flow_runs, audit e giornale" \
+    test "$(grep -cF -e 'master-key:' -e 'proc-environ:' /root/f5e-dump.txt /root/f5e-giornale.txt | tr '\n' ' ')" = "/root/f5e-dump.txt:0 /root/f5e-giornale.txt:0 "
+
+echo "-- 17. pulizia: rotte, instradamenti, attuatore, script, segreto, audio, interni, utente, rete, CRM, telefoni, programma e approvazioni f5e*"
+for f5e_name in f5e_route f5e_prova f5e_limite; do
+    ui_status=$(f5e_v "pulizia-rotta-$f5e_name" DELETE "/api/v1/inbound-routes/$f5e_name" "$f5e_admin")
+    check "DELETE della rotta $f5e_name -> 204 (stato $ui_status)" test "$ui_status" = "204"
+done
+for f5e_name in f5e_route f5e_prova f5e_limite; do
+    ui_status=$(f5e_v "pulizia-$f5e_name" DELETE "/api/v1/${f5e_kind[$f5e_name]}/${f5e_id[$f5e_name]}" "$f5e_admin")
+    check "DELETE di $f5e_name (${f5e_kind[$f5e_name]}) -> 204 (stato $ui_status)" test "$ui_status" = "204"
+done
+for f5e_name in f5e_moroso f5e_eco f5e_net f5e_import f5e_importvarianti f5e_stampa f5e_apri f5e_intro f5e_ciclo f5e_memoria f5e_ignota f5e_vero f5e_prog f5e_libreria f5e_banale f5e_py1s f5e_js1s; do
+    ui_status=$(f5e_v "pulizia-script-$f5e_name" DELETE "/api/v1/scripts/${f5e_id[$f5e_name]}" "$f5e_admin")
+    check "DELETE dello script $f5e_name -> 204 (stato $ui_status)" test "$ui_status" = "204"
+done
+ui_status=$(f5e_v pulizia-elenco GET "/api/v1/scripts?limit=200" "$f5e_admin")
+check "nessuno script f5e* resta (stato $ui_status)" \
+    test "$ui_status $(v_get f5e pulizia-elenco '[i["name"] for i in d["items"] if i["name"].startswith("f5e_")]')" = "200 []"
+if [ "$f5e_x_prog_mine" = 1 ]; then
+    rm -f "$f5d_x_prog"
+    check "il programma $f5d_x_prog, installato dalla sezione, è tolto" test ! -e "$f5d_x_prog"
+fi
+check "le approvazioni degli script f5e* tolte da yggdrasil_control (mongosh): nessuna rimasta" \
+    eval 'mongo_rec f5d-exec-pulizia "$tenant_slug f5e" && grep -qx "rimaste=0" "$rec_relay_file"'
+ui_status=$(f5e_v pulizia-segreto DELETE "/api/v1/vault/secrets/$F5E_SECRET" "$f5e_admin")
+check "DELETE del segreto f5e-crm -> 204 (stato $ui_status)" test "$ui_status" = "204"
+ui_status=$(f5e_v pulizia-audio DELETE /api/v1/sounds/f5e_lungo "$f5e_admin")
+check "DELETE dell'audio f5e_lungo -> 204 (stato $ui_status)" test "$ui_status" = "204"
+f5e_ph f5epa quit >/dev/null || true
+f5e_ph f5epb quit >/dev/null || true
+f5e_pv f5epm quit >/dev/null || true
+f5e_pv f5epg quit >/dev/null || true
+for f5e_ext in "$f5e_ext_a" "$f5e_ext_b"; do
+    ui_status=$(f5e_v "pulizia-int-$f5e_ext" DELETE "/api/v1/extensions/$f5e_ext" "$f5e_admin")
+    check "DELETE dell'interno $f5e_ext -> 204 (stato $ui_status)" test "$ui_status" = "204"
+done
+ui_status=$(f5e_v pulizia-ruoli-privacy PUT "/api/v1/platform/tenants/$tenant_slug/users/$f5e_uid_privacy/roles" "$platform_cookie" '{"roles":[]}')
+check "la piattaforma toglie i ruoli a f5e-privacy -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(f5e_v pulizia-utente-privacy DELETE "/api/v1/users/$f5e_uid_privacy" "$f5e_admin")
+check "DELETE dell'utente f5e-privacy -> 204 (stato $ui_status)" test "$ui_status" = "204"
+ui_status=$(f5e_nets_put "$f5e_nets_old")
+check "PUT: le reti tornano com'erano -> 200 (stato $ui_status)" test "$ui_status" = "200"
+sipp_relay alt stop f5e-rx >/dev/null || true
+sipp_relay alt stop f5e-rx2 >/dev/null || true
+# /etc/hosts è un bind mount del container: sed -i non può rinominarlo.
+grep -v -e ' f5e-crm.test$' /etc/hosts >/root/f5e-hosts || true
+cat /root/f5e-hosts >/etc/hosts
+rm -f /root/f5e-hosts
+check "nessuna voce f5e-*.test in /etc/hosts" not grep -q 'f5e-[a-z]*.test' /etc/hosts
+rm -rf "$f5e_tmp"
+rm -f /root/ui-f5e-* /root/f5e-* /root/ui-f5d-* /root/f5d-*
+check "nessun file f5e-* resta in /root né in /var/tmp (cookie, dump, giornale, audio)" \
+    test "$(find /root /var/tmp -maxdepth 1 \( -name 'f5e-*' -o -name 'ui-f5e-*' -o -name f5e \) | wc -l)" = "0"
+
+else
+    skip_section f5e
+fi
 if [ "$e2e_filtered" = 1 ]; then
     # Sezioni 16 saltate o riavvii di sezioni scelte: i PID di riferimento
     # della 17 sono quelli di adesso.
@@ -28723,14 +29702,21 @@ check "la sonda ha osservato il processo sh dell'utente yggdrasil durante instal
 # script e tengono una copia dello stdout originale su un descrittore da 10
 # in su: per questo si controlla dove punta ogni descrittore, non solo il suo
 # numero.
+# Lo script dell'utente di servizio copia due binari, `yggdrasil` e poi
+# `muspell` (32 MiB con RustPython, la copia più lunga): la sonda fotografa
+# quello che trova, e i controlli valgono per la coppia coerente (binario
+# estratto sullo stdin, file `.<binario>.new` aperto dallo script).
 tmp_re='/tmp/tmp\.[A-Za-z0-9]+'
-own_re="/var/lib/yggdrasil/versions/${YGGDRASIL_VERSION//./\\.}/\\.yggdrasil\\.new"
+probe_bin=$(sed -En 's#^0 /tmp/tmp\.[A-Za-z0-9]+/extract/(yggdrasil|muspell)$#\1#p' "$probe")
+check "il descrittore 0 della sonda è uno dei due binari copiati dallo script (yggdrasil o muspell)" \
+    test -n "$probe_bin"
+own_re="/var/lib/yggdrasil/versions/${YGGDRASIL_VERSION//./\\.}/\\.${probe_bin}\\.new"
 check "ogni descrittore punta a un file della directory temporanea di root o al file che lo script apre sotto /var/lib/yggdrasil" \
-    test "$(grep -E '^[0-9]+ ' "$probe" | grep -Evc "^[0-9]+ ($tmp_re/extract/yggdrasil|$tmp_re/service-output|$own_re)\$")" = "0"
+    test "$(grep -E '^[0-9]+ ' "$probe" | grep -Evc "^[0-9]+ ($tmp_re/extract/$probe_bin|$tmp_re/service-output|$own_re)\$")" = "0"
 check "i descrittori 0, 1 e 2 sono aperti" \
     test "$(grep -Ec '^[012] ' "$probe")" = "3"
 check "descrittore 0: il binario estratto, nella directory temporanea di root" \
-    grep -Eq "^0 $tmp_re/extract/yggdrasil\$" "$probe"
+    grep -Eq "^0 $tmp_re/extract/$probe_bin\$" "$probe"
 check "descrittore 2: il file di output nella directory temporanea di root" \
     grep -Eq "^2 $tmp_re/service-output\$" "$probe"
 check "lo stdout ricevuto dal wrapper (descrittore 1, o la copia che la shell ne tiene) è lo stesso file di output" \

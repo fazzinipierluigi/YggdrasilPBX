@@ -251,11 +251,14 @@ async fn run_never_logs_secret_or_number() {
             && line.contains("script")),
         "nessuna riga info di fine passo: {text}"
     );
+    // Dello stderr di `muspell` solo la misura, mai il testo.
     assert!(
-        text.lines()
-            .any(|line| line.contains("DEBUG") && line.contains("panico: ***")),
-        "stderr di muspell non nel log a debug"
+        text.lines().any(|line| line.contains("DEBUG")
+            && line.contains("stderr di muspell non registrato")
+            && line.contains("stderr_bytes=")),
+        "misura dello stderr di muspell non nel log a debug"
     );
+    assert!(!text.contains("panico:"), "testo dello stderr nel log");
 }
 
 /// Cornice come argomento di `printf` (ogni byte in ottale).

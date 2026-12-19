@@ -8,6 +8,11 @@
 //!
 //! Nessuna rotta esegue uno script: la sola via è il passo `script`;
 //! `check` compila senza eseguire.
+//!
+//! Pezzo 5 (spec `2026-12-19-phase5-python-design.md` §22): `language`
+//! `javascript` | `python` nell'OpenAPI come enum ([`ScriptLanguageBody`]);
+//! un altro valore è 422 `field: "language"`, `PATCH` con `language` è 422
+//! col messaggio dedicato (nel servizio).
 
 use super::error::ErrorBody;
 use super::extract::{V1Json, V1Query, V1Tenant};
@@ -27,8 +32,9 @@ use axum::routing::{delete, get, patch, post};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
-use utoipa::{IntoParams, OpenApi, ToSchema};
+use utoipa::{IntoParams, Modify, OpenApi, ToSchema};
 use yggdrasil_acl::{Level, Module};
+use yggdrasil_heimdall::limits::PYTHON_VERSION;
 use yggdrasil_wire::scripts::{CredentialGrant, NetworkGrant};
 
 /// Rotte del modulo.
@@ -116,12 +122,13 @@ declare!(
 );
 
 /// Descrizione del modello, sul tag `scripts`.
-const MODEL: &str = "Uno script è codice JavaScript del tenant eseguito dai passi `script` di \
+const MODEL: &str = "Uno script è codice JavaScript o Python del tenant eseguito dai passi \
+`script` di \
 attuatori e instradamenti dinamici (schema `ScriptStep` nel tag `actuators`). Nessuna rotta lo \
 esegue: la sola via è il passo; `POST /api/v1/scripts/check` compila senza eseguire.\n\n\
 **Isolamento**: ogni passo avvia un processo `muspell` a sé, con Landlock (nessun file \
 leggibile né scrivibile), seccomp (nessun socket, processo o file nuovo: una chiamata vietata \
-uccide il processo), `no_new_privs`, limiti di memoria (QuickJS 64 MiB, pila 512 KiB) e di \
+uccide il processo), `no_new_privs`, limiti di memoria (64 MiB; pila 512 KiB per JavaScript) e di \
 tempo. Il processo non ha rete: ogni richiesta passa dal server. Al più 32 processi sulla \
 piattaforma e 8 per tenant; oltre, il passo attende un posto dentro il proprio tempo.\n\n\
 **Senza un kernel adatto** (Landlock fra gli LSM attivi, kernel ≥ 5.13, e seccomp) gli \
@@ -141,6 +148,28 @@ corpo 16 KiB, risposta 256 KiB; gli errori sono eccezioni `HttpError` con `code`
 `tls`, `too_large`, `secret_unavailable`). `exec.run(nome, args, { stdin })` lancia un \
 programma già approvato dalla piattaforma (permesso `exec`). Niente `fetch`, \
 `require`, `process`, `console`: un `console.log` è un `ReferenceError` (usa `log.info`).\n\n\
+**Linguaggio**: `language` è `javascript` (predefinito) o `python`; un altro valore è 422 \
+`field: \"language\"`. Si sceglie alla creazione e non si cambia: `PATCH` con `language` è 422 \
+«Il linguaggio di uno script non si cambia: crea un nuovo script». La verifica della sintassi \
+(`POST /api/v1/scripts/check` con `language`) usa il linguaggio dello script.\n\n\
+**Python**: Python {python_version}, un processo isolato per passo, con la stessa \
+libreria: lo script definisce `def main(vars):` (anche `async def`, eseguita fino alla fine \
+senza ciclo di eventi); `vars` è un dizionario di sola lettura; il ritorno è `None` oppure un \
+`dict` con `\"vars\"` e `\"destination\"` (valori convertiti in testo: `bool` → \
+`true`/`false`, `None` → vuoto, numeri in decimale, `dict`/`list` in JSON compatto). \
+Nei globali: `log.info(text)`, `log.warn(text)`, `http.request(url, *, method=\"GET\", \
+headers=None, body=None, credential=None, timeout_ms=None)` con risposta `status`, `headers`, \
+`body`, `json()`, `exec.run(name, args, *, stdin=\"\")`, e le eccezioni `HttpError` ed \
+`ExecError` con `.code` (gli stessi codici di JavaScript). `exec` copre il builtin di Python. \
+Moduli ammessi agli `import`: `json`, `re`, `datetime`, `time`, `math`, `base64`, `binascii`, \
+`hashlib`, `string`, `struct`, `collections`, `functools`, `itertools`, `operator`; ogni \
+altro `import` lancia `ImportError` «modulo non ammesso negli script: <nome>» quando lo \
+script gira, non alla verifica (che compila soltanto). Niente `print`, `open`, `input` (usa \
+`log.info`), niente estensioni C né `pip`, niente file, rete diretta, thread, processi, \
+`time.sleep`; l'ora è in UTC (le variabili `now.*` danno quella del tenant). Memoria 64 MiB \
+(oltre: errore `memory`), ricorsione fino a 1000 livelli, tempo quello del passo. L'elenco \
+dei moduli è in `GET /api/v1/scripts/sandbox` (`limits.python_modules`, \
+`limits.python_version`).\n\n\
 **Permessi** (nessuno per default): `network` (al più 10) con `host` (nome DNS in minuscolo \
 senza punto finale, o IP non in una classe vietata; niente caratteri jolly), `scheme` \
 (`https`, `http` solo verso le reti interne aperte al tenant) e `port`, a corrispondenza esatta; \
@@ -163,10 +192,28 @@ occupati per 2 secondi lo script si salva con `problems: [\"not_checked\"]`. La 
 ogni modifica del codice; l'audit registra «codice, revisione N», mai il contenuto. Uno script \
 usato da un passo non si cancella (409 `in_use` con `users`).";
 
+/// Segnaposto della versione di Python nella descrizione del tag.
+const PYTHON_VERSION_MARK: &str = "{python_version}";
+
+/// Mette [`PYTHON_VERSION`] nella descrizione del tag `scripts` (un
+/// attributo di `utoipa` non accetta una `const` composta).
+struct PythonVersion;
+
+impl Modify for PythonVersion {
+    fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
+        for tag in openapi.tags.iter_mut().flatten() {
+            if let Some(description) = tag.description.as_mut() {
+                *description = description.replace(PYTHON_VERSION_MARK, PYTHON_VERSION);
+            }
+        }
+    }
+}
+
 /// Documento OpenAPI del modulo.
 #[derive(OpenApi)]
 #[openapi(
     tags((name = "scripts", description = MODEL)),
+    modifiers(&PythonVersion),
     paths(list, create, get_one, update, delete_one, check, sandbox),
     components(schemas(
         ScriptBody,
@@ -179,11 +226,21 @@ usato da un passo non si cancella (409 `in_use` con `users`).";
         NetworkGrantBody,
         CredentialGrantBody,
         ExecGrantBody,
+        ScriptLanguageBody,
     ))
 )]
 pub struct Doc;
 
 // --- Risorse e corpi ---
+
+/// Linguaggio di uno script: si sceglie alla creazione e non si cambia.
+#[derive(ToSchema)]
+#[schema(rename_all = "snake_case")]
+#[allow(dead_code)]
+pub enum ScriptLanguageBody {
+    Javascript,
+    Python,
+}
 
 /// Una riga dell'elenco: senza codice.
 #[derive(Serialize, ToSchema)]
@@ -191,8 +248,7 @@ pub struct ScriptBody {
     pub id: String,
     pub name: String,
     pub description: String,
-    /// `javascript`.
-    #[schema(value_type = String)]
+    #[schema(value_type = ScriptLanguageBody)]
     pub language: Language,
     pub revision: u32,
     pub network_count: u32,
@@ -283,8 +339,7 @@ pub struct ScriptDetailBody {
     pub id: String,
     pub name: String,
     pub description: String,
-    /// `javascript`.
-    #[schema(value_type = String)]
+    #[schema(value_type = ScriptLanguageBody)]
     pub language: Language,
     pub code: String,
     /// SHA-256 esadecimale dei byte esatti di `code`.
@@ -340,8 +395,8 @@ pub struct NewScriptBody {
     pub name: String,
     /// Al più 500 caratteri.
     pub description: Option<String>,
-    /// `javascript` (predefinito).
-    pub language: Option<String>,
+    /// `javascript` (predefinito) o `python`; non si cambia dopo.
+    pub language: Option<ScriptLanguageBody>,
     /// 1 B - 64 KiB, senza NUL.
     pub code: String,
     pub network: Option<Vec<NetworkGrantBody>>,
@@ -351,7 +406,8 @@ pub struct NewScriptBody {
     pub exec: Option<Vec<ExecGrantBody>>,
 }
 
-/// Corpo della modifica: almeno un campo; le liste sono intere.
+/// Corpo della modifica: almeno un campo; le liste sono intere. Senza
+/// `language`: il linguaggio non si cambia (422 col messaggio dedicato).
 #[derive(ToSchema)]
 #[allow(dead_code)]
 pub struct ScriptPatchBody {
@@ -368,9 +424,9 @@ pub struct ScriptPatchBody {
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ScriptCheckBody {
-    /// `javascript` (predefinito).
+    /// `javascript` (predefinito) o `python`.
     #[serde(default)]
-    #[schema(value_type = Option<String>)]
+    #[schema(value_type = Option<ScriptLanguageBody>)]
     pub language: Language,
     pub code: String,
 }

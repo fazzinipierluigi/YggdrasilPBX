@@ -9812,6 +9812,7 @@ fn script_ops() -> Vec<Op> {
         },
         Op::ScriptCheck {
             code: SCRIPT_CODE.into(),
+            language: Default::default(),
         },
     ]
 }
@@ -9900,7 +9901,10 @@ async fn tui_scripts_rows() {
         "{message}"
     );
     let check = writer
-        .call(Op::ScriptCheck { code: bad.into() })
+        .call(Op::ScriptCheck {
+            code: bad.into(),
+            language: Default::default(),
+        })
         .await
         .unwrap();
     assert_eq!(check["ok"], false, "{check}");
@@ -9908,6 +9912,7 @@ async fn tui_scripts_rows() {
     let check = writer
         .call(Op::ScriptCheck {
             code: SCRIPT_CODE.into(),
+            language: Default::default(),
         })
         .await
         .unwrap();

@@ -291,6 +291,7 @@ async fn dialogue(child: &mut ScriptChild, paths: &[String]) -> Result<u8, &'sta
     let init = ServerMsg::Init(Init {
         v: PROTOCOL_VERSION,
         mode: Mode::Probe,
+        // Segnaposto: la sonda non ha codice né linguaggio, il campo non conta.
         language: Language::Javascript,
         code: paths.join("\n"),
         vars: BTreeMap::new(),

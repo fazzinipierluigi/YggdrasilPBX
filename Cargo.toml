@@ -186,6 +186,41 @@ split-debuginfo = "unpacked"
 [profile.dev.package."*"]
 debug = false
 
+# RustPython (muspell, Fase 5, pezzo 5, §11.1 della spec): in debug è molto lento
+# e abbassa il limite di ricorsione a 256, quindi test e prove userebbero un
+# interprete diverso da quello rilasciato. Ottimizzato anche in sviluppo.
+[profile.dev.package.rustpython-vm]
+opt-level = 2
+debug-assertions = false
+
+[profile.dev.package.rustpython-stdlib]
+opt-level = 2
+debug-assertions = false
+
+[profile.dev.package.rustpython-codegen]
+opt-level = 2
+debug-assertions = false
+
+[profile.dev.package.rustpython-compiler]
+opt-level = 2
+debug-assertions = false
+
+[profile.dev.package.rustpython-compiler-core]
+opt-level = 2
+debug-assertions = false
+
+[profile.dev.package.rustpython-sre_engine]
+opt-level = 2
+debug-assertions = false
+
+[profile.dev.package.rustpython-common]
+opt-level = 2
+debug-assertions = false
+
+[profile.dev.package.rustpython-derive-impl]
+opt-level = 2
+debug-assertions = false
+
 # Profilo del WASM della UI (lib-profile-release di cargo-leptos): dimensione
 # minima, il WASM è incluso nel binario.
 [profile.wasm-release]

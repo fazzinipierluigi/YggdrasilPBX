@@ -11,9 +11,10 @@
 //!   §16.5, P5, P11): ordine e regole in [`launch`].
 //!
 //! Ordine dell'isolamento (§10.2), uguale per `run`, `check` e `probe`: `prctl` e chiusura
-//! dei descrittori → lettura di `init` → `setrlimit` → Landlock
-//! `restrict_self` → runtime QuickJS → filtro seccomp → `ready` → solo dopo
-//! compilazione o esecuzione del codice. Landlock, seccomp, `rlimit` e `prctl`
+//! dei descrittori → lettura di `init` → (Python: tetto dell'allocatore) →
+//! `setrlimit` → Landlock `restrict_self` → runtime QuickJS o interprete
+//! Python con i moduli ammessi e la chiusura degli import ([`py`]) → filtro
+//! seccomp → `ready` → solo dopo compilazione o esecuzione del codice. Landlock, seccomp, `rlimit` e `prctl`
 //! vengono da `yggdrasil_sandbox::apply`: un solo profilo per tutto il
 //! progetto. Se uno dei passi fallisce lo script non gira (§31.1): nessuna
 //! opzione lo forza.
@@ -31,11 +32,15 @@
 //! `error` di tipo `exec_missing`, 127 se `execveat` fallisce dopo `ready`
 //! ([`launch::EXIT_EXEC_FAILED`]); se riesce, l'uscita è quella del programma.
 
+mod alloc;
+mod api;
 mod io;
 mod js;
 mod launch;
 mod lib_api;
 mod probe;
+mod py;
+mod py_api;
 
 use std::ffi::OsString;
 use std::time::Instant;
@@ -44,6 +49,11 @@ use yggdrasil_sandbox::apply;
 use yggdrasil_sandbox::proto::{
     ChildMsg, ErrorKind, Init, Language, Mode, PROTOCOL_VERSION, ProbeOpen, ServerMsg,
 };
+
+/// Allocatore del processo: senza tetto finché il modo Python non lo fissa
+/// (§11.5, [`alloc::set_cap`]).
+#[global_allocator]
+static ALLOC: alloc::CappedAlloc = alloc::CappedAlloc::new();
 
 pub const EXIT_OK: i32 = 0;
 pub const EXIT_USAGE: i32 = 2;
@@ -101,6 +111,14 @@ fn isolated(mode: Mode, attempt: Option<probe::Attempt>) -> i32 {
         Ok(init) => init,
         Err(code) => return code,
     };
+    let python = init.language == Language::Python && mode != Mode::Probe;
+    if python {
+        // Tetto dell'allocatore (§11.5): `heap_mb` MiB oltre i byte già vivi
+        // (buffer di `init`, stato del processo), così lo script ha davvero
+        // `heap_mb` MiB, interprete compreso. JavaScript non lo tocca.
+        let heap = (init.limits.heap_mb as usize).saturating_mul(1024 * 1024);
+        alloc::set_cap(alloc::live().saturating_add(heap));
+    }
     let started = Instant::now();
     if let Err(e) = apply::set_run_rlimits(timeout_s(init.deadline_ms)) {
         return fail_sandbox(&e.to_string());
@@ -111,6 +129,7 @@ fn isolated(mode: Mode, attempt: Option<probe::Attempt>) -> i32 {
     };
     match mode {
         Mode::Probe => probe::run(&init, abi, attempt),
+        _ if python => py::run(init, abi, started),
         _ => js::run(init, abi, started),
     }
 }
@@ -122,7 +141,6 @@ fn read_init(mode: Mode) -> Result<Init, i32> {
         Ok(ServerMsg::Init(init))
             if init.v == PROTOCOL_VERSION
                 && init.mode == mode
-                && init.language == Language::Javascript
                 && init.exec.is_some() == (mode == Mode::Exec)
                 && (mode != Mode::Exec || init.code.is_empty()) =>
         {
