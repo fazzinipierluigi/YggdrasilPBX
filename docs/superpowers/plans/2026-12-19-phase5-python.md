@@ -308,8 +308,8 @@
 
 ### Task 11: Suite completa, documenti, merge (da solo, ultimo)
 
-- [ ] **Step 1:** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh --all` in primo piano. Atteso: tutto verde, nessun test di `muspell`, di `ServerScripts` o di Python saltato.
-- [ ] **Step 2:** tarball ricostruito (`build-site.sh`, poi `build-release.sh`, entrambi con `YGGDRASIL_SIGNING_KEY`), giri completi di `packaging/install-test.sh` su debian-12 e poi alpine-3.22 (con la 16s se il kernel lo permette). Atteso: 0 FALLITO.
-- [ ] **Step 3:** revisione finale del branch (con il Review Focus, la §29 della spec, gli Invarianti e P1-P12) e ondata di correzioni.
-- [ ] **Step 4:** documenti: `docs/progress/STATE.md` (pezzo 5 chiuso, prossima azione pezzo 6), `docs/progress/JOURNAL.md` (voce «Fase 5, pezzo 5» con misure finali di dimensione e avvio, prove, Ruling P1-P12, scostamenti dalla spec, backlog della §31), `docs/roadmap.md` (pezzo 5 chiuso), `docs/mongodb.md` (`language` di `scripts` con `python`, `flow_runs.script.language`), documentazione d'installazione e d'uso (Python negli script: moduli ammessi, limiti, licenza PSF nel tarball); ADR-0008 «Pezzo 5» aggiornata con eventuali scostamenti.
-- [ ] **Step 5:** merge locale in `develop`, rimozione dei worktree e del branch.
+- [x] **Step 1:** `flock /home/gigi/Scrivania/Projects/YggdrasilPBX/target/tmp/test.lock packaging/dev/test.sh --all` in primo piano. Atteso: tutto verde, nessun test di `muspell`, di `ServerScripts` o di Python saltato.
+- [x] **Step 2:** tarball ricostruito (`build-site.sh`, poi `build-release.sh`, entrambi con `YGGDRASIL_SIGNING_KEY`), giri completi di `packaging/install-test.sh` su debian-12 e poi alpine-3.22 (con la 16s se il kernel lo permette). Atteso: 0 FALLITO.
+- [x] **Step 3:** revisione finale del branch (con il Review Focus, la §29 della spec, gli Invarianti e P1-P12) e ondata di correzioni.
+- [x] **Step 4:** documenti: `docs/progress/STATE.md` (pezzo 5 chiuso, prossima azione pezzo 6), `docs/progress/JOURNAL.md` (voce «Fase 5, pezzo 5» con misure finali di dimensione e avvio, prove, Ruling P1-P12, scostamenti dalla spec, backlog della §31), `docs/roadmap.md` (pezzo 5 chiuso), `docs/mongodb.md` (`language` di `scripts` con `python`, `flow_runs.script.language`), documentazione d'installazione e d'uso (Python negli script: moduli ammessi, limiti, licenza PSF nel tarball); ADR-0008 «Pezzo 5» aggiornata con eventuali scostamenti.
+- [x] **Step 5:** merge locale in `develop`, rimozione dei worktree e del branch.
