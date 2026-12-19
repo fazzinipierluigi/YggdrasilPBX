@@ -222,7 +222,7 @@ fn last_error(msgs: &[ChildMsg]) -> (ErrorKind, String, Option<u32>, Option<u32>
 
 /// Riga di codice Python che raggiunge `sys` per introspezione (§13.3: non è
 /// una barriera), attraverso i globali del cercatore dei moduli integrati.
-const REACH_SYS: &str = "[c for c in ().__class__.__base__.__subclasses__() if c.__name__ == \"BuiltinImporter\"][0].find_spec.__func__.__globals__[\"sys\"]";
+pub(crate) const REACH_SYS: &str = "[c for c in ().__class__.__base__.__subclasses__() if c.__name__ == \"BuiltinImporter\"][0].find_spec.__func__.__globals__[\"sys\"]";
 
 #[test]
 fn python_trivial_run() {
@@ -1074,7 +1074,7 @@ def natives_of(f):
         c.cell_contents
         for c in (f.__closure__ or ())
         if type(c.cell_contents).__name__ == "builtin_function_or_method"
-        and getattr(c.cell_contents, "__name__", None) in ("log", "http", "exec")
+        and getattr(c.cell_contents, "__name__", None) in ("log", "http", "exec", "db")
     ]
 "#;
 
@@ -1377,7 +1377,7 @@ def main(v):
         out.append("eseguito")
     except HttpError as e:
         out.append(e.code)
-    natives = (natives_of(log.info)[0], natives_of(http.request)[0], natives_of(exec.run)[0])
+    natives = (natives_of(log.info)[0], natives_of(http.request)[0], natives_of(exec.run)[0], natives_of(db.query)[0])
     sys = {REACH_SYS}
     fresh = {{}}
     sys.modules["_muspell_prelude"].install(natives, fresh)
@@ -1538,7 +1538,7 @@ fn python_natives_not_importable() {
         r#"{NATIVES_OF}
 def main(v):
     sys = {REACH_SYS}
-    natives = natives_of(log.info) + natives_of(log.warn) + natives_of(http.request) + natives_of(exec.run)
+    natives = natives_of(log.info) + natives_of(log.warn) + natives_of(http.request) + natives_of(exec.run) + natives_of(db.query)
     found = []
     for name, module in list(sys.modules.items()):
         values = getattr(module, "__dict__", None) or {{}}
@@ -1555,9 +1555,9 @@ def main(v):
     );
     let msgs = py_run(&code, &["nomi", "trovate", "moduli", "importabili"]);
     let v = result_vars(&msgs);
-    assert_eq!(v["nomi"], "log,log,http,exec", "{v:?}");
+    assert_eq!(v["nomi"], "log,log,http,exec,db", "{v:?}");
     assert_eq!(v["trovate"], "", "{v:?}");
-    assert_eq!(v["importabili"], "False,False,False,False", "{v:?}");
+    assert_eq!(v["importabili"], "False,False,False,False,False", "{v:?}");
 }
 
 #[test]

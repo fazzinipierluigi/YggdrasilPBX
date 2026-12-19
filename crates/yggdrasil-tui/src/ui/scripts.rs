@@ -109,10 +109,20 @@ pub fn parse_network(text: &str) -> Result<Vec<NetworkGrant>, String> {
                 ));
             }
         };
+        // Ogni schema che `network_line` scrive si rilegge com'è: una
+        // modifica non riscrive né rifiuta i permessi dei database.
         let scheme = match scheme.to_ascii_lowercase().as_str() {
             "https" => Scheme::Https,
             "http" => Scheme::Http,
-            _ => return Err(format!("Riga {index}: lo schema è https o http")),
+            "postgres" => Scheme::Postgres,
+            "mysql" => Scheme::Mysql,
+            "mssql" => Scheme::Mssql,
+            "mongodb" => Scheme::Mongodb,
+            _ => {
+                return Err(format!(
+                    "Riga {index}: lo schema è https, http, postgres, mysql, mssql o mongodb"
+                ));
+            }
         };
         let port = port
             .map(|port| {
@@ -1049,6 +1059,20 @@ mod tests {
         assert!(parse_network("ftp x").unwrap_err().starts_with("Riga 1"));
         assert!(parse_network("https x 99999").is_err());
         assert!(parse_network("https").is_err());
+        // Gli schemi dei database si rileggono com'erano (pezzo 6).
+        for scheme in [
+            Scheme::Postgres,
+            Scheme::Mysql,
+            Scheme::Mssql,
+            Scheme::Mongodb,
+        ] {
+            let grants = vec![NetworkGrant {
+                host: "db.example.com".to_string(),
+                scheme,
+                port: None,
+            }];
+            assert_eq!(parse_network(&format_network(&grants)).unwrap(), grants);
+        }
     }
 
     #[test]

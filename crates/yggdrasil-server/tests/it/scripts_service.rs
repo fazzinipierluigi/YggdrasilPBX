@@ -325,6 +325,44 @@ async fn syntax_error_has_line_and_column() {
     ));
 }
 
+/// Stato provvisorio fino al Task 4 del piano dei database: un permesso di
+/// rete con lo schema di un database non si salva ancora. Il Task 4 lo
+/// ammette con le regole della §13.1 e cambia questo test.
+#[tokio::test]
+async fn network_database_scheme_rejected_until_task_4() {
+    let sx = sfx(true).await;
+    for scheme in ["postgres", "mysql", "mssql", "mongodb"] {
+        let body = json!({"name": "rete_db", "code": CODE, "network": [
+            {"host": "crm.example.com", "scheme": "https"},
+            {"host": "db.example.com", "scheme": scheme}]});
+        let error = sx.create(input(body), false).await.unwrap_err();
+        let ServiceError::FieldRows { field, rows, .. } = error else {
+            panic!("atteso FieldRows per {scheme}");
+        };
+        assert_eq!(field, "network");
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0].path, "network.1.scheme");
+        assert!(
+            rows[0].message.contains("disponibile con il pezzo 6"),
+            "{rows:?}"
+        );
+    }
+    // Anche in modifica.
+    let ok = sx.create(simple("solo_https", CODE), false).await.unwrap();
+    assert!(matches!(
+        sx.update(
+            &ok.id,
+            json!({"network": [{"host": "db.example.com", "scheme": "postgres"}]}),
+            false
+        )
+        .await,
+        Err(ServiceError::FieldRows {
+            field: "network",
+            ..
+        })
+    ));
+}
+
 /// Fino al Task 4 del piano dei database una lista `databases` non vuota
 /// non si salva (422 su `databases`); quella vuota sì, e una modifica senza
 /// il campo lascia lo script com'è.

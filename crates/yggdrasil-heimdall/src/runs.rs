@@ -232,7 +232,9 @@ pub struct ScriptDbRecord {
     /// `delete`.
     pub op: String,
     /// Prima parola dell'SQL in maiuscolo (verbi di `batch` uniti da `+`), o
-    /// la collezione per MongoDB.
+    /// la collezione per MongoDB. Il `Debug` lo mostra (anche la collezione,
+    /// che `DbRequest` nasconde): è il riassunto dell'operazione, come nel
+    /// soggetto dell'audit, e non contiene dati delle righe.
     #[serde(default)]
     pub verb: String,
     /// 12 caratteri esadecimali dell'impronta del testo (o del filtro e della

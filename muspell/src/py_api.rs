@@ -1,9 +1,10 @@
 //! Native della libreria Python (§12.3, P5): `log(level, text)`,
-//! `http(json) -> json`, `exec(json) -> json`, tre funzioni Rust che chiudono
-//! sulla **stessa** [`Api`] di JavaScript (`crate::lib_api`): stessi conteggi
-//! (`max_http`, `max_exec`, righe e lunghezza dei `log`), stesso controllo
-//! della forma con `deny_unknown_fields`, stessa attesa sincrona della
-//! risposta con lo stesso `id`, quindi le stesse cornici.
+//! `http(json) -> json`, `exec(json) -> json`, `db(json) -> json`, quattro
+//! funzioni Rust che chiudono sulla **stessa** [`Api`] di JavaScript
+//! (`crate::lib_api`): stessi conteggi (`max_http`, `max_exec`, `max_db`,
+//! righe e lunghezza dei `log`), stesso controllo della forma con
+//! `deny_unknown_fields`, stessa attesa sincrona della risposta con lo
+//! stesso `id`, quindi le stesse cornici.
 //!
 //! Le native arrivano come tupla alla funzione `install(natives, g)` del
 //! prelude congelato, che le chiude nelle funzioni della libreria e non le
@@ -19,7 +20,7 @@ use rustpython_vm::{PyObjectRef, VirtualMachine};
 
 use crate::api::Api;
 
-/// Tupla `(log, http, exec)` delle native per `install`. Ogni testo arriva
+/// Tupla `(log, http, exec, db)` delle native per `install`. Ogni testo arriva
 /// come `str` (una sottoclasse vale); i surrogati isolati diventano U+FFFD
 /// prima di `Api`, che rifiuta comunque ogni JSON fuori forma.
 pub fn natives(vm: &VirtualMachine, api: Api) -> PyObjectRef {
@@ -34,10 +35,14 @@ pub fn natives(vm: &VirtualMachine, api: Api) -> PyObjectRef {
     let http = vm.new_function("http", move |request: PyStrRef| -> String {
         http_api.borrow_mut().http(&request.to_string_lossy())
     });
+    let exec_api = Rc::clone(&api);
     let exec = vm.new_function("exec", move |request: PyStrRef| -> String {
-        api.borrow_mut().exec(&request.to_string_lossy())
+        exec_api.borrow_mut().exec(&request.to_string_lossy())
+    });
+    let db = vm.new_function("db", move |request: PyStrRef| -> String {
+        api.borrow_mut().db(&request.to_string_lossy())
     });
     vm.ctx
-        .new_tuple(vec![log.into(), http.into(), exec.into()])
+        .new_tuple(vec![log.into(), http.into(), exec.into(), db.into()])
         .into()
 }

@@ -292,6 +292,17 @@ fn network_rows(network: &[NetworkGrant]) -> Vec<StepIssue> {
             rows.push(row(format!("network.{index}.port"), "porta non valida"));
             continue;
         }
+        // Fino al Task 4 del piano dei database: gli schemi dei database in
+        // `network` non si salvano finché non arrivano le regole della §13.1
+        // (host citati dai permessi di database, loopback ammesso solo dalla
+        // lista della piattaforma). Il Task 4 toglie questo rifiuto.
+        if grant.scheme.is_database() {
+            rows.push(row(
+                format!("network.{index}.scheme"),
+                "schemi dei database: disponibile con il pezzo 6",
+            ));
+            continue;
+        }
         if !seen.insert((grant.scheme, grant.host.clone(), effective_port(grant))) {
             rows.push(row(format!("network.{index}"), "permesso ripetuto"));
         }

@@ -78,15 +78,22 @@ pub enum ScriptOrigin {
 }
 
 impl ScriptOrigin {
-    /// L'origine del flusso `flow` nell'esecuzione `run_id`: `dynamic_route`
-    /// per gli instradamenti dinamici, `actuator` per ogni altro tipo.
+    /// L'origine del flusso `flow` nell'esecuzione `run_id`. Il `match` su
+    /// [`FlowKind`] è completo: un tipo nuovo (Fase 6) è un errore di
+    /// compilazione qui, non un'etichetta sbagliata nell'audit. Un `kind`
+    /// sconosciuto (solo da un documento corrotto) vale `actuator`.
+    ///
+    /// Il nome del flusso può contenere spazi: il soggetto dell'audit si
+    /// legge da destra (`run <id>` è sempre l'ultima coppia).
     pub fn from_flow(flow: &FlowRef, run_id: &ObjectId) -> ScriptOrigin {
         let name = flow.name.clone();
         let run_id = run_id.to_hex();
-        if flow.kind == FlowKind::DynamicRoute.as_str() {
-            ScriptOrigin::DynamicRoute { name, run_id }
-        } else {
-            ScriptOrigin::Actuator { name, run_id }
+        let kind = [FlowKind::Actuator, FlowKind::DynamicRoute]
+            .into_iter()
+            .find(|kind| kind.as_str() == flow.kind);
+        match kind {
+            Some(FlowKind::DynamicRoute) => ScriptOrigin::DynamicRoute { name, run_id },
+            Some(FlowKind::Actuator) | None => ScriptOrigin::Actuator { name, run_id },
         }
     }
 
