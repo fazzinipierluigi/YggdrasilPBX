@@ -9,6 +9,7 @@
 mod escape;
 mod exec;
 mod js;
+mod python;
 
 use std::collections::BTreeMap;
 use std::io::Write;

@@ -36,6 +36,8 @@ mod js;
 mod launch;
 mod lib_api;
 mod probe;
+#[expect(dead_code, reason = "usato dal modo Python del Task 4")]
+mod py;
 
 use std::ffi::OsString;
 use std::time::Instant;

@@ -17,8 +17,18 @@ yggdrasil-sandbox = { workspace = true, features = ["apply"] }
 libc = "0.2.189"
 serde = { workspace = true }
 serde_json = { workspace = true }
+# Python negli script (Fase 5, pezzo 5, docs/progress/tasks/2026-12-19-prova-python.md):
+# solo `compiler` e `importlib`, mai `host_env`, `threading`, `stdio`, `jit`,
+# `freeze-stdlib`, `encodings`, `ssl*`, `sqlite`; niente crate `rustpython` né
+# `rustpython-pylib` (la libreria congelata sta in `pylib/`). Il grafo di
+# RustPython nel `Cargo.lock` è allineato a quello pubblicato in `rustpython`
+# 0.6.0 (P1, `pylib/update.sh`): una risoluzione fresca non compila.
+rustpython-vm = { version = "=0.6.0", default-features = false, features = ["compiler", "importlib"] }
+rustpython-stdlib = { version = "=0.6.0", default-features = false, features = ["compiler"] }
 
 [dev-dependencies]
 yggdrasil-sandbox = { workspace = true }
 libc = "0.2.189"
 serde_json = { workspace = true }
+# Impronte della libreria congelata (`pylib_files_are_the_documented_ones`).
+sha2 = { workspace = true }
