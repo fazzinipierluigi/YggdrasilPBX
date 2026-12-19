@@ -119,6 +119,7 @@ mod roles_service;
 mod routing_rules;
 mod schedules;
 mod script_approvals_service;
+mod script_db_forms;
 mod script_exec;
 mod script_port;
 mod script_program;

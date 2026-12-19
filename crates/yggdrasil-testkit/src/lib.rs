@@ -17,6 +17,10 @@
 //! Senza pool (file `slots` assente) o con `YGG_TEST_MONGO=container` si torna
 //! a un container testcontainers per test.
 
+/// Database dei test degli script (PostgreSQL, MySQL, MariaDB, SQL Server,
+/// MongoDB in replica set): pool `packaging/dev/db-pool.sh`.
+pub mod db;
+
 /// Per i test che hanno bisogno di un container con una configurazione
 /// propria (per esempio MongoDB con autenticazione).
 pub use testcontainers_modules;

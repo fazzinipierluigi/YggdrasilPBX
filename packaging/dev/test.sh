@@ -9,6 +9,9 @@
 #
 # Cosa fa in più di nextest:
 # - avvia il pool MongoDB dei test se manca (packaging/dev/mongo-pool.sh);
+# - con --all avvia anche il pool dei database degli script
+#   (packaging/dev/db-pool.sh); con un filtro ogni test avvia da sé
+#   l'istanza del motore che usa (yggdrasil_testkit::db);
 # - rifiuta un giro senza filtro né crate, salvo `--all`: la suite completa si
 #   lancia una volta, a fine lavoro;
 # - limita la durata dell'intero giro (YGG_TEST_TIMEOUT secondi, predefinito
@@ -48,6 +51,9 @@ cargo build -p muspell --locked
 export YGGDRASIL_TEST_MUSPELL="${CARGO_TARGET_DIR:-$repo/target}/debug/muspell"
 
 "$here/mongo-pool.sh" start "${YGG_TEST_MONGO_POOL_SIZE:-8}" >/dev/null
+if [ "$all" -eq 1 ]; then
+    "$here/db-pool.sh" start >/dev/null
+fi
 
 limit=${YGG_TEST_TIMEOUT:-1800}
 # Nuova sessione: tutti i discendenti (cargo, nextest, binari di test, server

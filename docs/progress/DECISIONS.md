@@ -731,3 +731,48 @@
   CPython incorporato (estensioni C, libpython); filtro allargato a `nanosleep`, `clock_getres`,
   `getcwd`, `newfstatat` o `open`; interruzione con `SIGALRM` (nessun gancio sicuro in
   RustPython, thread vietati).
+
+### Pezzo 6 — Database negli script (addendum ad ADR-0008, 2026-12-19)
+
+- **Stato**: DECISA (2026-12-19, Fase 5, pezzo 6; decisioni dell'utente del 2026-12-19: lettura e
+  scrittura con audit, basta il tenant, reti private e locali chiuse salvo ammissione della
+  piattaforma; il resto sono scelte del progettista). Spec:
+  `docs/superpowers/specs/2026-12-19-phase5-db-design.md` (§9, Ruling 1-18 della §32); piano:
+  `docs/superpowers/plans/2026-12-19-phase5-db.md`; prova del Task 1:
+  `docs/progress/tasks/2026-12-19-prova-db.md`.
+- **Contesto**: la scomposizione chiede driver per quattro motori ai due linguaggi, con le
+  credenziali del portafoglio e un permesso di rete. ADR-0008 vieta la rete nel processo dello
+  script e la lettura dei segreti.
+- **Decisione**:
+  - **Driver nel server**: `tokio-postgres` (PostgreSQL), `mysql_async` (MySQL/MariaDB),
+    `tiberius` (SQL Server), `mongodb` già nel grafo (MongoDB). Lo script manda un messaggio
+    `db`, il server esegue e risponde; il processo dello script resta senza rete.
+  - **Versioni fissate dal Task 1** (`cargo info`, tutte senza le feature predefinite):
+    `tokio-postgres` 0.7.19 (nessuna feature: niente `runtime`, solo `connect_raw` e
+    `cancel_query_raw` su flussi nostri); `postgres-types` 0.2.15 (`with-serde_json-1`,
+    `with-uuid-1`, `with-jiff-0_2`); `mysql_async` 0.37.1 (`minimal-rust`, `rustls-tls`,
+    `tls12`; `mysql_common` 0.37.3); `tiberius` 0.13.0 (`tds73`, `rustls`); `mongodb` 3.9.1 con
+    `socks5-proxy` (`fast-socks5` 0.10.0). Un solo `rustls` (0.23.45) e un solo `tokio-rustls`
+    (0.26.5) nel grafo; niente native-tls, OpenSSL né zlib C; 20 crate nuovi nel grafo Linux,
+    tutti MIT, Apache-2.0 o BSL-1.0 in alternativa.
+  - **Connessione controllata**: ogni connessione verso il database passa per lo stesso
+    controllo degli indirizzi dei webhook e del passo HTTP (`classify`, `check_addresses`) e va
+    solo agli indirizzi controllati (nessuna seconda risoluzione del nome): flusso consegnato al
+    driver (PostgreSQL, SQL Server), indirizzo letterale con nome TLS imposto (MySQL), ponte
+    SOCKS5 locale per ogni connessione del driver MongoDB, membri del replica set compresi.
+  - **TLS obbligatorio verso gli indirizzi pubblici** con verifica del certificato e del nome;
+    in chiaro solo verso indirizzi interni o locali ammessi.
+  - **MongoDB del centralino sempre escluso**, anche quando la sua rete è ammessa.
+  - **Ammissione della piattaforma** per indirizzi interni, loopback e link-local, solo per i
+    database, con porte esplicite e tenant.
+  - **`query` in sola lettura** applicata dal motore; le scritture passano da `execute`, `batch`
+    e dalle scritture MongoDB, e ognuna è nell'audit **prima** di eseguirla.
+  - **Nessun pool fra corse**: al più una connessione per permesso, chiusa a fine corsa.
+- **Conseguenze**: i parser di quattro protocolli girano nel processo del server; il tarball
+  cresce (budget nella §28 della spec, misura nella prova del Task 1); `mongodb` attiva
+  `socks5-proxy`; il protocollo di `muspell` passa alla versione 2.
+- **Scartate**: driver in `muspell` o in un processo `muspell db` (§7, B: segreto in un figlio,
+  MongoDB senza flusso iniettabile, terzo profilo seccomp); rete diretta per lo script (§7, C);
+  `sqlx` per PostgreSQL e MySQL (§10.2: nessun modo di consegnargli il flusso né di separare
+  indirizzo e nome TLS); un permesso della piattaforma per ogni database (decisione 2 dell'utente);
+  transazioni interattive (§16.5).
