@@ -79,7 +79,7 @@ pub const PROBLEM_HOST_WITHOUT_NETWORK: &str = "host_without_network";
 const MAX_PAGE: u32 = 200;
 /// Caratteri della descrizione.
 const MAX_DESCRIPTION_CHARS: usize = 500;
-/// Byte di stderr di `muspell check` tenuti per il log di `debug`.
+/// Byte di stderr di `muspell check` letti per misurarli nel log.
 const STDERR_CAP: usize = 16 * 1024;
 /// Attesa dell'uscita di `muspell check` dopo l'esito.
 const EXIT_GRACE: Duration = Duration::from_millis(200);
@@ -543,12 +543,13 @@ async fn run_check(
     if matches!(checked, Checked::Broken)
         && let Ok(stderr) =
             tokio::time::timeout(EXIT_GRACE, child.read_stderr_capped(STDERR_CAP)).await
-        && !stderr.trim().is_empty()
+        && !stderr.is_empty()
     {
+        // Solo la misura, come per le corse: mai il testo.
         tracing::debug!(
             tenant = tenant.slug.as_str(),
-            "script: stderr di muspell check: {}",
-            stderr.trim()
+            stderr_bytes = stderr.len(),
+            "script: stderr di muspell check non registrato"
         );
     }
     checked

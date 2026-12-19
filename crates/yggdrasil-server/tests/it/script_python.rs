@@ -29,7 +29,7 @@ use futures::future::BoxFuture;
 use serde_json::{Value, json};
 use yggdrasil_heimdall::error::StepErrorCode;
 use yggdrasil_heimdall::limits::{PYTHON_MODULES, PYTHON_VERSION};
-use yggdrasil_heimdall::ports::SecretPort;
+use yggdrasil_heimdall::ports::{ScriptPort, ScriptRun, SecretPort};
 use yggdrasil_heimdall::scripts::Script;
 use yggdrasil_server::api_v1::openapi;
 use yggdrasil_server::services::scripts::{self, Language};
@@ -868,5 +868,81 @@ fn openapi_script_language_enum() {
     assert!(!text.contains("{python_version}"), "{text}");
     for module in PYTHON_MODULES {
         assert!(text.contains(&format!("`{module}`")), "{module}");
+    }
+}
+
+// ------------------------------------------------ stderr e variabili ----
+
+const VAR_MARK: &str = "VARIABILE-DELLA-CHIAMATA-7c1e93";
+
+/// Lo stderr di `muspell` dopo un fallimento: nel log solo la misura, mai
+/// il testo (lo script ci può scrivere le variabili della chiamata).
+async fn assert_stderr_not_logged(
+    port: &yggdrasil_server::flows::script_port::ServerScripts,
+    s: &Script,
+    logs: &crate::config_v1::LogCapture,
+) -> usize {
+    let request = ScriptRun {
+        script_id: s.id.to_hex(),
+        vars: [("caller.number".to_string(), VAR_MARK.to_string())].into(),
+        outputs: Vec::new(),
+        destinations: Vec::new(),
+    };
+    let failure = port.run(request, STEP).await.unwrap_err();
+    assert_eq!(failure.code, StepErrorCode::Script, "{:?}", failure.record);
+    assert!(
+        !serde_json::to_string(&failure.record)
+            .unwrap()
+            .contains(VAR_MARK)
+    );
+    let id = s.id.to_hex();
+    let text = logs.text();
+    assert!(!text.contains(VAR_MARK), "variabile nel log:\n{text}");
+    let line = text
+        .lines()
+        .find(|line| line.contains("stderr di muspell") && line.contains(&id))
+        .unwrap_or_else(|| panic!("nessuna riga dello stderr per {id}:\n{text}"));
+    let bytes: usize = line
+        .split("stderr_bytes=")
+        .nth(1)
+        .and_then(|rest| rest.split_whitespace().next())
+        .and_then(|n| n.parse().ok())
+        .unwrap_or_else(|| panic!("misura assente: {line}"));
+    bytes
+}
+
+/// §26.1 «Log»: uno script Python che scrive una variabile su stderr
+/// (eccezione in `__del__`, stampata da `sys.unraisablehook`) e poi
+/// fallisce non la porta nel log del server, nemmeno a `trace`.
+#[tokio::test]
+async fn python_stderr_with_vars_never_logged() {
+    let logs = crate::config_v1::capture_logs();
+    let data = data_dir();
+    let shared = probed(muspell(), data.path()).await;
+    let s = py(
+        "class Eco:\n    def __init__(self, v):\n        self.v = v\n    def __del__(self):\n        raise RuntimeError(self.v)\n\ndef main(vars):\n    e = Eco(vars[\"caller.number\"])\n    del e\n    raise ValueError(\"fine\")\n",
+        Vec::new(),
+        Vec::new(),
+    );
+    let bytes = assert_stderr_not_logged(&port(&shared, &s), &s, &logs).await;
+    assert!(bytes > 0, "lo script non ha scritto su stderr");
+}
+
+/// Lo stesso con un finto `muspell` che scrive la variabile su stderr ed
+/// esce senza esito, per JavaScript e per Python.
+#[tokio::test]
+async fn stderr_with_vars_never_logged_any_language() {
+    let logs = crate::config_v1::capture_logs();
+    let body = format!(
+        "/usr/bin/head -c 4 >/dev/null\n{}\necho 'avviso: {VAR_MARK}' >&2\nexit 1",
+        ready_frame()
+    );
+    let (_data, _bin, fake) = fake_shared(&body).await;
+    for s in [
+        script("function main(vars) {}", Vec::new(), Vec::new()),
+        py("def main(vars):\n    pass\n", Vec::new(), Vec::new()),
+    ] {
+        let bytes = assert_stderr_not_logged(&port(&fake, &s), &s, &logs).await;
+        assert_eq!(bytes, "avviso: ".len() + VAR_MARK.len() + 1);
     }
 }

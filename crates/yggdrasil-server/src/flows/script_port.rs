@@ -26,8 +26,8 @@
 //! Ogni via d'uscita uccide il gruppo: il tempo del passo qui, la caduta del
 //! futuro (tempo complessivo, riaggancio) e il panico del task con il `Drop`
 //! di [`ScriptChild`]. Nel log solo tenant, id e revisione dello script,
-//! esito, durata, numero di richieste e di `exec`; stderr di `muspell` a
-//! `debug`, mascherato, al più 16 KiB. Di un `exec` mai argomenti, `stdin`
+//! esito, durata, numero di richieste e di `exec`; di stderr di `muspell`
+//! solo la misura a `debug` (al più 16 KiB letti), mai il testo. Di un `exec` mai argomenti, `stdin`
 //! né uscite, né nel log né nel registro (solo i byte di `stdout`).
 //!
 //! Script Python (pezzo 5, spec `2026-12-19-phase5-python-design.md` §11.5,
@@ -78,7 +78,7 @@ use crate::webhooks::WebhooksShared;
 /// La corsa si ferma questo tempo prima della scadenza del passo, così il
 /// registro arriva al motore prima che il motore lasci cadere il futuro.
 const STOP_MARGIN: Duration = Duration::from_millis(100);
-/// Byte di stderr di `muspell` tenuti per il log di `debug`.
+/// Byte di stderr di `muspell` letti dopo un fallimento (P10 e misura).
 const STDERR_CAP: usize = 16 * 1024;
 /// Tempo massimo per leggere stderr dopo la fine del processo.
 const STDERR_WAIT: Duration = Duration::from_millis(200);
@@ -277,7 +277,7 @@ impl ServerScripts {
             Duration::from_millis(SCRIPT_EXIT_GRACE_MS)
                 .min(stop_at.saturating_duration_since(Instant::now()))
         };
-        // Lo stderr si legge una volta sola (P10 o log di `debug`).
+        // Lo stderr si legge una volta sola (P10 o misura nel log).
         let mut stderr: Option<String> = None;
         let result = match end {
             Err(_) => {
@@ -349,15 +349,18 @@ impl ServerScripts {
         if result.is_err() && stderr.is_none() {
             stderr = read_stderr(&mut child, stop_at).await;
         }
+        // Nel log solo l'esito e la misura: lo script sceglie cosa scrivere
+        // su stderr e ci può mettere le variabili della chiamata.
         if result.is_err()
             && let Some(stderr) = stderr
-            && !stderr.trim().is_empty()
+            && !stderr.is_empty()
         {
             tracing::debug!(
                 tenant = %self.tenant,
                 script = %request.script_id,
-                "script: stderr di muspell: {}",
-                mediator.mask(&stderr)
+                outcome = record.error.as_ref().map_or("", |error| error.kind.as_str()),
+                stderr_bytes = stderr.len(),
+                "script: stderr di muspell non registrato"
             );
         }
         result
