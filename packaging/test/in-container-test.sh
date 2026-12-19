@@ -1608,8 +1608,8 @@ check "muspell installato è identico a quello del tarball firmato" \
 check "current -> versions/$YGGDRASIL_VERSION" \
     test "$(readlink /var/lib/yggdrasil/current)" = "versions/$YGGDRASIL_VERSION"
 check "current è di yggdrasil" test "$(stat -c '%U:%G' /var/lib/yggdrasil/current)" = "yggdrasil:yggdrasil"
-check "nessun residuo di installazione (current.new, .yggdrasil.new, .muspell.new)" \
-    test -z "$(find /var/lib/yggdrasil -name 'current.new' -o -name '.yggdrasil.new' -o -name '.muspell.new')"
+check "nessun residuo di installazione (current.new, .yggdrasil.new, .muspell.new, .PSF-LICENSE.new)" \
+    test -z "$(find /var/lib/yggdrasil -name 'current.new' -o -name '.yggdrasil.new' -o -name '.muspell.new' -o -name '.PSF-LICENSE.new')"
 check "/var/lib/yggdrasil/asterisk yggdrasil:yggdrasil 750" owner_mode_is "$asterisk_data" "yggdrasil:yggdrasil 750"
 check "tutto sotto /var/lib/yggdrasil è yggdrasil:yggdrasil (root lì non crea nulla)" all_owned_by_service
 # I genitori delle directory su cui root agisce ancora sono di root e non

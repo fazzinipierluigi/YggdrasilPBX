@@ -52,15 +52,15 @@ YGGDRASIL_SIGNING_KEY=/percorso/chiave.priv packaging/build-release.sh
 Artefatti in `packaging/dist/` (git-ignored):
 
 - `yggdrasil-VERSIONE-linux-x86_64.tar.gz`: tarball firmato (firma ed25519 in coda al flusso
-  gzip). Contiene sei file: `VERSION`, `muspell` (l'esecutore isolato degli script, ADR-0008,
+  gzip). Contiene sette file: `VERSION`, `licenses/PSF-LICENSE` (licenza PSF della libreria Python incorporata in `muspell`, 0644), `muspell` (l'esecutore isolato degli script, ADR-0008,
   0755), `yggdrasil` (binario), `yggdrasil.service`, `yggdrasil.openrc` e
   `yggdrasil-openrc-launcher.sh`, con proprietario 0/0, ordine dei file e
   mtime fissi (`SOURCE_DATE_EPOCH`, altrimenti la data dell'ultimo commit) e gzip senza nome e
   data. Pesa circa 22,2 MB (22160285 byte nella build del 2026-10-24, con le pagine di
   gestione; 13,8 MB il 2026-10-16 con la sola UI di Fase 0), il binario circa 72,5 MB
   (72537744 byte; 38,9 MB il 2026-10-16, 27,7 MB prima della UI, che incorpora sito e font);
-  `muspell` pesa circa 2,4 MB (2424568 byte il 2026-12-18) e aggiunge al tarball circa 1 MB
-  compresso;
+  `muspell` pesa circa 33,7 MB (33734776 byte il 2026-12-19, con RustPython; budget 36 MiB) e
+  porta il tarball a circa 100,5 MB (100462705 byte);
 - `yggdrasil-sign-linux-x86_64` e `yggdrasil-sign-linux-x86_64.sha256`: lo strumento che
   `install.sh` usa per verificare la firma, con il suo SHA-256;
 - `tools/`: `yggdrasil-sign`, `yggdrasil-asterisk-config` e `yggdrasil-ari-ping`, statici, che

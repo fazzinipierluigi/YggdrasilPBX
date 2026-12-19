@@ -291,8 +291,8 @@
 
 - [ ] **Step 1: Ricognizione**: dove `build-release.sh` costruisce la lista di `tar` e dove `install.sh` verifica il contenuto del tarball; se una prova d'installazione conta i file.
 - [ ] **Step 2: Implementare**; `bash -n` sui tre script; `shellcheck` non installato, annotato.
-- [ ] **Step 3: Prova del budget**: build della release nel worktree B (archivio di Asterisk collegato, `target/site` copiato); dimensione di `muspell` e del tarball annotate nel log del task; prova negativa del controllo con una soglia temporanea abbassata a mano in una copia locale dello script (non nel commit), annotata.
-- [ ] **Step 4: Commit.** `build: budget di muspell e licenza PSF nel tarball`
+- [x] **Step 3: Prova del budget**: build della release nel worktree B (archivio di Asterisk collegato, `target/site` copiato); dimensione di `muspell` e del tarball annotate nel log del task; prova negativa del controllo con una soglia temporanea abbassata a mano in una copia locale dello script (non nel commit), annotata.
+- [x] **Step 4: Commit.** `build: budget di muspell e licenza PSF nel tarball`
 
 ### Task 10: Prova end-to-end f5e (A, dopo il Task 8)
 
