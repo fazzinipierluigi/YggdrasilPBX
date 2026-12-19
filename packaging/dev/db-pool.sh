@@ -48,13 +48,21 @@ IMAGE_mariadb=mariadb:11.4
 IMAGE_mssql=mcr.microsoft.com/mssql/server:2022-CU27-ubuntu-22.04
 IMAGE_mongo=mongo:5.0.6
 
-# Revisioni per motore (vedi sopra): PostgreSQL 2 con il TLS.
+# Revisioni per motore (vedi sopra): PostgreSQL 2 con il TLS; MySQL 3 con
+# il socket Unix in MYSQL_SOCKET (Task 8).
 REV_postgres=2
-REV_mysql=1
+REV_mysql=3
 REV_mariadb=1
 REV_mssql=1
 REV_mongo=1
 REV_LABEL=org.yggdrasil.test-db-rev
+
+# Socket Unix di MySQL (server e client del container, in /etc/my.cnf),
+# annunciato in @@socket: il test
+# mysql_never_uses_server_socket ascolta sullo stesso percorso dell'host e
+# controlla che il driver non lo segua mai. Deve coincidere con
+# MYSQL_SOCKET di crates/yggdrasil-server/tests/it/script_db_mysql.rs.
+MYSQL_SOCKET=/tmp/yggdrasil-test-db-mysql.sock
 
 PORT_postgres=27201
 PORT_mysql=27202
@@ -184,9 +192,9 @@ run_container() {
                 --tmpfs /var/lib/mysql:rw,size=1g --memory 1g \
                 -v "$POOL_DIR/tls:/tls:ro" \
                 -e MYSQL_ROOT_PASSWORD="$PASSWORD" \
-                "$image" --ssl-ca=/tls/ca.pem --ssl-cert=/tls/server.pem \
-                --ssl-key=/tls/server.key --innodb-buffer-pool-size=64M \
-                --max-connections=200 >/dev/null
+                -e YGG_MYSQL_SOCKET="$MYSQL_SOCKET" \
+                --entrypoint sh "$image" -c \
+                'sed -i "s#^socket=.*#socket=$YGG_MYSQL_SOCKET#" /etc/my.cnf && exec docker-entrypoint.sh mysqld --ssl-ca=/tls/ca.pem --ssl-cert=/tls/server.pem --ssl-key=/tls/server.key --innodb-buffer-pool-size=64M --max-connections=200' >/dev/null
             ;;
         mariadb)
             docker run "${common[@]}" -p "127.0.0.1:$port:3306" \

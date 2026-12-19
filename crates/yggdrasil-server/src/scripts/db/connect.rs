@@ -365,8 +365,9 @@ pub enum TlsPlan {
     /// - PostgreSQL: l'adattatore rustls (P9) verifica la catena con le
     ///   radici della piattaforma e accetta solo l'errore di nome
     ///   (`NotValidForName`);
-    /// - MySQL/MariaDB: `SslOpts::with_danger_skip_domain_validation(true)`
-    ///   con la verifica della catena attiva;
+    /// - MySQL/MariaDB: il salto del nome del driver non funziona con
+    ///   rustls 0.23.45; una sonda legge un nome dal certificato presentato
+    ///   e la connessione vera verifica catena e quel nome (`mysql.rs`);
     /// - SQL Server e MongoDB: le loro stringhe non producono mai
     ///   `TlsWant::VerifyCa` (§12.2); se un giorno lo facessero, il loro
     ///   adattatore usa `Verify` (più stretto, mai più largo).

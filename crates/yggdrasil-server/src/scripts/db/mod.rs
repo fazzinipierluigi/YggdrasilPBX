@@ -19,6 +19,7 @@
 
 pub mod audit;
 pub mod connect;
+pub(crate) mod mysql;
 pub mod own_mongo;
 pub(crate) mod pg;
 pub mod uri;
@@ -45,6 +46,7 @@ use zeroize::Zeroizing;
 
 use self::audit::{AuditTarget, AuditWrite, DbAuditSink};
 use self::connect::{ConnectCtx, DbCode, resolve_checked};
+use self::mysql::MyConn;
 use self::pg::PgConn;
 use self::uri::DbUri;
 use crate::scripts::mediate::Mediator;
@@ -150,12 +152,14 @@ impl fmt::Debug for DbRunContext {
 /// Server e MongoDB).
 pub(crate) enum Conn {
     Pg(PgConn),
+    My(MyConn),
 }
 
 impl Conn {
     fn close(&mut self) {
         match self {
             Conn::Pg(conn) => conn.close(),
+            Conn::My(conn) => conn.close(),
         }
     }
 }
@@ -564,8 +568,11 @@ impl DbMediator {
         if is_sql(req) == (engine == DbEngine::Mongodb) {
             return Err(DbCode::NotGranted.into());
         }
+        if engine == DbEngine::Mysql {
+            return self.perform_mysql(at, req, until, record).await;
+        }
         if engine != DbEngine::Postgres {
-            // MySQL/MariaDB, SQL Server e MongoDB arrivano con i Task 8-10.
+            // SQL Server e MongoDB arrivano con i Task 9-10.
             return Err(DbCode::NotGranted.into());
         }
         // Controllo delle transazioni rifiutato prima dell'apertura e
@@ -630,6 +637,85 @@ impl DbMediator {
                     .map(|s| (s.sql.as_str(), s.params.as_slice()))
                     .collect();
                 let affected = conn.batch(&list).await?;
+                record.affected = i64::try_from(affected.iter().sum::<u64>()).ok();
+                Ok(json!({ "affected": affected }))
+            }
+            _ => Err(DbCode::NotGranted.into()),
+        }
+    }
+
+    /// Un'operazione SQL su MySQL o MariaDB: apertura alla prima operazione
+    /// del permesso (o dopo una chiusura), contata; audit prima di ogni
+    /// scrittura.
+    async fn perform_mysql(
+        &mut self,
+        at: usize,
+        req: &DbRequest,
+        until: Instant,
+        record: &mut ScriptDbRecord,
+    ) -> Result<Value, DbFail> {
+        // Chiusa dopo una transazione rimasta aperta: si riapre, contata.
+        let open = matches!(&self.states[at].conn, Some(Conn::My(conn)) if conn.is_open());
+        if !open {
+            self.states[at].conn = None;
+            self.connects += 1;
+            if self.connects > MAX_SCRIPT_DB_CONNECTS {
+                return Err(DbCode::Limit.into());
+            }
+            let state = &self.states[at];
+            let (host, port) = state
+                .uri
+                .hosts
+                .first()
+                .cloned()
+                .ok_or(DbCode::InvalidSecret)?;
+            let target = resolve_checked(&host, port, &self.ctx.connect).await?;
+            let plan = target.tls_plan(state.uri.tls)?;
+            let conn = MyConn::open(&target, &state.uri, plan, &self.ctx.connect, until).await?;
+            self.states[at].conn = Some(Conn::My(conn));
+        }
+        let ctx = &self.ctx;
+        let state = &mut self.states[at];
+        let uri = &state.uri;
+        let Some(Conn::My(conn)) = state.conn.as_mut() else {
+            return Err(DbCode::Network.into());
+        };
+        match req {
+            DbRequest::Query {
+                sql,
+                params,
+                max_rows,
+            } => {
+                let max_rows = max_rows.map_or(DEFAULT_DB_ROWS, |n| n as usize);
+                let out = conn
+                    .query(sql, params, max_rows, MAX_DB_RESPONSE_BYTES, until)
+                    .await?;
+                record.rows = u32::try_from(out.rows.len()).ok();
+                record.truncated = out.truncated;
+                Ok(json!({
+                    "columns": out.columns,
+                    "rows": out.rows,
+                    "truncated": out.truncated,
+                }))
+            }
+            DbRequest::Execute { sql, params } => {
+                let (statement, converted) = conn.prepare(sql, params, until).await?;
+                write_audit(ctx, &state.name, uri, req.op(), record).await?;
+                self.writes += 1;
+                let affected = conn.execute(&statement, converted).await?;
+                record.affected = i64::try_from(affected).ok();
+                Ok(json!({ "affected": affected }))
+            }
+            DbRequest::Batch { statements } => {
+                let list: Vec<(&str, &[Value])> = statements
+                    .iter()
+                    .map(|s| (s.sql.as_str(), s.params.as_slice()))
+                    .collect();
+                // Controllo delle transazioni rifiutato prima dell'audit.
+                mysql::check_batch(&list)?;
+                write_audit(ctx, &state.name, uri, req.op(), record).await?;
+                self.writes += 1;
+                let affected = conn.batch(&list, until).await?;
                 record.affected = i64::try_from(affected.iter().sum::<u64>()).ok();
                 Ok(json!({ "affected": affected }))
             }
