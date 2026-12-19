@@ -269,6 +269,13 @@ pub enum DenyCond {
     /// `ioctl`, `fcntl`: secondo argomento (richiesta o comando, `unsigned
     /// int` nel kernel) uguale a uno dei valori (una regola `Eq` per valore).
     CmdIn(&'static [u32]),
+    /// `open`, `openat`: l'argomento dei flag indicato apre in sola lettura
+    /// con `O_TRUNC` (`flags & (O_ACCMODE | O_TRUNC) == O_TRUNC`). Il kernel
+    /// tronca chiedendo solo il permesso DAC di scrittura, che l'uid del
+    /// servizio ha sui propri file, mentre Landlock sotto l'ABI 3 controlla
+    /// solo `ReadFile`. Le aperture in scrittura le decide Landlock
+    /// (`/dev/null` soltanto, dove `O_TRUNC` non ha effetto).
+    ReadOnlyTrunc(u8),
 }
 
 /// Una chiamata negata dal profilo `exec`, con il motivo.
@@ -295,7 +302,7 @@ const fn deny(name: &'static str, nr: i64, cond: DenyCond, why: &'static str) ->
 /// 32 bit), `FS_IOC_FSSETXATTR`, `FS_IOC_SETVERSION`, `FS_IOC_ENABLE_VERITY`
 /// (rende il file immutabile per sempre), `FS_IOC_SET_ENCRYPTION_POLICY`;
 /// poi `FIOSETOWN` e `SIOCSPGRP`, proprietario di SIGIO come in
-/// [`EXEC_FCNTL_DENIED`].
+/// [`EXEC_FCNTL_DENIED`]; `EXT4_IOC_SETVERSION`.
 pub const EXEC_IOCTL_DENIED: &[u32] = &[
     FS_IOC_SETFLAGS,
     FS_IOC32_SETFLAGS,
@@ -305,6 +312,7 @@ pub const EXEC_IOCTL_DENIED: &[u32] = &[
     FS_IOC_SET_ENCRYPTION_POLICY,
     FIOSETOWN,
     SIOCSPGRP,
+    EXT4_IOC_SETVERSION,
 ];
 
 /// Comandi `fcntl` negati: proprietario e segnale di SIGIO (`F_SETOWN`,
@@ -333,6 +341,8 @@ const FS_IOC_SETFLAGS: u32 = 0x4008_6602;
 const FS_IOC32_SETFLAGS: u32 = 0x4004_6602;
 /// `_IOW('X', 32, struct fsxattr)` (28 byte).
 const FS_IOC_FSSETXATTR: u32 = 0x401c_5820;
+/// `_IOW('f', 4, long)`: come `FS_IOC_SETVERSION`, numero proprio di ext4.
+const EXT4_IOC_SETVERSION: u32 = 0x4008_6604;
 /// `_IOW('v', 2, long)`.
 const FS_IOC_SETVERSION: u32 = 0x4008_7602;
 /// `_IOW('f', 133, struct fsverity_enable_arg)` (128 byte).
@@ -854,12 +864,26 @@ pub const EXEC_DENIED: &[DenyRule] = &[
         DenyCond::CmdIn(EXEC_FCNTL_DENIED),
         "nessun proprietario né segnale SIGIO: aggirerebbe le regole di kill verso il server",
     ),
+    deny(
+        "open",
+        libc::SYS_open,
+        DenyCond::ReadOnlyTrunc(1),
+        "nessun troncamento da un'apertura in lettura: Landlock sotto l'ABI 3 vede solo ReadFile",
+    ),
+    deny(
+        "openat",
+        libc::SYS_openat,
+        DenyCond::ReadOnlyTrunc(2),
+        "nessun troncamento da un'apertura in lettura: Landlock sotto l'ABI 3 vede solo ReadFile",
+    ),
 ];
 
 /// Secondo filtro del profilo `exec`: chiamate che ricevono `ENOSYS`, così
 /// la libc ripiega sulla variante controllata (`clone3` → `clone`, i cui
-/// flag il filtro sa leggere; quelli di `clone3` stanno in memoria).
-pub const EXEC_ENOSYS: &[(&str, i64)] = &[("clone3", libc::SYS_clone3)];
+/// flag il filtro sa leggere; quelli di `clone3` stanno in memoria;
+/// `openat2` → `openat`, per lo stesso motivo con `O_TRUNC`).
+pub const EXEC_ENOSYS: &[(&str, i64)] =
+    &[("clone3", libc::SYS_clone3), ("openat2", libc::SYS_openat2)];
 
 /// Diritti di una regola Landlock del profilo `exec`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1186,6 +1210,8 @@ mod tests {
             ("ftruncate", libc::SYS_ftruncate, Always),
             ("ioctl", libc::SYS_ioctl, CmdIn(EXEC_IOCTL_DENIED)),
             ("fcntl", libc::SYS_fcntl, CmdIn(EXEC_FCNTL_DENIED)),
+            ("open", libc::SYS_open, ReadOnlyTrunc(1)),
+            ("openat", libc::SYS_openat, ReadOnlyTrunc(2)),
         ];
         // Segnali via SIGIO: proprietario e segnale di un descrittore.
         assert_eq!(EXEC_FCNTL_DENIED, &[libc::F_SETOWN as u32, 15, 10]);
@@ -1204,7 +1230,8 @@ mod tests {
                 0x4080_6685,
                 0x800c_6613,
                 0x8901,
-                0x8902
+                0x8902,
+                0x4008_6604
             ]
         );
         let actual: Vec<(&str, i64, DenyCond)> =
@@ -1217,7 +1244,10 @@ mod tests {
         nrs.sort_unstable();
         nrs.dedup();
         assert_eq!(nrs.len(), EXEC_DENIED.len(), "chiamata ripetuta");
-        assert_eq!(EXEC_ENOSYS, &[("clone3", libc::SYS_clone3)]);
+        assert_eq!(
+            EXEC_ENOSYS,
+            &[("clone3", libc::SYS_clone3), ("openat2", libc::SYS_openat2)]
+        );
         // `clone3` non è nel primo filtro: lì `EPERM` vincerebbe su `ENOSYS`
         // e la libc non ripiegherebbe su `clone`.
         assert!(!EXEC_DENIED.iter().any(|r| r.nr == libc::SYS_clone3));
@@ -1246,7 +1276,6 @@ mod tests {
             ("execveat", libc::SYS_execveat),
             ("read", libc::SYS_read),
             ("write", libc::SYS_write),
-            ("openat", libc::SYS_openat),
             ("wait4", libc::SYS_wait4),
             ("sendto", libc::SYS_sendto),
             ("recvfrom", libc::SYS_recvfrom),
@@ -1257,6 +1286,14 @@ mod tests {
                 "{name} negata"
             );
             assert!(!EXEC_ENOSYS.iter().any(|(_, n)| *n == nr), "{name} ENOSYS");
+        }
+        // `open` e `openat` negate solo in sola lettura con `O_TRUNC`.
+        for nr in [libc::SYS_open, libc::SYS_openat] {
+            let rule = EXEC_DENIED.iter().find(|r| r.nr == nr);
+            assert!(
+                matches!(rule.map(|r| r.cond), Some(DenyCond::ReadOnlyTrunc(_))),
+                "{nr}"
+            );
         }
         // `clone` senza flag `CLONE_NEW*` (fork della shell) resta ammessa.
         let clone = EXEC_DENIED.iter().find(|r| r.nr == libc::SYS_clone);

@@ -531,6 +531,14 @@ fn deny_matchers(rule: &DenyRule, own_pid: u64) -> Result<Vec<SeccompRule>, Appl
             .iter()
             .map(|cmd| seccomp_rule(vec![cond(1, SeccompCmpOp::Eq, u64::from(*cmd))?]))
             .collect::<Result<_, _>>()?,
+        DenyCond::ReadOnlyTrunc(arg) => {
+            let mask = (libc::O_ACCMODE | libc::O_TRUNC) as u32;
+            vec![seccomp_rule(vec![cond(
+                arg,
+                SeccompCmpOp::MaskedEq(u64::from(mask)),
+                u64::from(libc::O_TRUNC as u32),
+            )?])?]
+        }
         DenyCond::NotOwnProcess(which) => vec![
             seccomp_rule(vec![cond(0, SeccompCmpOp::Ne, u64::from(which))?])?,
             seccomp_rule(vec![cond(1, SeccompCmpOp::Ne, 0)?])?,
@@ -1532,6 +1540,95 @@ mod tests {
         for (name, call, expected) in cases {
             assert!(exec_outcome(nothing, sys(call), expected), "{name}");
         }
+    }
+
+    /// Secondo giro: `O_RDONLY|O_TRUNC` tronca un file che l'uid può
+    /// scrivere, e Landlock sotto l'ABI 3 controlla solo `ReadFile`.
+    /// `openat2` (flag in memoria) dà `ENOSYS` e la libc ripiega su `openat`.
+    #[test]
+    fn exec_denies_read_only_truncating_open() {
+        let base = std::env::temp_dir().join(format!("exec-trunc-{}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+        let file = base.join("bersaglio");
+        std::fs::write(&file, b"contenuto").unwrap();
+        let path = std::ffi::CString::new(file.to_string_lossy().into_owned()).unwrap();
+        let p = path.as_ptr();
+        let ok_fd = |rc: i64| if rc >= 0 { 0 } else { rc };
+        type Boxed<'a> = Box<dyn FnOnce() -> i64 + 'a>;
+        // SAFETY (per tutti i blocchi sotto): puntatori validi per tutto il
+        // test; le chiamate negate non hanno effetto.
+        let cases: Vec<(&str, Boxed, (i64, i32))> = vec![
+            (
+                "open(O_RDONLY|O_TRUNC)",
+                Box::new(|| unsafe {
+                    libc::syscall(libc::SYS_open, p, libc::O_RDONLY | libc::O_TRUNC)
+                }),
+                EPERM,
+            ),
+            (
+                "openat(O_RDONLY|O_TRUNC|O_CLOEXEC)",
+                Box::new(|| unsafe {
+                    libc::syscall(
+                        libc::SYS_openat,
+                        libc::AT_FDCWD,
+                        p,
+                        libc::O_RDONLY | libc::O_TRUNC | libc::O_CLOEXEC,
+                    )
+                }),
+                EPERM,
+            ),
+            (
+                "openat2",
+                Box::new(|| unsafe {
+                    let how = [0u64; 3];
+                    libc::syscall(libc::SYS_openat2, libc::AT_FDCWD, p, how.as_ptr(), 24)
+                }),
+                (-1, libc::ENOSYS),
+            ),
+            (
+                "open(O_RDONLY)",
+                Box::new(move || {
+                    ok_fd(unsafe { libc::syscall(libc::SYS_open, p, libc::O_RDONLY) })
+                }),
+                OK,
+            ),
+            (
+                "openat(O_RDONLY)",
+                Box::new(move || {
+                    ok_fd(unsafe {
+                        libc::syscall(libc::SYS_openat, libc::AT_FDCWD, p, libc::O_RDONLY)
+                    })
+                }),
+                OK,
+            ),
+            // `2>/dev/null` delle shell: O_WRONLY|O_CREAT|O_TRUNC resta
+            // ammessa (la scrittura la decide Landlock).
+            (
+                "openat(/dev/null, O_WRONLY|O_CREAT|O_TRUNC)",
+                Box::new(move || {
+                    ok_fd(unsafe {
+                        libc::syscall(
+                            libc::SYS_openat,
+                            libc::AT_FDCWD,
+                            c"/dev/null".as_ptr(),
+                            libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC,
+                            0o666,
+                        )
+                    })
+                }),
+                OK,
+            ),
+        ];
+        let mut failed = Vec::new();
+        for (name, call, expected) in cases {
+            if !exec_outcome(nothing, sys(call), expected) {
+                failed.push(name);
+            }
+        }
+        let len = std::fs::metadata(&file).unwrap().len();
+        let _ = std::fs::remove_dir_all(&base);
+        assert_eq!(failed, Vec::<&str>::new());
+        assert_eq!(len, 9, "file troncato");
     }
 
     /// `fork` e `wait4` (una shell che lancia un comando) restano ammesse.

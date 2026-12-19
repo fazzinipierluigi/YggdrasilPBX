@@ -641,7 +641,15 @@
   `F_SETSIG` e `ioctl` con `FIOSETOWN` o `SIOCSPGRP` → `EPERM`. Con un proprietario il kernel
   manda il segnale scelto (anche SIGKILL o SIGSTOP) al pid o al gruppo indicato, con il permesso
   dell'uid del servizio, senza passare da `kill`; Landlock lo media solo dall'ABI 6. `F_SETLEASE`
-  e `F_NOTIFY` restano ammessi: il segnale va a chi li ha chiesti, mai ad altri. `pidfd_getfd` entra
+  e `F_NOTIFY` restano ammessi: il segnale va a chi li ha chiesti, mai ad altri.
+- **Troncamento all'apertura (revisione finale, secondo giro)**: `open` e `openat` → `EPERM` se
+  aprono in sola lettura con `O_TRUNC` (`flags & (O_ACCMODE|O_TRUNC) == O_TRUNC`, `MaskedEq` sui
+  32 bit bassi): il kernel tronca chiedendo solo il permesso DAC di scrittura, che l'uid del
+  servizio ha sui propri file, e Landlock sotto l'ABI 3 vede solo `ReadFile`. Le aperture in
+  scrittura con `O_TRUNC` restano (le decide Landlock: solo `/dev/null`, dove `O_TRUNC` non ha
+  effetto; `2>/dev/null` delle shell funziona). `openat2`, che porta i flag in memoria, riceve
+  `ENOSYS` nel secondo filtro come `clone3`, e la libc ripiega su `openat`. `ioctl` nega anche
+  `EXT4_IOC_SETVERSION`. `pidfd_getfd` entra
   nell'elenco perché, con lo stesso utente, ruberebbe i descrittori del server. Costo noto: un
   programma che manda segnali ai propri figli per pid riceve `EPERM`.
 - **Landlock `exec`**: `Execute`+`ReadFile` solo per programma, interprete `#!` e caricatore
