@@ -419,6 +419,9 @@ pub struct ScriptSummary {
     pub network_count: u32,
     pub credential_count: u32,
     pub exec_count: u32,
+    /// Permessi di database (pezzo 6).
+    #[serde(default)]
+    pub database_count: u32,
     /// Lo stato peggiore fra le richieste `exec`, se ce ne sono.
     pub exec_status: Option<GrantStatus>,
     /// Attuatori e instradamenti che lo usano.
@@ -441,10 +444,14 @@ pub struct ScriptDetail {
     pub network: Vec<NetworkGrant>,
     pub credentials: Vec<CredentialGrant>,
     pub exec: Vec<ExecGrantView>,
+    /// Permessi di database (pezzo 6).
+    #[serde(default)]
+    pub databases: Vec<DatabaseGrant>,
     /// `actuator <numero> <nome>`, `dynamic_route <nome>`.
     pub used_by: Vec<String>,
     /// `sandbox_unavailable`, `not_checked`, `secret_missing:<nome>`,
-    /// `host_without_network:<nome>`.
+    /// `host_without_network:<nome>`, `db_secret_missing:<nome>`,
+    /// `db_secret_invalid:<nome>`, `db_host_not_granted:<nome>`.
     pub problems: Vec<String>,
     pub created_at: Option<Timestamp>,
     pub updated_at: Option<Timestamp>,
@@ -791,6 +798,7 @@ mod tests {
                 status: GrantStatus::Pending,
                 note: None,
             }],
+            databases: parsed.databases.clone(),
             used_by: vec!["actuator 600 cancello".into()],
             problems: vec!["sandbox_unavailable".into()],
             created_at: None,

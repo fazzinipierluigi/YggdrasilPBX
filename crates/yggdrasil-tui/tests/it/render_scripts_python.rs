@@ -57,6 +57,7 @@ fn row(language: Language) -> ScriptRow {
         network_count: 0,
         credential_count: 0,
         exec_count: 0,
+        database_count: 0,
         used_by_count: 0,
     }
 }
@@ -73,6 +74,7 @@ fn detail(language: Language, code: &str) -> ScriptDetail {
         network: Vec::new(),
         credentials: Vec::new(),
         exec: Vec::new(),
+        databases: Vec::new(),
         used_by: Vec::new(),
         problems: Vec::new(),
         created_at: None,
@@ -385,6 +387,7 @@ fn tui_run_detail_shows_language() {
         http: Vec::new(),
         logs: None,
         error: None,
+        db: Vec::new(),
     });
     app.on_reply(
         Purpose::Actuator(*call),

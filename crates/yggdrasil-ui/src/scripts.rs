@@ -10,7 +10,7 @@
 
 use yggdrasil_wire::destination::Destination;
 use yggdrasil_wire::flow::{DEFAULT_SCRIPT_TIMEOUT_S, ScriptDestination, ScriptStep, Step};
-use yggdrasil_wire::scripts::Language;
+use yggdrasil_wire::scripts::{Language, Scheme};
 
 // ------------------------------------------------------------ titoli ----
 
@@ -90,6 +90,11 @@ pub fn credentials_badge(count: u32) -> String {
 /// `Badge` dei programmi (pezzo 4b).
 pub fn programs_badge(count: u32) -> String {
     format!("Programmi {count}")
+}
+
+/// `Badge` dei permessi di database (pezzo 6).
+pub fn databases_badge(count: u32) -> String {
+    format!("Database {count}")
 }
 
 /// `Badge` di chi usa lo script.
@@ -280,12 +285,42 @@ pub const FIELD_SCHEME: &str = "Schema";
 pub const FIELD_HOST: &str = "Host";
 pub const FIELD_HOST_HINT: &str = "Nome DNS in minuscolo o indirizzo IP.";
 pub const FIELD_PORT: &str = "Porta";
-pub const FIELD_PORT_HINT: &str = "Vuota: 443 per https, 80 per http.";
+pub const FIELD_PORT_HINT: &str = "Vuota: 443 per https, 80 per http, 5432 per PostgreSQL, 3306 per MySQL/MariaDB, 1433 per SQL Server, 27017 per MongoDB.";
+/// Schemi della rete: valore del JSON ed etichetta. I quattro motori di
+/// database (pezzo 6) valgono solo per i permessi di database; MariaDB usa
+/// `mysql`.
+pub const SCHEMES: [(&str, &str); 6] = [
+    ("https", "https"),
+    ("http", "http"),
+    ("postgres", "PostgreSQL"),
+    ("mysql", "MySQL/MariaDB"),
+    ("mssql", "SQL Server"),
+    ("mongodb", "MongoDB"),
+];
+
+/// La porta proposta per uno schema (segnaposto del campo «Porta»).
+pub fn scheme_port(scheme: Scheme) -> String {
+    scheme.default_port().to_string()
+}
+
+/// Il nome di un motore di database (`postgres`, `mysql`, `mssql`,
+/// `mongodb`) come lo legge chi usa il pannello; un altro resta com'è.
+pub fn engine_name(engine: &str) -> String {
+    match engine {
+        "postgres" => "PostgreSQL",
+        "mysql" => "MySQL/MariaDB",
+        "mssql" => "SQL Server",
+        "mongodb" => "MongoDB",
+        other => return other.to_string(),
+    }
+    .to_string()
+}
 pub const ADD_HOST: &str = "Aggiungi host";
 pub const REMOVE_ROW: &str = "Togli";
 pub const NO_HOSTS: &str = "Nessun host: lo script non raggiunge la rete.";
-/// Un host citato da una credenziale, senza `Vault: Scrittura`.
-pub const HOST_LOCKED: &str = "citato da una credenziale";
+/// Un host citato da una credenziale o da un database, senza `Vault:
+/// Scrittura`.
+pub const HOST_LOCKED: &str = "citato da una credenziale o da un database";
 
 pub const CREDENTIALS_TITLE: &str = "Credenziali";
 pub const CREDENTIALS_DESCRIPTION: &str = "Segreti del portafoglio che lo script usa per nome in http.request: il valore va solo nelle richieste verso gli host scelti e lo script non lo legge mai.";
@@ -308,6 +343,32 @@ pub const MODES: [(&str, &str); 4] = [
     ("header", "Intestazione"),
     ("query", "Parametro dell'URL"),
 ];
+
+// Database (pezzo 6, spec dei database §13.2, §26).
+pub const DATABASES_TITLE: &str = "Database";
+pub const DATABASES_DESCRIPTION: &str = "Database che lo script usa per nome con la libreria db. La stringa di connessione è un segreto del portafoglio di tipo Database: lo script non la legge mai. Ogni host della stringa deve stare fra gli host scelti, e nella rete con lo schema del suo motore.";
+pub const FIELD_DATABASE_NAME: &str = "Nome nello script";
+pub const FIELD_DATABASE_NAME_HINT: &str = "Il primo argomento di db.query, db.find e delle altre funzioni: lettere ASCII, cifre e _, unico fra i database dello script.";
+pub const FIELD_DATABASE_SECRET: &str = "Stringa di connessione del portafoglio";
+pub const FIELD_DATABASE_SECRET_ID: &str = "Identificatore del segreto";
+pub const CHOOSE_DATABASE_SECRET: &str = "Scegli un segreto di tipo Database";
+pub const NO_DATABASE_SECRETS: &str =
+    "Il portafoglio non ha segreti di tipo Database: crealo prima fra le credenziali.";
+pub const FIELD_DATABASE_HOSTS: &str = "Host del database";
+pub const NO_DATABASE_NETWORK: &str = "Aggiungi prima nella rete un host con lo schema del database (PostgreSQL, MySQL/MariaDB, SQL Server o MongoDB).";
+pub const ADD_DATABASE: &str = "Aggiungi database";
+pub const NO_DATABASES: &str = "Nessun database.";
+/// Il consiglio per MongoDB (§13.4).
+pub const REPLICA_SET_HINT: &str = "MongoDB con un replica set: elenca tutti i membri del replica set, nella rete e fra gli host. Un membro non elencato non si raggiunge.";
+pub const DATABASES_LIMITS_HINT: &str = "Al più 4 database per script e 10 host per database. Usa un utente del database con i soli permessi che servono: il centralino non sostituisce i permessi del database.";
+/// I database senza `Vault: Scrittura` (§13.3).
+pub const DATABASES_READ_ONLY: &str = "Per cambiare i database, o lo schema, l'host e la porta degli host che citano, serve il permesso «Credenziali: Scrittura»: qui si possono solo guardare.";
+pub const DATABASE_PROBLEMS_TITLE: &str = "Database da controllare";
+
+/// Un permesso di database in sola lettura: nome, segreto e host.
+pub fn database_text(name: &str, secret: &str, hosts: &[String]) -> String {
+    format!("{name}: segreto {secret}, host {}", hosts.join(", "))
+}
 
 pub const PROGRAMS_TITLE: &str = "Programmi";
 pub const PROGRAMS_DESCRIPTION: &str = "Programmi che lo script può lanciare con exec.run. Ogni richiesta aspetta l'approvazione della piattaforma e vale solo con questo codice e questi argomenti: se li cambi, torna in attesa.";
@@ -357,6 +418,79 @@ pub const EXEC_LIBRARY: [&str; 4] = [
     "Una regola «Espressione» deve coincidere con tutto l'argomento: a|b vale come (a|b). \\d ammette anche le cifre non latine: per sole cifre latine usa [0-9].",
     "stdin al più 16 KiB; stdout e stderr si troncano (truncated) e tornano solo allo script.",
 ];
+/// Titolo della parte `db` del riquadro della libreria (pezzo 6, §16).
+pub const DB_LIBRARY_TITLE: &str = "Database (db)";
+
+/// La libreria `db` di JavaScript in breve (§16.2, §16.3, §20.1).
+pub const DB_LIBRARY: [&str; 5] = [
+    "db.query(nome, sql, params, { max_rows, timeout_ms }): lettura; restituisce { columns: [{ name, type }], rows: [{ colonna: valore }], truncated }. max_rows vale 100 se manca, al più 1000.",
+    "db.execute(nome, sql, params, { timeout_ms }) restituisce { affected }; db.batch(nome, [{ sql, params }], { timeout_ms }) esegue fino a 16 enunciati in una transazione e restituisce { affected: [n, …] }.",
+    "MongoDB: db.find(nome, collezione, filtro, { projection, sort, skip, limit, timeout_ms }), db.count(nome, collezione, filtro), db.insert(nome, collezione, documenti), db.update(nome, collezione, filtro, modifica, { many, upsert }), db.delete(nome, collezione, filtro, { many }); filtri e documenti in Extended JSON.",
+    "nome: il nome di un permesso di database; la stringa di connessione non è mai leggibile dallo script.",
+    "DbError.code: not_granted, invalid_request, limit, timeout, blocked, insecure, tls, network, auth, read_only, database, unsupported_type, too_large, secret_unavailable, invalid_secret, audit; DbError.index dice l'enunciato fallito di db.batch.",
+];
+
+/// La libreria `db` di Python in breve (§16.2-§16.4).
+pub const PYTHON_DB_LIBRARY: [&str; 5] = [
+    "db.query(nome, sql, params=None, *, max_rows=None, timeout_ms=None): lettura; restituisce un oggetto di sola lettura con columns, rows (dict) e truncated. max_rows vale 100 se manca, al più 1000.",
+    "db.execute(nome, sql, params=None, *, timeout_ms=None) restituisce affected; db.batch(nome, statements, *, timeout_ms=None) esegue fino a 16 enunciati in una transazione.",
+    "MongoDB: db.find(nome, collezione, filtro, projection=None, sort=None, skip=None, limit=None, timeout_ms=None), db.count, db.insert, db.update(nome, collezione, filtro, modifica, many=False, upsert=False), db.delete(nome, collezione, filtro, many=False); le opzioni sono argomenti per nome, filtri e documenti in Extended JSON.",
+    "nome: il nome di un permesso di database; la stringa di connessione non è mai leggibile dallo script.",
+    "DbError.code: not_granted, invalid_request, limit, timeout, blocked, insecure, tls, network, auth, read_only, database, unsupported_type, too_large, secret_unavailable, invalid_secret, audit; DbError.index dice l'enunciato fallito di db.batch.",
+];
+
+/// L'esempio della §16.2 in JavaScript.
+pub const DB_EXAMPLE_JAVASCRIPT: &str = r#"function main(vars) {
+  const r = db.query("crm",
+    "SELECT id, nome, scaduto FROM clienti WHERE telefono = $1",
+    [vars["caller.number"]], { max_rows: 1 });
+  if (r.rows.length === 0) return { vars: { cliente: "no" } };
+  const c = r.rows[0];
+  db.execute("crm", "INSERT INTO chiamate (cliente_id, ora) VALUES ($1, now())", [c.id]);
+  return { vars: { cliente: c.nome, moroso: c.scaduto ? "si" : "no" } };
+}"#;
+
+/// L'esempio della §16.2 in Python.
+pub const DB_EXAMPLE_PYTHON: &str = r#"def main(vars):
+    r = db.query("crm",
+                 "SELECT id, nome, scaduto FROM clienti WHERE telefono = $1",
+                 [vars["caller.number"]], max_rows=1)
+    if not r.rows:
+        return {"vars": {"cliente": "no"}}
+    c = r.rows[0]
+    db.execute("crm", "INSERT INTO chiamate (cliente_id, ora) VALUES ($1, now())", [c["id"]])
+    return {"vars": {"cliente": c["nome"], "moroso": "si" if c["scaduto"] else "no"}}"#;
+
+/// I segnaposto dei parametri, per motore (§16.2, Ruling 10).
+pub const DB_PLACEHOLDERS: &str = "Segnaposto dei parametri, nella sintassi del motore: $1, $2 per PostgreSQL; ? per MySQL/MariaDB; @P1, @P2 per SQL Server. MongoDB usa filtri JSON, senza SQL.";
+/// `query` non scrive (§18.1).
+pub const DB_QUERY_READ_ONLY: &str = "query non scrive: gira in una transazione di sola lettura (in SQL Server annullata sempre, e solo gli effetti fuori transazione restano). Per scrivere usa execute o batch, che vanno nell'audit.";
+/// Niente interpolazione (§16.2).
+pub const DB_NO_INTERPOLATION: &str = "Niente interpolazione: usa i parametri. Non comporre l'SQL concatenando testo: ogni valore va in params.";
+
+/// Titolo della tabella dei tipi (§17).
+pub const DB_TYPES_TITLE: &str = "Tipi dei valori";
+/// La tabella della §17.1 in breve: tipo nel database, valore che riceve lo
+/// script e `columns[].type`.
+pub const DB_TYPES: [&str; 15] = [
+    "NULL → null (il tipo della colonna)",
+    "boolean, bit → true o false (bool); tinyint(1) di MySQL resta un intero",
+    "intero fino a ±(2⁵³−1) → numero; oltre → testo decimale (int)",
+    "real, double, float → numero; NaN e ±Infinity → testo (float)",
+    "numeric, decimal, money → testo decimale esatto, per esempio 12.30 (decimal)",
+    "testo, char, enum, xml → testo (text)",
+    "uuid, uniqueidentifier → testo minuscolo con trattini (uuid)",
+    "date → YYYY-MM-DD (date); time → HH:MM:SS[.ffffff] (time)",
+    "timestamp, datetime, datetime2 → YYYY-MM-DDTHH:MM:SS[.ffffff] (datetime)",
+    "timestamptz, datetimeoffset, TIMESTAMP di MySQL → RFC 3339 in UTC con Z (datetime_tz)",
+    "json, jsonb, JSON di MySQL → il valore JSON già letto (json)",
+    "bytea, blob, binary, varbinary → base64 (binary)",
+    "array di PostgreSQL → lista dei valori (array)",
+    "altri tipi → il testo del server, oppure DbError unsupported_type con il nome della colonna (other)",
+    "MongoDB → Extended JSON v2 rilassato ($oid, $date, $numberDecimal, $numberLong): la stessa forma si rimanda nei filtri",
+];
+pub const DB_TYPES_NOTE: &str = "Gli interi grandi arrivano come testo per non perdere precisione. La sessione è in UTC: l'ora del tenant è nelle variabili now.*.";
+
 pub const OTHER_GRANTS: &str = "API del centralino e file: non disponibile in Fase 5.";
 
 // ---------------------------------------------------------------- uso ----
@@ -402,6 +536,15 @@ pub fn problem_label(code: &str) -> String {
         Some(("host_without_network", name)) => {
             format!("La credenziale «{name}» cita un host che non è fra i permessi di rete.")
         }
+        Some(("db_secret_missing", name)) => format!(
+            "Il database «{name}»: la stringa di connessione non c'è più nel portafoglio o non si può decifrare."
+        ),
+        Some(("db_secret_invalid", name)) => format!(
+            "Il database «{name}»: la stringa di connessione non è valida o il segreto non è di tipo Database."
+        ),
+        Some(("db_host_not_granted", name)) => format!(
+            "Il database «{name}»: un host della stringa di connessione non è fra gli host del permesso."
+        ),
         _ => match code {
             "sandbox_unavailable" => {
                 "Lo script non è stato verificato: l'isolamento non è disponibile.".to_string()
@@ -415,6 +558,11 @@ pub fn problem_label(code: &str) -> String {
     }
 }
 
+/// La segnalazione riguarda un permesso di database (`db_…`).
+pub fn is_database_problem(code: &str) -> bool {
+    code.starts_with("db_")
+}
+
 /// Una riga d'errore dei permessi (`network.1.host`) in italiano: «Rete,
 /// riga 2 (host): …».
 pub fn grant_issue_label(path: &str, message: &str) -> String {
@@ -423,6 +571,7 @@ pub fn grant_issue_label(path: &str, message: &str) -> String {
         Some("network") => NETWORK_TITLE,
         Some("credentials") => CREDENTIALS_TITLE,
         Some("exec") => PROGRAMS_TITLE,
+        Some("databases") => DATABASES_TITLE,
         _ => return message.to_string(),
     };
     let row = parts
@@ -557,6 +706,44 @@ pub const RUN_LOGS: &str = "Righe di log";
 pub const RUN_LOGS_HIDDEN: &str =
     "Righe di log e messaggi nascosti a chi non ha «Dati personali: Lettura».";
 pub const RUN_SCRIPT_ERROR: &str = "Errore dello script";
+/// Le operazioni sui database di un passo (pezzo 6, §22).
+pub const RUN_DB: &str = "Operazioni sui database";
+pub const COL_DB_GRANT: &str = "Database";
+pub const COL_DB_OPERATION: &str = "Operazione";
+pub const COL_DB_RESULT: &str = "Esito";
+pub const COL_DB_DURATION: &str = "Durata";
+pub const COL_DB_TEXT: &str = "Testo";
+pub const RUN_DB_HIDDEN: &str =
+    "Testo SQL, filtri e messaggi del database nascosti a chi non ha «Dati personali: Lettura».";
+
+/// L'esito di un'operazione `db` del registro, senza valori: righe,
+/// righe toccate o conteggio, troncamento, byte ed errore.
+pub fn db_result_label(row: &yggdrasil_wire::actuators::ScriptDbRow) -> String {
+    let mut parts = Vec::new();
+    if let Some(rows) = row.rows {
+        parts.push(format!("{rows} righe"));
+    }
+    if let Some(affected) = row.affected {
+        parts.push(format!("{affected} toccate"));
+    }
+    if let Some(count) = row.count {
+        parts.push(format!("conteggio {count}"));
+    }
+    if row.truncated {
+        parts.push("troncato".to_string());
+    }
+    if row.bytes > 0 {
+        parts.push(format!("{} byte", row.bytes));
+    }
+    if let Some(code) = &row.error {
+        parts.push(format!("errore {code}"));
+    }
+    if parts.is_empty() {
+        "riuscita".to_string()
+    } else {
+        parts.join(", ")
+    }
+}
 
 /// Il tipo dell'errore di uno script in italiano.
 pub fn error_kind_label(kind: &str) -> String {
@@ -583,10 +770,12 @@ pub const DUPLICATE_NAME: &str = "Esiste già uno script con questo nome.";
 pub const LIMIT_REACHED: &str = "Al massimo 200 script per tenant.";
 /// Lo script è usato da un passo: l'elenco arriva nelle voci `users`.
 pub const IN_USE: &str = "Lo script è usato da altri elementi: toglilo prima da lì.";
+/// Permessi di database non validi nel loro insieme (§13.4).
+pub const INVALID_DATABASES: &str = "I permessi di database non sono validi: al più 4, con nomi diversi, un segreto di tipo Database e da 1 a 10 host presi dalla rete";
 /// Permessi non validi nel loro insieme (troppi, modalità «read»).
 pub const INVALID_GRANTS: &str = "I permessi non sono validi: al più 10 host e 10 credenziali; le credenziali si usano solo come intestazione, «basic» o parametro";
 /// Credenziali o host citati cambiati senza `Vault: Scrittura` (§13.3).
-pub const VAULT_WRITE_REQUIRED: &str = "Per cambiare le credenziali, o gli host che citano, serve il permesso «Credenziali: Scrittura».";
+pub const VAULT_WRITE_REQUIRED: &str = "Per cambiare le credenziali e i database, o gli host che citano, serve il permesso «Credenziali: Scrittura».";
 /// Verifica senza isolamento (503 `sandbox_unavailable`).
 pub const SANDBOX_UNAVAILABLE: &str =
     "La verifica non è possibile: gli script non possono girare su questo server.";
@@ -606,6 +795,7 @@ pub const MESSAGES: &[&str] = &[
     IN_USE,
     INVALID_GRANTS,
     INVALID_PROGRAMS,
+    INVALID_DATABASES,
     VAULT_WRITE_REQUIRED,
     SANDBOX_UNAVAILABLE,
     CHECK_BUSY,
@@ -720,6 +910,15 @@ mod tests {
             Some("/acme/admin/dynamic-routes/moroso")
         );
         assert_eq!(run_script_label("crm", 3), "Script crm, revisione 3");
+        assert_eq!(
+            grant_issue_label("databases.0.hosts", "host non coperto"),
+            "Database, riga 1 (hosts): host non coperto"
+        );
+        assert!(is_database_problem("db_secret_invalid:crm"));
+        assert!(!is_database_problem("secret_missing:crm"));
+        assert_eq!(engine_name("mssql"), "SQL Server");
+        assert_eq!(engine_name("altro"), "altro");
+        assert_eq!(databases_badge(3), "Database 3");
         assert_eq!(code_bytes_label(12), "12 byte su 65536");
     }
 }
