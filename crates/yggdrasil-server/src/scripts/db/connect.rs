@@ -39,6 +39,7 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 use yggdrasil_heimdall::limits::{DB_CONNECT_TIMEOUT_S, MAX_DB_WIRE_BYTES};
+use yggdrasil_telephony::security::Cidr;
 
 use super::ScriptDbNetwork;
 use super::own_mongo::{self, normalize_ip};
@@ -115,13 +116,73 @@ pub enum DbAdmission {
 }
 
 /// Il MongoDB del centralino come lo vede l'ammissione: le coppie risolte
-/// (in forma normale), se l'insieme è mai stato risolto e gli indirizzi
-/// delle interfacce di questo host (`None` se non si sono potuti leggere).
+/// (in forma normale), se l'insieme è mai stato risolto e gli indirizzi di
+/// questo host. Si costruisce solo nel crate ([`ConnectCtx`]).
 #[derive(Debug, Clone, Copy)]
 pub struct OwnMongoSet<'a> {
-    pub pairs: &'a [(IpAddr, u16)],
-    pub resolved: bool,
-    pub host_addrs: Option<&'a [IpAddr]>,
+    pub(crate) pairs: &'a [(IpAddr, u16)],
+    pub(crate) resolved: bool,
+    pub(crate) host: &'a HostAddrs,
+}
+
+/// Indirizzi di questo host (nel suo spazio di rete), per famiglia, come
+/// reti: un indirizzo di un'interfaccia è una rete `/32` o `/128`, una
+/// rotta locale più larga (`ip route add local 10.9.0.0/24 dev lo`) è la
+/// sua rete, perché l'host risponde su tutto il blocco.
+///
+/// Chiuso per difetto **per famiglia**: una tabella che non si legge, o che
+/// si legge senza indirizzi, vale `None`, e per quella famiglia ogni
+/// indirizzo può essere dell'host (la porta del MongoDB del centralino si
+/// chiude su ogni indirizzo di quella famiglia). Il predefinito non sa
+/// nulla: entrambe le famiglie chiuse.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HostAddrs {
+    pub(crate) v4: Option<Vec<Cidr>>,
+    pub(crate) v6: Option<Vec<Cidr>>,
+}
+
+impl HostAddrs {
+    /// Gli indirizzi del momento, da `/proc/net/fib_trie` (IPv4) e
+    /// `/proc/net/if_inet6` (IPv6).
+    pub fn read() -> Self {
+        let v4 = std::fs::read_to_string("/proc/net/fib_trie").ok();
+        let v6 = std::fs::read_to_string("/proc/net/if_inet6").ok();
+        let found = Self::from_tables(v4.as_deref(), v6.as_deref());
+        if found.v4.is_none() || found.v6.is_none() {
+            tracing::debug!(
+                ipv4 = found.v4.is_some(),
+                ipv6 = found.v6.is_some(),
+                "indirizzi dell'host letti in parte: famiglie mancanti chiuse"
+            );
+        }
+        found
+    }
+
+    /// Dal testo delle due tabelle; una tabella assente o senza indirizzi
+    /// vale `None`.
+    fn from_tables(fib_trie: Option<&str>, if_inet6: Option<&str>) -> Self {
+        Self {
+            v4: fib_trie.map(parse_fib_trie).filter(|list| !list.is_empty()),
+            v6: if_inet6.map(parse_if_inet6).filter(|list| !list.is_empty()),
+        }
+    }
+
+    /// Indirizzi dati a mano, per i test (`None`: famiglia sconosciuta).
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub fn fixture(v4: Option<Vec<Cidr>>, v6: Option<Vec<Cidr>>) -> Self {
+        Self { v4, v6 }
+    }
+
+    /// `ip` (in forma normale) può essere di questo host: sta in una rete
+    /// dell'host, o la sua famiglia è sconosciuta.
+    fn may_contain(&self, ip: IpAddr) -> bool {
+        let nets = match ip {
+            IpAddr::V4(_) => &self.v4,
+            IpAddr::V6(_) => &self.v6,
+        };
+        nets.as_ref()
+            .is_none_or(|list| list.iter().any(|net| net.contains(ip)))
+    }
 }
 
 /// Loopback (`127.0.0.0/8`, `::1`) o indirizzo nullo (`0.0.0.0/8`, `::`),
@@ -133,12 +194,11 @@ fn this_host_by_class(ip: IpAddr) -> bool {
     }
 }
 
-/// Un indirizzo di questo host: loopback, nullo o di un'interfaccia. Con
-/// gli indirizzi delle interfacce sconosciuti (`None`) ogni indirizzo può
-/// esserlo.
-fn this_host(ip: IpAddr, host_addrs: Option<&[IpAddr]>) -> bool {
-    this_host_by_class(ip)
-        || host_addrs.is_none_or(|list| list.iter().any(|addr| normalize_ip(*addr) == ip))
+/// Un indirizzo di questo host: loopback, nullo o in una rete locale
+/// dell'host. Con la famiglia sconosciuta ogni indirizzo di quella famiglia
+/// può esserlo.
+fn this_host(ip: IpAddr, host: &HostAddrs) -> bool {
+    this_host_by_class(ip) || host.may_contain(ip)
 }
 
 /// La coppia è del MongoDB del centralino: la stessa coppia, oppure la sua
@@ -148,8 +208,7 @@ fn this_host(ip: IpAddr, host_addrs: Option<&[IpAddr]>) -> bool {
 fn own_mongo_hit(ip: IpAddr, port: u16, own: &OwnMongoSet<'_>) -> bool {
     own.pairs.iter().any(|&(own_ip, own_port)| {
         own_port == port
-            && (own_ip == ip
-                || (this_host(own_ip, own.host_addrs) && this_host(ip, own.host_addrs)))
+            && (own_ip == ip || (this_host(own_ip, own.host) && this_host(ip, own.host)))
     })
 }
 
@@ -205,7 +264,9 @@ fn test_loopback(ip: IpAddr, policy: &DestinationPolicy) -> bool {
 /// IPv4 diventa l'IPv4) prima di ogni confronto.
 ///
 /// 1. MongoDB del centralino mai risolto: ogni indirizzo non pubblico è
-///    `Denied`, anche in una rete aperta ai webhook (chiuso per difetto).
+///    `Denied`, anche in una rete aperta ai webhook (chiuso per difetto); lo
+///    stesso per ogni indirizzo di questo host, anche pubblico (un `mongod`
+///    in ascolto su `0.0.0.0` risponde anche dall'IP pubblico).
 /// 2. Coppia del MongoDB del centralino (anche la sua porta su un altro
 ///    indirizzo di questo host, se è su questo host): `OwnMongo`, qualunque
 ///    ammissione.
@@ -225,7 +286,7 @@ pub fn db_admission(
     let raw = ip;
     let ip = normalize_ip(ip);
     let class = classify(ip);
-    if !own_mongo.resolved && class != AddressClass::Public {
+    if !own_mongo.resolved && (class != AddressClass::Public || this_host(ip, own_mongo.host)) {
         return DbAdmission::Denied;
     }
     if own_mongo_hit(ip, port, own_mongo) {
@@ -256,6 +317,18 @@ pub fn db_admission(
 pub enum TlsPlan {
     /// TLS con verifica di certificato e nome.
     Verify,
+    /// TLS con verifica della catena ma non del nome (`verify-ca`,
+    /// `verify_ca`), solo verso un indirizzo interno o locale ammesso. Per
+    /// motore:
+    /// - PostgreSQL: l'adattatore rustls (P9) verifica la catena con le
+    ///   radici della piattaforma e accetta solo l'errore di nome
+    ///   (`NotValidForName`);
+    /// - MySQL/MariaDB: `SslOpts::with_danger_skip_domain_validation(true)`
+    ///   con la verifica della catena attiva;
+    /// - SQL Server e MongoDB: le loro stringhe non producono mai
+    ///   `TlsWant::VerifyCa` (§12.2); se un giorno lo facessero, il loro
+    ///   adattatore usa `Verify` (più stretto, mai più largo).
+    VerifyCa,
     /// TLS se il server lo offre, senza verifica (come i driver).
     Prefer,
     /// TLS obbligatorio senza verifica del certificato.
@@ -267,10 +340,8 @@ pub enum TlsPlan {
 /// Decide il TLS dalla stringa e dalle ammissioni degli indirizzi
 /// controllati. Un indirizzo pubblico vuole la verifica completa: ogni
 /// richiesta minore → `insecure`, prima di mandare un byte. Verso indirizzi
-/// interni o locali ammessi vale la stringa; `verify-ca` diventa la verifica
-/// completa (più stretta di quanto chiesto, mai più larga: nessun driver ha
-/// la verifica della sola catena per tutti e quattro i motori). Un elenco
-/// vuoto o un indirizzo non ammesso → `blocked`.
+/// interni o locali ammessi vale la stringa (§12.3). Un elenco vuoto o un
+/// indirizzo non ammesso → `blocked`.
 pub fn tls_plan(want: TlsWant, admissions: &[DbAdmission]) -> Result<TlsPlan, DbCode> {
     if admissions.is_empty()
         || admissions
@@ -286,7 +357,8 @@ pub fn tls_plan(want: TlsWant, admissions: &[DbAdmission]) -> Result<TlsPlan, Db
         };
     }
     Ok(match want {
-        TlsWant::VerifyFull | TlsWant::VerifyCa => TlsPlan::Verify,
+        TlsWant::VerifyFull => TlsPlan::Verify,
+        TlsWant::VerifyCa => TlsPlan::VerifyCa,
         TlsWant::Require => TlsPlan::NoVerify,
         TlsWant::Prefer => TlsPlan::Prefer,
         TlsWant::Disable => TlsPlan::Disable,
@@ -294,23 +366,22 @@ pub fn tls_plan(want: TlsWant, admissions: &[DbAdmission]) -> Result<TlsPlan, Db
 }
 
 /// Tutto quello che serve a controllare una connessione di un tenant,
-/// letto una volta per operazione dallo stato condiviso.
+/// letto una volta per operazione dallo stato condiviso. Fuori dai test si
+/// costruisce solo con [`ConnectCtx::current`]: i campi sono del crate.
 #[derive(Clone)]
 pub struct ConnectCtx {
-    pub tenant: String,
+    pub(crate) tenant: String,
     /// Reti aperte ai webhook (valgono anche per i database, Ruling 5).
-    pub open: Arc<Vec<OpenNetwork>>,
+    pub(crate) open: Arc<Vec<OpenNetwork>>,
     /// Lista della piattaforma per i database degli script (§14).
-    pub db_networks: Arc<Vec<ScriptDbNetwork>>,
+    pub(crate) db_networks: Arc<Vec<ScriptDbNetwork>>,
     /// Coppie del MongoDB del centralino, in forma normale (§11.5).
-    pub own_mongo: Arc<Vec<(IpAddr, u16)>>,
+    pub(crate) own_mongo: Arc<Vec<(IpAddr, u16)>>,
     /// `own_mongo` è stato risolto almeno una volta.
-    pub own_mongo_resolved: bool,
-    /// Indirizzi delle interfacce di questo host; `None` se non si sono
-    /// potuti leggere (allora la porta del MongoDB del centralino è chiusa
-    /// su ogni indirizzo).
-    pub host_addrs: Option<Arc<Vec<IpAddr>>>,
-    pub policy: DestinationPolicy,
+    pub(crate) own_mongo_resolved: bool,
+    /// Indirizzi di questo host, per famiglia ([`HostAddrs`]).
+    pub(crate) host: Arc<HostAddrs>,
+    pub(crate) policy: DestinationPolicy,
 }
 
 impl fmt::Debug for ConnectCtx {
@@ -321,10 +392,8 @@ impl fmt::Debug for ConnectCtx {
             .field("db_networks", &self.db_networks.len())
             .field("own_mongo", &self.own_mongo.len())
             .field("own_mongo_resolved", &self.own_mongo_resolved)
-            .field(
-                "host_addrs",
-                &self.host_addrs.as_ref().map(|list| list.len()),
-            )
+            .field("host_v4", &self.host.v4.as_ref().map(Vec::len))
+            .field("host_v6", &self.host.v6.as_ref().map(Vec::len))
             .finish_non_exhaustive()
     }
 }
@@ -344,8 +413,36 @@ impl ConnectCtx {
                 .clone(),
             own_mongo: own_mongo::current(scripts),
             own_mongo_resolved: own_mongo::resolved(scripts),
-            host_addrs: host_addresses().map(Arc::new),
+            host: Arc::new(HostAddrs::read()),
             policy: webhooks.policy(),
+        }
+    }
+
+    /// Un contesto dato a mano, per i test: le coppie del MongoDB del
+    /// centralino si portano in forma normale come in `own_mongo::set`.
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub fn fixture(
+        tenant: &str,
+        open: Vec<OpenNetwork>,
+        db_networks: Vec<ScriptDbNetwork>,
+        own_mongo: Vec<(IpAddr, u16)>,
+        own_mongo_resolved: bool,
+        host: HostAddrs,
+        policy: DestinationPolicy,
+    ) -> Self {
+        Self {
+            tenant: tenant.to_string(),
+            open: Arc::new(open),
+            db_networks: Arc::new(db_networks),
+            own_mongo: Arc::new(
+                own_mongo
+                    .into_iter()
+                    .map(|(ip, port)| (normalize_ip(ip), port))
+                    .collect(),
+            ),
+            own_mongo_resolved,
+            host: Arc::new(host),
+            policy,
         }
     }
 
@@ -353,7 +450,7 @@ impl ConnectCtx {
         OwnMongoSet {
             pairs: &self.own_mongo,
             resolved: self.own_mongo_resolved,
-            host_addrs: self.host_addrs.as_deref().map(Vec::as_slice),
+            host: &self.host,
         }
     }
 
@@ -371,28 +468,32 @@ impl ConnectCtx {
     }
 }
 
-/// Indirizzi IPv4 locali da `/proc/net/fib_trie`: ogni indirizzo seguito da
-/// una riga `/32 host LOCAL`.
-fn parse_fib_trie(text: &str) -> Vec<IpAddr> {
+/// Reti IPv4 locali da `/proc/net/fib_trie`: ogni indirizzo seguito da una
+/// riga `/<n> host LOCAL`, con il suo prefisso (`/32` per un indirizzo di
+/// un'interfaccia, più largo per una rotta locale come `127.0.0.0/8`).
+fn parse_fib_trie(text: &str) -> Vec<Cidr> {
     let mut found = Vec::new();
     let mut last: Option<Ipv4Addr> = None;
     for line in text.lines() {
         let line = line.trim();
         if let Some(address) = line.strip_prefix("|-- ") {
             last = address.trim().parse().ok();
-        } else if line.starts_with("/32 host LOCAL")
+        } else if let Some(rest) = line.strip_prefix('/')
+            && let Some((prefix, kind)) = rest.split_once(' ')
+            && kind.trim() == "host LOCAL"
             && let Some(v4) = last
-            && !found.contains(&IpAddr::V4(v4))
+            && let Ok(net) = Cidr::parse(&format!("{v4}/{prefix}"))
+            && !found.contains(&net)
         {
-            found.push(IpAddr::V4(v4));
+            found.push(net);
         }
     }
     found
 }
 
-/// Indirizzi IPv6 da `/proc/net/if_inet6`: 32 cifre esadecimali in testa a
-/// ogni riga.
-fn parse_if_inet6(text: &str) -> Vec<IpAddr> {
+/// Indirizzi IPv6 da `/proc/net/if_inet6` (32 cifre esadecimali in testa a
+/// ogni riga), come reti `/128`.
+fn parse_if_inet6(text: &str) -> Vec<Cidr> {
     let mut found = Vec::new();
     for line in text.lines() {
         let Some(hex) = line.split_whitespace().next() else {
@@ -401,29 +502,13 @@ fn parse_if_inet6(text: &str) -> Vec<IpAddr> {
         if let Ok(bits) = u128::from_str_radix(hex, 16)
             && hex.len() == 32
         {
-            let ip = IpAddr::V6(Ipv6Addr::from(bits));
-            if !found.contains(&ip) {
-                found.push(ip);
+            let net = Cidr::host(IpAddr::V6(Ipv6Addr::from(bits)));
+            if !found.contains(&net) {
+                found.push(net);
             }
         }
     }
     found
-}
-
-/// Indirizzi delle interfacce di questo host (nel suo spazio di rete), da
-/// `/proc`. `None` se nessuna delle due tabelle si legge: chi decide chiude
-/// allora la porta del MongoDB del centralino su ogni indirizzo. Senza IPv6
-/// nel kernel `if_inet6` manca: valgono i soli IPv4.
-pub fn host_addresses() -> Option<Vec<IpAddr>> {
-    let v4 = std::fs::read_to_string("/proc/net/fib_trie").ok();
-    let v6 = std::fs::read_to_string("/proc/net/if_inet6").ok();
-    if v4.is_none() && v6.is_none() {
-        tracing::debug!("indirizzi dell'host non letti");
-        return None;
-    }
-    let mut found = v4.as_deref().map(parse_fib_trie).unwrap_or_default();
-    found.extend(v6.as_deref().map(parse_if_inet6).unwrap_or_default());
-    Some(found)
 }
 
 /// Una destinazione controllata: il nome per TLS (SNI e verifica) e gli
@@ -550,13 +635,21 @@ pub async fn resolve_checked(
 }
 
 /// Apre il TCP verso gli indirizzi controllati, nell'ordine, entro
-/// `min(3 s, deadline)` in tutto (§19). Tempo finito → `timeout`; ogni
+/// `min(3 s, deadline)` in tutto (§19). Il tempo è uno solo: un primo
+/// indirizzo che non risponde lo consuma e i seguenti non si provano
+/// (limite noto, la spec chiede 3 s in tutto). Un IPv6 link-local ammesso
+/// dalla lista non si collega mai: la stringa non porta la zona
+/// (`%eth0`, rifiutata dal parser) e senza zona il kernel rifiuta la
+/// connessione (`network`). Tempo finito → `timeout`; ogni
 /// indirizzo rifiutato o irraggiungibile → `network`. Il flusso è avvolto
 /// nel contatore dei byte ricevuti (4 MiB per operazione).
 pub async fn open_stream(
     target: &CheckedTarget,
     deadline: Instant,
 ) -> Result<CountedStream<TcpStream>, DbCode> {
+    if target.addrs.is_empty() {
+        return Err(DbCode::Blocked);
+    }
     let until = deadline.min(Instant::now() + Duration::from_secs(DB_CONNECT_TIMEOUT_S));
     let mut outcome = DbCode::Network;
     for addr in &target.addrs {
@@ -576,9 +669,6 @@ pub async fn open_stream(
             }
             Err(_) => return Err(DbCode::Timeout),
         }
-    }
-    if target.addrs.is_empty() {
-        return Err(DbCode::Blocked);
     }
     Err(outcome)
 }
@@ -725,7 +815,6 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for CountedStream<S> {
 mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use yggdrasil_telephony::security::Cidr;
 
     fn ip(text: &str) -> IpAddr {
         text.parse().unwrap_or_else(|_| panic!("{text}"))
@@ -746,10 +835,20 @@ mod tests {
         }
     }
 
-    const HOST: &[&str] = &["127.0.0.1", "192.168.1.10", "fd00::10"];
+    fn cidr(text: &str) -> Cidr {
+        Cidr::parse(text).unwrap_or_else(|_| panic!("{text}"))
+    }
 
-    fn host_addrs() -> Vec<IpAddr> {
-        HOST.iter().map(|a| ip(a)).collect()
+    /// Questo host: loopback, un IP di LAN, un ULA e una rotta locale larga.
+    fn host_addrs() -> HostAddrs {
+        HostAddrs::fixture(
+            Some(vec![
+                cidr("127.0.0.0/8"),
+                cidr("192.168.1.10"),
+                cidr("10.9.0.0/24"),
+            ]),
+            Some(vec![cidr("::1"), cidr("fd00::10")]),
+        )
     }
 
     /// Ammissione con il MongoDB del centralino su un altro host.
@@ -765,7 +864,7 @@ mod tests {
         let own = OwnMongoSet {
             pairs: &pairs,
             resolved: true,
-            host_addrs: Some(&addrs),
+            host: &addrs,
         };
         db_admission(
             ip(addr),
@@ -877,7 +976,7 @@ mod tests {
         let own = OwnMongoSet {
             pairs: &pairs,
             resolved: true,
-            host_addrs: Some(&addrs),
+            host: &addrs,
         };
         let policy = DestinationPolicy {
             allow_loopback: true,
@@ -910,7 +1009,7 @@ mod tests {
         let own = OwnMongoSet {
             pairs: &pairs,
             resolved: true,
-            host_addrs: Some(&addrs),
+            host: &addrs,
         };
         assert_eq!(check(&own, "10.0.0.5", 27017), OwnMongo);
         assert_eq!(check(&own, "::ffff:10.0.0.5", 27017), OwnMongo);
@@ -925,7 +1024,7 @@ mod tests {
         let unknown = OwnMongoSet {
             pairs: &[],
             resolved: false,
-            host_addrs: Some(&addrs),
+            host: &addrs,
         };
         assert_eq!(check(&unknown, "10.0.0.6", 5432), Denied);
         assert_eq!(check(&unknown, "192.168.3.3", 5432), Denied);
@@ -961,7 +1060,7 @@ mod tests {
             let own = OwnMongoSet {
                 pairs: &pairs,
                 resolved: true,
-                host_addrs: Some(&addrs),
+                host: &addrs,
             };
             for addr in [
                 "127.0.0.1",
@@ -992,14 +1091,62 @@ mod tests {
 
         // Indirizzi dell'host sconosciuti: la porta è chiusa ovunque.
         let pairs = [(ip("127.0.0.1"), 27017)];
+        let unknown_host = HostAddrs::default();
         let blind = OwnMongoSet {
             pairs: &pairs,
             resolved: true,
-            host_addrs: None,
+            host: &unknown_host,
         };
         assert_eq!(check(&blind, "10.0.0.9", 27017), OwnMongo);
         assert_eq!(check(&blind, "93.184.216.34", 27017), OwnMongo);
+        assert_eq!(check(&blind, "fd00::99", 27017), OwnMongo);
         assert_eq!(check(&blind, "10.0.0.9", 5432), Plain);
+
+        // Chiuso per difetto per famiglia: IPv4 sconosciuti (`fib_trie`
+        // assente o vuota), IPv6 noti; e il contrario.
+        let only_v6 = HostAddrs::fixture(None, Some(vec![cidr("::1"), cidr("fd00::10")]));
+        let own = OwnMongoSet {
+            pairs: &pairs,
+            resolved: true,
+            host: &only_v6,
+        };
+        assert_eq!(check(&own, "192.168.1.10", 27017), OwnMongo);
+        assert_eq!(check(&own, "10.0.0.9", 27017), OwnMongo);
+        assert_eq!(check(&own, "fd00::10", 27017), OwnMongo);
+        assert_eq!(check(&own, "fd00::99", 27017), Denied);
+        let only_v4 = HostAddrs::fixture(Some(vec![cidr("127.0.0.0/8")]), None);
+        let own = OwnMongoSet {
+            pairs: &pairs,
+            resolved: true,
+            host: &only_v4,
+        };
+        assert_eq!(check(&own, "fd00::99", 27017), OwnMongo);
+        assert_eq!(check(&own, "10.0.0.9", 27017), Plain);
+
+        // Rotta locale larga: tutto il blocco è di questo host.
+        let pairs = [(ip("127.0.0.1"), 27017)];
+        let own = OwnMongoSet {
+            pairs: &pairs,
+            resolved: true,
+            host: &addrs,
+        };
+        assert_eq!(check(&own, "10.9.0.77", 27017), OwnMongo);
+        assert_eq!(check(&own, "10.9.1.77", 27017), Plain);
+
+        // Mai risolto: anche l'IP pubblico di questo host è chiuso, su ogni
+        // porta; un altro pubblico no.
+        let public_host = HostAddrs::fixture(
+            Some(vec![cidr("127.0.0.0/8"), cidr("198.51.99.7")]),
+            Some(vec![cidr("::1")]),
+        );
+        let unknown = OwnMongoSet {
+            pairs: &[],
+            resolved: false,
+            host: &public_host,
+        };
+        assert_eq!(check(&unknown, "198.51.99.7", 27017), Denied);
+        assert_eq!(check(&unknown, "198.51.99.7", 5432), Denied);
+        assert_eq!(check(&unknown, "93.184.216.34", 27017), Public);
     }
 
     #[test]
@@ -1017,7 +1164,7 @@ mod tests {
             (
                 TlsWant::VerifyCa,
                 Err(DbCode::Insecure),
-                Ok(TlsPlan::Verify),
+                Ok(TlsPlan::VerifyCa),
             ),
             (
                 TlsWant::Require,
@@ -1135,17 +1282,42 @@ mod tests {
                    \x20          |-- 127.0.0.1\n              /32 host LOCAL\n\
                    \x20       |-- 127.255.255.255\n           /32 link BROADCAST\n\
                    \x20          |-- 192.168.1.10\n              /32 host LOCAL\n\
+                   \x20          |-- 10.9.0.0\n              /24 host LOCAL\n\
                    Local:\n           |-- 192.168.1.10\n              /32 host LOCAL\n";
         assert_eq!(
             parse_fib_trie(fib),
-            vec![ip("127.0.0.1"), ip("192.168.1.10")]
+            vec![
+                cidr("127.0.0.0/8"),
+                cidr("127.0.0.1"),
+                cidr("192.168.1.10"),
+                cidr("10.9.0.0/24")
+            ]
         );
         let inet6 = "00000000000000000000000000000001 01 80 10 80       lo\n\
                      fd000000000000000000000000000010 02 40 00 00 enp1s0\n\
                      nonsense\n";
-        assert_eq!(parse_if_inet6(inet6), vec![ip("::1"), ip("fd00::10")]);
-        // Su Linux le tabelle ci sono e il loopback c'è sempre.
-        let found = host_addresses().unwrap_or_default();
-        assert!(found.contains(&ip("127.0.0.1")), "{found:?}");
+        assert_eq!(parse_if_inet6(inet6), vec![cidr("::1"), cidr("fd00::10")]);
+
+        // Ogni famiglia per conto suo: tabella assente o senza indirizzi →
+        // `None` (chiusa), l'altra resta.
+        let both = HostAddrs::from_tables(Some(fib), Some(inet6));
+        assert!(both.v4.is_some() && both.v6.is_some());
+        let no_v4 = HostAddrs::from_tables(None, Some(inet6));
+        assert_eq!(no_v4.v4, None);
+        assert!(no_v4.v6.is_some());
+        let empty_v4 = HostAddrs::from_tables(Some("Main:\n  formato diverso\n"), Some(inet6));
+        assert_eq!(empty_v4.v4, None);
+        let no_v6 = HostAddrs::from_tables(Some(fib), None);
+        assert!(no_v6.v4.is_some());
+        assert_eq!(no_v6.v6, None);
+        assert_eq!(HostAddrs::from_tables(Some(fib), Some("")).v6, None);
+        assert_eq!(HostAddrs::from_tables(None, None), HostAddrs::default());
+        assert!(no_v4.may_contain(ip("8.8.8.8")));
+        assert!(!no_v4.may_contain(ip("fd00::99")));
+
+        // Su Linux la tabella IPv4 c'è e il loopback c'è sempre.
+        let found = HostAddrs::read();
+        assert!(found.may_contain(ip("127.0.0.1")), "{found:?}");
+        assert!(found.v4.is_some(), "{found:?}");
     }
 }

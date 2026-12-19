@@ -15,7 +15,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
 use yggdrasil_server::scripts::db::ScriptDbNetwork;
 use yggdrasil_server::scripts::db::connect::{
-    ConnectCtx, DbAdmission, DbCode, open_stream, resolve_checked,
+    ConnectCtx, DbAdmission, DbCode, HostAddrs, open_stream, resolve_checked,
 };
 use yggdrasil_server::webhooks::net::{DestinationPolicy, OpenNetwork};
 use yggdrasil_telephony::security::Cidr;
@@ -38,18 +38,35 @@ fn db_net(network: &str, ports: &[u16]) -> ScriptDbNetwork {
 /// Contesto di prova: MongoDB del centralino risolto su una coppia che non
 /// c'entra, nessuna rete dei webhook, indirizzi dell'host noti.
 fn ctx(db_networks: Vec<ScriptDbNetwork>, lookup: Option<Lookup>) -> ConnectCtx {
-    ConnectCtx {
-        tenant: "acme".into(),
-        open: Arc::new(Vec::<OpenNetwork>::new()),
-        db_networks: Arc::new(db_networks),
-        own_mongo: Arc::new(vec![(ip("10.200.0.1"), 27017)]),
-        own_mongo_resolved: true,
-        host_addrs: Some(Arc::new(vec![ip("127.0.0.1"), ip("192.168.77.10")])),
-        policy: DestinationPolicy {
+    ctx_own(db_networks, lookup, vec![(ip("10.200.0.1"), 27017)], true)
+}
+
+/// Come [`ctx`], con il MongoDB del centralino dato.
+fn ctx_own(
+    db_networks: Vec<ScriptDbNetwork>,
+    lookup: Option<Lookup>,
+    own_mongo: Vec<(IpAddr, u16)>,
+    resolved: bool,
+) -> ConnectCtx {
+    let host = HostAddrs::fixture(
+        Some(vec![
+            Cidr::parse("127.0.0.0/8").unwrap(),
+            Cidr::parse("192.168.77.10").unwrap(),
+        ]),
+        Some(vec![Cidr::parse("::1").unwrap()]),
+    );
+    ConnectCtx::fixture(
+        "acme",
+        Vec::<OpenNetwork>::new(),
+        db_networks,
+        own_mongo,
+        resolved,
+        host,
+        DestinationPolicy {
             lookup,
             ..DestinationPolicy::default()
         },
-    }
+    )
 }
 
 /// Risolutore che conta le chiamate e risponde per turno: la prima
@@ -141,14 +158,14 @@ async fn db_connect_blocks_mixed_answers() {
         "lan.test" => Some(vec![ip("93.184.216.34"), ip("192.168.77.10")]),
         _ => Some(Vec::new()),
     });
-    let context = ctx(
+    let nets = || {
         vec![
             db_net("127.0.0.0/8", &[27017, 5432]),
             db_net("10.200.0.0/16", &[27017]),
             db_net("192.168.77.0/24", &[27017]),
-        ],
-        Some(lookup),
-    );
+        ]
+    };
+    let context = ctx(nets(), Some(lookup.clone()));
     assert_eq!(
         resolve_checked("mixed.test", 5432, &context)
             .await
@@ -176,8 +193,12 @@ async fn db_connect_blocks_mixed_answers() {
     // MongoDB del centralino sul loopback: la sua porta è chiusa su ogni
     // indirizzo dell'host (tutto il loopback e gli IP di rete locale), non
     // su un altro host della stessa rete.
-    let mut local = context.clone();
-    local.own_mongo = Arc::new(vec![(ip("127.0.0.1"), 27017)]);
+    let local = ctx_own(
+        nets(),
+        Some(lookup.clone()),
+        vec![(ip("127.0.0.1"), 27017)],
+        true,
+    );
     for host in [
         "lan.test",
         "half.test",
@@ -225,8 +246,7 @@ async fn db_connect_blocks_mixed_answers() {
     );
 
     // MongoDB del centralino mai risolto: nessun indirizzo non pubblico.
-    let mut unknown = context.clone();
-    unknown.own_mongo_resolved = false;
+    let unknown = ctx_own(nets(), Some(lookup), Vec::new(), false);
     assert_eq!(
         resolve_checked("127.0.0.9", 5432, &unknown)
             .await
