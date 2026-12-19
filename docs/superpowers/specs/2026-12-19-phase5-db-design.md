@@ -365,9 +365,11 @@ connessione per socket Unix, §3).
 ### 12.1 Forma
 
 Valore di un segreto `database` (pezzo 1, §7.1). Il server la legge **solo** con un parser suo
-(`scripts/db/uri.rs`, sopra il crate `url` già nel grafo) e costruisce la configurazione del
-driver campo per campo: la stringa non arriva mai al driver così com'è **[scelta nostra]**
-(Ruling 6).
+(`scripts/db/uri.rs`, parser scritto sopra `percent-encoding`, già dipendenza del server: `url`
+non è una dipendenza diretta del server e non legge la lista di host di MongoDB) e costruisce la
+configurazione del driver campo per campo: la stringa non arriva mai al driver così com'è
+**[scelta nostra]** (Ruling 6). Un host che `inet_aton` leggerebbe come IPv4 (`127.1`,
+`2130706433`, `0x7f.0.0.1`, `0177.0.0.1`) è rifiutato, qui e nei permessi di rete.
 
 | Motore | Schema | Porta predefinita | Esempio |
 |---|---|---|---|

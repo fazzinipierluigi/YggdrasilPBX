@@ -545,6 +545,39 @@ async fn script_db_loopback_network_grant_needs_platform_list() {
         let rows = rows_of(error, "network");
         assert_eq!(rows[0].0, "network.0.host", "{rows:?}");
     };
+    // Forme numeriche del loopback: mai come nomi, nemmeno con la lista.
+    set_db_networks(
+        &sx,
+        vec![ScriptDbNetwork {
+            network: Cidr::parse("127.0.0.0/8").unwrap(),
+            ports: vec![3306],
+            tenants: None,
+        }],
+    );
+    for host in ["127.1", "2130706433", "0x7f.0.0.1", "0177.0.0.1"] {
+        refused(
+            sx.create(
+                input(json!({"name": "numerico", "code": CODE,
+                    "network": [{"host": host, "scheme": "mysql"}]})),
+                false,
+            )
+            .await
+            .unwrap_err(),
+        );
+        let error = try_secret(
+            &sx,
+            "numerico",
+            SecretKind::Database,
+            &format!("mysql://u:pw@{host}/x"),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(&error, ServiceError::Invalid { field: "value", .. }),
+            "{host}: {error:?}"
+        );
+    }
+    set_db_networks(&sx, Vec::new());
     // Senza lista: rifiutato.
     refused(
         sx.create(loopback("senza", "mysql", 3306), false)
@@ -647,8 +680,20 @@ async fn script_db_loopback_network_grant_needs_platform_list() {
         .await
         .unwrap();
     assert_eq!(created.databases[0].name, "gest");
-    // Tolta l'ammissione, una modifica della rete non si salva più.
+    // Tolta l'ammissione, il solo codice (o la descrizione) si salva
+    // ancora, anche senza `Vault: Scrittura`: la barriera vera è
+    // l'ammissione a tempo di esecuzione.
     set_db_networks(&sx, Vec::new());
+    let changed = update(
+        &sx,
+        &created.id,
+        json!({"code": format!("// altro\n{CODE}"), "description": "solo il codice"}),
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(changed.network[0].host, "127.0.0.1");
+    // Una modifica della rete non si salva più.
     refused(
         update(
             &sx,

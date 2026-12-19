@@ -112,6 +112,8 @@ pub enum UriError {
     /// Host non valido (né nome DNS né IP, `instance` di SQL Server con
     /// `\`, caratteri non ammessi).
     HostInvalid,
+    /// Un IPv4 in forma corta, intera, esadecimale o ottale ([`numeric_host`]).
+    NumericHost,
     PortInvalid,
     /// Più host dove il motore ne ammette uno, o più di 10 per MongoDB.
     TooManyHosts,
@@ -145,6 +147,9 @@ impl UriError {
             UriError::HostInvalid => {
                 "host non valido: un nome DNS o un indirizzo IP (IPv6 tra parentesi quadre)"
                     .to_owned()
+            }
+            UriError::NumericHost => {
+                "indirizzo IPv4 in forma abbreviata o numerica: scrivilo come a.b.c.d".to_owned()
             }
             UriError::PortInvalid => "porta non valida".to_owned(),
             UriError::TooManyHosts => {
@@ -182,11 +187,43 @@ fn engine_of(scheme: &str) -> Option<DbEngine> {
     }
 }
 
+/// Come [`decode`], per la password: i byte decodificati stanno in un
+/// buffer azzerato alla caduta, con la capacità del testo (nessuna
+/// riallocazione che lasci copie), e il testo finale in `Zeroizing`.
+fn decode_secret(text: &str) -> Result<Zeroizing<String>, UriError> {
+    let mut bytes = Zeroizing::new(Vec::with_capacity(text.len()));
+    bytes.extend(percent_decode_str(text));
+    std::str::from_utf8(&bytes)
+        .map(|decoded| Zeroizing::new(decoded.to_owned()))
+        .map_err(|_| UriError::Encoding)
+}
+
 fn decode(text: &str) -> Result<String, UriError> {
     percent_decode_str(text)
         .decode_utf8()
         .map(|decoded| decoded.into_owned())
         .map_err(|_| UriError::Encoding)
+}
+
+/// Un host che `inet_aton`/`getaddrinfo` leggerebbero come un IPv4 ma che
+/// non è un IP nella forma canonica: forme corte (`127.1`), un intero solo
+/// (`2130706433`), esadecimale (`0x7f.0.0.1`), ottale (`0177.0.0.1`). La
+/// regola è quella di WHATWG «termina con un numero»: l'ultima etichetta è
+/// tutta di cifre o comincia con `0x`. Un host così non passa mai per nome
+/// DNS (il risolutore lo leggerebbe come un IP diverso da quello che il
+/// controllo vede): si rifiuta, qui e nei permessi di rete degli script.
+pub fn numeric_host(host: &str) -> bool {
+    if host.parse::<IpAddr>().is_ok() {
+        return false;
+    }
+    let last = host
+        .strip_suffix('.')
+        .unwrap_or(host)
+        .rsplit('.')
+        .next()
+        .unwrap_or_default();
+    let lower = last.to_ascii_lowercase();
+    (!last.is_empty() && last.bytes().all(|b| b.is_ascii_digit())) || lower.starts_with("0x")
 }
 
 /// Un nome DNS in minuscolo senza punto finale (le stesse regole dei
@@ -245,6 +282,7 @@ fn parse_host(spec: &str, default_port: u16) -> Result<(String, u16), UriError> 
         let name = name.to_ascii_lowercase();
         let host = match name.parse::<IpAddr>() {
             Ok(ip) => yggdrasil_telephony::security::canonical_ip(ip).to_string(),
+            Err(_) if numeric_host(&name) => return Err(UriError::NumericHost),
             Err(_) if valid_dns_name(&name) => name,
             Err(_) => return Err(UriError::HostInvalid),
         };
@@ -499,15 +537,7 @@ pub fn parse(value: &str) -> Result<DbUri, UriError> {
                 None => (info, None),
             };
             let user = decode(user)?;
-            let pass = match pass {
-                Some(pass) => Some(Zeroizing::new(
-                    percent_decode_str(pass)
-                        .decode_utf8()
-                        .map_err(|_| UriError::Encoding)?
-                        .into_owned(),
-                )),
-                None => None,
-            };
+            let pass = pass.map(decode_secret).transpose()?;
             (
                 (!user.is_empty()).then_some(user),
                 pass.filter(|pass| !pass.is_empty()),
@@ -537,9 +567,14 @@ pub fn parse(value: &str) -> Result<DbUri, UriError> {
         None | Some("") => None,
         Some(raw) => {
             let name = decode(raw)?;
+            // MongoDB rifiuta altri caratteri nel nome e più di 64 byte: si
+            // dice al salvataggio, non alla prima corsa.
+            let mongo_bad = engine == DbEngine::Mongodb
+                && (name.len() > 64 || name.chars().any(|c| "/\\. \"$*<>:|?".contains(c)));
             let bad = name.contains('/')
                 || name.chars().any(char::is_control)
-                || name.chars().count() > MAX_DATABASE_CHARS;
+                || name.chars().count() > MAX_DATABASE_CHARS
+                || mongo_bad;
             if bad {
                 return Err(UriError::DatabaseInvalid);
             }
@@ -685,6 +720,35 @@ mod tests {
     }
 
     #[test]
+    fn uri_numeric_hosts_refused() {
+        for host in [
+            "127.1",
+            "2130706433",
+            "0x7f.0.0.1",
+            "0177.0.0.1",
+            "0X7F000001",
+            "2852039166",
+            "db.example.123",
+        ] {
+            assert_eq!(
+                err(&format!("mysql://u:pw@{host}/x")),
+                UriError::NumericHost,
+                "{host}"
+            );
+            assert!(numeric_host(host), "{host}");
+        }
+        // Le forme canoniche restano IP, i nomi con cifre restano nomi.
+        assert_eq!(ok("mysql://127.0.0.1/x").hosts[0].0, "127.0.0.1");
+        assert_eq!(
+            ok("mysql://db1.example.com/x").hosts[0].0,
+            "db1.example.com"
+        );
+        assert_eq!(ok("mysql://1e100.net/x").hosts[0].0, "1e100.net");
+        assert!(!numeric_host("::1"));
+        assert!(!numeric_host("10.0.0.5"));
+    }
+
+    #[test]
     fn uri_database_rules() {
         assert_eq!(ok("postgres://db.example.com").database, None);
         assert_eq!(ok("postgres://db.example.com/").database, None);
@@ -698,6 +762,19 @@ mod tests {
         );
         // MongoDB vuole il database.
         assert_eq!(err("mongodb://m1.example.com"), UriError::DatabaseMissing);
+        // I caratteri che MongoDB rifiuta nel nome del database.
+        for bad in ["a.b", "a%20b", "a$b", "a%22b", "a*b", "a:b", "a%3Fb"] {
+            assert_eq!(
+                err(&format!("mongodb://m1.example.com/{bad}")),
+                UriError::DatabaseInvalid,
+                "{bad}"
+            );
+        }
+        assert_eq!(
+            err(&format!("mongodb://m1.example.com/{}", "d".repeat(65))),
+            UriError::DatabaseInvalid
+        );
+        ok("mongodb://m1.example.com/crm_2");
         assert_eq!(err("mongodb://m1.example.com/"), UriError::DatabaseMissing);
         assert_eq!(
             err("mongodb://m1.example.com/?tls=true"),

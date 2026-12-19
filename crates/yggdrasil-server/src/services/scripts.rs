@@ -288,6 +288,12 @@ fn host_issue(host: &str) -> Option<&'static str> {
     if host.is_empty() {
         return Some("host vuoto");
     }
+    // `127.1`, `2130706433`, `0x7f.0.0.1`: il risolutore li leggerebbe come
+    // IPv4, il controllo come nomi (stessa regola delle stringhe di
+    // connessione).
+    if uri::numeric_host(host) {
+        return Some("indirizzo IPv4 in forma abbreviata o numerica: scrivilo come a.b.c.d");
+    }
     if !valid_dns_name(host) {
         return Some(
             "host non valido: un nome DNS in minuscolo senza punto finale, o un indirizzo IP",
@@ -315,11 +321,18 @@ fn loopback_or_link_local(ip: IpAddr) -> bool {
 pub struct DbAdmissions<'a> {
     pub networks: &'a [ScriptDbNetwork],
     pub tenant: &'a str,
+    /// Permessi di rete già salvati che restano ammessi senza rileggere la
+    /// lista: in una modifica che non tocca `network` né `databases` (il
+    /// solo codice, il nome, la descrizione), così una voce tolta dalla
+    /// lista non blocca il salvataggio. La barriera vera è l'ammissione a
+    /// tempo di esecuzione. Vuoto alla creazione e quando cambiano.
+    pub saved: &'a [NetworkGrant],
 }
 
 impl DbAdmissions<'_> {
     /// Una voce della lista ammette `ip` con `port` per il tenant.
     fn admits(&self, ip: IpAddr, port: u16) -> bool {
+        let ip = yggdrasil_telephony::security::canonical_ip(ip);
         self.networks.iter().any(|entry| {
             entry.network.contains(ip)
                 && entry.ports.contains(&port)
@@ -336,7 +349,8 @@ impl DbAdmissions<'_> {
     fn opens(&self, grant: &NetworkGrant) -> bool {
         grant.scheme.is_database()
             && grant.host.parse::<IpAddr>().is_ok_and(|ip| {
-                loopback_or_link_local(ip) && self.admits(ip, effective_port(grant))
+                loopback_or_link_local(ip)
+                    && (self.saved.contains(grant) || self.admits(ip, effective_port(grant)))
             })
     }
 }
@@ -463,7 +477,7 @@ fn database_rows(databases: &[DatabaseGrant], network: &[NetworkGrant]) -> Vec<S
             let path = format!("{base}.hosts.{position}");
             let granted = network
                 .iter()
-                .any(|rule| rule.scheme.is_database() && rule.host == *host);
+                .any(|rule| rule.scheme.is_database() && same_host(&rule.host, host));
             if !granted {
                 rows.push(row(
                     path,
@@ -1423,6 +1437,7 @@ pub async fn create(
     let admissions = DbAdmissions {
         networks: &networks,
         tenant: tenant.slug.as_str(),
+        saved: &[],
     };
     validate_draft(&draft, &admissions)?;
     draft.unchecked = check_for_save(state, tenant, draft.language, &draft.code).await?;
@@ -1548,9 +1563,13 @@ pub async fn update(
         return Err(ServiceError::Forbidden);
     }
     let networks = db_networks(state);
+    // La lista della piattaforma si rilegge solo se cambiano `network` o
+    // `databases`.
+    let untouched = draft.network == before.network && draft.databases == before.databases;
     let admissions = DbAdmissions {
         networks: &networks,
         tenant: tenant.slug.as_str(),
+        saved: if untouched { &before.network } else { &[] },
     };
     validate_draft(&draft, &admissions)?;
     if draft.code != before.code {
@@ -1672,6 +1691,11 @@ mod tests {
             "a..b",
             "[::1]",
             "crm.example.com:443",
+            // Forme numeriche che `inet_aton` leggerebbe come IPv4.
+            "127.1",
+            "2130706433",
+            "0x7f.0.0.1",
+            "0177.0.0.1",
         ] {
             assert!(host_issue(bad).is_some(), "{bad}");
         }
