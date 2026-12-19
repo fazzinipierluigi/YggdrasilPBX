@@ -10,11 +10,12 @@
 //! registro, all'audit né al log.
 //!
 //! Qui la forma della lista della piattaforma ([`ScriptDbNetwork`]), il
-//! parser delle stringhe di connessione ([`uri`]) e gli indirizzi del
-//! MongoDB del centralino ([`own_mongo`]); gli altri moduli arrivano con i
-//! task seguenti del piano (`connect`, `bridge`, `pg`, `mysql`, `mssql`,
-//! `mongo`, `value`, `audit`, P4).
+//! parser delle stringhe di connessione ([`uri`]), gli indirizzi del
+//! MongoDB del centralino ([`own_mongo`]) e la connessione controllata
+//! ([`connect`]); gli altri moduli arrivano con i task seguenti del piano
+//! (`bridge`, `pg`, `mysql`, `mssql`, `mongo`, `value`, `audit`, P4).
 
+pub mod connect;
 pub mod own_mongo;
 pub mod uri;
 

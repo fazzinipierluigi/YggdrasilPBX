@@ -204,7 +204,7 @@ enum Admission {
 }
 
 /// L'indirizzo (o l'IPv4 che contiene) sta in una rete aperta per `tenant`.
-fn in_open_network(ip: IpAddr, tenant: &str, networks: &[OpenNetwork]) -> bool {
+pub(crate) fn in_open_network(ip: IpAddr, tenant: &str, networks: &[OpenNetwork]) -> bool {
     let embedded = match ip {
         IpAddr::V6(v6) => embedded_v4(v6).map(IpAddr::V4),
         IpAddr::V4(_) => None,
