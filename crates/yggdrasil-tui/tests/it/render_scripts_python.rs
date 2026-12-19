@@ -73,6 +73,7 @@ fn detail(language: Language, code: &str) -> ScriptDetail {
         network: Vec::new(),
         credentials: Vec::new(),
         exec: Vec::new(),
+        databases: Vec::new(),
         used_by: Vec::new(),
         problems: Vec::new(),
         created_at: None,

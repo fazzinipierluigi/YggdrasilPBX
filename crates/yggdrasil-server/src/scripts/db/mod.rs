@@ -9,10 +9,12 @@
 //! connessione, l'utente e la password non arrivano mai allo script, al
 //! registro, all'audit né al log.
 //!
-//! Qui per ora solo la forma della lista della piattaforma
-//! ([`ScriptDbNetwork`]); i moduli dei motori arrivano con i task seguenti
-//! del piano (`uri`, `connect`, `bridge`, `own_mongo`, `pg`, `mysql`,
-//! `mssql`, `mongo`, `value`, `audit`, P4).
+//! Qui la forma della lista della piattaforma ([`ScriptDbNetwork`]) e il
+//! parser delle stringhe di connessione ([`uri`]); gli altri moduli
+//! arrivano con i task seguenti del piano (`connect`, `bridge`,
+//! `own_mongo`, `pg`, `mysql`, `mssql`, `mongo`, `value`, `audit`, P4).
+
+pub mod uri;
 
 use serde::{Deserialize, Serialize};
 use yggdrasil_telephony::security::Cidr;

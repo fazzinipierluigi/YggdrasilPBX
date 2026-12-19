@@ -199,6 +199,17 @@ pub fn validate_value(kind: SecretKind, value: &str) -> Result<(), ServiceError>
             "Il valore contiene caratteri di controllo non ammessi.",
         ));
     }
+    // La stringa di connessione si legge con il parser degli script (§12.4
+    // della spec dei database): il messaggio non ripete mai il valore, al
+    // più il nome di un'opzione.
+    if kind == SecretKind::Database
+        && let Err(error) = crate::scripts::db::uri::parse(value)
+    {
+        return Err(ServiceError::invalid(
+            "value",
+            format!("Stringa di connessione non valida: {}.", error.message()),
+        ));
+    }
     Ok(())
 }
 
@@ -744,13 +755,27 @@ mod tests {
         assert!(ok(SecretKind::Token, "x"));
         assert!(ok(SecretKind::Basic, &"a".repeat(8192)));
         assert!(!ok(SecretKind::Basic, &"a".repeat(8193)));
-        // Il limite è in byte.
-        assert!(ok(SecretKind::Database, &"è".repeat(4096)));
-        assert!(!ok(SecretKind::Database, &"è".repeat(4097)));
+        // Il limite è in byte (18 byte attorno alla password).
+        let url = |n: usize| format!("postgres://u:{}@h/db", "è".repeat(n));
+        assert!(ok(SecretKind::Database, &url(4087)));
+        assert!(!ok(SecretKind::Database, &url(4088)));
         // `\n` e `\r` solo nei token.
         assert!(ok(SecretKind::Token, "riga1\nriga2\r\n"));
         assert!(!ok(SecretKind::Basic, "a\nb"));
-        assert!(!ok(SecretKind::Database, "a\rb"));
+        assert!(!ok(SecretKind::Database, "postgres://h/a\rb"));
+        // Una stringa `database` non valida: 422 senza il valore.
+        for bad in [
+            "valore",
+            "mongodb+srv://u:MARCATORE@h/db",
+            "postgres://u:MARCATORE@h/db?sslmode=MARCATORE",
+        ] {
+            let error = validate_value(SecretKind::Database, bad).unwrap_err();
+            let ServiceError::Invalid { field, message } = &error else {
+                panic!("atteso Invalid: {error:?}");
+            };
+            assert_eq!(*field, "value");
+            assert!(!message.contains("MARCATORE"), "{message}");
+        }
         // Il NUL e gli altri controlli mai.
         for kind in SecretKind::ALL {
             assert!(!ok(kind, "a\u{0}b"));

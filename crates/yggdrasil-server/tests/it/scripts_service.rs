@@ -325,71 +325,34 @@ async fn syntax_error_has_line_and_column() {
     ));
 }
 
-/// Stato provvisorio fino al Task 4 del piano dei database: un permesso di
-/// rete con lo schema di un database non si salva ancora. Il Task 4 lo
-/// ammette con le regole della §13.1 e cambia questo test.
+/// Gli schemi dei database in `network` si salvano con le regole della
+/// §13.1 della spec dei database (Task 4): verso un host pubblico come gli
+/// altri schemi, con la porta predefinita del motore. Il loopback e i
+/// permessi `databases` sono in `script_db_service`.
 #[tokio::test]
-async fn network_database_scheme_rejected_until_task_4() {
-    let sx = sfx(true).await;
+async fn network_database_scheme_saves() {
+    let sx = sfx(false).await;
     for scheme in ["postgres", "mysql", "mssql", "mongodb"] {
-        let body = json!({"name": "rete_db", "code": CODE, "network": [
+        let body = json!({"name": format!("rete_{scheme}"), "code": CODE, "network": [
             {"host": "crm.example.com", "scheme": "https"},
             {"host": "db.example.com", "scheme": scheme}]});
-        let error = sx.create(input(body), false).await.unwrap_err();
-        let ServiceError::FieldRows { field, rows, .. } = error else {
-            panic!("atteso FieldRows per {scheme}");
-        };
-        assert_eq!(field, "network");
-        assert_eq!(rows.len(), 1, "{rows:?}");
-        assert_eq!(rows[0].path, "network.1.scheme");
-        assert!(
-            rows[0].message.contains("disponibile con il pezzo 6"),
-            "{rows:?}"
-        );
+        let created = sx.create(input(body), false).await.unwrap();
+        assert_eq!(created.network.len(), 2, "{scheme}");
+        assert!(created.databases.is_empty());
     }
-    // Anche in modifica.
-    let ok = sx.create(simple("solo_https", CODE), false).await.unwrap();
-    assert!(matches!(
-        sx.update(
-            &ok.id,
-            json!({"network": [{"host": "db.example.com", "scheme": "postgres"}]}),
-            false
-        )
-        .await,
-        Err(ServiceError::FieldRows {
-            field: "network",
-            ..
-        })
-    ));
-}
-
-/// Fino al Task 4 del piano dei database una lista `databases` non vuota
-/// non si salva (422 su `databases`); quella vuota sì, e una modifica senza
-/// il campo lascia lo script com'è.
-#[tokio::test]
-async fn databases_rejected_until_task_4() {
-    let sx = sfx(true).await;
-    let grants = json!([{"name": "anagrafe", "secret_id": "6760a1b2c3d4e5f607182933",
-                         "hosts": ["crm.example.com"]}]);
-    let mut body = json!({"name": "con_db", "code": CODE, "databases": grants});
-    let error = sx.create(input(body.clone()), true).await.unwrap_err();
-    let ServiceError::Invalid { field, message } = &error else {
-        panic!("atteso Invalid: {error:?}");
+    // Lo stesso host con due schemi di database sono due permessi; lo
+    // stesso schema ripetuto no.
+    let body = json!({"name": "ripetuto", "code": CODE, "network": [
+        {"host": "db.example.com", "scheme": "postgres"},
+        {"host": "db.example.com", "scheme": "mysql"},
+        {"host": "db.example.com", "scheme": "postgres", "port": 5432}]});
+    let error = sx.create(input(body), false).await.unwrap_err();
+    let ServiceError::FieldRows { field, rows, .. } = error else {
+        panic!("atteso FieldRows");
     };
-    assert_eq!(*field, "databases");
-    assert!(message.contains("disponibile con il pezzo 6"), "{message}");
-    body["databases"] = json!([]);
-    let ok = sx.create(input(body), false).await.unwrap();
-    assert!(matches!(
-        sx.update(&ok.id, json!({"databases": grants}), true).await,
-        Err(ServiceError::Invalid {
-            field: "databases",
-            ..
-        })
-    ));
-    sx.update(&ok.id, json!({"description": "senza database"}), false)
-        .await
-        .unwrap();
+    assert_eq!(field, "network");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].path, "network.2");
 }
 
 #[tokio::test]

@@ -113,6 +113,7 @@ fn detail() -> ScriptDetail {
             hosts: vec!["crm.example.com".to_string()],
         }],
         exec: Vec::new(),
+        databases: Vec::new(),
         used_by: vec!["dynamic_route moroso".to_string()],
         problems: vec!["secret_missing:erp".to_string()],
         created_at: None,

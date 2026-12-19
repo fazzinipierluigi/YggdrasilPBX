@@ -69,7 +69,13 @@ impl Rx {
                 description: String::new(),
                 kind,
                 username: (kind == SecretKind::Basic).then(|| "utente".to_string()),
-                value: Zeroizing::new(LONG.to_string()),
+                // Un segreto `database` vuole una stringa di connessione
+                // valida (pezzo 6, §12.4).
+                value: Zeroizing::new(if kind == SecretKind::Database {
+                    "postgres://crm:pw@db.example.com/crm".to_string()
+                } else {
+                    LONG.to_string()
+                }),
             },
         )
         .await
