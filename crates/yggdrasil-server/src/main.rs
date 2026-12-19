@@ -572,6 +572,8 @@ async fn service_main() {
         db_networks: Default::default(),
         own_mongo: Default::default(),
         own_mongo_resolved: Default::default(),
+        // Ponte SOCKS5 di MongoDB degli script: aperto al primo uso.
+        db_bridge: Default::default(),
     };
 
     let state = yggdrasil_server::AppState {

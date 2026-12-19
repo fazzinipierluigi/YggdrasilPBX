@@ -284,6 +284,7 @@ impl ServerScripts {
             origin: request.origin.clone(),
             audit: self.audit.clone(),
             connect: ConnectCtx::current(&self.tenant, &self.webhooks, &self.scripts),
+            bridge: self.scripts.db_bridge.clone(),
         });
         let end = tokio::time::timeout_at(
             tokio::time::Instant::from_std(stop_at),

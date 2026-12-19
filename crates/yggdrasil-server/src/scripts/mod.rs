@@ -62,6 +62,9 @@ pub struct ScriptsShared {
     /// `Unknown`). Si imposta con `db::own_mongo::refresh` o
     /// `db::own_mongo::set`.
     pub own_mongo_resolved: Arc<AtomicBool>,
+    /// Il ponte SOCKS5 di MongoDB degli script (§11.3 della spec dei
+    /// database): un ascoltatore unico su `127.0.0.1`, creato al primo uso.
+    pub db_bridge: db::bridge::BridgeSlot,
 }
 
 /// Il linguaggio di `init` per uno script (pezzo 5): i due enum dicono la

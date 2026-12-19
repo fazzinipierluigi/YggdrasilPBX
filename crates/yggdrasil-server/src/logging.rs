@@ -149,9 +149,13 @@ where
 /// Filtro dei driver che scrivono nel log testi del database: `tiberius`
 /// (SQL Server) registra a `ERROR` il messaggio d'errore del server (che
 /// può ripetere valori, utente e password: «Login failed for user», chiave
-/// doppia) e a `TRACE` le righe lette. Nessun suo evento arriva al log
-/// (§20.2 e Riservatezza della spec dei database): i codici e i messaggi
-/// mascherati li scrive il mediatore.
+/// doppia) e a `TRACE` le righe lette; `fast_socks5` (il client SOCKS5 del
+/// driver di MongoDB, con `log`, che arriva qui dal ponte di
+/// `tracing-log`) scrive a `INFO` e `DEBUG` l'host di ogni `CONNECT` e i
+/// pacchetti del saluto, credenziali del ponte comprese. Nessun loro evento
+/// arriva al log (§20.2 e Riservatezza della spec dei database): i codici e
+/// i messaggi mascherati li scrive il mediatore. Il driver di MongoDB non
+/// scrive nel log (la feature `tracing-unstable` non è attiva).
 pub fn without_driver_text()
 -> tracing_subscriber::filter::FilterFn<fn(&tracing::Metadata<'_>) -> bool> {
     fn allowed(meta: &tracing::Metadata<'_>) -> bool {
@@ -162,7 +166,9 @@ pub fn without_driver_text()
 
 /// Il bersaglio di un evento di un driver escluso dal log.
 pub fn is_driver_target(target: &str) -> bool {
-    target == "tiberius" || target.starts_with("tiberius::")
+    ["tiberius", "fast_socks5"]
+        .iter()
+        .any(|driver| target == *driver || target.starts_with(&format!("{driver}::")))
 }
 
 /// Costruisce il layer di bootstrap reale (su stderr) usato da `main.rs`
@@ -381,6 +387,10 @@ mod tests {
             ("tiberius_x", false),
             ("tiberiusx", false),
             ("yggdrasil_server::scripts::db::mssql", false),
+            ("fast_socks5", true),
+            ("fast_socks5::client", true),
+            ("fast_socks5x", false),
+            ("yggdrasil_server::scripts::db::bridge", false),
         ] {
             assert_eq!(is_driver_target(target), driver, "{target}");
         }

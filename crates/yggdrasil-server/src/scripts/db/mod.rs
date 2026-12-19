@@ -13,12 +13,15 @@
 //! mediatore di una corsa ([`DbMediator`]), il parser delle stringhe di
 //! connessione ([`uri`]), gli indirizzi del MongoDB del centralino
 //! ([`own_mongo`]), la connessione controllata ([`connect`]), PostgreSQL
-//! ([`pg`]), MySQL e MariaDB ([`mysql`]), SQL Server ([`mssql`]), i valori
-//! ([`value`]) e l'audit delle scritture ([`audit`]); gli altri arrivano con
-//! i task seguenti del piano (`mongo`, `bridge`, P4).
+//! ([`pg`]), MySQL e MariaDB ([`mysql`]), SQL Server ([`mssql`]), MongoDB
+//! ([`mongo`]) con il ponte SOCKS5 che controlla ogni sua connessione
+//! ([`bridge`]), i valori ([`value`]) e l'audit delle scritture
+//! ([`audit`]).
 
 pub mod audit;
+pub mod bridge;
 pub mod connect;
+pub(crate) mod mongo;
 pub(crate) mod mssql;
 pub(crate) mod mysql;
 pub mod own_mongo;
@@ -34,19 +37,21 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use yggdrasil_heimdall::limits::{
     DEFAULT_DB_ROWS, MAX_DB_BATCH, MAX_DB_PARAMS, MAX_DB_PARAMS_BYTES, MAX_DB_RESPONSE_BYTES,
-    MAX_DB_ROWS, MAX_DB_RUN_BYTES, MAX_DB_SQL_BYTES, MAX_LOGGED_DB_SQL, MAX_SCRIPT_DB_CONNECTS,
-    MAX_SCRIPT_DB_OPS,
+    MAX_DB_ROWS, MAX_DB_RUN_BYTES, MAX_DB_SQL_BYTES, MAX_DB_WIRE_BYTES, MAX_LOGGED_DB_SQL,
+    MAX_SCRIPT_DB_CONNECTS, MAX_SCRIPT_DB_OPS,
 };
 use yggdrasil_heimdall::ports::{ScriptOrigin, SecretPort};
 use yggdrasil_heimdall::runs::ScriptDbRecord;
 use yggdrasil_sandbox::proto::{DbReplyError, DbRequest};
 use yggdrasil_telephony::security::Cidr;
 use yggdrasil_vault::SecretKind;
-use yggdrasil_wire::scripts::{DatabaseGrant, DbEngine, NetworkGrant};
+use yggdrasil_wire::scripts::{DatabaseGrant, DbEngine, NetworkGrant, Scheme};
 use zeroize::Zeroizing;
 
 use self::audit::{AuditTarget, AuditWrite, DbAuditSink};
-use self::connect::{ConnectCtx, DbCode, resolve_checked};
+use self::bridge::{Bridge, BridgeRun, BridgeSlot};
+use self::connect::{ConnectCtx, DbCode, WireBudget, resolve_checked};
+use self::mongo::{MongoConn, Prepared};
 use self::mssql::{MsConn, RouteScope};
 use self::mysql::MyConn;
 use self::pg::PgConn;
@@ -138,6 +143,9 @@ pub struct DbRunContext {
     pub origin: ScriptOrigin,
     pub audit: Arc<dyn DbAuditSink>,
     pub connect: ConnectCtx,
+    /// Il ponte SOCKS5 di MongoDB dello stato condiviso (creato al primo
+    /// uso).
+    pub bridge: BridgeSlot,
 }
 
 impl fmt::Debug for DbRunContext {
@@ -150,12 +158,12 @@ impl fmt::Debug for DbRunContext {
     }
 }
 
-/// Una connessione aperta, per motore (i Task 8-10 aggiungono MySQL, SQL
-/// Server e MongoDB).
+/// Una connessione aperta, per motore.
 pub(crate) enum Conn {
     Pg(PgConn),
     My(MyConn),
     Ms(MsConn),
+    Mongo(MongoConn),
 }
 
 impl Conn {
@@ -164,6 +172,7 @@ impl Conn {
             Conn::Pg(conn) => conn.close(),
             Conn::My(conn) => conn.close(),
             Conn::Ms(conn) => conn.close(),
+            Conn::Mongo(conn) => conn.close(),
         }
     }
 }
@@ -260,8 +269,8 @@ fn check_request(req: &DbRequest) -> Result<(), DbFail> {
                 .iter()
                 .try_for_each(|s| check_statement(&s.sql, &s.params))
         }
-        // MongoDB: i limiti arrivano con il Task 10.
-        _ => Ok(()),
+        // MongoDB: collezione, oggetti, operatori vietati, documenti e byte.
+        _ => mongo::check(req),
     }
 }
 
@@ -280,12 +289,14 @@ fn summary(req: &DbRequest) -> (String, String, String) {
                 sqls.collect::<Vec<_>>().join(";\n"),
             )
         }
+        // MongoDB: la collezione come verbo, l'impronta di filtro e
+        // modifica (o dei documenti), nessun testo nel registro.
         DbRequest::Find { collection, .. }
         | DbRequest::Count { collection, .. }
         | DbRequest::Insert { collection, .. }
         | DbRequest::Update { collection, .. }
         | DbRequest::Delete { collection, .. } => {
-            (collection.clone(), String::new(), String::new())
+            (collection.clone(), mongo::fingerprint(req), String::new())
         }
     }
 }
@@ -365,7 +376,9 @@ fn mask_value(value: Value, mask: &Mediator<'_>) -> Value {
 }
 
 impl DbMediator {
-    pub fn new(ctx: DbRunContext) -> DbMediator {
+    pub fn new(mut ctx: DbRunContext) -> DbMediator {
+        // Lo script nel `warn` del MongoDB del centralino.
+        ctx.connect.script.clone_from(&ctx.script_id);
         DbMediator {
             ctx,
             states: Vec::new(),
@@ -601,9 +614,8 @@ impl DbMediator {
         if engine == DbEngine::Mssql {
             return self.perform_mssql(index, at, req, until, record).await;
         }
-        if engine != DbEngine::Postgres {
-            // MongoDB arriva con il Task 10.
-            return Err(DbCode::NotGranted.into());
+        if engine == DbEngine::Mongodb {
+            return self.perform_mongo(index, at, req, until, record).await;
         }
         // Controllo delle transazioni rifiutato prima dell'apertura e
         // dell'audit: nulla arriva al server.
@@ -863,6 +875,187 @@ impl DbMediator {
             }
             _ => Err(DbCode::NotGranted.into()),
         }
+    }
+}
+
+impl DbMediator {
+    /// Un'operazione su MongoDB: forma e conversione in BSON prima
+    /// dell'apertura e dell'audit; apertura alla prima operazione del
+    /// permesso (o dopo una chiusura), contata, con gli host della stringa
+    /// controllati e il piano TLS deciso qui e rifatto dal ponte per ogni
+    /// membro; audit prima di ogni scrittura.
+    async fn perform_mongo(
+        &mut self,
+        grant_index: usize,
+        at: usize,
+        req: &DbRequest,
+        until: Instant,
+        record: &mut ScriptDbRecord,
+    ) -> Result<Value, DbFail> {
+        let prepared = Prepared::of(req)?;
+        let open = matches!(&self.states[at].conn, Some(Conn::Mongo(conn)) if conn.is_open());
+        if !open {
+            if let Some(mut conn) = self.states[at].conn.take() {
+                conn.close();
+            }
+            self.connects += 1;
+            if self.connects > MAX_SCRIPT_DB_CONNECTS {
+                return Err(DbCode::Limit.into());
+            }
+            let state = &self.states[at];
+            // Ogni host della stringa: una risoluzione, ogni indirizzo
+            // ammesso; il TLS dalle ammissioni di tutti.
+            let mut admissions = Vec::new();
+            for (host, port) in &state.uri.hosts {
+                let target = resolve_checked(host, *port, &self.ctx.connect).await?;
+                admissions.extend_from_slice(target.admissions());
+            }
+            let plan = connect::tls_plan(state.uri.tls, &admissions)?;
+            let bridge = Bridge::get_or_start(&self.ctx.bridge).await?;
+            let run = BridgeRun {
+                hosts: granted_pairs(&self.ctx.grants[grant_index], &self.ctx.network),
+                tls: state.uri.tls,
+                ctx: self.ctx.connect.clone(),
+                budget: WireBudget::new(u64::try_from(MAX_DB_WIRE_BYTES).unwrap_or(u64::MAX)),
+            };
+            let conn = MongoConn::open(&state.uri, plan, &bridge, run)?;
+            self.states[at].conn = Some(Conn::Mongo(conn));
+        }
+        let ctx = &self.ctx;
+        let state = &mut self.states[at];
+        let uri = &state.uri;
+        let Some(Conn::Mongo(conn)) = state.conn.as_mut() else {
+            return Err(DbCode::Network.into());
+        };
+        let result = match (req, prepared) {
+            (
+                DbRequest::Find {
+                    collection,
+                    skip,
+                    limit,
+                    ..
+                },
+                Prepared::Find {
+                    filter,
+                    projection,
+                    sort,
+                },
+            ) => {
+                let max_rows = limit.map_or(DEFAULT_DB_ROWS, |n| n as usize);
+                conn.find(
+                    collection,
+                    filter,
+                    projection,
+                    sort,
+                    *skip,
+                    max_rows,
+                    MAX_DB_RESPONSE_BYTES,
+                    until,
+                )
+                .await
+                .map(|(docs, truncated)| {
+                    record.rows = u32::try_from(docs.len()).ok();
+                    record.truncated = truncated;
+                    json!({ "docs": docs, "truncated": truncated })
+                })
+            }
+            (DbRequest::Count { collection, .. }, Prepared::Count { filter }) => {
+                conn.count(collection, filter, until).await.map(|count| {
+                    record.count = i64::try_from(count).ok();
+                    json!({ "count": count })
+                })
+            }
+            (DbRequest::Insert { collection, .. }, Prepared::Insert { documents }) => {
+                write_audit(ctx, &state.name, uri, req.op(), record).await?;
+                self.writes += 1;
+                conn.insert(collection, documents, until).await.map(|ids| {
+                    record.affected = i64::try_from(ids.len()).ok();
+                    json!({ "inserted_ids": ids })
+                })
+            }
+            (
+                DbRequest::Update {
+                    collection,
+                    many,
+                    upsert,
+                    ..
+                },
+                Prepared::Update { filter, update },
+            ) => {
+                write_audit(ctx, &state.name, uri, req.op(), record).await?;
+                self.writes += 1;
+                conn.update(collection, filter, update, *many, *upsert, until)
+                    .await
+                    .map(|(matched, modified, upserted_id)| {
+                        record.affected = i64::try_from(modified).ok();
+                        json!({
+                            "matched": matched,
+                            "modified": modified,
+                            "upserted_id": upserted_id,
+                        })
+                    })
+            }
+            (
+                DbRequest::Delete {
+                    collection, many, ..
+                },
+                Prepared::Delete { filter },
+            ) => {
+                write_audit(ctx, &state.name, uri, req.op(), record).await?;
+                self.writes += 1;
+                conn.delete(collection, filter, *many, until)
+                    .await
+                    .map(|deleted| {
+                        record.affected = i64::try_from(deleted).ok();
+                        json!({ "deleted": deleted })
+                    })
+            }
+            _ => Err(DbCode::NotGranted.into()),
+        };
+        // Un membro non ammesso ha chiuso il client: la prossima
+        // operazione riapre, contata.
+        if result
+            .as_ref()
+            .is_err_and(|fail| fail.code == DbCode::NotGranted)
+        {
+            conn.close();
+            state.conn = None;
+        }
+        result
+    }
+}
+
+/// Le coppie host e porta che il ponte ammette per un permesso MongoDB: ogni
+/// host del permesso con le porte delle sue regole `mongodb` nella rete
+/// dello script (§13.1, §13.2).
+fn granted_pairs(grant: &DatabaseGrant, network: &[NetworkGrant]) -> Vec<(String, u16)> {
+    let mut pairs = Vec::new();
+    for host in &grant.hosts {
+        for rule in network {
+            if rule.scheme == Scheme::Mongodb && same_host(&rule.host, host) {
+                let pair = (
+                    host.clone(),
+                    rule.port.unwrap_or(rule.scheme.default_port()),
+                );
+                if !pairs.contains(&pair) {
+                    pairs.push(pair);
+                }
+            }
+        }
+    }
+    pairs
+}
+
+/// Due host uguali: lo stesso IP (in qualunque forma) o lo stesso nome
+/// (maiuscole ignorate).
+fn same_host(a: &str, b: &str) -> bool {
+    match (a.parse::<std::net::IpAddr>(), b.parse::<std::net::IpAddr>()) {
+        (Ok(x), Ok(y)) => {
+            yggdrasil_telephony::security::canonical_ip(x)
+                == yggdrasil_telephony::security::canonical_ip(y)
+        }
+        (Err(_), Err(_)) => a.eq_ignore_ascii_case(b),
+        _ => false,
     }
 }
 

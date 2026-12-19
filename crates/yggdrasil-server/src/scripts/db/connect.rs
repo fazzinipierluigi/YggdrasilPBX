@@ -414,6 +414,9 @@ pub fn tls_plan(want: TlsWant, admissions: &[DbAdmission]) -> Result<TlsPlan, Db
 #[derive(Clone)]
 pub struct ConnectCtx {
     pub(crate) tenant: String,
+    /// Lo script della corsa (id), per il `warn` del MongoDB del centralino;
+    /// vuoto finché il mediatore non lo imposta.
+    pub(crate) script: String,
     /// Reti aperte ai webhook (valgono anche per i database, Ruling 5).
     pub(crate) open: Arc<Vec<OpenNetwork>>,
     /// Lista della piattaforma per i database degli script (§14).
@@ -431,6 +434,7 @@ impl fmt::Debug for ConnectCtx {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ConnectCtx")
             .field("tenant", &self.tenant)
+            .field("script", &self.script)
             .field("open", &self.open.len())
             .field("db_networks", &self.db_networks.len())
             .field("own_mongo", &self.own_mongo.len())
@@ -448,6 +452,7 @@ impl ConnectCtx {
     pub fn current(tenant: &str, webhooks: &WebhooksShared, scripts: &ScriptsShared) -> Self {
         Self {
             tenant: tenant.to_string(),
+            script: String::new(),
             open: webhooks.networks(),
             db_networks: scripts
                 .db_networks
@@ -475,6 +480,7 @@ impl ConnectCtx {
     ) -> Self {
         Self {
             tenant: tenant.to_string(),
+            script: String::new(),
             open: Arc::new(open),
             db_networks: Arc::new(db_networks),
             own_mongo: Arc::new(
@@ -655,6 +661,7 @@ pub async fn resolve_checked(
             DbAdmission::OwnMongo => {
                 tracing::warn!(
                     tenant = %ctx.tenant,
+                    script = %ctx.script,
                     "connessione di uno script verso il MongoDB del centralino rifiutata"
                 );
                 return Err(DbCode::Blocked);
@@ -794,6 +801,12 @@ impl<S> CountedStream<S> {
 
     pub fn get_ref(&self) -> &S {
         &self.inner
+    }
+
+    /// Il flusso senza conto (il ponte di MongoDB lo avvolge nel conto della
+    /// corsa).
+    pub fn into_inner(self) -> S {
+        self.inner
     }
 }
 
