@@ -1215,14 +1215,16 @@ pub enum Op {
     ScriptGet {
         id: String,
     },
-    /// Script nuovo (`Scripts: Scrittura`; con credenziali anche `Vault:
-    /// Scrittura`). Errori di sintassi e righe dei permessi tornano come
-    /// dati.
+    /// Script nuovo (`Scripts: Scrittura`; con credenziali o database anche
+    /// `Vault: Scrittura`). `databases` (pezzo 6) ha `serde(default)` in
+    /// `ScriptInput`: assente, nessun database. Errori di sintassi e righe
+    /// dei permessi tornano come dati.
     ScriptCreate {
         input: ScriptInput,
     },
-    /// Modifica parziale (liste intere; campo assente: invariato). Per le
-    /// credenziali e gli host che citano anche `Vault: Scrittura`.
+    /// Modifica parziale (liste intere; campo assente: invariato, anche
+    /// `databases`). Per le credenziali, i database e gli host che citano
+    /// anche `Vault: Scrittura`.
     ScriptUpdate {
         id: String,
         patch: ScriptPatchInput,

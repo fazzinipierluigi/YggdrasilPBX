@@ -813,6 +813,50 @@ impl RunsScreen {
     }
 }
 
+/// Le operazioni `db` di uno script (pezzo 6, spec dei database §22):
+/// permesso e motore, operazione e verbo, esito senza valori e durata; il
+/// testo mascherato e il messaggio del database arrivano solo con
+/// `PersonalData: Lettura`, altrimenti la nota lo dice.
+fn db_lines(ops: &[yggdrasil_wire::actuators::ScriptDbRow]) -> Vec<Line<'static>> {
+    use yggdrasil_ui::scripts as script_texts;
+    if ops.is_empty() {
+        return Vec::new();
+    }
+    let mut lines = vec![Line::raw(format!("      {}", script_texts::RUN_DB))];
+    for op in ops {
+        let head = format!(
+            "        {} ({}) · {} {} · {} · {} ms",
+            op.grant,
+            script_texts::engine_name(&op.engine),
+            op.op,
+            op.verb,
+            script_texts::db_result_label(op),
+            op.duration_ms
+        );
+        lines.push(if op.error.is_some() {
+            Line::styled(head, error_style())
+        } else {
+            Line::raw(head)
+        });
+        for text in [&op.sql, &op.message].into_iter().flatten() {
+            lines.push(Line::styled(
+                format!("          {}", clip(text, 400)),
+                muted_style(),
+            ));
+        }
+    }
+    if ops
+        .iter()
+        .all(|op| op.sql.is_none() && op.message.is_none())
+    {
+        lines.push(Line::styled(
+            format!("        {}", script_texts::RUN_DB_HIDDEN),
+            muted_style(),
+        ));
+    }
+    lines
+}
+
 /// Dati generali e passi eseguiti di un'esecuzione.
 fn run_lines(open: &RunOpen, mode: FlowMode) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
@@ -963,6 +1007,7 @@ fn run_lines(open: &RunOpen, mode: FlowMode) -> Vec<Line<'static>> {
                 yggdrasil_ui::scripts::run_script_label(&script.name, script.revision),
                 yggdrasil_ui::scripts::run_language_label(&script.language)
             )));
+            lines.extend(db_lines(&script.db));
         }
         if !step.vars.is_empty() {
             let vars = step

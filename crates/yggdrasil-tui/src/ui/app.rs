@@ -310,6 +310,9 @@ pub enum Submit {
     /// Reti interne dei webhook (piattaforma): l'elenco com'era, a cui si
     /// aggiunge la rete del modulo.
     WebhookNetwork(Vec<yggdrasil_ui::server::WebhookNetworkRow>),
+    /// Indirizzi dei database degli script (piattaforma): l'elenco com'era,
+    /// a cui si aggiunge la voce del modulo dopo la conferma.
+    ScriptDbNetwork(Vec<yggdrasil_wire::security::ScriptDbNetworkRow>),
     /// Credenziale nuova, modificata o con il valore sostituito.
     Vault(vault::VaultSave),
     /// Attuatore nuovo o impostazioni di un attuatore.
@@ -416,6 +419,7 @@ impl Submit {
             Self::PersonalToken(modules) => personal_tokens::op(modules, form),
             Self::Webhook(save) => save.op(form),
             Self::WebhookNetwork(current) => security::webhook_network_op(current, form),
+            Self::ScriptDbNetwork(current) => security::db_network_op(current, form),
             Self::Vault(save) => vault::op(save, form),
             Self::Actuator(save) => actuators::op(save, form),
             Self::DynamicRoute(save) => dynamic_routes::op(save, form),
@@ -481,6 +485,7 @@ impl Submit {
                 security::access_confirm(before, access, op)
             }
             (Self::ScriptDecision(save), _) => Some(script_approvals::confirm(save, op)),
+            (Self::ScriptDbNetwork(_), _) => security::db_network_confirm(op),
             _ => None,
         }
     }
@@ -511,6 +516,7 @@ impl Submit {
             Self::PersonalToken(_) => yggdrasil_ui::personal_tokens::TOKEN_SHOWN_TITLE.to_string(),
             Self::Webhook(save) => save.done(),
             Self::WebhookNetwork(_) => security::webhook_network_done(),
+            Self::ScriptDbNetwork(_) => security::db_network_done(),
             Self::Vault(save) => vault::done(save),
             Self::Actuator(save) => actuators::done(save),
             Self::DynamicRoute(save) => dynamic_routes::done(save),
