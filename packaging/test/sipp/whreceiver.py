@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Destinatario di prova dei webhook (sezione f4k di in-container-test.sh) e
-CRM di prova delle sezioni f5b, f5c e f5d.
+CRM di prova delle sezioni f5b, f5c, f5d e f5e.
 
 Uso:
   whreceiver.py <porta http> <porta https> <cert> <chiave> <file segreti> <file comando> <uscita jsonl> [file morosi]
@@ -54,6 +54,11 @@ morosi facoltativo:
   /f5d/slow           risponde dopo 10 s con {"ok": true} (la riga è scritta
                       all'arrivo della richiesta)
   /f5d/big            200 con un JSON di oltre 300 KiB
+
+Percorsi propri della sezione f5e (script Python): le stesse risposte dei
+percorsi /f5d/crm/<numero>, /f5d/echo e /f5d/slow, sotto /f5e/ (e con lo stesso
+file dei morosi facoltativo):
+  /f5e/crm/<numero>, /f5e/echo, /f5e/slow
 """
 
 import base64
@@ -179,6 +184,14 @@ def f5d_answer(path, headers, debtors_path):
     return None
 
 
+def f5e_answer(path, headers, debtors_path):
+    """La risposta di un percorso /f5e/{crm,echo,slow}…: quella del percorso
+    /f5d/ corrispondente, o None."""
+    if path.startswith("/f5e/") and path[len("/f5e/"):].split("/")[0] in ("crm", "echo", "slow"):
+        return f5d_answer("/f5d/" + path[len("/f5e/"):], headers, debtors_path)
+    return None
+
+
 def make_handler(scheme, secrets_path, command_path, out, debtors_path=None):
     class Handler(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -205,7 +218,8 @@ def make_handler(scheme, secrets_path, command_path, out, debtors_path=None):
             except ValueError:
                 parsed = None
             special = (F5B_PATHS.get(path) or f5c_answer(path, debtors_path)
-                       or f5d_answer(path, headers, debtors_path))
+                       or f5d_answer(path, headers, debtors_path)
+                       or f5e_answer(path, headers, debtors_path))
             with lock:
                 status = next_status(command_path) if special is None else special[0]
                 counter += 1
