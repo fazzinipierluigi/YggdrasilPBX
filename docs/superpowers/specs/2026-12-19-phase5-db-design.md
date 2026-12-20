@@ -459,6 +459,13 @@ dell'opzione sì, il valore no) **[scelta nostra]** (Ruling 7). I segreti `datab
 e non validi restano; uno script che li usa ha il problema `db_secret_invalid:<nome>` e a tempo
 di esecuzione riceve `invalid_secret`.
 
+`value_hint` di un segreto `database` **[scelta nostra]**: mai dalla stringa grezza (gli ultimi 4
+caratteri possono essere la password o l'utente quando l'host è corto). Si costruisce dalla
+stringa letta: schema canonico del motore, `…@` se c'è un utente, primo host (al più gli ultimi 40
+caratteri), `,…` se ce ne sono altri: `postgres://…@db.example`. Mai utente, password, porta,
+database né opzioni; vuoto se la stringa non si legge. Un indizio salvato nella forma di prima non
+si mostra (vuoto nelle risposte).
+
 ## 13. Permessi dello script
 
 ### 13.1 Rete
@@ -783,11 +790,24 @@ script rimanda nei filtri senza conversioni.
 **[scelta nostra]** (Ruling 15). Così l'audit delle scritture (decisione 1) non dipende da
 un'analisi del testo SQL:
 
-- PostgreSQL: `BEGIN READ ONLY` → enunciato → `COMMIT`; una scrittura (anche dentro una
-  funzione) dà l'errore del motore 25006 → `DbError("read_only")`.
-- MySQL/MariaDB: `START TRANSACTION READ ONLY` → enunciato → `COMMIT` (il motore ammette solo
-  scritture su tabelle temporanee della sessione, che spariscono con la connessione).
-- SQL Server, che non ha transazioni di sola lettura: `SET XACT_ABORT ON; BEGIN TRANSACTION` →
+Per i tre motori SQL: l'enunciato comincia con una parola di lettura (dopo spazi, `;`,
+commenti e parentesi), altrimenti `invalid_request` prima di aprire la connessione e prima
+dell'audit; poi transazione in sola lettura e **sempre `ROLLBACK`, mai `COMMIT`** (Ruling del
+Task 8 I1).
+
+- PostgreSQL: parole di lettura `SELECT`, `WITH`, `TABLE`, `VALUES`, `SHOW`, `EXPLAIN` (fuori
+  `CALL`, `DO`, `NOTIFY`, `LISTEN`, `SET`, `RESET`, `DISCARD`, `COPY`, `LOCK`, `PREPARE`,
+  `EXECUTE` e ogni altra); `BEGIN READ ONLY` → enunciato → `ROLLBACK`. Una scrittura (anche
+  dentro una funzione, una `WITH` che inserisce o un `EXPLAIN ANALYZE`, che esegue l'enunciato
+  spiegato) dà l'errore del motore 25006 → `DbError("read_only")`. Ciò che la sola lettura
+  ammette (`NOTIFY` da `pg_notify`, `set_config`, `SET ROLE` dentro una funzione) si annulla
+  con il `ROLLBACK`: nessun effetto esce dalla transazione.
+- MySQL/MariaDB: parole di lettura `SELECT`, `WITH`, `SHOW`, `DESCRIBE`, `DESC`, `EXPLAIN`,
+  `TABLE`, `VALUES`, niente commenti eseguibili; `START TRANSACTION READ ONLY` con un segnaposto
+  → enunciato → `ROLLBACK` (il motore ammette solo scritture su tabelle temporanee della
+  sessione, che spariscono con la connessione).
+- SQL Server, che non ha transazioni di sola lettura: parole di lettura `SELECT` e `WITH`, senza
+  parole con effetti fuori transazione; `SET XACT_ABORT ON; BEGIN TRANSACTION` →
   enunciato → **`ROLLBACK` sempre**. Ogni effetto transazionale si annulla; restano solo effetti
   fuori transazione (sequenze, procedure estese), dichiarati nella UI. Un enunciato che chiude da
   sé la transazione → `invalid_request`.
@@ -1207,9 +1227,10 @@ spec prima del Task 2.
     tenuto mentre lo script calcola — costo: niente logica condizionale dentro una transazione.
 14. Ruling: tabella dei tipi unica per i due linguaggi, interi oltre 2⁵³ e decimali come testo —
     nessuna perdita silenziosa di precisione — costo: lo script converte da sé.
-15. Ruling: `query` in sola lettura applicata dal motore (transazione `READ ONLY`, `ROLLBACK` in
-    SQL Server) — l'audit delle scritture non dipende dall'analisi del testo — costo: due
-    andate e ritorno in più per lettura; in SQL Server gli effetti fuori transazione restano.
+15. Ruling: `query` in sola lettura applicata dal motore (parole di lettura in testa, transazione
+    `READ ONLY` in PostgreSQL e MySQL/MariaDB, sempre `ROLLBACK` nei tre motori SQL) — l'audit
+    delle scritture non dipende dall'analisi del testo — costo: due andate e ritorno in più per
+    lettura; in SQL Server gli effetti fuori transazione restano.
 16. Ruling: voce d'audit scritta prima di ogni scrittura, senza testo SQL né parametri; se fallisce
     la scrittura non parte — decisione 1 dell'utente senza buchi — costo: una scrittura in più su
     MongoDB per operazione e l'esito solo nel registro.
