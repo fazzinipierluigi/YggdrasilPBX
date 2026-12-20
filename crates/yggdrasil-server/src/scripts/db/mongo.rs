@@ -2,19 +2,20 @@
 //!
 //! - **Connessione**: `ClientOptions` costruite campo per campo dalla
 //!   stringa letta da `uri.rs` (mai la stringa così com'è); utente sempre
-//!   dalla stringa (nessuna credenziale predefinita del driver); ogni
-//!   connessione del driver, membri annunciati dal replica set compresi,
-//!   passa dal ponte SOCKS5 della corsa ([`super::bridge`]), che la
-//!   controlla; il TLS resta fra driver e database con il nome vero
-//!   dell'host (quello mandato nel `CONNECT`).
-//! - **Membri su socket Unix**: il driver legge un membro annunciato che
-//!   finisce con `.sock` come un socket Unix e lo apre **senza** il ponte.
-//!   Un server ostile potrebbe così portare il client su un socket locale
-//!   (il MongoDB del centralino). Difese: ogni operazione sceglie il server
-//!   con un predicato che accetta solo indirizzi TCP; un membro su socket
-//!   Unix, visto dagli eventi della topologia o dal predicato, chiude il
-//!   client (`not_granted`). Resta possibile il solo saluto di monitoraggio
-//!   (`hello`, senza credenziali) prima della chiusura.
+//!   dalla stringa (nessuna credenziale predefinita del driver); un client
+//!   **in connessione diretta** per ogni host della stringa, tutti dal ponte
+//!   SOCKS5 della corsa ([`super::bridge`]), che controlla ogni `CONNECT`;
+//!   il TLS resta fra driver e database con il nome vero dell'host (quello
+//!   mandato nel `CONNECT`).
+//! - **Nessuna scoperta del replica set**: in topologia `Single` il driver
+//!   non aggiunge mai i membri che il server annuncia. Si contattano solo
+//!   gli host della stringa: un membro annunciato `….sock` (che il driver
+//!   aprirebbe come socket Unix, fuori dal ponte) o migliaia di membri
+//!   annunciati non aprono nulla. Scritture, e letture con la
+//!   `readPreference` predefinita, vanno al primo host elencato che si
+//!   dichiara primario scrivibile; nessun primario fra gli host → `network`
+//!   con il motivo. Una `readPreference` che ammette i secondari, senza
+//!   primario, legge dal primo host che risponde.
 //! - **Operazioni**: `find` e `count` leggono; `insert`, `update` e
 //!   `delete` scrivono con i comandi del server (`insert`, `update`,
 //!   `delete`) e `maxTimeMS`: il server smette da sé allo scadere del tempo
@@ -30,22 +31,19 @@
 //!   SOCKS5 (`fast-socks5`) scrive con `log`, filtrato in `logging.rs`.
 
 use std::fmt;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::future::IntoFuture;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use futures::TryStreamExt;
 use mongodb::bson::{Bson, Document, doc, oid::ObjectId};
 use mongodb::error::{ErrorKind, WriteFailure};
-use mongodb::event::EventHandler;
-use mongodb::event::sdam::SdamEvent;
 use mongodb::options::{
-    AuthMechanism, ClientOptions, CountOptions, Credential, FindOptions, SelectionCriteria,
-    ServerAddress, ServerMonitoringMode, Socks5Proxy, Tls, TlsOptions,
+    AuthMechanism, ClientOptions, CountOptions, Credential, FindOptions, ServerAddress,
+    ServerMonitoringMode, Socks5Proxy, Tls, TlsOptions,
 };
-use mongodb::{Client, Database, ServerInfo, ServerType};
+use mongodb::{Client, Database};
 use serde_json::{Map, Value, json};
-use tokio_util::sync::CancellationToken;
 use yggdrasil_heimdall::limits::{
     DB_CONNECT_TIMEOUT_S, MAX_DB_DOC_BYTES, MAX_DB_INSERT_DOCS, MAX_DB_ROWS,
 };
@@ -302,143 +300,55 @@ fn write_errors(reply: &Document) -> Result<(), DbFail> {
 
 // ----------------------------------------------------------- connessione ----
 
-/// Modo di lettura della stringa (`readPreference`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Mode {
-    Primary,
-    PrimaryPreferred,
-    Secondary,
-    SecondaryPreferred,
-    Nearest,
+/// La `readPreference` della stringa ammette i secondari (`primaryPreferred`,
+/// `secondary`, `secondaryPreferred`, `nearest`): senza primario fra gli
+/// host elencati una lettura va al primo host che risponde.
+fn secondary_ok(uri: &DbUri) -> bool {
+    matches!(
+        uri.option("readPreference"),
+        Some("primaryPreferred" | "secondary" | "secondaryPreferred" | "nearest")
+    )
 }
 
-impl Mode {
-    fn of(uri: &DbUri) -> Mode {
-        match uri.option("readPreference") {
-            Some("primaryPreferred") => Mode::PrimaryPreferred,
-            Some("secondary") => Mode::Secondary,
-            Some("secondaryPreferred") => Mode::SecondaryPreferred,
-            Some("nearest") => Mode::Nearest,
-            _ => Mode::Primary,
-        }
-    }
+/// Tempo per la chiusura ordinata di un client (sessioni chiuse, compiti
+/// del driver fermati); poi il ponte taglia comunque i tunnel.
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Il testo dell'errore senza primario fra gli host della stringa.
+const NO_PRIMARY: &str = "nessun primario fra gli host della stringa di connessione: \
+                          elencare nella stringa il primario del replica set";
+
+/// L'esito del sondaggio degli host: il primo primario scrivibile e il
+/// primo host che risponde, in ordine di stringa.
+#[derive(Debug, Clone, Copy)]
+struct Probe {
+    primary: Option<usize>,
+    reachable: usize,
 }
 
-/// Quello che gli eventi della topologia hanno visto: un primario, un
-/// secondario (per i modi «preferred»).
-#[derive(Default)]
-struct View {
-    primary: AtomicBool,
-    secondary: AtomicBool,
+/// Il client di un host della stringa, in connessione diretta.
+struct Member {
+    client: Client,
+    database: Database,
 }
 
-fn is_tcp(address: &ServerAddress) -> bool {
-    matches!(address, ServerAddress::Tcp { .. })
-}
-
-/// Il server di un'operazione: solo indirizzi TCP (un socket Unix chiude il
-/// client), poi il modo di lettura come il driver (con la connessione
-/// diretta ogni server; standalone e `mongos` sempre).
-fn criteria(mode: Mode, direct: bool, view: Arc<View>, poison: Poison) -> SelectionCriteria {
-    SelectionCriteria::Predicate(Arc::new(move |info: &ServerInfo| {
-        if !is_tcp(info.address()) {
-            poison.trip();
-            return false;
-        }
-        if direct {
-            return true;
-        }
-        match info.server_type() {
-            ServerType::Standalone | ServerType::Mongos => true,
-            ServerType::RsPrimary => match mode {
-                Mode::Primary | Mode::PrimaryPreferred | Mode::Nearest => true,
-                Mode::SecondaryPreferred => !view.secondary.load(Ordering::Relaxed),
-                Mode::Secondary => false,
-            },
-            ServerType::RsSecondary => match mode {
-                Mode::Secondary | Mode::SecondaryPreferred | Mode::Nearest => true,
-                Mode::PrimaryPreferred => !view.primary.load(Ordering::Relaxed),
-                Mode::Primary => false,
-            },
-            _ => false,
-        }
-    }))
-}
-
-/// Il segnale «membro su socket Unix»: chiude il client e fa fallire
-/// l'operazione in corso con `not_granted`; un `warn` con tenant e script
-/// la prima volta.
-#[derive(Clone)]
-struct Poison {
-    token: CancellationToken,
-    tenant: Arc<str>,
-    script: Arc<str>,
-}
-
-impl Poison {
-    fn trip(&self) {
-        if !self.token.is_cancelled() {
-            tracing::warn!(
-                tenant = %self.tenant,
-                script = %self.script,
-                "membro di replica set su socket Unix rifiutato: client di MongoDB chiuso"
-            );
-            self.token.cancel();
-        }
-    }
-}
-
-/// Gli eventi della topologia: un membro su socket Unix chiude il client;
-/// primario e secondario visti per i modi «preferred».
-fn topology_events(view: Arc<View>, poison: Poison) -> EventHandler<SdamEvent> {
-    EventHandler::callback(move |event: SdamEvent| match event {
-        SdamEvent::ServerOpening(opening) => {
-            if !is_tcp(&opening.address) {
-                poison.trip();
-            }
-        }
-        SdamEvent::TopologyDescriptionChanged(changed) => {
-            let mut primary = false;
-            let mut secondary = false;
-            for (address, info) in changed.new_description.servers() {
-                if !is_tcp(address) {
-                    poison.trip();
-                    continue;
-                }
-                match info.server_type() {
-                    ServerType::RsPrimary => primary = true,
-                    ServerType::RsSecondary => secondary = true,
-                    _ => {}
-                }
-            }
-            view.primary.store(primary, Ordering::Relaxed);
-            view.secondary.store(secondary, Ordering::Relaxed);
-        }
-        _ => {}
-    })
-}
-
-/// Una connessione di una corsa verso MongoDB: il client del driver (con
-/// i suoi membri, tutti dal ponte), il biglietto del ponte e il segnale del
-/// socket Unix. `Debug` senza nulla della stringa.
+/// Una connessione di una corsa verso MongoDB: un client del driver per
+/// ogni host della stringa, **in connessione diretta** (topologia `Single`:
+/// il driver non aggiunge mai i membri annunciati dal server, né TCP né su
+/// socket Unix), tutti dal ponte; il biglietto del ponte; l'host scelto.
+/// `Debug` senza nulla della stringa.
 pub(crate) struct MongoConn {
-    client: Option<Client>,
-    database: Option<Database>,
+    members: Vec<Member>,
     ticket: Option<BridgeTicket>,
-    poison: Poison,
-    /// Chiusura normale: il compito che tiene la copia del client la lascia
-    /// cadere.
-    done: CancellationToken,
-    view: Arc<View>,
-    mode: Mode,
-    direct: bool,
+    secondary_ok: bool,
+    probe: Mutex<Option<Probe>>,
 }
 
 impl fmt::Debug for MongoConn {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MongoConn")
             .field("open", &self.is_open())
-            .field("mode", &self.mode)
+            .field("members", &self.members.len())
             .finish_non_exhaustive()
     }
 }
@@ -453,10 +363,85 @@ fn mechanism(uri: &DbUri) -> Option<AuthMechanism> {
     }
 }
 
+/// Le opzioni del client verso un host: costruite campo per campo, in
+/// connessione diretta, dal ponte con le credenziali della corsa.
+fn options_for(
+    uri: &DbUri,
+    host: &(String, u16),
+    plan: TlsPlan,
+    bridge: &Bridge,
+    ticket: &BridgeTicket,
+) -> ClientOptions {
+    let mut options = ClientOptions::default();
+    options.hosts = vec![ServerAddress::Tcp {
+        host: host.0.clone(),
+        port: Some(host.1),
+    }];
+    // Mai la scoperta del replica set: i membri annunciati non si
+    // contattano (un membro `….sock` sarebbe un socket Unix fuori dal
+    // ponte; migliaia di membri, migliaia di monitor). `directConnection`
+    // della stringa non conta.
+    options.direct_connection = Some(true);
+    // L'utente sempre dalla stringa; senza utente nessuna credenziale.
+    options.credential = uri.username.as_ref().map(|user| {
+        let mut credential = Credential::default();
+        credential.username = Some(user.clone());
+        credential.password = uri.password.as_ref().map(|p| p.as_str().to_string());
+        credential.source = Some(
+            uri.option("authSource")
+                .or(uri.database.as_deref())
+                .unwrap_or("admin")
+                .to_string(),
+        );
+        credential.mechanism = mechanism(uri);
+        credential
+    });
+    // Con la connessione diretta il driver controlla ancora il nome del
+    // replica set contro `setName`.
+    options.repl_set_name = uri.option("replicaSet").map(str::to_string);
+    options.app_name = uri.option("appName").map(str::to_string);
+    options.default_database = uri.database.clone();
+    options.tls = Some(match plan {
+        TlsPlan::Disable => Tls::Disabled,
+        TlsPlan::NoVerify => Tls::Enabled(
+            TlsOptions::builder()
+                .allow_invalid_certificates(true)
+                .build(),
+        ),
+        // MongoDB non ha «TLS se offerto» né la verifica della sola
+        // catena: verifica completa, più stretta, mai più larga.
+        TlsPlan::Verify | TlsPlan::VerifyCa | TlsPlan::Prefer => {
+            Tls::Enabled(TlsOptions::default())
+        }
+    });
+    // Le credenziali del ponte restano in `String` semplici dentro le
+    // opzioni del driver: valgono una corsa sola e il driver le tiene
+    // comunque in chiaro.
+    options.socks5_proxy = Some(
+        Socks5Proxy::builder()
+            .host(bridge.addr().ip().to_string())
+            .port(bridge.addr().port())
+            .authentication((
+                ticket.username.as_str().to_string(),
+                ticket.password.as_str().to_string(),
+            ))
+            .build(),
+    );
+    let connect = Duration::from_secs(DB_CONNECT_TIMEOUT_S);
+    options.connect_timeout = Some(connect);
+    options.server_selection_timeout = Some(connect);
+    options.max_pool_size = Some(1);
+    options.min_pool_size = Some(0);
+    options.retry_reads = Some(false);
+    options.retry_writes = Some(false);
+    options.server_monitoring_mode = Some(ServerMonitoringMode::Poll);
+    options
+}
+
 impl MongoConn {
-    /// Il client verso gli host della stringa, tutti dal ponte con le
-    /// credenziali di `run`; TLS secondo `plan` (deciso dalle ammissioni
-    /// degli host della stringa e rifatto dal ponte per ogni membro). Il
+    /// Un client diretto per ogni host della stringa, tutti dal ponte con
+    /// le credenziali di `run`; TLS secondo `plan` (deciso dalle ammissioni
+    /// degli host della stringa e rifatto dal ponte a ogni `CONNECT`). Il
     /// driver apre le connessioni da sé, al primo bisogno.
     pub(crate) fn open(
         uri: &DbUri,
@@ -464,145 +449,59 @@ impl MongoConn {
         bridge: &Bridge,
         run: BridgeRun,
     ) -> Result<MongoConn, DbFail> {
-        let poison = Poison {
-            token: CancellationToken::new(),
-            tenant: Arc::from(run.ctx.tenant.as_str()),
-            script: Arc::from(run.ctx.script.as_str()),
-        };
         let ticket = bridge.register(run);
-        let view = Arc::new(View::default());
-        let mut options = ClientOptions::default();
-        options.hosts = uri
-            .hosts
-            .iter()
-            .map(|(host, port)| ServerAddress::Tcp {
-                host: host.clone(),
-                port: Some(*port),
-            })
-            .collect();
-        // L'utente sempre dalla stringa; senza utente nessuna credenziale.
-        options.credential = uri.username.as_ref().map(|user| {
-            let mut credential = Credential::default();
-            credential.username = Some(user.clone());
-            credential.password = uri.password.as_ref().map(|p| p.as_str().to_string());
-            credential.source = Some(
-                uri.option("authSource")
-                    .or(uri.database.as_deref())
-                    .unwrap_or("admin")
-                    .to_string(),
-            );
-            credential.mechanism = mechanism(uri);
-            credential
-        });
-        options.repl_set_name = uri.option("replicaSet").map(str::to_string);
-        options.direct_connection = uri.option("directConnection").map(|v| v == "true");
-        options.app_name = uri.option("appName").map(str::to_string);
-        options.default_database = uri.database.clone();
-        options.tls = Some(match plan {
-            TlsPlan::Disable => Tls::Disabled,
-            TlsPlan::NoVerify => Tls::Enabled(
-                TlsOptions::builder()
-                    .allow_invalid_certificates(true)
-                    .build(),
-            ),
-            // MongoDB non ha «TLS se offerto» né la verifica della sola
-            // catena: verifica completa, più stretta, mai più larga.
-            TlsPlan::Verify | TlsPlan::VerifyCa | TlsPlan::Prefer => {
-                Tls::Enabled(TlsOptions::default())
-            }
-        });
-        options.socks5_proxy = Some(
-            Socks5Proxy::builder()
-                .host(bridge.addr().ip().to_string())
-                .port(bridge.addr().port())
-                .authentication((
-                    ticket.username.as_str().to_string(),
-                    ticket.password.as_str().to_string(),
-                ))
-                .build(),
-        );
-        let connect = Duration::from_secs(DB_CONNECT_TIMEOUT_S);
-        options.connect_timeout = Some(connect);
-        options.server_selection_timeout = Some(connect);
-        options.max_pool_size = Some(1);
-        options.min_pool_size = Some(0);
-        options.retry_reads = Some(false);
-        options.retry_writes = Some(false);
-        options.server_monitoring_mode = Some(ServerMonitoringMode::Poll);
-        options.sdam_event_handler = Some(topology_events(view.clone(), poison.clone()));
-        let client =
-            Client::with_options(options).map_err(|_| DbFail::code(DbCode::InvalidSecret))?;
-        let database = client.default_database().ok_or(DbCode::InvalidSecret)?;
-        // Nessun `Client::shutdown`: chiude le sessioni con `endSessions`
-        // scegliendo il server senza il predicato (con un membro su socket
-        // Unix andrebbe lì) e aspetta i compiti del driver. Alla chiusura il
-        // ponte taglia ogni tunnel della corsa e la copia del client cade;
-        // con un membro su socket Unix il client cade subito.
-        let done = CancellationToken::new();
-        {
-            let client = client.clone();
-            let poison = poison.token.clone();
-            let done = done.clone();
-            tokio::spawn(async move {
-                tokio::select! {
-                    () = poison.cancelled() => {}
-                    () = done.cancelled() => {}
-                }
-                drop(client);
-            });
+        let mut members = Vec::with_capacity(uri.hosts.len());
+        for host in &uri.hosts {
+            let client = Client::with_options(options_for(uri, host, plan, bridge, &ticket))
+                .map_err(|_| DbFail::code(DbCode::InvalidSecret))?;
+            let database = client.default_database().ok_or(DbCode::InvalidSecret)?;
+            members.push(Member { client, database });
         }
-        let direct = uri.option("directConnection") == Some("true");
+        if members.is_empty() {
+            return Err(DbCode::InvalidSecret.into());
+        }
         Ok(MongoConn {
-            client: Some(client),
-            database: Some(database),
+            members,
             ticket: Some(ticket),
-            poison,
-            done,
-            view,
-            mode: Mode::of(uri),
-            direct,
+            secondary_ok: secondary_ok(uri),
+            probe: Mutex::new(None),
         })
     }
 
-    /// Aperta e utilizzabile (non chiusa, nessun membro su socket Unix,
-    /// conto dei byte non superato).
+    /// Aperta e utilizzabile (non chiusa, conto dei byte non superato).
     pub(crate) fn is_open(&self) -> bool {
-        self.client.is_some()
-            && !self.poison.token.is_cancelled()
-            && self.ticket.as_ref().is_some_and(|t| !t.budget().exceeded())
+        !self.members.is_empty() && self.ticket.as_ref().is_some_and(|t| !t.budget().exceeded())
     }
 
-    /// Revoca le credenziali del ponte, che chiude subito ogni tunnel della
-    /// corsa (le connessioni verso il database cadono), e lascia cadere il
-    /// client senza aspettare le operazioni: il server le ferma da sé con
-    /// `maxTimeMS`. Vale a prescindere da operazioni in corso.
+    /// Chiude la connessione a prescindere da operazioni in corso: il
+    /// server le ferma da sé con `maxTimeMS`. Chiusura ordinata in un
+    /// compito a parte (`Client::shutdown`, al più `CLOSE_TIMEOUT`), poi la
+    /// revoca delle credenziali del ponte, che chiude ogni tunnel della
+    /// corsa. `shutdown` chiude le sessioni con `endSessions` verso il
+    /// server scelto dal driver: in topologia `Single` è sempre l'host
+    /// elencato, dal ponte. Fuori da un runtime i client cadono e basta.
     pub(crate) fn close(&mut self) {
-        self.done.cancel();
-        self.database = None;
-        self.client = None;
-        self.ticket = None;
-    }
-
-    fn read_criteria(&self) -> SelectionCriteria {
-        criteria(
-            self.mode,
-            self.direct,
-            self.view.clone(),
-            self.poison.clone(),
-        )
-    }
-
-    fn write_criteria(&self) -> SelectionCriteria {
-        criteria(
-            Mode::Primary,
-            self.direct,
-            self.view.clone(),
-            self.poison.clone(),
-        )
-    }
-
-    fn database(&self) -> Result<&Database, DbFail> {
-        self.database.as_ref().ok_or(DbFail::code(DbCode::Network))
+        let members = std::mem::take(&mut self.members);
+        let ticket = self.ticket.take();
+        if members.is_empty() {
+            return;
+        }
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                let shutdowns = members.iter().map(|member| {
+                    member
+                        .client
+                        .clone()
+                        .shutdown()
+                        .immediate(true)
+                        .into_future()
+                });
+                let _ =
+                    tokio::time::timeout(CLOSE_TIMEOUT, futures::future::join_all(shutdowns)).await;
+                drop(members);
+                drop(ticket);
+            });
+        }
     }
 
     /// Un errore del driver come codice (mai il suo testo).
@@ -623,7 +522,7 @@ impl MongoConn {
                 .map_or(DbCode::Database.into(), |first| {
                     server_fail(first.code, &first.message)
                 }),
-            // Nessun membro ammesso risponde: il rifiuto del ponte, se c'è.
+            // L'host non risponde: il rifiuto del ponte, se c'è.
             ErrorKind::ServerSelection { .. } => self
                 .ticket
                 .as_ref()
@@ -638,28 +537,90 @@ impl MongoConn {
         }
     }
 
-    /// Esegue `work` finché un membro su socket Unix non chiude il client
-    /// (`not_granted`); il rifiuto del ponte e il conto dei byte ripartono
-    /// da zero.
+    /// Il saluto a un host: `Ok(true)` se è un primario scrivibile (o uno
+    /// standalone, o un `mongos`).
+    async fn hello(&self, member: &Member) -> Result<bool, DbFail> {
+        let admin = member.client.database("admin");
+        let reply = match admin.run_command(doc! { "hello": 1 }).await {
+            Ok(reply) => reply,
+            // Server senza `hello` (prima della 4.4.2): il nome vecchio.
+            Err(error) if matches!(error.kind.as_ref(), ErrorKind::Command(c) if c.code == 59) => {
+                admin
+                    .run_command(doc! { "isMaster": 1 })
+                    .await
+                    .map_err(|e| self.fail(&e))?
+            }
+            Err(error) => return Err(self.fail(&error)),
+        };
+        Ok(reply
+            .get_bool("isWritablePrimary")
+            .or_else(|_| reply.get_bool("ismaster"))
+            .unwrap_or(false))
+    }
+
+    /// Sonda tutti gli host insieme; nessuno risponde → l'errore del primo.
+    async fn sound(&self) -> Result<Probe, DbFail> {
+        let replies =
+            futures::future::join_all(self.members.iter().map(|member| self.hello(member))).await;
+        let primary = replies.iter().position(|r| matches!(r, Ok(true)));
+        let reachable = replies.iter().position(Result::is_ok);
+        match (primary, reachable) {
+            (_, Some(reachable)) => Ok(Probe { primary, reachable }),
+            (_, None) => Err(replies
+                .into_iter()
+                .find_map(Result::err)
+                .unwrap_or(DbCode::Network.into())),
+        }
+    }
+
+    /// L'host di un'operazione: il primo primario elencato; per una lettura
+    /// che ammette i secondari, senza primario, il primo host che risponde.
+    /// Il sondaggio si ricorda fino al primo errore di rete.
+    async fn member(&self, write: bool) -> Result<&Member, DbFail> {
+        let cached = *crate::util::lock_unpoisoned(&self.probe);
+        let probe = match cached {
+            Some(probe) => probe,
+            None => {
+                let probe = self.sound().await?;
+                *crate::util::lock_unpoisoned(&self.probe) = Some(probe);
+                probe
+            }
+        };
+        let index = match probe.primary {
+            Some(index) => index,
+            None if !write && self.secondary_ok => probe.reachable,
+            None => {
+                return Err(DbFail {
+                    code: DbCode::Network,
+                    message: Some(NO_PRIMARY.to_string()),
+                    sqlstate: None,
+                    index: None,
+                });
+            }
+        };
+        self.members.get(index).ok_or(DbFail::code(DbCode::Network))
+    }
+
+    /// Esegue `work` con il rifiuto del ponte e il conto dei byte da zero;
+    /// conto superato → `network`; un errore di rete dimentica il sondaggio.
     async fn guarded<T>(&self, work: impl Future<Output = Result<T, DbFail>>) -> Result<T, DbFail> {
         if let Some(ticket) = &self.ticket {
             ticket.clear_refusal();
             ticket.budget().reset();
         }
-        if self.poison.token.is_cancelled() {
-            return Err(DbCode::NotGranted.into());
-        }
-        let result = tokio::select! {
-            biased;
-            () = self.poison.token.cancelled() => Err(DbCode::NotGranted.into()),
-            result = work => result,
-        };
+        let mut result = work.await;
         if self
             .ticket
             .as_ref()
             .is_some_and(|ticket| ticket.budget().exceeded())
         {
-            return Err(DbCode::Network.into());
+            result = Err(DbCode::Network.into());
+        }
+        if result
+            .as_ref()
+            .is_err_and(|fail| fail.code == DbCode::Network)
+        {
+            *crate::util::lock_unpoisoned(&self.probe) = None;
         }
         result
     }
@@ -679,17 +640,17 @@ impl MongoConn {
         max_bytes: usize,
         until: Instant,
     ) -> Result<(Vec<Value>, bool), DbFail> {
-        let database = self.database()?;
         let mut options = FindOptions::default();
         options.projection = projection;
         options.sort = sort;
         options.skip = skip;
         options.limit = i64::try_from(max_rows + 1).ok();
         options.batch_size = u32::try_from(max_rows + 1).ok();
-        options.max_time = Some(time_left(until));
-        options.selection_criteria = Some(self.read_criteria());
         let work = async {
-            let mut cursor = database
+            let member = self.member(false).await?;
+            options.max_time = Some(time_left(until));
+            let mut cursor = member
+                .database
                 .collection::<Document>(collection)
                 .find(filter)
                 .with_options(options)
@@ -723,12 +684,12 @@ impl MongoConn {
         filter: Document,
         until: Instant,
     ) -> Result<u64, DbFail> {
-        let database = self.database()?;
-        let mut options = CountOptions::default();
-        options.max_time = Some(time_left(until));
-        options.selection_criteria = Some(self.read_criteria());
         let work = async {
-            database
+            let member = self.member(false).await?;
+            let mut options = CountOptions::default();
+            options.max_time = Some(time_left(until));
+            member
+                .database
                 .collection::<Document>(collection)
                 .count_documents(filter)
                 .with_options(options)
@@ -741,13 +702,13 @@ impl MongoConn {
     /// Un comando di scrittura con `maxTimeMS` fino a `until`, verso il
     /// primario: la risposta, o il primo errore di scrittura.
     async fn write(&self, mut command: Document, until: Instant) -> Result<Document, DbFail> {
-        let database = self.database()?;
-        let millis = i64::try_from(time_left(until).as_millis()).unwrap_or(i64::MAX);
-        command.insert("maxTimeMS", millis);
         let work = async {
-            let reply = database
+            let member = self.member(true).await?;
+            let millis = i64::try_from(time_left(until).as_millis()).unwrap_or(i64::MAX);
+            command.insert("maxTimeMS", millis);
+            let reply = member
+                .database
                 .run_command(command)
-                .selection_criteria(self.write_criteria())
                 .await
                 .map_err(|e| self.fail(&e))?;
             write_errors(&reply)?;

@@ -334,12 +334,14 @@ HTTP.
 | PostgreSQL | **flusso nostro** | `TcpStream` aperto verso l'indirizzo controllato, avvolto in un contatore di byte (§11.4), consegnato a `Config::connect_raw`; il nome per TLS (SNI e verifica) è l'host della stringa. L'annullamento allo scadere del tempo usa `cancel_query_raw` con un secondo flusso aperto allo stesso modo. Più host nella stringa (`host=a,b`): rifiutato (§12.2). |
 | SQL Server | **flusso nostro** | Come PostgreSQL, consegnato a `tiberius::Client::connect`. Un `Routing { host, port }` (reindirizzamento di Azure SQL) si segue **una volta** solo se il nuovo host è coperto dal permesso e passa il controllo; altrimenti `not_granted`/`blocked`. |
 | MySQL/MariaDB | **indirizzo letterale** | `OptsBuilder::ip_or_hostname(<ip controllato>)` e `SslOpts::with_danger_tls_hostname_override(Some(<host>))`: il driver non risolve nulla e verifica il certificato sul nome vero. Il contatore di byte non è possibile (il driver apre il socket): limite dichiarato (§11.4). |
-| MongoDB | **ponte SOCKS5 locale** | Il server tiene un ascoltatore su `127.0.0.1` (porta effimera) che parla SOCKS5 con utente e password **casuali per corsa** (32 byte); `ClientOptions::socks5_proxy` li usa. Per ogni richiesta `CONNECT host:porta` del driver il ponte controlla host e porta contro il permesso della corsa e la §11.2, risolve, apre verso l'indirizzo controllato e copia i byte contando (§11.4). Così passano dal controllo anche i membri del replica set annunciati dal server remoto. Il TLS resta fra driver e database, con il nome vero. |
+| MongoDB | **ponte SOCKS5 locale** | Il server tiene un ascoltatore su `127.0.0.1` (porta effimera) che parla SOCKS5 con utente e password **casuali per corsa** (32 byte); `ClientOptions::socks5_proxy` li usa. Per ogni richiesta `CONNECT host:porta` del driver il ponte controlla host e porta contro il permesso della corsa e la §11.2, risolve, apre verso l'indirizzo controllato e copia i byte contando (§11.4). **Nessuna scoperta del replica set**: un client del driver per ogni host della stringa, in connessione diretta (topologia `Single`, il driver non aggiunge mai i membri annunciati). Nessun membro annunciato viene contattato; si raggiungono solo gli host della stringa. Il driver aprirebbe un membro annunciato `….sock` come socket Unix, **fuori** dal ponte, e migliaia di membri annunciati come migliaia di monitor: con la connessione diretta nessuno dei due casi apre nulla. Scritture, e letture con la `readPreference` predefinita, vanno al primo host elencato che si dichiara primario scrivibile (`hello`); nessun primario fra gli host della stringa → `network` con il motivo. Una `readPreference` che ammette i secondari, senza primario, legge dal primo host che risponde. Il TLS resta fra driver e database, con il nome vero. |
 
 Il ponte non dà privilegi a un processo locale che lo trovasse: senza le credenziali della corsa
 rifiuta, e con esse ammetterebbe solo ciò che il permesso del tenant già ammette **[scelta
 nostra]** (Ruling 4). È un ascoltatore unico per il server, creato al primo uso; le credenziali
-scadono a fine corsa. Il Task 1 prova le quattro forme; se una non regge, il piano lo dice
+scadono a fine corsa. Il ponte tiene al più 64 saluti in corso insieme. Il mediatore risolve gli
+host della stringa una volta, **solo per il controllo** (l'errore anticipato e il piano TLS);
+la connessione che si apre la risolve e la controlla il ponte, a ogni `CONNECT`. Il Task 1 prova le quattro forme; se una non regge, il piano lo dice
 prima del Task 2 e la spec si corregge.
 
 ### 11.4 Contatore di byte
@@ -349,6 +351,27 @@ Sui flussi nostri (PostgreSQL, SQL Server, ponte MongoDB) un involucro conta i b
 non porta in memoria del server una riga da 1 GiB prima del controllo delle righe e dei byte
 della risposta (§19). Per MySQL il limite viene da `mysql_async` se espone un tetto della
 dimensione dei pacchetti (il Task 1 lo cerca); altrimenti resta un limite noto (§33, approccio B).
+
+Per MongoDB il conto dei byte non basta da solo a limitare la memoria. Il driver riserva il buffer
+di ogni messaggio dalla lunghezza dell'header (`vec![0u8; length]`), prima di leggerlo, con un
+tetto che dichiara il server remoto (`maxMessageSizeBytes` dell'`hello`, fino a 2³¹−1; 48 MB se
+assente). Per questo:
+
+- **in chiaro** il ponte legge l'header di ogni risposta e chiude il conto dell'operazione (e
+  ogni tunnel della corsa, `network`) prima che arrivi al driver se il messaggio supera 48 MiB
+  o quanto resta del conto. La memoria di un'operazione resta sotto il conto: nessun messaggio
+  più grande di quanto l'operazione può ancora ricevere;
+- **con il TLS** il ponte non vede gli header. **Rischio residuo**, senza patch al driver:
+  - Un server ostile dichiara 2 GiB e manda un header da 2 GiB. Il driver riserva 2 GiB di
+    memoria virtuale azzerata, mai toccata, e il contatore chiude dopo 4 MiB. Le pagine si
+    impegnano solo al tocco (misura: `vec![0u8; 2 GiB]`, RSS invariato con glibc e con musl).
+  - La riserva fallisce, e Rust chiude l'intero processo (`abort`), solo dove il kernel rifiuta
+    lo spazio virtuale. Succede con `vm.overcommit_memory=2`, con la modalità predefinita 0 su
+    un host con RAM più swap sotto i 2 GiB, e con un `RLIMIT_AS` basso. Misura: con
+    `ulimit -v` a 1 GiB il programma di prova termina con `memory allocation … failed`, codice
+    134.
+  - Un database configurato da un tenant può quindi spegnere il centralino solo su host con
+    overcommit stretto. Rimedio nel backlog (§33).
 
 ### 11.5 MongoDB del centralino
 
@@ -483,9 +506,9 @@ gli indirizzi non pubblici (§14).
   `field: "databases.N.hosts"` «un host della stringa di connessione non è fra gli host del
   permesso» (senza dire quale: l'host fa parte del valore del segreto) **[scelta nostra]**
   (Ruling 8).
-- Un membro di replica set annunciato dal server MongoDB ma assente da `hosts` si scopre solo a
-  tempo di esecuzione: il ponte lo rifiuta (`not_granted` nel registro della connessione) e il
-  driver usa gli altri; la UI consiglia di elencare tutti i membri.
+- MongoDB non scopre i membri del replica set (§11.3): un membro annunciato dal server ma assente
+  dalla stringa non si contatta mai, quindi nessun rifiuto da registrare. Le scritture vogliono il
+  primario fra gli host della stringa; la UI consiglia di elencare tutti i membri.
 - Una sostituzione del valore del segreto dopo il salvataggio non tocca lo script: il dettaglio
   mostra `db_host_not_granted:<nome>` se un host non è più coperto, e la corsa riceve
   `not_granted`.
@@ -1059,8 +1082,9 @@ prevede senza costruirli:
     diversa → `blocked`; indirizzo del MongoDB del test come `own_mongo` → `blocked` anche
     ammesso; nome che risolve prima pubblico e poi loopback (risolutore della politica dei test)
     → la connessione va all'indirizzo controllato;
-  - replica set MongoDB di un membro che annuncia un secondo host non elencato → il ponte lo
-    rifiuta, la lettura dal membro elencato riesce;
+  - replica set MongoDB di un membro che annuncia un secondo host non elencato, un membro
+    `….sock` e mille host → nessuno si contatta (il socket non riceve mai un `connect`, il ponte
+    vede solo l'host elencato), la lettura dal membro elencato riesce;
   - eco: database che restituisce la propria password in una riga → `***` nello script;
   - errori: messaggio del server per `database`, nessun testo del driver negli altri codici,
     nessuna stringa di connessione nel log catturato a `trace` né nello stderr di `muspell`;
@@ -1199,6 +1223,11 @@ spec prima del Task 2.
 - Driver in un processo isolato (`muspell db`, §7 B) se si vuole togliere i parser dal processo
   del server; contatore di byte anche per MySQL.
 - `mongodb+srv://` con risoluzione SRV/TXT nel server e controllo di ogni host.
+- MongoDB con TLS: tetto della lunghezza dei messaggi indipendente da `maxMessageSizeBytes` del
+  server (§11.4, rischio residuo). Strade possibili:
+  - una patch al driver (`min(maxMessageSizeBytes, conto)` in `Message::read_from`), da
+    proporre anche a monte;
+  - un controllo di avvio che avvisi se `vm.overcommit_memory=2`.
 - `aggregate` senza `$out`/`$merge`/`$lookup` verso altri database; `replace`; `findOneAndUpdate`.
 - Parametri binari; tipi di PostgreSQL resi in forma propria (`interval`, `inet`, intervalli).
 - Riepilogo non segreto dei segreti `database` nel dettaglio del portafoglio (motore, host,

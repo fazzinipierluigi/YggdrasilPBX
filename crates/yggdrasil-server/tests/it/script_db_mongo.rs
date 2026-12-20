@@ -3,7 +3,8 @@
 //!
 //! L'istanza viene dal pool `packaging/dev/db-pool.sh`: MongoDB 5.0.6 in
 //! replica set `rs0` di un membro annunciato come `localhost:<porta>`, con
-//! autenticazione. Ogni test crea un utente proprio nel database di prova
+//! autenticazione (alcuni test usano invece un finto `mongod` ostile su
+//! TCP). Ogni test crea un utente proprio nel database di prova
 //! (così le password si scelgono) e lo cancella alla fine. I nomi di prova
 //! (`localhost`, `db.yggdrasil.test`) li risolve la politica dei test verso
 //! `127.0.0.1`: nessuna risoluzione vera. Senza docker i test falliscono.
@@ -14,6 +15,7 @@ use crate::script_port::{NoDbAudit, data_dir, muspell, probed};
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr};
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -589,7 +591,20 @@ async fn mongo_find_count_insert_update_delete() {
     assert_eq!(db[0].affected, Some(2));
     assert_eq!(db[2].rows, Some(1));
     assert_eq!(db[8].count, Some(3));
-    assert!(db.iter().all(|e| e.sql.is_none()));
+    // §22: il filtro in Extended JSON come testo; nessuno per `insert`.
+    assert_eq!(db[0].sql, None);
+    assert_eq!(db[1].sql, None);
+    assert_eq!(db[2].sql.as_deref(), Some(r#"{"telefono":"3990001122"}"#));
+    assert!(
+        db[4]
+            .sql
+            .as_deref()
+            .is_some_and(|t| t.starts_with(r#"{"_id":{"$oid":""#)),
+        "{:?}",
+        db[4].sql
+    );
+    assert_eq!(db[8].sql.as_deref(), Some(r#"{"basso":true}"#));
+    assert_eq!(db[11].sql.as_deref(), Some("{}"));
 }
 
 #[tokio::test]
@@ -764,9 +779,9 @@ async fn socks_connect(stream: &mut TcpStream, host: &str, port: u16) -> u8 {
 async fn mongo_bridge_checks_every_connect() {
     let mo = Mo::new().await;
     // Corsa vera, due permessi: «seme» elenca solo `127.0.0.1`, e il
-    // replica set annuncia il suo membro come `localhost` (non elencato,
-    // rifiutato dal ponte → `not_granted`); «membro» elenca `localhost` e
-    // legge.
+    // replica set annuncia il suo membro come `localhost` (non elencato):
+    // in connessione diretta il membro annunciato non si contatta mai e la
+    // lettura va all'host della stringa; «crm» elenca `localhost` e legge.
     mo.coll("clienti")
         .insert_one(doc! { "nome": "Rossi" })
         .await
@@ -790,14 +805,13 @@ async fn mongo_bridge_checks_every_connect() {
     )
     .await;
     let (r, outcome) = run.results().await;
-    assert_eq!(codes(&r), ["not_granted", "ok"], "{r}");
+    assert_eq!(codes(&r), ["ok", "ok"], "{r}");
     assert_eq!(
         r[1]["ok"],
         json!({ "docs": [{ "nome": "Rossi" }], "truncated": false })
     );
-    assert_eq!(outcome.record.db[0].error.as_deref(), Some("not_granted"));
     assert_eq!(outcome.record.db[0].engine, "mongodb");
-    assert!(outcome.record.db[1].error.is_none());
+    assert!(outcome.record.db.iter().all(|e| e.error.is_none()));
 
     // Il ponte a mano, sullo stesso stato condiviso.
     let slot: BridgeSlot = run.shared.db_bridge.clone();
@@ -1027,6 +1041,7 @@ async fn mongo_echo_password_is_masked() {
       }},
       () => db.insert("crm", "eco", {{ _id: {password:?} }}),
       () => db.insert("crm", "eco", {{ _id: {password:?} }}),
+      () => db.count("crm", "eco", {{ t: {password:?} }}),
     "#
     );
     let keep = "(x) => x.docs ? x.docs.map((d) => d.t.length) : x";
@@ -1036,7 +1051,13 @@ async fn mongo_echo_password_is_masked() {
     // contiene resta intera (6 + 16 + 5); l'utente nei dati com'è.
     assert_eq!(r[0]["ok"], json!([3, 3, 27, mo.user.len()]));
     // Chiave doppia: il messaggio del server ripete il valore, mascherato.
-    assert_eq!(codes(&r)[1..], ["database", "ok", "database"]);
+    assert_eq!(codes(&r)[1..], ["database", "ok", "database", "ok"]);
+    assert_eq!(r[4]["ok"], json!({ "count": 1 }));
+    // Il filtro nel registro, con la password mascherata.
+    assert_eq!(
+        outcome.record.db.last().and_then(|e| e.sql.as_deref()),
+        Some(r#"{"t":"***"}"#)
+    );
     let m1 = r[1]["message"].as_str().unwrap();
     assert!(
         m1.contains("prima *** dopo") && m1.contains("E11000"),
@@ -1131,7 +1152,7 @@ async fn mongo_connections_closed_after_run() {
     assert_eq!(open, 0, "connessioni dell'utente ancora aperte");
 }
 
-// ------------------------------------------------- membro su socket Unix ----
+// ------------------------------------------------------- server ostile ----
 
 /// Un messaggio `OP_MSG` letto: il documento della sezione 0, o `None` a
 /// connessione chiusa.
@@ -1169,16 +1190,28 @@ async fn write_op_msg<S: tokio::io::AsyncWrite + Unpin>(
 }
 
 /// Un finto `mongod` del replica set `rs0`: risponde a `hello` con
-/// `hello_reply` e a ogni altro comando con un cursore vuoto; annota i nomi
-/// dei comandi ricevuti.
+/// `hello_reply` e a ogni altro comando con un cursore vuoto; con
+/// `oversize`, a `find` un header che annuncia quella lunghezza.
 async fn fake_mongod<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     mut stream: S,
     hello_reply: Document,
-    seen: Arc<Mutex<Vec<String>>>,
+    oversize: Option<i32>,
 ) {
     while let Some((request_id, command)) = read_op_msg(&mut stream).await {
         let name = command.keys().next().cloned().unwrap_or_default();
-        seen.lock().unwrap().push(name.clone());
+        if let Some(length) = oversize
+            && name == "find"
+        {
+            let mut header = Vec::new();
+            header.extend_from_slice(&length.to_le_bytes());
+            header.extend_from_slice(&7i32.to_le_bytes());
+            header.extend_from_slice(&request_id.to_le_bytes());
+            header.extend_from_slice(&2013i32.to_le_bytes());
+            let _ = stream.write_all(&header).await;
+            // Il corpo non arriva mai: senza il controllo del ponte il
+            // driver aspetterebbe fino alla fine del passo.
+            std::future::pending::<()>().await;
+        }
         let reply = if ["hello", "isMaster", "ismaster"].contains(&name.as_str()) {
             hello_reply.clone()
         } else {
@@ -1218,89 +1251,181 @@ fn hello_doc(primary: bool, me: &str, hosts: &[&str], primary_name: &str) -> Doc
     reply
 }
 
-#[tokio::test]
-async fn mongo_unix_socket_member_refused() {
-    // Un server ostile annuncia un membro `….sock`: il driver lo leggerebbe
-    // come socket Unix e lo aprirebbe senza il ponte. Il membro su socket
-    // risponde da primario: senza difesa il `find` andrebbe lì. Atteso:
-    // `not_granted`, client chiuso, nessun comando oltre al saluto sul
-    // socket.
-    let logs = capture_logs();
-    let dir = tempfile::tempdir().unwrap();
-    let socket = dir.path().join("m.sock");
-    let socket_name = socket.to_str().unwrap().to_string();
-    let tcp = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-        .await
-        .unwrap();
-    let port = tcp.local_addr().unwrap().port();
-    let me = format!("{MEMBER}:{port}");
-    let hosts = [me.as_str(), socket_name.as_str()];
-    let tcp_seen = Arc::new(Mutex::new(Vec::new()));
-    let unix_seen = Arc::new(Mutex::new(Vec::new()));
-    {
-        let reply = hello_doc(false, &me, &hosts, &socket_name);
-        let seen = tcp_seen.clone();
-        tokio::spawn(async move {
-            while let Ok((stream, _)) = tcp.accept().await {
-                tokio::spawn(fake_mongod(stream, reply.clone(), seen.clone()));
-            }
-        });
-    }
-    {
-        let unix = tokio::net::UnixListener::bind(&socket).unwrap();
-        let reply = hello_doc(true, &socket_name, &hosts, &socket_name);
-        let seen = unix_seen.clone();
-        tokio::spawn(async move {
-            while let Ok((stream, _)) = unix.accept().await {
-                tokio::spawn(fake_mongod(stream, reply.clone(), seen.clone()));
-            }
-        });
-    }
-    let uri = format!("mongodb://{MEMBER}:{port}/crm?replicaSet=rs0");
-    let ops = r#"
-      () => db.find("crm", "clienti", {}),
-      () => db.insert("crm", "clienti", { a: 1 }),
-    "#;
-    let run = prepare_with(
+/// Un socket Unix in ascolto che conta le connessioni (mai servite).
+fn unix_trap(path: &std::path::Path) -> Arc<AtomicUsize> {
+    let unix = tokio::net::UnixListener::bind(path).unwrap();
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let count = accepted.clone();
+    tokio::spawn(async move {
+        while let Ok((_stream, _)) = unix.accept().await {
+            count.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+    accepted
+}
+
+/// I membri annunciati da un server ostile: il socket Unix e mille host.
+fn announced(me: &str, socket: &str) -> Vec<String> {
+    let mut hosts = vec![me.to_string(), socket.to_string()];
+    hosts.extend((0..1000).map(|i| format!("h{i}.example.test:27017")));
+    hosts
+}
+
+/// Una corsa contro il finto `mongod` sulla porta `port`: permessi
+/// `(nome, segreto, opzioni della stringa)` tutti verso `localhost:port`.
+async fn hostile_run(ops: &str, port: u16, grants: &[(&'static str, &'static str, &str)]) -> Run {
+    let grants = grants
+        .iter()
+        .map(|(name, secret_id, options)| GrantSpec {
+            name,
+            secret_id,
+            host: MEMBER,
+            uri: format!("mongodb://{MEMBER}:{port}/crm?replicaSet=rs0{options}"),
+        })
+        .collect();
+    prepare_with(
         &js(ops, ALL),
         Language::Javascript,
         port,
-        vec![GrantSpec {
-            name: GRANT,
-            secret_id: SECRET_ID,
-            host: MEMBER,
-            uri,
-        }],
+        grants,
         Arc::new(NoDbAudit),
         STEP,
     )
+    .await
+}
+
+#[tokio::test]
+async fn mongo_announced_members_never_contacted() {
+    // Il server elencato si dichiara primario e annuncia un membro
+    // `….sock` (che il driver aprirebbe come socket Unix, fuori dal ponte)
+    // e mille host. In connessione diretta nessuno dei due si contatta:
+    // le operazioni vanno all'host della stringa, il socket non riceve mai
+    // un `connect` e il ponte vede solo le connessioni del client.
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("m.sock");
+    let socket_name = socket.to_str().unwrap().to_string();
+    let trap = unix_trap(&socket);
+    let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    let me = format!("{MEMBER}:{port}");
+    let hosts = announced(&me, &socket_name);
+    let hosts: Vec<&str> = hosts.iter().map(String::as_str).collect();
+    let (port, accepted) = fake_tcp_at(port, hello_doc(true, &me, &hosts, &me), None).await;
+    let ops = r#"
+      () => db.find("crm", "clienti", {}),
+      () => db.insert("crm", "clienti", { a: 1 }),
+      () => db.count("crm", "clienti", {}),
+    "#;
+    let run = hostile_run(ops, port, &[(GRANT, SECRET_ID, "")]).await;
+    let (r, _) = tokio::time::timeout(Duration::from_secs(30), run.results())
+        .await
+        .expect("corsa ferma");
+    assert_eq!(codes(&r), ["ok", "ok", "ok"], "{r}");
+    // Il tempo di un giro dei monitor e della chiusura.
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert_eq!(
+        trap.load(Ordering::SeqCst),
+        0,
+        "il socket Unix annunciato ha ricevuto un connect"
+    );
+    let bridge = Bridge::get_or_start(&run.shared.db_bridge).await.unwrap();
+    let connects = bridge.connects();
+    // Monitor e pool dell'unico host elencato (più al massimo una
+    // riapertura): nessun tentativo verso i mille host annunciati.
+    assert!((1..=4).contains(&connects), "CONNECT al ponte: {connects}");
+    assert_eq!(accepted.load(Ordering::SeqCst), connects);
+}
+
+#[tokio::test]
+async fn mongo_no_primary_among_listed_hosts() {
+    // L'host elencato è un secondario e dice che il primario è un socket
+    // Unix: scritture e letture predefinite → `network` con il motivo; una
+    // `readPreference` che ammette i secondari legge dall'host elencato.
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("p.sock");
+    let socket_name = socket.to_str().unwrap().to_string();
+    let trap = unix_trap(&socket);
+    let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    let me = format!("{MEMBER}:{port}");
+    let hosts = announced(&me, &socket_name);
+    let hosts: Vec<&str> = hosts.iter().map(String::as_str).collect();
+    let (port, _) = fake_tcp_at(port, hello_doc(false, &me, &hosts, &socket_name), None).await;
+    let ops = r#"
+      () => db.find("crm", "clienti", {}),
+      () => db.insert("crm", "clienti", { a: 1 }),
+      () => db.find("sec", "clienti", {}),
+    "#;
+    let run = hostile_run(
+        ops,
+        port,
+        &[
+            (GRANT, SECRET_ID, ""),
+            ("sec", SECRET_ID_2, "&readPreference=secondaryPreferred"),
+        ],
+    )
     .await;
+    let (r, _) = tokio::time::timeout(Duration::from_secs(30), run.results())
+        .await
+        .expect("corsa ferma");
+    assert_eq!(codes(&r), ["network", "network", "ok"], "{r}");
+    let message = r[0]["message"].as_str().unwrap_or_default();
+    assert!(message.contains("primario"), "{message}");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(trap.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn mongo_bridge_cuts_oversized_reply() {
+    // In chiaro il ponte legge l'header di ogni risposta: un messaggio
+    // annunciato oltre il conto dell'operazione (5 MiB contro 4) chiude la
+    // connessione prima che il driver riservi il buffer → `network`; la
+    // prossima operazione riapre.
+    let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    let me = format!("{MEMBER}:{port}");
+    let (port, _) = fake_tcp_at(port, hello_doc(true, &me, &[&me], &me), Some(5 << 20)).await;
+    let ops = r#"
+      () => db.find("crm", "clienti", {}),
+      () => db.count("crm", "clienti", {}),
+    "#;
+    let run = hostile_run(ops, port, &[(GRANT, SECRET_ID, "")]).await;
     let (r, outcome) = tokio::time::timeout(Duration::from_secs(30), run.results())
         .await
         .expect("corsa ferma");
-    assert_eq!(codes(&r), ["not_granted", "not_granted"], "{r}");
-    assert_eq!(outcome.record.db[0].error.as_deref(), Some("not_granted"));
-    // Il server TCP (dal ponte) ha visto il saluto; sul socket al più il
-    // saluto di monitoraggio, mai un'operazione.
+    assert_eq!(codes(&r), ["network", "ok"], "{r}");
+    assert_eq!(outcome.record.db[0].error.as_deref(), Some("network"));
+    // Chiusa all'header, non alla fine del passo.
     assert!(
-        tcp_seen
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|c| c == "hello" || c == "isMaster")
+        outcome.record.db[0].duration_ms < 2_000,
+        "{}",
+        outcome.record.db[0].duration_ms
     );
-    let unix = unix_seen.lock().unwrap().clone();
-    assert!(
-        unix.iter()
-            .all(|c| c == "hello" || c == "isMaster" || c == "ismaster"),
-        "{unix:?}"
-    );
-    let id = run.script.id.to_hex();
-    assert!(
-        logs.text().lines().any(|line| line.contains("WARN")
-            && line.contains("socket Unix")
-            && line.contains("tenant=acme")
-            && line.contains(&format!("script={id}"))),
-        "warn del membro su socket Unix assente"
-    );
+}
+
+/// Un finto `mongod` ostile su TCP alla porta `port` (il `me`
+/// dell'`hello` la contiene): ogni connessione servita da [`fake_mongod`];
+/// conta le connessioni accettate.
+async fn fake_tcp_at(port: u16, hello: Document, oversize: Option<i32>) -> (u16, Arc<AtomicUsize>) {
+    let tcp = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port))
+        .await
+        .unwrap();
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let count = accepted.clone();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = tcp.accept().await {
+            count.fetch_add(1, Ordering::SeqCst);
+            tokio::spawn(fake_mongod(stream, hello.clone(), oversize));
+        }
+    });
+    (port, accepted)
 }

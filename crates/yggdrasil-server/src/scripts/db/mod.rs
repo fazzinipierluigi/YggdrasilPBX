@@ -50,7 +50,7 @@ use zeroize::Zeroizing;
 
 use self::audit::{AuditTarget, AuditWrite, DbAuditSink};
 use self::bridge::{Bridge, BridgeRun, BridgeSlot};
-use self::connect::{ConnectCtx, DbCode, WireBudget, resolve_checked};
+use self::connect::{ConnectCtx, DbCode, WireBudget, resolve_checked, same_host};
 use self::mongo::{MongoConn, Prepared};
 use self::mssql::{MsConn, RouteScope};
 use self::mysql::MyConn;
@@ -290,12 +290,25 @@ fn summary(req: &DbRequest) -> (String, String, String) {
             )
         }
         // MongoDB: la collezione come verbo, l'impronta di filtro e
-        // modifica (o dei documenti), nessun testo nel registro.
-        DbRequest::Find { collection, .. }
-        | DbRequest::Count { collection, .. }
-        | DbRequest::Insert { collection, .. }
-        | DbRequest::Update { collection, .. }
-        | DbRequest::Delete { collection, .. } => {
+        // modifica (o dei documenti); come testo il filtro in Extended JSON
+        // (§22: mascherato e tagliato come l'SQL), nessuno per `insert`.
+        DbRequest::Find {
+            collection, filter, ..
+        }
+        | DbRequest::Count {
+            collection, filter, ..
+        }
+        | DbRequest::Update {
+            collection, filter, ..
+        }
+        | DbRequest::Delete {
+            collection, filter, ..
+        } => (
+            collection.clone(),
+            mongo::fingerprint(req),
+            filter.to_string(),
+        ),
+        DbRequest::Insert { collection, .. } => {
             (collection.clone(), mongo::fingerprint(req), String::new())
         }
     }
@@ -451,14 +464,17 @@ impl DbMediator {
             Ok(value) => Ok(value),
             Err(fail) => {
                 let message = match fail.code {
-                    DbCode::Database | DbCode::InvalidRequest | DbCode::UnsupportedType => {
-                        fail.message.map(|m| {
-                            mask.mask_text(&m)
-                                .chars()
-                                .take(MAX_DB_MESSAGE_CHARS)
-                                .collect()
-                        })
-                    }
+                    // `network` con un testo solo dai nostri (MongoDB senza
+                    // primario fra gli host della stringa).
+                    DbCode::Database
+                    | DbCode::InvalidRequest
+                    | DbCode::UnsupportedType
+                    | DbCode::Network => fail.message.map(|m| {
+                        mask.mask_text(&m)
+                            .chars()
+                            .take(MAX_DB_MESSAGE_CHARS)
+                            .collect()
+                    }),
                     _ => None,
                 };
                 let sqlstate = if fail.code == DbCode::Database {
@@ -1044,19 +1060,6 @@ fn granted_pairs(grant: &DatabaseGrant, network: &[NetworkGrant]) -> Vec<(String
         }
     }
     pairs
-}
-
-/// Due host uguali: lo stesso IP (in qualunque forma) o lo stesso nome
-/// (maiuscole ignorate).
-fn same_host(a: &str, b: &str) -> bool {
-    match (a.parse::<std::net::IpAddr>(), b.parse::<std::net::IpAddr>()) {
-        (Ok(x), Ok(y)) => {
-            yggdrasil_telephony::security::canonical_ip(x)
-                == yggdrasil_telephony::security::canonical_ip(y)
-        }
-        (Err(_), Err(_)) => a.eq_ignore_ascii_case(b),
-        _ => false,
-    }
 }
 
 /// La voce d'audit di una scrittura (§21), prima di eseguirla: non scritta

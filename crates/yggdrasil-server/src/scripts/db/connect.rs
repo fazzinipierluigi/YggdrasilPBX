@@ -761,6 +761,17 @@ impl WireBudget {
         self.state.exceeded.load(Ordering::Relaxed)
     }
 
+    /// Byte che l'operazione corrente può ancora ricevere.
+    pub fn remaining(&self) -> u64 {
+        self.state.limit.saturating_sub(self.used())
+    }
+
+    /// Chiude per sempre i flussi del conto, come un limite superato (il
+    /// ponte di MongoDB: un messaggio annunciato oltre il conto).
+    pub fn trip(&self) {
+        self.state.exceeded.store(true, Ordering::Relaxed);
+    }
+
     /// Byte contati nell'operazione corrente.
     pub fn used(&self) -> u64 {
         self.state.used.load(Ordering::Relaxed)
@@ -864,6 +875,19 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for CountedStream<S> {
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+/// Due host uguali: lo stesso IP (in qualunque forma) o lo stesso nome
+/// (maiuscole ignorate).
+pub(crate) fn same_host(a: &str, b: &str) -> bool {
+    match (a.parse::<IpAddr>(), b.parse::<IpAddr>()) {
+        (Ok(x), Ok(y)) => {
+            yggdrasil_telephony::security::canonical_ip(x)
+                == yggdrasil_telephony::security::canonical_ip(y)
+        }
+        (Err(_), Err(_)) => a.eq_ignore_ascii_case(b),
+        _ => false,
     }
 }
 

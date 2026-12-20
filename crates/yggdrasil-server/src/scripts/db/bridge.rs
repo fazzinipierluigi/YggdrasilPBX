@@ -1,9 +1,9 @@
 //! Ponte SOCKS5 locale per MongoDB (§11.3 della spec dei database).
 //!
-//! Il driver di MongoDB apre da sé le connessioni verso ogni membro del
-//! replica set che il server remoto annuncia: per farle passare tutte dal
-//! controllo della §11.1 il client di una corsa parla solo con questo ponte
-//! (`ClientOptions::socks5_proxy`). Il ponte:
+//! Il driver di MongoDB apre da sé le sue connessioni (monitoraggio, pool)
+//! verso gli host della stringa, ognuno in connessione diretta: per farle
+//! passare tutte dal controllo della §11.1 il client di una corsa parla
+//! solo con questo ponte (`ClientOptions::socks5_proxy`). Il ponte:
 //!
 //! - ascolta solo su `127.0.0.1`, porta effimera, ed è uno per il server,
 //!   creato al primo uso ([`Bridge::get_or_start`]); un cliente che non
@@ -19,7 +19,9 @@
 //!   e locali solo se la piattaforma le ammette;
 //! - apre il TCP solo verso l'indirizzo controllato e copia i byte contando
 //!   quelli ricevuti con il [`WireBudget`] della corsa (4 MiB per
-//!   operazione, §11.4).
+//!   operazione, §11.4); in chiaro legge anche l'header di ogni risposta e
+//!   chiude prima che il driver riservi un buffer oltre il conto;
+//! - tiene al più `MAX_PENDING_HANDSHAKES` saluti in corso insieme.
 //!
 //! Il ponte non dà privilegi a un processo locale che lo trovasse: con le
 //! credenziali di una corsa ammette solo ciò che il permesso del tenant già
@@ -36,8 +38,9 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use rand::RngCore;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Semaphore;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use yggdrasil_heimdall::limits::DB_CONNECT_TIMEOUT_S;
@@ -45,6 +48,7 @@ use zeroize::Zeroizing;
 
 use super::connect::{
     CheckedTarget, ConnectCtx, CountedStream, DbCode, WireBudget, open_stream, resolve_checked,
+    same_host,
 };
 use super::uri::TlsWant;
 
@@ -55,6 +59,16 @@ const HANDSHAKE: Duration = Duration::from_secs(5);
 const MAX_TUNNELS_PER_RUN: usize = 32;
 /// Byte casuali di utente e password.
 const SECRET_BYTES: usize = 32;
+/// Saluti in corso insieme (prima delle credenziali), per tutto il ponte:
+/// oltre, la connessione si chiude subito.
+const MAX_PENDING_HANDSHAKES: usize = 64;
+/// Messaggio del protocollo di MongoDB più grande che il ponte lascia
+/// passare dal server al driver in chiaro (il tetto predefinito del
+/// driver, 48 MiB); il conto dei byte dell'operazione è comunque più
+/// stretto.
+const MAX_WIRE_MESSAGE: u64 = 48 * 1024 * 1024;
+/// L'header di un messaggio del protocollo di MongoDB.
+const WIRE_HEADER: u64 = 16;
 
 /// Risposte della §6 della RFC 1928.
 const REP_OK: u8 = 0x00;
@@ -105,9 +119,21 @@ impl Entry {
     }
 }
 
-#[derive(Default)]
 struct Inner {
     runs: Mutex<HashMap<String, Arc<Entry>>>,
+    /// Richieste `CONNECT` ricevute con credenziali valide, da sempre.
+    connects: AtomicUsize,
+    handshakes: Arc<Semaphore>,
+}
+
+impl Default for Inner {
+    fn default() -> Self {
+        Inner {
+            runs: Mutex::new(HashMap::new()),
+            connects: AtomicUsize::new(0),
+            handshakes: Arc::new(Semaphore::new(MAX_PENDING_HANDSHAKES)),
+        }
+    }
 }
 
 /// L'ascoltatore unico del ponte.
@@ -175,6 +201,12 @@ impl Bridge {
     /// L'indirizzo dell'ascoltatore (sempre `127.0.0.1`).
     pub fn addr(&self) -> SocketAddr {
         self.addr
+    }
+
+    /// Richieste `CONNECT` ricevute con credenziali valide da quando il
+    /// ponte è aperto, accettate o rifiutate.
+    pub fn connects(&self) -> usize {
+        self.inner.connects.load(Ordering::Relaxed)
     }
 
     /// Registra una corsa: utente e password casuali, validi finché il
@@ -266,9 +298,14 @@ async fn accept_loop(listener: TcpListener, inner: Arc<Inner>) {
             drop(socket);
             continue;
         }
+        // Troppi saluti in corso: chiusa subito, senza un compito.
+        let Ok(permit) = inner.handshakes.clone().try_acquire_owned() else {
+            drop(socket);
+            continue;
+        };
         let inner = inner.clone();
         tokio::spawn(async move {
-            serve(socket, &inner).await;
+            serve(socket, &inner, permit).await;
         });
     }
 }
@@ -326,7 +363,8 @@ async fn authenticate(socket: &mut TcpStream, inner: &Inner) -> Option<Arc<Entry
 async fn read_request(socket: &mut TcpStream) -> Option<Result<(String, u16), u8>> {
     let mut head = [0u8; 4];
     socket.read_exact(&mut head).await.ok()?;
-    if head[0] != 5 {
+    // Versione 5 e byte riservato a zero.
+    if head[0] != 5 || head[2] != 0 {
         return None;
     }
     let host = match head[3] {
@@ -367,19 +405,6 @@ async fn reply(socket: &mut TcpStream, code: u8) -> bool {
         .is_ok()
 }
 
-/// Due host uguali: lo stesso IP (in qualunque forma) o lo stesso nome
-/// (maiuscole ignorate).
-fn same_host(a: &str, b: &str) -> bool {
-    match (a.parse::<IpAddr>(), b.parse::<IpAddr>()) {
-        (Ok(x), Ok(y)) => {
-            yggdrasil_telephony::security::canonical_ip(x)
-                == yggdrasil_telephony::security::canonical_ip(y)
-        }
-        (Err(_), Err(_)) => a.eq_ignore_ascii_case(b),
-        _ => false,
-    }
-}
-
 /// Il controllo di un `CONNECT` (§11.1, §11.2, §12.3): coppia coperta dal
 /// permesso, una risoluzione, ogni indirizzo ammesso, piano TLS possibile.
 async fn check(entry: &Entry, host: &str, port: u16) -> Result<CheckedTarget, DbCode> {
@@ -396,8 +421,9 @@ async fn check(entry: &Entry, host: &str, port: u16) -> Result<CheckedTarget, Db
     Ok(target)
 }
 
-/// Una connessione al ponte: saluto, richiesta, controllo, tunnel contato.
-async fn serve(mut socket: TcpStream, inner: &Inner) {
+/// Una connessione al ponte: saluto, richiesta, controllo (con il posto
+/// fra i saluti in corso), tunnel contato.
+async fn serve(mut socket: TcpStream, inner: &Inner, permit: tokio::sync::OwnedSemaphorePermit) {
     let Ok(Some(entry)) = tokio::time::timeout(HANDSHAKE, authenticate(&mut socket, inner)).await
     else {
         return;
@@ -410,6 +436,7 @@ async fn serve(mut socket: TcpStream, inner: &Inner) {
         }
         _ => return,
     };
+    inner.connects.fetch_add(1, Ordering::Relaxed);
     let target = match check(&entry, &host, port).await {
         Ok(target) => target,
         Err(code) => {
@@ -426,6 +453,7 @@ async fn serve(mut socket: TcpStream, inner: &Inner) {
         reply(&mut socket, REP_NOT_ALLOWED).await;
         return;
     }
+    drop(permit);
     if entry.tunnels.fetch_add(1, Ordering::Relaxed) >= MAX_TUNNELS_PER_RUN {
         entry.tunnels.fetch_sub(1, Ordering::Relaxed);
         reply(&mut socket, REP_FAILURE).await;
@@ -448,10 +476,68 @@ async fn tunnel(mut socket: TcpStream, entry: &Entry, target: &CheckedTarget) {
         return;
     }
     let mut remote = CountedStream::new(remote, entry.run.budget.clone());
+    let budget = &entry.run.budget;
+    let copy = async {
+        if entry.run.tls == TlsWant::Disable {
+            // In chiaro: le risposte messaggio per messaggio, con la
+            // lunghezza controllata prima che il driver la veda.
+            let (mut from_remote, mut to_remote) = tokio::io::split(remote);
+            let (mut from_client, mut to_client) = socket.split();
+            tokio::select! {
+                _ = tokio::io::copy(&mut from_client, &mut to_remote) => {}
+                () = replies(&mut from_remote, &mut to_client, budget) => {}
+            }
+        } else {
+            let _ = tokio::io::copy_bidirectional(&mut socket, &mut remote).await;
+        }
+    };
     tokio::select! {
         biased;
         () = entry.cancel.cancelled() => {}
-        _ = tokio::io::copy_bidirectional(&mut socket, &mut remote) => {}
+        () = copy => {}
+    }
+}
+
+/// Le risposte del server in chiaro verso il driver, un messaggio alla
+/// volta: un header che annuncia più di [`MAX_WIRE_MESSAGE`] o più di
+/// quanto resta nel conto dell'operazione chiude il conto (quindi ogni
+/// tunnel della corsa) **prima** di arrivare al driver. Il driver riserva
+/// il buffer di un messaggio dalla lunghezza dell'header, con un tetto che
+/// sceglie il server (`maxMessageSizeBytes`, fino a 2 GiB): così non
+/// riserva mai più del conto (§11.4). Con il TLS il ponte non vede gli
+/// header (vedi la §11.4 della spec, rischio residuo).
+async fn replies<R, W>(remote: &mut R, client: &mut W, budget: &WireBudget)
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    loop {
+        let mut header = [0u8; 16];
+        if remote.read_exact(&mut header).await.is_err() {
+            return;
+        }
+        let length = i32::from_le_bytes([header[0], header[1], header[2], header[3]]);
+        let body = match u64::try_from(length) {
+            Ok(length)
+                if (WIRE_HEADER..=MAX_WIRE_MESSAGE).contains(&length)
+                    && length - WIRE_HEADER <= budget.remaining() =>
+            {
+                length - WIRE_HEADER
+            }
+            _ => {
+                tracing::debug!("ponte dei database: messaggio di MongoDB oltre il conto");
+                budget.trip();
+                return;
+            }
+        };
+        if client.write_all(&header).await.is_err() {
+            return;
+        }
+        let mut rest = (&mut *remote).take(body);
+        match tokio::io::copy(&mut rest, client).await {
+            Ok(copied) if copied == body => {}
+            _ => return,
+        }
     }
 }
 
