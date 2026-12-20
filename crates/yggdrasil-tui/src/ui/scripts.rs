@@ -17,6 +17,14 @@
 //! programmi (pezzo 4b, §16.1) sono righe a blocchi del campo «Programmi»:
 //! la scheda le mostra con lo stato e la nota della piattaforma; se cambiano,
 //! tornano in attesa di una nuova approvazione.
+//!
+//! Database (pezzo 6, spec dei database §27): la rete accetta gli schemi dei
+//! motori (`postgres`, `mysql`, `mssql`, `mongodb`) e il campo «Database» ha
+//! una riga per permesso (nome nello script, segreto di tipo Database del
+//! portafoglio, host). Come le credenziali, i permessi di database e gli
+//! host che citano si cambiano solo con `Vault: Scrittura`; la scheda li
+//! mostra con i problemi `db_*`. Mai la stringa di connessione: solo il
+//! nome o l'identificatore del segreto.
 
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::style::{Modifier, Style};
@@ -30,8 +38,8 @@ use yggdrasil_ui::server::{
     ScriptsPage, SecretChoice,
 };
 use yggdrasil_wire::scripts::{
-    ArgRule, CredentialGrant, CredentialMode, ExecGrant, ExecGrantView, Language, NetworkGrant,
-    SandboxView, Scheme, ScriptDetail, ScriptInput, ScriptPatchInput,
+    ArgRule, CredentialGrant, CredentialMode, DatabaseGrant, ExecGrant, ExecGrantView, Language,
+    NetworkGrant, SandboxView, Scheme, ScriptDetail, ScriptInput, ScriptPatchInput,
 };
 
 use crate::protocol::Op;
@@ -53,6 +61,7 @@ const CODE_ROWS: u16 = 12;
 const NETWORK_ROWS: u16 = 4;
 const PROGRAM_ROWS: u16 = 8;
 const CREDENTIAL_ROWS: u16 = 3;
+const DATABASE_ROWS: u16 = 3;
 /// L'identificatore che chiede i soli dati dell'editor (script nuovo).
 const NEW: &str = "new";
 
@@ -61,8 +70,11 @@ const CREATED_DONE: &str = "Script creato";
 const SAVED_DONE: &str = "Script salvato";
 const DELETED_DONE: &str = "Script eliminato";
 const REVISION: &str = "Revisione";
-const NETWORK_HINT: &str = "Una riga per host: schema (https o http), host e porta facoltativa, per esempio «https crm.example.com 443».";
+const NETWORK_HINT: &str = "Una riga per host: schema (https, http o, per i database, postgres, mysql, mssql, mongodb; anche postgresql, mariadb, sqlserver), host e porta facoltativa, per esempio «https crm.example.com 443» o «postgres db.example.com».";
 const CREDENTIALS_HINT: &str = "Una riga per credenziale: nome nello script, credenziale del portafoglio, modalità (bearer, basic, header:Nome-Intestazione, query:parametro) e host separati da virgole, per esempio «crm crm_token bearer crm.example.com».";
+const DATABASES_HINT: &str = "Una riga per database: nome nello script, segreto di tipo Database del portafoglio (per nome o identificatore) e host separati da virgole, presi dalla rete con lo schema del motore, per esempio «crm crm_db db.example.com». Un segreto di un altro tipo lo rifiuta il salvataggio.";
+/// I segreti di tipo Database del portafoglio, nel suggerimento del campo.
+const DATABASE_SECRETS: &str = "Segreti di tipo Database";
 const PROGRAMS_HINT: &str = "Un programma per blocco, blocchi separati da una riga vuota. Righe del blocco: «nome …», «percorso …», «argomento testo …» o «argomento regola …» (uno per argomento, in ordine), «lettura …» (facoltativa, una per percorso) e «motivo …». Una richiesta cambiata torna in attesa.";
 const CODE_KEYS_HINT: &str = "Invio va a capo, Tab passa al campo dopo, Ctrl+S salva.";
 const PARTIAL_LIST: &str = "Elenco parziale: m apre gli altri script.";
@@ -74,7 +86,7 @@ pub fn network_line(grant: &NetworkGrant) -> String {
     let scheme = match grant.scheme {
         Scheme::Https => "https",
         Scheme::Http => "http",
-        // Schemi dei database (pezzo 6): il modulo li gestisce con il Task 12.
+        // Schemi dei database (pezzo 6).
         Scheme::Postgres => "postgres",
         Scheme::Mysql => "mysql",
         Scheme::Mssql => "mssql",
@@ -110,13 +122,15 @@ pub fn parse_network(text: &str) -> Result<Vec<NetworkGrant>, String> {
             }
         };
         // Ogni schema che `network_line` scrive si rilegge com'è: una
-        // modifica non riscrive né rifiuta i permessi dei database.
+        // modifica non riscrive né rifiuta i permessi dei database. I nomi
+        // lunghi dei motori (quelli delle stringhe di connessione) valgono
+        // come i corti; MariaDB usa `mysql`.
         let scheme = match scheme.to_ascii_lowercase().as_str() {
             "https" => Scheme::Https,
             "http" => Scheme::Http,
-            "postgres" => Scheme::Postgres,
-            "mysql" => Scheme::Mysql,
-            "mssql" => Scheme::Mssql,
+            "postgres" | "postgresql" => Scheme::Postgres,
+            "mysql" | "mariadb" => Scheme::Mysql,
+            "mssql" | "sqlserver" => Scheme::Mssql,
             "mongodb" => Scheme::Mongodb,
             _ => {
                 return Err(format!(
@@ -166,6 +180,16 @@ pub fn credential_line(grant: &CredentialGrant, secrets: Option<&[SecretChoice]>
         secret_name(&grant.secret_id, secrets),
         mode_text(&grant.mode),
         grant.hosts.join(",")
+    )
+}
+
+/// Un permesso di database in sola lettura: «crm: segreto crm_db, host
+/// db.example.com».
+fn database_text(grant: &DatabaseGrant, secrets: Option<&[SecretChoice]>) -> String {
+    texts::database_text(
+        &grant.name,
+        &secret_name(&grant.secret_id, secrets),
+        &grant.hosts,
     )
 }
 
@@ -231,6 +255,93 @@ pub fn parse_credentials(
         });
     }
     Ok(grants)
+}
+
+/// Un permesso di database come riga del modulo: «crm crm_db
+/// db.example.com». Mai il valore: solo il nome del segreto (o
+/// l'identificatore).
+pub fn database_line(grant: &DatabaseGrant, secrets: Option<&[SecretChoice]>) -> String {
+    format!(
+        "{} {} {}",
+        grant.name,
+        secret_name(&grant.secret_id, secrets),
+        grant.hosts.join(",")
+    )
+}
+
+/// I permessi di database, uno per riga.
+pub fn format_databases(grants: &[DatabaseGrant], secrets: Option<&[SecretChoice]>) -> String {
+    grants
+        .iter()
+        .map(|grant| database_line(grant, secrets))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// I permessi di database dalle righe del modulo: il segreto si scrive col
+/// nome del portafoglio (o con l'identificatore), gli host separati da
+/// virgole o spazi. Tipo del segreto e host li controlla il servizio.
+pub fn parse_databases(
+    text: &str,
+    secrets: Option<&[SecretChoice]>,
+) -> Result<Vec<DatabaseGrant>, String> {
+    let mut grants = Vec::new();
+    for (index, line) in numbered_lines(text) {
+        let mut parts = line.split_whitespace();
+        let (Some(name), Some(secret)) = (parts.next(), parts.next()) else {
+            return Err(format!("Riga {index}: scrivi nome, segreto e host"));
+        };
+        let hosts: Vec<String> = parts
+            .flat_map(|part| part.split(','))
+            .map(str::trim)
+            .filter(|host| !host.is_empty())
+            .map(str::to_string)
+            .collect();
+        if hosts.is_empty() {
+            return Err(format!("Riga {index}: scrivi almeno un host"));
+        }
+        let secret_id = secrets
+            .and_then(|secrets| secrets.iter().find(|choice| choice.name == secret))
+            .map_or_else(|| secret.to_string(), |choice| choice.id.clone());
+        grants.push(DatabaseGrant {
+            name: name.to_string(),
+            secret_id,
+            hosts,
+        });
+    }
+    Ok(grants)
+}
+
+/// Il suggerimento del campo «Database»: descrizione, forma delle righe,
+/// segreti di tipo Database (solo i nomi), replica set e limiti.
+fn databases_hint(secrets: Option<&[SecretChoice]>) -> String {
+    let choices = match secrets {
+        Some(secrets) => {
+            let names: Vec<&str> = secrets
+                .iter()
+                .filter(|secret| secret.kind == "database")
+                .map(|secret| secret.name.as_str())
+                .collect();
+            if names.is_empty() {
+                texts::NO_DATABASE_SECRETS.to_string()
+            } else {
+                format!("{DATABASE_SECRETS}: {}.", names.join(", "))
+            }
+        }
+        // Senza `Vault: Elenco` il segreto si scrive per identificatore.
+        None => String::new(),
+    };
+    [
+        texts::DATABASES_DESCRIPTION,
+        DATABASES_HINT,
+        &choices,
+        texts::REPLICA_SET_HINT,
+        texts::DATABASES_LIMITS_HINT,
+    ]
+    .into_iter()
+    .filter(|part| !part.is_empty())
+    .collect::<Vec<_>>()
+    .join(" ")
 }
 
 /// Le richieste di programmi a blocchi: `nome`, `percorso`, un
@@ -426,8 +537,8 @@ fn same_host(a: &NetworkGrant, b: &NetworkGrant) -> bool {
     a.scheme == b.scheme && a.host == b.host && effective_port(a) == effective_port(b)
 }
 
-/// I permessi di rete che una credenziale cita: senza `Vault: Scrittura`
-/// restano come sono.
+/// I permessi di rete che una credenziale o un database cita: senza
+/// `Vault: Scrittura` restano come sono (§13.3).
 fn cited_hosts(detail: &ScriptDetail) -> Vec<NetworkGrant> {
     detail
         .network
@@ -437,6 +548,10 @@ fn cited_hosts(detail: &ScriptDetail) -> Vec<NetworkGrant> {
                 .credentials
                 .iter()
                 .any(|credential| credential.hosts.contains(&grant.host))
+                || detail
+                    .databases
+                    .iter()
+                    .any(|database| database.hosts.contains(&grant.host))
         })
         .cloned()
         .collect()
@@ -454,8 +569,8 @@ pub struct ScriptSave {
     pub can_use_secrets: bool,
     /// Credenziali del portafoglio, per leggerle per nome.
     secrets: Option<Vec<SecretChoice>>,
-    /// Host citati da una credenziale, da lasciare come sono senza `Vault:
-    /// Scrittura`.
+    /// Host citati da una credenziale o da un database, da lasciare come
+    /// sono senza `Vault: Scrittura`.
     cited: Vec<NetworkGrant>,
     /// Le richieste di programmi com'erano: la modifica le manda solo se
     /// cambiano (una richiesta mandata torna a cercare l'approvazione).
@@ -520,12 +635,17 @@ fn editor_overlay(view: &ScriptEditorView) -> FormOverlay {
             .hint(code_hint(language)),
         Field::multiline("network", texts::NETWORK_TITLE, NETWORK_ROWS)
             .with_value(value(|d| format_network(&d.network)))
-            .hint(format!("{} {NETWORK_HINT}", texts::NETWORK_DESCRIPTION)),
+            .hint(format!(
+                "{} {NETWORK_HINT} {}",
+                texts::NETWORK_DESCRIPTION,
+                texts::FIELD_PORT_HINT
+            )),
         Field::multiline("exec", texts::PROGRAMS_TITLE, PROGRAM_ROWS)
             .with_value(detail.map_or_else(String::new, |d| format_programs(&requests(&d.exec))))
             .hint(format!("{} {PROGRAMS_HINT}", texts::PROGRAMS_DESCRIPTION)),
     ]);
     let credentials = detail.map(|d| d.credentials.clone()).unwrap_or_default();
+    let databases = detail.map(|d| d.databases.clone()).unwrap_or_default();
     if view.can_use_secrets {
         fields.push(
             Field::multiline("credentials", texts::CREDENTIALS_TITLE, CREDENTIAL_ROWS)
@@ -534,6 +654,11 @@ fn editor_overlay(view: &ScriptEditorView) -> FormOverlay {
                     "{} {CREDENTIALS_HINT}",
                     texts::CREDENTIALS_DESCRIPTION
                 )),
+        );
+        fields.push(
+            Field::multiline("databases", texts::DATABASES_TITLE, DATABASE_ROWS)
+                .with_value(format_databases(&databases, secrets))
+                .hint(databases_hint(secrets)),
         );
     } else {
         // Sola lettura (§13.3): le righe com'erano, con la nota.
@@ -545,6 +670,17 @@ fn editor_overlay(view: &ScriptEditorView) -> FormOverlay {
                 credentials
                     .iter()
                     .map(|grant| format!("  {}", credential_line(grant, secrets))),
+            );
+        }
+        // I database, allo stesso modo.
+        intro.push(texts::DATABASES_READ_ONLY.to_string());
+        if databases.is_empty() {
+            intro.push(texts::NO_DATABASES.to_string());
+        } else {
+            intro.extend(
+                databases
+                    .iter()
+                    .map(|grant| format!("  {}", database_text(grant, secrets))),
             );
         }
     }
@@ -606,13 +742,20 @@ pub fn sync(save: &ScriptSave, form: &mut Form) {
 pub fn op(save: &ScriptSave, form: &Form) -> Result<Op, ManageError> {
     let network = parse_network(form.value("network"))
         .map_err(|message| ManageError::at("network", &message))?;
-    let credentials = if save.can_use_secrets {
-        Some(
-            parse_credentials(form.value("credentials"), save.secrets.as_deref())
-                .map_err(|message| ManageError::at("credentials", &message))?,
+    let (credentials, databases) = if save.can_use_secrets {
+        (
+            Some(
+                parse_credentials(form.value("credentials"), save.secrets.as_deref())
+                    .map_err(|message| ManageError::at("credentials", &message))?,
+            ),
+            Some(
+                parse_databases(form.value("databases"), save.secrets.as_deref())
+                    .map_err(|message| ManageError::at("databases", &message))?,
+            ),
         )
     } else {
-        // Un host citato da una credenziale non si toglie né cambia.
+        // Un host citato da una credenziale o da un database non si toglie
+        // né cambia.
         if !save
             .cited
             .iter()
@@ -620,7 +763,7 @@ pub fn op(save: &ScriptSave, form: &Form) -> Result<Op, ManageError> {
         {
             return Err(ManageError::at("network", texts::VAULT_WRITE_REQUIRED));
         }
-        None
+        (None, None)
     };
     let programs =
         parse_programs(form.value("exec")).map_err(|message| ManageError::at("exec", &message))?;
@@ -637,8 +780,7 @@ pub fn op(save: &ScriptSave, form: &Form) -> Result<Op, ManageError> {
                 network,
                 credentials: credentials.unwrap_or_default(),
                 exec: programs,
-                // I permessi di database arrivano nella TUI con il Task 12.
-                databases: Vec::new(),
+                databases: databases.unwrap_or_default(),
             },
         },
         Some(id) => Op::ScriptUpdate {
@@ -650,8 +792,8 @@ pub fn op(save: &ScriptSave, form: &Form) -> Result<Op, ManageError> {
                 network: Some(network),
                 credentials,
                 exec: (programs != save.programs).then_some(programs),
-                // Assente: i permessi di database restano com'erano.
-                databases: None,
+                // Assente senza `Vault: Scrittura`: restano com'erano.
+                databases,
             },
         },
     })
@@ -681,6 +823,7 @@ pub fn rejected(reply: &Value) -> Option<ManageError> {
         Some("credentials") => "credentials",
         Some("network") => "network",
         Some("exec") => "exec",
+        Some("databases") => "databases",
         _ => "payload",
     };
     let labels: Vec<String> = saved
@@ -716,20 +859,29 @@ fn sandbox_lines(sandbox: &SandboxView) -> Vec<Line<'static>> {
     lines
 }
 
+/// I permessi di una riga dell'elenco, in breve perché l'elenco stia in 80
+/// colonne: «Rete 2 Cred 1 DB 1» (i database solo se ce ne sono). Le
+/// etichette intere stanno nella scheda.
 fn grants_line(row: &ScriptRow) -> String {
-    format!(
-        "{} · {}",
-        texts::network_badge(row.network_count),
-        texts::credentials_badge(row.credential_count)
-    )
+    let mut line = format!("Rete {} Cred {}", row.network_count, row.credential_count);
+    if row.database_count > 0 {
+        line.push_str(&format!(" DB {}", row.database_count));
+    }
+    line
 }
+
+/// Larghezze delle colonne dell'elenco: con «Usato da N» la riga sta in 60
+/// colonne, lo spazio del contenuto a 80 colonne con il menu.
+const NAME_WIDTH: usize = 16;
+const LANGUAGE_WIDTH: usize = 10;
+const GRANTS_WIDTH: usize = 20;
 
 fn row_line(row: &ScriptRow) -> Line<'static> {
     Line::raw(format!(
         "{} {} {} {}",
-        fit(&row.name, 24),
-        fit(texts::language_name(row.language), 10),
-        fit(&grants_line(row), 26),
+        fit(&row.name, NAME_WIDTH),
+        fit(texts::language_name(row.language), LANGUAGE_WIDTH),
+        fit(&grants_line(row), GRANTS_WIDTH),
         texts::used_by_badge(row.used_by_count)
     ))
 }
@@ -811,6 +963,37 @@ fn detail_lines(view: &ScriptEditorView) -> Vec<Line<'static>> {
             .iter()
             .map(|grant| Line::raw(format!("  {}", credential_line(grant, secrets)))),
     );
+    lines.push(heading(texts::DATABASES_TITLE));
+    if detail.databases.is_empty() {
+        lines.push(Line::styled(
+            format!("  {}", texts::NO_DATABASES),
+            muted_style(),
+        ));
+    }
+    lines.extend(
+        detail
+            .databases
+            .iter()
+            .map(|grant| Line::raw(format!("  {}", database_text(grant, secrets)))),
+    );
+    // I problemi dei database anche qui, accanto ai permessi (§13.5).
+    let db_problems: Vec<&String> = detail
+        .problems
+        .iter()
+        .filter(|problem| texts::is_database_problem(problem))
+        .collect();
+    if !db_problems.is_empty() {
+        lines.push(Line::styled(
+            format!("  {}", texts::DATABASE_PROBLEMS_TITLE),
+            error_style(),
+        ));
+        lines.extend(db_problems.into_iter().map(|problem| {
+            Line::styled(
+                format!("    • {}", texts::problem_label(problem)),
+                error_style(),
+            )
+        }));
+    }
     lines.push(heading(texts::PROGRAMS_TITLE));
     if detail.exec.is_empty() {
         lines.push(Line::styled(
@@ -955,9 +1138,9 @@ impl Kind for Scripts {
     fn header(_list: &ScriptsPage) -> String {
         format!(
             "{} {} {} {}",
-            fit(texts::COL_NAME, 24),
-            fit(texts::COL_LANGUAGE, 10),
-            fit(texts::COL_GRANTS, 26),
+            fit(texts::COL_NAME, NAME_WIDTH),
+            fit(texts::COL_LANGUAGE, LANGUAGE_WIDTH),
+            fit(texts::COL_GRANTS, GRANTS_WIDTH),
             texts::COL_USED_BY
         )
     }
@@ -1165,6 +1348,45 @@ mod tests {
         assert!(parse_credentials("crm x read a.example", None).is_err());
         assert!(parse_credentials("crm x header: a", None).is_err());
         assert!(parse_credentials("crm x", None).is_err());
+    }
+
+    #[test]
+    fn database_lines_use_the_wallet_name() {
+        let secrets = vec![SecretChoice {
+            id: "v2".to_string(),
+            name: "crm_db".to_string(),
+            kind: "database".to_string(),
+        }];
+        let grants = vec![
+            DatabaseGrant {
+                name: "crm".to_string(),
+                secret_id: "v2".to_string(),
+                hosts: vec!["a.example".to_string(), "b.example".to_string()],
+            },
+            DatabaseGrant {
+                name: "erp".to_string(),
+                secret_id: "ignoto".to_string(),
+                hosts: vec!["c.example".to_string()],
+            },
+        ];
+        let text = format_databases(&grants, Some(&secrets));
+        assert_eq!(text, "crm crm_db a.example,b.example\nerp ignoto c.example");
+        assert_eq!(parse_databases(&text, Some(&secrets)).unwrap(), grants);
+        assert_eq!(
+            parse_databases("crm crm_db a.example b.example", Some(&secrets)).unwrap()[0].hosts,
+            vec!["a.example".to_string(), "b.example".to_string()]
+        );
+        assert!(
+            parse_databases("crm crm_db", None)
+                .unwrap_err()
+                .starts_with("Riga 1")
+        );
+        assert!(
+            parse_databases("\ncrm", None)
+                .unwrap_err()
+                .starts_with("Riga 2")
+        );
+        assert_eq!(parse_databases("", None).unwrap(), Vec::new());
     }
 
     #[test]

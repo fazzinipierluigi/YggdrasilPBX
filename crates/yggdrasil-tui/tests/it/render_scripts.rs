@@ -72,6 +72,7 @@ fn row() -> ScriptRow {
         network_count: 2,
         credential_count: 1,
         exec_count: 0,
+        database_count: 0,
         used_by_count: 1,
     }
 }

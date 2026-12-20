@@ -419,6 +419,9 @@ pub struct ScriptSummary {
     pub network_count: u32,
     pub credential_count: u32,
     pub exec_count: u32,
+    /// Permessi di database (pezzo 6).
+    #[serde(default)]
+    pub database_count: u32,
     /// Lo stato peggiore fra le richieste `exec`, se ce ne sono.
     pub exec_status: Option<GrantStatus>,
     /// Attuatori e instradamenti che lo usano.

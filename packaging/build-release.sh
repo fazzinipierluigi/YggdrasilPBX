@@ -124,6 +124,22 @@ rm -rf "$stage" "$dist/yggdrasil" "$dist/muspell"
 cargo run --quiet --locked --manifest-path "$repo/Cargo.toml" -p yggdrasil-tools --bin yggdrasil-sign -- \
     sign "$YGGDRASIL_SIGNING_KEY" "$unsigned"
 (cd "$dist" && sha256sum yggdrasil-sign-linux-x86_64 > yggdrasil-sign-linux-x86_64.sha256)
+
+# Budget del tarball firmato (Fase 5, pezzo 6: driver dei database negli
+# script). Soglia = misura del Task 1 più il 5 %: ⌈102 102 848 × 1,05⌉ =
+# 107 207 991 byte (docs/progress/tasks/2026-12-19-prova-db.md). La misura
+# del Task 1 conteneva una sonda dei quattro driver, non il codice vero dei
+# motori: il Task 14 rimisura il tarball dopo l'unione dei motori e corregge
+# la soglia se serve. Il controllo sta qui e non in container-build-release.sh
+# perché il tarball nasce qui, fuori dal container; oltre la soglia la build
+# fallisce e la pulizia toglie il tarball da dist/.
+tarball_budget=107207991
+tarball_size=$(stat -c %s "$unsigned")
+echo "tarball: $tarball_size byte (budget $tarball_budget)"
+if [ "$tarball_size" -gt "$tarball_budget" ]; then
+    echo "il tarball supera il budget di $tarball_budget byte ($tarball_size byte)" >&2
+    exit 1
+fi
 mv "$unsigned" "$tarball"
 completed=1
 

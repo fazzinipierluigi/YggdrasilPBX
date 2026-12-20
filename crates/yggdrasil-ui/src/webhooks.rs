@@ -125,6 +125,44 @@ pub const NO_NETWORKS: &str = "Nessuna rete aperta";
 pub const NO_NETWORKS_HINT: &str = "Solo gli indirizzi pubblici sono raggiungibili dai webhook.";
 pub const NO_TENANTS_CHOSEN: &str = "Scegli almeno un tenant, o «Tutti i tenant».";
 
+// Database degli script (Fase 5, pezzo 6, spec dei database §14, §26, P12):
+// la scheda della sicurezza della piattaforma accanto alle reti dei webhook.
+pub const DB_NETWORKS_TAB: &str = "Database degli script";
+pub const DB_NETWORKS_TITLE: &str = "Indirizzi non pubblici dei database degli script";
+pub const DB_NETWORKS_DESCRIPTION: &str = "Di norma uno script raggiunge un database solo su un indirizzo pubblico, con TLS. Qui si ammettono reti interne, il loopback o il link-local, solo sulle porte indicate, per tutti i tenant o per alcuni. Le reti aperte ai webhook valgono già anche per i database; il MongoDB del centralino non si ammette mai.";
+pub const COL_PORTS: &str = "Porte";
+pub const FIELD_DB_NETWORK: &str = "Rete";
+pub const FIELD_DB_NETWORK_HINT: &str = "Una rete in notazione CIDR tutta interna, tutta nel loopback o tutta nel link-local, per esempio 10.20.0.0/24 o 127.0.0.1/32.";
+pub const FIELD_DB_PORTS: &str = "Porte";
+pub const FIELD_DB_PORTS_HINT: &str = "Da 1 a 10 porte separate da virgola, per esempio 5432, 1433. Sono obbligatorie: una rete locale senza porta aprirebbe anche i servizi del centralino.";
+pub const ADD_DB_NETWORK: &str = "Ammetti";
+pub const NO_DB_NETWORKS: &str = "Nessun indirizzo non pubblico ammesso";
+pub const NO_DB_NETWORKS_HINT: &str =
+    "Gli script raggiungono i database pubblici e quelli nelle reti aperte ai webhook.";
+pub const DB_NETWORKS_SAVED: &str =
+    "Indirizzi dei database salvati: valgono dalla connessione successiva";
+pub const DB_NETWORK_CONFIRM_DESCRIPTION: &str = "Gli script dei tenant scelti potranno collegarsi a un database a questi indirizzi e porte, anche in chiaro, dalla connessione successiva.";
+pub const REMOVE_DB_NETWORK_DESCRIPTION: &str = "Gli script che usano un database a questi indirizzi falliranno dalla connessione successiva con «blocked».";
+
+/// Le porte di una voce, separate da virgola.
+pub fn ports_label(ports: &[u16]) -> String {
+    ports
+        .iter()
+        .map(u16::to_string)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// La domanda della conferma prima di ammettere una voce: rete e porte.
+pub fn db_network_confirm_title(network: &str, ports: &[u16]) -> String {
+    format!("Ammettere {network} sulle porte {}?", ports_label(ports))
+}
+
+/// La domanda della conferma prima di togliere una voce: rete e porte.
+pub fn db_network_remove_title(network: &str, ports: &[u16]) -> String {
+    format!("Togliere {network} sulle porte {}?", ports_label(ports))
+}
+
 // ------------------------------------------------------------ errori ----
 //
 // Un messaggio per ogni rifiuto dei servizi dei webhook: tutti in

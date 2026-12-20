@@ -4,6 +4,7 @@
 #   packaging/dev/db-pool.sh ensure <motore>  avvia (se manca) un'istanza
 #   packaging/dev/db-pool.sh stop             ferma e rimuove le istanze
 #   packaging/dev/db-pool.sh status           istanze e porte
+#   packaging/dev/db-pool.sh pull             scarica le immagini fissate (CI)
 # Motori: postgres, mysql, mariadb, mssql, mongo.
 #
 # Una istanza per immagine, sul modello di mongo-pool.sh: container
@@ -14,6 +15,13 @@
 # istanza; i test (crate yggdrasil-testkit, modulo `db`) lo leggono, creano
 # un database a nome casuale e lo cancellano alla fine. Ogni comando prende
 # un flock su $POOL_DIR/.lock: due test non creano la stessa istanza insieme.
+# Il file del lucchetto non si cancella mai, neanche con `stop`: chi aspetta
+# sul vecchio file e chi ne apre uno nuovo terrebbero il lucchetto insieme.
+#
+# $POOL_DIR è leggibile solo dal proprietario (umask 077, chmod 700): `slots`
+# contiene la password di prova e tls/ la chiave della CA. I container non ne
+# risentono: docker monta tls/ dall'host come root, e dentro il container
+# contano solo i permessi di tls/ e dei suoi file.
 #
 # Password di prova uguale per tutte le istanze (solo 127.0.0.1, dati
 # effimeri); nei comandi `docker exec` viene dalle variabili d'ambiente del
@@ -32,6 +40,7 @@
 # org.yggdrasil.test-db-rev diversa da quella del motore (assente vale 1) si
 # ricrea al prossimo ensure. Si alza quando cambiano gli argomenti di avvio.
 set -euo pipefail
+umask 077
 
 # Deve coincidere con DEFAULT_DB_POOL_DIR di crates/yggdrasil-testkit/src/db.rs.
 POOL_DIR=${YGG_TEST_DB_POOL:-/tmp/yggdrasil-db-pool}
@@ -96,6 +105,8 @@ uri_of() {
 
 take_lock() {
     mkdir -p "$POOL_DIR"
+    # Anche su un pool creato da una versione precedente dello script.
+    chmod 700 "$POOL_DIR"
     exec 9>"$POOL_DIR/.lock"
     flock 9
 }
@@ -120,9 +131,11 @@ make_tls() {
         "$TLS_NAME" > "$dir/server.ext"
     openssl x509 -req -in "$dir/server.csr" -CA "$dir/ca.pem" -CAkey "$dir/ca.key" \
         -CAcreateserial -days 3650 -extfile "$dir/server.ext" -out "$dir/server.pem" 2>/dev/null
-    # Leggibili dall'utente del database nel container (chiave di prova).
+    # Leggibili dall'utente del database nel container (chiave di prova);
+    # la chiave della CA non serve al container e resta del proprietario.
     chmod 755 "$dir"
     chmod 644 "$dir"/*
+    chmod 600 "$dir/ca.key"
     make_mssql_tls
 }
 
@@ -274,9 +287,28 @@ set_slot() {
     mv "$POOL_DIR/slots.tmp" "$POOL_DIR/slots"
 }
 
+# Controllo di salute di un'istanza già avviata: fino a 5 tentativi a un
+# secondo l'uno dall'altro, perché sotto il carico della suite un controllo
+# lento non basta a far ricreare un'istanza che altri test stanno usando.
+healthy_now() {
+    local cmd
+    cmd=$(health_cmd "$1")
+    for _ in 1 2 3 4 5; do
+        if docker exec "$PREFIX-$1" sh -c "$cmd" >/dev/null 2>&1; then
+            return 0
+        fi
+        sleep 1
+    done
+    return 1
+}
+
 ensure_one() {
     local engine=$1
-    if running "$engine" && has_slot "$engine" && current_rev "$engine"; then
+    # In esecuzione e nel file slots non basta: dopo un riavvio del demone
+    # docker, `--restart unless-stopped` fa ripartire l'istanza su un tmpfs
+    # vuoto (MongoDB senza replica set né utente root) e il file slots resta.
+    # Un'istanza che non risponde al controllo di salute si ricrea.
+    if running "$engine" && has_slot "$engine" && current_rev "$engine" && healthy_now "$engine"; then
         return 0
     fi
     docker rm -f "$PREFIX-$engine" >/dev/null 2>&1 || true
@@ -296,7 +328,8 @@ stop() {
         # shellcheck disable=SC2086
         docker rm -f $ids >/dev/null
     fi
-    rm -rf "$POOL_DIR"
+    # Tutto tranne il file del lucchetto, che stop tiene in mano.
+    rm -rf "$POOL_DIR/slots" "$POOL_DIR/slots.tmp" "$POOL_DIR/tls"
     echo "pool dei database fermato"
 }
 
@@ -339,8 +372,16 @@ case "${1:-}" in
         stop
         ;;
     status) status ;;
+    pull)
+        # Nella CI le immagini si scaricano in un passo a sé, prima di
+        # avviare il pool: il tempo del download resta fuori dal tetto del
+        # giro dei test e un registro irraggiungibile si vede subito.
+        for engine in $ENGINES; do
+            docker pull --quiet "$(image_of "$engine")"
+        done
+        ;;
     *)
-        echo "uso: $0 start | ensure <motore> | stop | status" >&2
+        echo "uso: $0 start | ensure <motore> | stop | status | pull" >&2
         exit 2
         ;;
 esac

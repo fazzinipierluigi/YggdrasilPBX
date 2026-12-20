@@ -41,7 +41,7 @@ pub use yggdrasil_wire::actuators::{
     FlowRunDetail, FlowRunSummary, StepIssueRow,
 };
 use yggdrasil_wire::actuators::{
-    FlowRunError, HttpRunRow, RunStepRow, ScriptErrorRow, ScriptHttpRow, ScriptLogRow,
+    FlowRunError, HttpRunRow, RunStepRow, ScriptDbRow, ScriptErrorRow, ScriptHttpRow, ScriptLogRow,
     ScriptRunRow, VarRow,
 };
 
@@ -802,6 +802,29 @@ fn script_row(script: &ScriptRecord, personal_data: bool) -> ScriptRunRow {
             message: error.message.clone().filter(|_| personal_data),
             line: error.line,
         }),
+        // Operazioni sui database (pezzo 6, §22): testo SQL (o filtro) e
+        // messaggio del database solo con `personal_data`.
+        db: script
+            .db
+            .iter()
+            .map(|op| ScriptDbRow {
+                grant: op.grant.clone(),
+                engine: op.engine.clone(),
+                op: op.op.clone(),
+                verb: op.verb.clone(),
+                sha: op.sha.clone(),
+                sql: op.sql.clone().filter(|_| personal_data),
+                params: op.params,
+                rows: op.rows,
+                affected: op.affected,
+                count: op.count,
+                truncated: op.truncated,
+                bytes: op.bytes,
+                duration_ms: op.duration_ms,
+                error: op.error.clone(),
+                message: op.message.clone().filter(|_| personal_data),
+            })
+            .collect(),
     }
 }
 

@@ -1,8 +1,11 @@
 //! Pagina «Sicurezza» della piattaforma (`/platform/admin/security`, Fase 2,
-//! pezzo 7): quattro schede.
+//! pezzo 7): cinque schede.
 //! - **Reti**: l'accesso dei tre servizi («solo fidate» chiede conferma), le
 //!   reti fidate e bloccate con aggiunta e rimozione, le zone implicite in
 //!   sola lettura.
+//! - **Database degli script** (Fase 5, pezzo 6, P12): gli indirizzi non
+//!   pubblici ammessi per i database degli script, subito dopo le Reti
+//!   (dove stanno le reti dei webhook).
 //! - **Blocchi**: i blocchi attivi con sblocco (un clic, con conferma), il
 //!   blocco manuale, lo storico dei 30 giorni e le impostazioni del
 //!   rilevamento.
@@ -60,8 +63,9 @@ pub fn done_path(tab: &str, outcome: &str) -> String {
 }
 
 /// Le schede della pagina: valore dell'URL ed etichetta.
-pub const TABS: [(&str, &str); 4] = [
+pub const TABS: [(&str, &str); 5] = [
     ("reti", "Reti"),
+    ("database", crate::webhooks::DB_NETWORKS_TAB),
     ("blocchi", "Blocchi"),
     ("eventi", "Eventi"),
     ("controllo", "Controllo"),
@@ -89,6 +93,7 @@ pub fn security_notice(outcome: Option<String>) -> Option<&'static str> {
                 "Impostazioni del rilevamento salvate.",
             ),
             ("reti_webhook", crate::webhooks::NETWORKS_SAVED),
+            ("reti_database", crate::webhooks::DB_NETWORKS_SAVED),
         ],
     )
 }
@@ -133,6 +138,9 @@ pub fn SecurityPage() -> impl IntoView {
                                     check=check
                                     networks_extra=Arc::new(|| {
                                         crate::pages::webhooks::WebhookNetworksSection().into_any()
+                                    }) as ChildrenFn
+                                    database_extra=Arc::new(|| {
+                                        crate::pages::webhooks::ScriptDbNetworksSection().into_any()
                                     }) as ChildrenFn
                                 />
                             }
@@ -181,6 +189,9 @@ pub fn SecurityTabs(
     // Sezioni che si leggono dal server da sole (le reti dei webhook): la
     // pagina le passa, le prove di resa con dati già pronti no.
     #[prop(optional)] networks_extra: Option<ChildrenFn>,
+    // La scheda dei database degli script (pezzo 6): anche lei si legge dal
+    // server da sola.
+    #[prop(optional)] database_extra: Option<ChildrenFn>,
 ) -> impl IntoView {
     let error = RwSignal::new(None::<ManageError>);
     provide_context(ActionError(error));
@@ -208,6 +219,9 @@ pub fn SecurityTabs(
             </TabsList>
             <TabsContent value="reti" class="w-full">
                 {networks}
+            </TabsContent>
+            <TabsContent value="database" class="w-full">
+                {database_extra.map(|section| section())}
             </TabsContent>
             <TabsContent value="blocchi" class="w-full">
                 {bans}

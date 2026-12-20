@@ -1,9 +1,10 @@
-//! Sezione Sicurezza della piattaforma (Fase 2, pezzo 7): cinque schede
+//! Sezione Sicurezza della piattaforma (Fase 2, pezzo 7): sei schede
 //! come la pagina web: Reti (con l'accesso ai tre servizi), Blocchi (con
 //! sblocco, blocco manuale e impostazioni del rilevamento), Eventi (sola
-//! lettura), Controllo dell'hardening e, dalla Fase 4, le reti interne
-//! raggiungibili dai webhook (l'elenco si sostituisce intero, come nel
-//! pannello).
+//! lettura), Controllo dell'hardening, dalla Fase 4 le reti interne
+//! raggiungibili dai webhook e, dalla Fase 5 (pezzo 6, P12), gli indirizzi
+//! non pubblici ammessi per i database degli script, con le porte. I due
+//! elenchi si sostituiscono interi, come nel pannello.
 //!
 //! Dalla TUI non c'è il controllo anti-chiusura fuori (il server non ha un
 //! IP): resta la via di recupero se una regola chiude l'accesso al pannello.
@@ -29,6 +30,7 @@ use yggdrasil_ui::server::{
     ManageError, NetworkInput, NetworkRow, NetworksView, RuleSettings, WebhookNetworkRow,
 };
 use yggdrasil_ui::webhooks as webhook_texts;
+use yggdrasil_wire::security::ScriptDbNetworkRow;
 
 use crate::protocol::Op;
 use crate::ui::app::{Action, Ctx, Effects, FormOverlay, Overlay, Poll, Purpose, Submit, decode};
@@ -46,15 +48,19 @@ pub enum SecurityTab {
     Check,
     /// Reti interne aperte ai webhook.
     WebhookNetworks,
+    /// Indirizzi non pubblici ammessi per i database degli script, subito
+    /// dopo i webhook (P12).
+    ScriptDbNetworks,
 }
 
 impl SecurityTab {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Networks,
         Self::Bans,
         Self::Events,
         Self::Check,
         Self::WebhookNetworks,
+        Self::ScriptDbNetworks,
     ];
 
     fn label(self) -> &'static str {
@@ -64,6 +70,9 @@ impl SecurityTab {
             Self::Events => "Eventi",
             Self::Check => "Controllo",
             Self::WebhookNetworks => "Webhook",
+            // «Database degli script» (P12), breve come «Webhook» perché la
+            // barra stia in 80 colonne; il titolo della scheda è intero.
+            Self::ScriptDbNetworks => "Database",
         }
     }
 
@@ -74,6 +83,7 @@ impl SecurityTab {
             Self::Events => Op::PlatformSecurityEvents,
             Self::Check => Op::PlatformSecurityCheck,
             Self::WebhookNetworks => Op::PlatformWebhookNetworksGet,
+            Self::ScriptDbNetworks => Op::ScriptDbNetworksGet,
         }
     }
 
@@ -101,6 +111,7 @@ pub struct SecurityView {
     events: Option<Vec<EventView>>,
     check: Option<Vec<CheckRow>>,
     webhook_networks: Option<Vec<WebhookNetworkRow>>,
+    db_networks: Option<Vec<ScriptDbNetworkRow>>,
     error: Option<String>,
     poll: Poll,
     selected: usize,
@@ -121,6 +132,7 @@ impl SecurityView {
             events: None,
             check: None,
             webhook_networks: None,
+            db_networks: None,
             error: None,
             poll: SecurityTab::Networks.poll(),
             selected: 0,
@@ -161,6 +173,7 @@ impl SecurityView {
             SecurityTab::Events => self.events.as_ref().map_or(0, Vec::len),
             SecurityTab::Check => self.check.as_ref().map_or(0, Vec::len),
             SecurityTab::WebhookNetworks => self.webhook_networks.as_ref().map_or(0, Vec::len),
+            SecurityTab::ScriptDbNetworks => self.db_networks.as_ref().map_or(0, Vec::len),
         }
     }
 
@@ -185,6 +198,9 @@ impl SecurityView {
             SecurityTab::WebhookNetworks => result
                 .and_then(decode::<Vec<WebhookNetworkRow>>)
                 .map(|v| self.webhook_networks = Some(v)),
+            SecurityTab::ScriptDbNetworks => result
+                .and_then(decode::<Vec<ScriptDbNetworkRow>>)
+                .map(|v| self.db_networks = Some(v)),
         };
         if !current {
             return;
@@ -220,7 +236,7 @@ impl SecurityView {
                 self.open_tab(SecurityTab::ALL[index]);
                 return Effects::default();
             }
-            KeyCode::Char(digit @ '1'..='5') => {
+            KeyCode::Char(digit @ '1'..='6') => {
                 let index = usize::from(digit as u8 - b'1');
                 self.open_tab(SecurityTab::ALL[index]);
                 return Effects::default();
@@ -269,6 +285,19 @@ impl SecurityView {
                 .map_or_else(Effects::default, |(rows, row)| {
                     Effects::overlay(Overlay::Confirm(remove_webhook_network_confirm(rows, row)))
                 }),
+            (SecurityTab::ScriptDbNetworks, KeyCode::Char('n')) => self
+                .db_networks
+                .as_ref()
+                .map_or_else(Effects::default, |rows| {
+                    Effects::overlay(Overlay::Form(db_network_form(rows)))
+                }),
+            (SecurityTab::ScriptDbNetworks, KeyCode::Char('x')) => self
+                .db_networks
+                .as_ref()
+                .and_then(|rows| Some((rows, rows.get(self.selected)?)))
+                .map_or_else(Effects::default, |(rows, row)| {
+                    Effects::overlay(Overlay::Confirm(remove_db_network_confirm(rows, row)))
+                }),
             (SecurityTab::Bans, KeyCode::Char('b')) => Effects::overlay(Overlay::Form(ban_form())),
             (SecurityTab::Bans, KeyCode::Char('s')) => {
                 self.selected_ban().map_or_else(Effects::default, |ban| {
@@ -303,6 +332,12 @@ impl SecurityView {
             }
             SecurityTab::WebhookNetworks => {
                 keys.push(("n", "aggiungi rete"));
+                if self.selected < self.len() {
+                    keys.push(("x", "togli"));
+                }
+            }
+            SecurityTab::ScriptDbNetworks => {
+                keys.push(("n", "ammetti"));
                 if self.selected < self.len() {
                     keys.push(("x", "togli"));
                 }
@@ -353,6 +388,13 @@ impl SecurityView {
                 .as_ref()
                 .map(|rows| {
                     webhook_networks_lines(rows, self.selected, &mut lines, &mut selected_line);
+                })
+                .is_some(),
+            SecurityTab::ScriptDbNetworks => self
+                .db_networks
+                .as_ref()
+                .map(|rows| {
+                    db_networks_lines(rows, self.selected, &mut lines, &mut selected_line);
                 })
                 .is_some(),
         };
@@ -496,6 +538,57 @@ fn webhook_networks_lines(
                 "{} {:<24} {}",
                 pointer(is_selected),
                 row.network,
+                webhook_texts::tenants_label(&row.tenants)
+            ),
+            row_style(is_selected),
+        ));
+    }
+}
+
+fn db_networks_lines(
+    rows: &[ScriptDbNetworkRow],
+    selected: usize,
+    lines: &mut Vec<Line<'static>>,
+    selected_line: &mut usize,
+) {
+    lines.push(Line::styled(
+        format!("{} ({})", webhook_texts::DB_NETWORKS_TITLE, rows.len()),
+        bold(),
+    ));
+    lines.push(Line::styled(
+        webhook_texts::DB_NETWORKS_DESCRIPTION,
+        muted_style(),
+    ));
+    if rows.is_empty() {
+        lines.push(Line::raw(""));
+        lines.push(Line::raw(format!("  {}", webhook_texts::NO_DB_NETWORKS)));
+        lines.push(Line::styled(
+            format!("  {}", webhook_texts::NO_DB_NETWORKS_HINT),
+            muted_style(),
+        ));
+        return;
+    }
+    lines.push(Line::raw(""));
+    lines.push(Line::styled(
+        format!(
+            "  {:<24} {:<20} {}",
+            webhook_texts::COL_NETWORK,
+            webhook_texts::COL_PORTS,
+            webhook_texts::COL_TENANTS
+        ),
+        muted_style(),
+    ));
+    for (index, row) in rows.iter().enumerate() {
+        let is_selected = index == selected;
+        if is_selected {
+            *selected_line = lines.len();
+        }
+        lines.push(Line::styled(
+            format!(
+                "{} {:<24} {:<20} {}",
+                pointer(is_selected),
+                row.network,
+                webhook_texts::ports_label(&row.ports),
                 webhook_texts::tenants_label(&row.tenants)
             ),
             row_style(is_selected),
@@ -792,6 +885,117 @@ fn remove_webhook_network_confirm(
         Then::Call {
             done: webhook_texts::NETWORKS_SAVED.to_string(),
             op: Box::new(Op::PlatformWebhookNetworksSet { networks }),
+        },
+    )
+}
+
+fn db_network_form(current: &[ScriptDbNetworkRow]) -> FormOverlay {
+    let form = Form::new(
+        "Ammetti una rete per i database degli script",
+        vec![
+            Field::text("network", webhook_texts::FIELD_DB_NETWORK)
+                .hint(webhook_texts::FIELD_DB_NETWORK_HINT),
+            Field::text("ports", webhook_texts::FIELD_DB_PORTS)
+                .hint(webhook_texts::FIELD_DB_PORTS_HINT),
+            Field::text("tenants", webhook_texts::FIELD_NETWORK_TENANTS)
+                .hint("Slug dei tenant separati da virgola; vuoto: tutti i tenant."),
+        ],
+    );
+    form_overlay(
+        vec![webhook_texts::DB_NETWORKS_DESCRIPTION.to_string()],
+        form,
+        Submit::ScriptDbNetwork(current.to_vec()),
+    )
+}
+
+/// Le porte scritte nel campo («5432, 1433»); `None` se una non è un
+/// numero fra 0 e 65535 (le altre regole le controlla il servizio).
+fn ports_of(text: &str) -> Option<Vec<u16>> {
+    text.split(',')
+        .map(str::trim)
+        .filter(|port| !port.is_empty())
+        .map(|port| port.parse::<u16>().ok())
+        .collect()
+}
+
+/// Operazione dal modulo: l'elenco com'era con la voce in più (il servizio
+/// sostituisce l'elenco intero e controlla rete, porte e tenant). La
+/// conferma con rete e porte la chiede [`db_network_confirm`].
+pub fn db_network_op(current: &[ScriptDbNetworkRow], form: &Form) -> Result<Op, ManageError> {
+    let network = form.value("network").trim().to_string();
+    if network.is_empty() {
+        return Err(ManageError::at(
+            "network",
+            webhook_texts::DB_NETWORKS_INVALID,
+        ));
+    }
+    let ports = ports_of(form.value("ports"))
+        .filter(|ports| !ports.is_empty())
+        .ok_or_else(|| {
+            ManageError::at(
+                "ports",
+                &webhook_texts::DB_NETWORK_PORTS_TEMPLATE.replace("{}", &network),
+            )
+        })?;
+    let tenants: Vec<String> = form
+        .value("tenants")
+        .split(',')
+        .map(str::trim)
+        .filter(|tenant| !tenant.is_empty())
+        .map(str::to_string)
+        .collect();
+    let mut networks = current.to_vec();
+    networks.push(ScriptDbNetworkRow {
+        network,
+        ports,
+        tenants: (!tenants.is_empty()).then_some(tenants),
+    });
+    Ok(Op::ScriptDbNetworksSet { networks })
+}
+
+/// La conferma prima di ammettere: ripete rete e porte della voce nuova
+/// (l'ultima dell'elenco mandato).
+pub fn db_network_confirm(op: &Op) -> Option<Confirm> {
+    let Op::ScriptDbNetworksSet { networks } = op else {
+        return None;
+    };
+    let added = networks.last()?;
+    Some(Confirm::new(
+        webhook_texts::db_network_confirm_title(&added.network, &added.ports),
+        vec![
+            // I tenant anche qui: un campo vuoto ammette la rete per tutti.
+            format!(
+                "{}: {}",
+                webhook_texts::COL_TENANTS,
+                webhook_texts::tenants_label(&added.tenants)
+            ),
+            webhook_texts::DB_NETWORK_CONFIRM_DESCRIPTION.to_string(),
+        ],
+        "ammetti",
+        Then::Call {
+            done: webhook_texts::DB_NETWORKS_SAVED.to_string(),
+            op: Box::new(op.clone()),
+        },
+    ))
+}
+
+pub fn db_network_done() -> String {
+    webhook_texts::DB_NETWORKS_SAVED.to_string()
+}
+
+fn remove_db_network_confirm(current: &[ScriptDbNetworkRow], row: &ScriptDbNetworkRow) -> Confirm {
+    let networks = current
+        .iter()
+        .filter(|other| *other != row)
+        .cloned()
+        .collect();
+    Confirm::new(
+        webhook_texts::db_network_remove_title(&row.network, &row.ports),
+        vec![webhook_texts::REMOVE_DB_NETWORK_DESCRIPTION.to_string()],
+        "togli",
+        Then::Call {
+            done: webhook_texts::DB_NETWORKS_SAVED.to_string(),
+            op: Box::new(Op::ScriptDbNetworksSet { networks }),
         },
     )
 }

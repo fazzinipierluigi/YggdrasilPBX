@@ -3,6 +3,10 @@ name: ci
 # Controlli di qualità del workspace: formattazione, clippy, test. Prima di
 # clippy e dei test costruisce il sito della UI web (packaging/ui/build-site.sh,
 # in container): il binario yggdrasil lo incorpora e senza non compila.
+# Due job in parallelo: `gate` (formattazione, clippy, tutti i test salvo
+# quelli dei database) e `db` (i test dei database degli script, moduli
+# `script_db_*` di crates/yggdrasil-server/tests/it/, con il pool di
+# packaging/dev/db-pool.sh: PostgreSQL, MySQL, MariaDB, SQL Server, MongoDB).
 # Parte su push e pull request verso develop e master; release.yml lo
 # richiama come primo job (gate) prima di costruire e firmare qualsiasi cosa.
 
@@ -73,7 +77,69 @@ jobs:
       # compilazione dei test: sul runner il passo prendeva già 21 minuti su
       # 30 e ogni pezzo aggiunge test. In CI il tetto è di 60 minuti; il job
       # resta sotto i suoi 150.
+      # I test dei database (Fase 5, pezzo 6) girano nel job `db`: qui sono
+      # esclusi e il pool dei database non parte (YGG_TEST_DB_POOL_START=0).
+      # Il passo prendeva già circa 36 minuti su 60, e cinque motori (SQL
+      # Server da solo chiede 2 GiB) accanto agli 8 MongoDB e alla suite
+      # intera, sui 4 vCPU e 16 GB del runner, rischiavano il tetto.
       - name: Test
         env:
           YGG_TEST_TIMEOUT: "3600"
-        run: packaging/dev/test.sh --all --locked --profile ci
+          YGG_TEST_DB_POOL_START: "0"
+        run: packaging/dev/test.sh --all --locked --profile ci -E 'not test(/^script_db_/)'
+
+  db:
+    runs-on: ubuntu-24.04
+    # Come `gate`: comprende la build dell'immagine degli strumenti della UI.
+    timeout-minutes: 150
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain Rust
+        run: |
+          set -euo pipefail
+          . packaging/versions.env
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          rustup default "$RUST_TOOLCHAIN"
+      # Stessa chiave di `gate`, in sola lettura: la cache la salva solo
+      # `gate`, che compila tutto il workspace. Se la salvasse questo job,
+      # che compila solo il server, la cache resterebbe senza gli altri crate.
+      - name: Cache di cargo
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: cargo-${{ runner.os }}-${{ hashFiles('packaging/versions.env') }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-${{ hashFiles('packaging/versions.env') }}-
+      - name: Sito della UI web
+        run: packaging/ui/build-site.sh
+      - name: cargo-nextest
+        run: |
+          set -euo pipefail
+          . packaging/versions.env
+          curl -LsSf "https://get.nexte.st/$NEXTEST_VERSION/linux" | tar zxf - -C "${CARGO_HOME:-$HOME/.cargo}/bin"
+          cargo nextest --version
+      # Immagini fissate in packaging/dev/db-pool.sh, scaricate in un passo a
+      # sé: il download resta fuori dal tetto del giro dei test. Poi il pool,
+      # già pronto quando i test partono (SQL Server impiega fino a un minuto
+      # al primo avvio). Un'immagine che non si scarica fa fallire il job: i
+      # test dei database non si saltano.
+      - name: Immagini dei database
+        run: packaging/dev/db-pool.sh pull
+      - name: Pool dei database
+        run: packaging/dev/db-pool.sh start
+      # Solo i moduli `script_db_*` del server, 4 test alla volta (regola dei
+      # test con i container dei database). Stesso tetto di `gate`.
+      - name: Test dei database
+        # Il pool MongoDB dei test (8 container per predefinito) si somma ai
+        # cinque motori del pool dei database: sul runner da 16 GB ne bastano 4.
+        env:
+          YGG_TEST_TIMEOUT: "3600"
+          YGG_TEST_MONGO_POOL_SIZE: "4"
+        run: packaging/dev/test.sh -p yggdrasil-server --locked --profile ci -E 'test(/^script_db_/)' --test-threads=4

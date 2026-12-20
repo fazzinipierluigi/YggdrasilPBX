@@ -1048,6 +1048,7 @@ fn summary_of(
         network_count: count(script.network.len()),
         credential_count: count(script.credentials.len()),
         exec_count: count(script.exec.len()),
+        database_count: count(script.databases.len()),
         exec_status,
         used_by_count,
         updated_at: timestamp(script.updated_at),

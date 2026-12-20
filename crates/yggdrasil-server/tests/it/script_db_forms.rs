@@ -191,12 +191,41 @@ async fn mysql_literal_ip_with_tls_name() {
     conn.disconnect().await.expect("chiusura");
 
     // Stesso indirizzo, nome sbagliato: il certificato non vale, l'handshake
-    // fallisce.
+    // fallisce. L'errore deve essere quello di rustls sul certificato, non
+    // un errore qualsiasi (una connessione rifiutata farebbe passare il test).
     let wrong = mysql_async::Conn::new(mysql_opts(&server, "wrong.yggdrasil.test")).await;
-    assert!(
-        wrong.is_err(),
-        "handshake riuscito con un nome TLS sbagliato"
-    );
+    match wrong {
+        Ok(_) => panic!("handshake riuscito con un nome TLS sbagliato"),
+        Err(e) => assert!(
+            rejects_certificate_name(&e),
+            "atteso il rifiuto del certificato per il nome, ricevuto: {e:?}"
+        ),
+    }
+}
+
+/// Vero se nella catena dell'errore c'è il rifiuto di rustls di un
+/// certificato che non vale per il nome. `mysql_async` lo consegna come
+/// `IoError::Io` (l'errore di `tokio-rustls` contiene quello di rustls) o come
+/// `IoError::Tls`; `io::Error::source` salta l'errore interno, quindi si
+/// guarda anche `get_ref`.
+fn rejects_certificate_name(err: &(dyn std::error::Error + 'static)) -> bool {
+    let mut next = Some(err);
+    while let Some(e) = next {
+        if let Some(rustls::Error::InvalidCertificate(cert)) = e.downcast_ref::<rustls::Error>() {
+            return matches!(
+                cert,
+                rustls::CertificateError::NotValidForName
+                    | rustls::CertificateError::NotValidForNameContext { .. }
+            );
+        }
+        if let Some(inner) = e.downcast_ref::<io::Error>().and_then(io::Error::get_ref)
+            && rejects_certificate_name(inner)
+        {
+            return true;
+        }
+        next = e.source();
+    }
+    false
 }
 
 #[tokio::test]
@@ -252,8 +281,12 @@ async fn mssql_connect_over_our_stream() {
     assert_eq!(row.get::<i32, _>(0), Some(1));
 }
 
+/// Voce del registro del proxy per credenziali rifiutate.
+const REFUSED: &str = "credenziali rifiutate";
+
 /// Proxy SOCKS5 di prova (RFC 1928, autenticazione RFC 1929): accetta solo
-/// `user`/`pass`, annota ogni `CONNECT host:porta` e inoltra i byte.
+/// `user`/`pass`, annota ogni `CONNECT host:porta` (e ogni rifiuto delle
+/// credenziali, con la voce `REFUSED`) e inoltra i byte.
 async fn socks5_proxy(user: &'static str, pass: &'static str) -> (u16, Arc<Mutex<Vec<String>>>) {
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
@@ -301,6 +334,9 @@ async fn socks5_session(
     let mut got_pass = vec![0u8; plen[0] as usize];
     client.read_exact(&mut got_pass).await?;
     if got_user != user.as_bytes() || got_pass != pass.as_bytes() {
+        log.lock()
+            .expect("registro del proxy")
+            .push(REFUSED.to_owned());
         client.write_all(&[1, 1]).await?;
         return Err(bad());
     }
@@ -377,13 +413,16 @@ async fn mongo_socks5_sees_every_member() {
     assert_eq!(n, 1);
     client.shutdown().await;
 
-    let seen = seen.lock().expect("registro del proxy").clone();
+    let seen_before = seen.lock().expect("registro del proxy").clone();
     let seed = format!("{}:{}", server.host(), server.port());
     let member = format!("localhost:{}", server.port());
-    assert!(seen.contains(&seed), "seme non passato dal proxy: {seen:?}");
     assert!(
-        seen.contains(&member),
-        "membro annunciato non passato dal proxy: {seen:?}"
+        seen_before.contains(&seed),
+        "seme non passato dal proxy: {seen_before:?}"
+    );
+    assert!(
+        seen_before.contains(&member),
+        "membro annunciato non passato dal proxy: {seen_before:?}"
     );
 
     // Senza le credenziali giuste il proxy rifiuta e il driver non arriva.
@@ -401,7 +440,27 @@ async fn mongo_socks5_sees_every_member() {
         .database(server.database())
         .run_command(doc! { "ping": 1 })
         .await;
-    assert!(refused.is_err(), "proxy attraversato senza le credenziali");
+    // Il fallimento deve venire dal rifiuto del proxy: il driver non trova
+    // un server (selezione scaduta), il proxy ha annotato il rifiuto e
+    // nessun `CONNECT` nuovo.
+    match refused {
+        Ok(_) => panic!("proxy attraversato senza le credenziali"),
+        Err(e) => assert!(
+            matches!(*e.kind, mongodb::error::ErrorKind::ServerSelection { .. }),
+            "atteso un errore di selezione del server, ricevuto: {e:?}"
+        ),
+    }
+    let after = seen.lock().expect("registro del proxy").clone();
+    assert!(
+        after.iter().any(|entry| entry == REFUSED),
+        "il proxy non ha rifiutato le credenziali: {after:?}"
+    );
+    let connects = |log: &[String]| log.iter().filter(|e| *e != REFUSED).count();
+    assert_eq!(
+        connects(&after),
+        connects(&seen_before),
+        "CONNECT passato con le credenziali sbagliate: {after:?}"
+    );
 }
 
 /// Involucro di prova del contatore di byte (§11.4): conta i byte ricevuti e
