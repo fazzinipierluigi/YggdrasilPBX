@@ -152,10 +152,15 @@ where
 /// doppia) e a `TRACE` le righe lette; `fast_socks5` (il client SOCKS5 del
 /// driver di MongoDB, con `log`, che arriva qui dal ponte di
 /// `tracing-log`) scrive a `INFO` e `DEBUG` l'host di ogni `CONNECT` e i
-/// pacchetti del saluto, credenziali del ponte comprese. Nessun loro evento
-/// arriva al log (§20.2 e Riservatezza della spec dei database): i codici e
-/// i messaggi mascherati li scrive il mediatore. Il driver di MongoDB non
-/// scrive nel log (la feature `tracing-unstable` non è attiva).
+/// pacchetti del saluto, credenziali del ponte comprese; `tokio_postgres`
+/// (con `log`, come sopra) scrive a `INFO` ogni NOTICE del server (testo
+/// scelto dal database, anche con dati o l'utente) e a `DEBUG` il testo SQL
+/// dello script. Nessun loro evento arriva al log (§20.2 e Riservatezza
+/// della spec dei database): i codici e i messaggi mascherati li scrive il
+/// mediatore. `mysql_async` (feature `tracing`, con il testo d'errore del
+/// server) e `mongodb` (feature `log` e `tracing-unstable`, con host e
+/// comandi) oggi non scrivono nel log perché quelle feature sono spente:
+/// sono filtrati lo stesso, così accenderle per errore non basta.
 pub fn without_driver_text()
 -> tracing_subscriber::filter::FilterFn<fn(&tracing::Metadata<'_>) -> bool> {
     fn allowed(meta: &tracing::Metadata<'_>) -> bool {
@@ -166,9 +171,15 @@ pub fn without_driver_text()
 
 /// Il bersaglio di un evento di un driver escluso dal log.
 pub fn is_driver_target(target: &str) -> bool {
-    ["tiberius", "fast_socks5"]
-        .iter()
-        .any(|driver| target == *driver || target.starts_with(&format!("{driver}::")))
+    [
+        "tiberius",
+        "fast_socks5",
+        "tokio_postgres",
+        "mysql_async",
+        "mongodb",
+    ]
+    .iter()
+    .any(|driver| target == *driver || target.starts_with(&format!("{driver}::")))
 }
 
 /// Costruisce il layer di bootstrap reale (su stderr) usato da `main.rs`
@@ -391,6 +402,15 @@ mod tests {
             ("fast_socks5::client", true),
             ("fast_socks5x", false),
             ("yggdrasil_server::scripts::db::bridge", false),
+            ("tokio_postgres", true),
+            ("tokio_postgres::connection", true),
+            ("tokio_postgres_x", false),
+            ("yggdrasil_server::scripts::db::pg", false),
+            ("mysql_async", true),
+            ("mysql_async::conn", true),
+            ("mongodb", true),
+            ("mongodb::connection", true),
+            ("mongodbx", false),
         ] {
             assert_eq!(is_driver_target(target), driver, "{target}");
         }
@@ -404,6 +424,12 @@ mod tests {
         let _guard = tracing::subscriber::set_default(subscriber);
         tracing::error!(target: "tiberius::tds", "Login failed for user 'segreto'");
         tracing::trace!(target: "tiberius", "riga del driver");
+        // Il NOTICE di PostgreSQL arriva da `log` a `INFO` con il bersaglio
+        // del modulo del driver.
+        tracing::info!(target: "tokio_postgres::connection", "NOTICE: segreto dal server");
+        tracing::debug!(target: "tokio_postgres::prepare", "preparing query s0: SELECT 'segreto'");
+        tracing::error!(target: "mysql_async::conn", "Access denied for user 'segreto'");
+        tracing::debug!(target: "mongodb::connection", "comando con segreto");
         tracing::warn!(target: "yggdrasil_server::scripts::db", "nostro avviso");
         // Il filtro vale anche dopo il passaggio al file (è fuori dal layer
         // ricaricabile).
@@ -414,6 +440,7 @@ mod tests {
             .switch_to_file(file_writer, tracing::level_filters::LevelFilter::TRACE)
             .unwrap();
         tracing::error!(target: "tiberius::tds", "Login failed for user 'segreto'");
+        tracing::info!(target: "tokio_postgres::connection", "NOTICE: segreto dal server");
         tracing::warn!(target: "yggdrasil_server::scripts::db", "avviso nel file");
         let text = buffer.contents();
         assert!(text.contains("nostro avviso"), "{text}");
