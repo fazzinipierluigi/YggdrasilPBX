@@ -20439,7 +20439,14 @@ PYEOF
 # f4j_leaks <file>: quante righe del file contengono una riga di
 # $f4j_tmp/segreti.txt o di $f4j_tmp/testi.txt (mai stampate).
 f4j_leaks() {
-    cat "$f4j_tmp/segreti.txt" "$f4j_tmp/testi.txt" | grep -cF -f - "$1" || true
+    # Dalla Fase 5, pezzo 6, l'OpenAPI e la guida nominano lo schema
+    # `mongodb://` (stringhe di connessione degli script): nelle risposte e
+    # nell'audit si cerca un URI con le credenziali, `mongodb://…@`; i log
+    # restano confrontati con il testo intero (ciclo del caso 13).
+    local fixed uri
+    fixed=$(cat "$f4j_tmp/segreti.txt" "$f4j_tmp/testi.txt" | grep -vxF 'mongodb://' | grep -cF -f - "$1" || true)
+    uri=$(grep -cE 'mongodb://[^[:space:]"`]*@' "$1" || true)
+    echo $(( ${fixed:-0} + ${uri:-0} ))
 }
 # f4j_restore: pulizia anche se un controllo fallisce: accesso, regole e
 # impostazioni dei backup come all'inizio, reti e blocco tolti, backup e
