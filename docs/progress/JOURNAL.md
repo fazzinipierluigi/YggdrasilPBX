@@ -5935,7 +5935,11 @@ note. Prossima azione: **Fase 5, in attesa dell'utente**, e la prova visiva sopr
   ridotto +3,47 MB (+1,59 %) alla sonda; `muspell` invariato. Prove: suite `--all` **6233 passati, 2
   saltati** (i 2 storici, non dei database né di `muspell`) prima dell'ondata di correzioni; f5f
   **569 OK su debian-12, 571 su alpine-3.22**; f5e+f5f 763 OK; 0 FALLITO.
-  Giro completo e2e: in corso.
+  Giro completo e2e (dopo l'ondata di correzioni, tarball 102 712 986 B): debian-12 5861 OK e
+  alpine-3.22 5863 OK con un solo FALLITO ciascuno, la f4j che cercava `mongodb://` nelle risposte
+  (ora nominato dall'OpenAPI): il controllo cerca un URI con le credenziali; f4j rifatta 582 OK su
+  debian-12, 584 su alpine-3.22, 0 FALLITO. I crate toccati dall'ondata sono stati riprovati con
+  filtro.
 - **Ruling P1-P12 del piano:**
   - P1 pool persistente `db-pool.sh` (non testcontainers) e `testkit::db`; P2 prova delle forme
     come test permanente `script_db_forms.rs` sui driver nudi;

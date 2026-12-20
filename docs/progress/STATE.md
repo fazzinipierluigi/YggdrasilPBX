@@ -8,7 +8,8 @@ con l'ammissione della piattaforma, MongoDB del centralino mai raggiungibile; `q
 lettura con `ROLLBACK`, scritture nell'audit prima di eseguirle; protocollo di `muspell` alla
 versione 2; pannello, TUI, v1; prova f5f. Tarball 102 522 998 B (budget 107 207 991). Suite `--all`
 6233 passati, 2 saltati (prima dell'ondata di correzioni); f5f debian-12 569 OK, alpine-3.22 571 OK,
-f5e+f5f 763 OK, 0 FALLITO. Giro completo e2e: in corso.
+f5e+f5f 763 OK, 0 FALLITO. Giro completo e2e dopo le correzioni: debian-12 5862 OK, alpine-3.22
+5864 OK, 0 FALLITO (f4j rifatta dopo la correzione del suo controllo).
 **Prossima azione: pausa con l'utente** per un difetto estetico che ha segnalato, poi **Fase 6 (AI
 Agents v1)**. Prima: pezzi 1-3 chiusi il 2026-12-17, 4a il 2026-12-18, 4b, 5 e 6 il 2026-12-19/20)
 
