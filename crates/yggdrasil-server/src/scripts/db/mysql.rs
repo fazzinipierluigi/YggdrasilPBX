@@ -523,7 +523,10 @@ fn columns_of(columns: &[MyColumn]) -> Result<Vec<Column>, DbFail> {
 
 fn row_json(row: mysql_async::Row, columns: &[Column]) -> Result<Map<String, Value>, DbFail> {
     let mut out = Map::new();
-    for (column, value) in columns.iter().zip(row.unwrap()) {
+    // `unwrap_raw` e non `unwrap`, che va in panico su una colonna già
+    // presa: qui nessuna lo è, e una assente diventa un errore di rete.
+    for (column, value) in columns.iter().zip(row.unwrap_raw()) {
+        let value = value.ok_or(DbFail::code(DbCode::Network))?;
         let value = decode(column.ty, value).map_err(|()| DbFail {
             code: DbCode::UnsupportedType,
             message: Some(format!(

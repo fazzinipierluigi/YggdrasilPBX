@@ -168,7 +168,10 @@ pub async fn addresses(uri: &str, policy: &DestinationPolicy) -> Vec<(IpAddr, u1
 /// - URI illeggibile o nessun host TCP risolto: l'insieme resta com'era (un
 ///   guasto del risolutore non riapre il MongoDB del centralino);
 /// - qualche host non risolto: l'insieme nuovo si unisce a quello di prima,
-///   così le coppie dell'host mancante restano bloccate;
+///   così le coppie dell'host mancante restano bloccate; se l'insieme non è
+///   mai stato risolto resta non risolto (le coppie trovate si salvano ma
+///   gli altri indirizzi non pubblici restano chiusi) e si riprova ogni 10
+///   secondi finché tutti gli host si risolvono;
 /// - tutti risolti: l'insieme si sostituisce;
 /// - socket Unix: vale `127.0.0.1` sulla porta predefinita (vedi `hosts`).
 pub async fn refresh(shared: &ScriptsShared, uri: &str, policy: &DestinationPolicy) -> bool {
@@ -192,13 +195,19 @@ pub async fn refresh(shared: &ScriptsShared, uri: &str, policy: &DestinationPoli
         completo = found.complete,
         "MongoDB del centralino: insieme ricalcolato"
     );
+    if !found.complete && !resolved(shared) {
+        // Prima risoluzione parziale: un host mancante potrebbe essere in
+        // una rete ammessa, quindi l'insieme non si segna risolto.
+        store(shared, pairs);
+        return false;
+    }
     set(shared, pairs);
     true
 }
 
-/// Sostituisce l'insieme (in forma normale) e lo segna risolto. Lo usano
-/// [`refresh`] e i test.
-pub fn set(shared: &ScriptsShared, pairs: Vec<(IpAddr, u16)>) {
+/// Sostituisce l'insieme (in forma normale) senza toccare il segno di
+/// risolto.
+fn store(shared: &ScriptsShared, pairs: Vec<(IpAddr, u16)>) {
     let mut normal: Vec<(IpAddr, u16)> = Vec::with_capacity(pairs.len());
     for (ip, port) in pairs {
         let pair = (normalize_ip(ip), port);
@@ -210,6 +219,12 @@ pub fn set(shared: &ScriptsShared, pairs: Vec<(IpAddr, u16)>) {
         .own_mongo
         .write()
         .unwrap_or_else(PoisonError::into_inner) = Arc::new(normal);
+}
+
+/// Sostituisce l'insieme (in forma normale) e lo segna risolto. Lo usano
+/// [`refresh`] e i test.
+pub fn set(shared: &ScriptsShared, pairs: Vec<(IpAddr, u16)>) {
+    store(shared, pairs);
     shared.own_mongo_resolved.store(true, Ordering::Release);
 }
 
@@ -231,13 +246,15 @@ pub fn current(shared: &ScriptsShared) -> Arc<Vec<(IpAddr, u16)>> {
 /// l'indirizzo in forma normale. Per l'ammissione dei database (Task 6):
 /// `Own` → `blocked` sempre; `Unknown` → `blocked` per ogni indirizzo non
 /// pubblico, comprese le reti aperte ai webhook.
+///
+/// Una coppia già nota è `Own` anche con l'insieme non ancora risolto (una
+/// prima risoluzione parziale salva le coppie trovate).
 pub fn check(shared: &ScriptsShared, ip: IpAddr, port: u16) -> OwnMongoCheck {
-    if !resolved(shared) {
-        return OwnMongoCheck::Unknown;
-    }
     let ip = normalize_ip(ip);
     if current(shared).contains(&(ip, port)) {
         OwnMongoCheck::Own
+    } else if !resolved(shared) {
+        OwnMongoCheck::Unknown
     } else {
         OwnMongoCheck::Clear
     }
@@ -386,6 +403,33 @@ mod tests {
         for secret in ["Segreto-Marcatore", "yggdrasil:", "utente", "mongo-a.test"] {
             assert!(!log.contains(secret), "{secret} nel log: {log}");
         }
+    }
+
+    #[tokio::test]
+    async fn first_partial_resolution_stays_unresolved() {
+        // Al primo giro un host non si risolve: le coppie trovate si
+        // salvano (e sono `Own`), ma l'insieme resta non risolto, quindi
+        // ogni altro indirizzo è `Unknown` (chiuso per i non pubblici).
+        let shared = ScriptsShared::default();
+        let found = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5));
+        let other = IpAddr::V4(Ipv4Addr::new(10, 9, 9, 9));
+        let partial = "mongodb://utente:Segreto-Marcatore@mongo-a.test,nessuno.test/x";
+        assert!(!refresh(&shared, partial, &policy()).await);
+        assert!(!resolved(&shared));
+        assert_eq!(*current(&shared), vec![(found, 27017)]);
+        assert_eq!(check(&shared, found, 27017), OwnMongoCheck::Own);
+        assert_eq!(check(&shared, other, 27017), OwnMongoCheck::Unknown);
+        // Il giro dopo, ancora parziale: sempre non risolto.
+        assert!(!refresh(&shared, partial, &policy()).await);
+        assert!(!resolved(&shared));
+        // Tutti risolti: l'insieme si sostituisce e si segna risolto.
+        assert!(refresh(&shared, "mongodb://mongo-a.test/x", &policy()).await);
+        assert!(resolved(&shared));
+        assert_eq!(check(&shared, found, 27017), OwnMongoCheck::Own);
+        assert_eq!(check(&shared, other, 27017), OwnMongoCheck::Clear);
+        // Una volta risolto, un giro parziale unisce e resta risolto.
+        assert!(refresh(&shared, partial, &policy()).await);
+        assert!(resolved(&shared));
     }
 
     #[tokio::test]
