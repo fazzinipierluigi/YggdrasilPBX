@@ -13,9 +13,10 @@
 //!   senza verifica, «se offerto», in chiaro. Il TLS non si sceglie qui.
 //! - **Utente** sempre quello della stringa: senza, `invalid_secret` (mai il
 //!   predefinito del driver, che è l'utente del sistema).
-//! - Sessione in UTC; `query` in una transazione `READ ONLY` con un portale
-//!   che si ferma a `max_rows + 1` righe; parametri convertiti nei tipi
-//!   preparati dal server (§17.3).
+//! - Sessione in UTC; `query` solo con le parole di lettura in testa, in una
+//!   transazione `READ ONLY` che finisce sempre con `ROLLBACK`, con un
+//!   portale che si ferma a `max_rows + 1` righe; parametri convertiti nei
+//!   tipi preparati dal server (§17.3).
 //!
 //! Nessun testo del driver esce di qui: solo codici, il messaggio del
 //! server per `database` e testi nostri per `invalid_request` e
@@ -193,6 +194,32 @@ fn refuse_transaction_control(sql: &str) -> Result<(), DbFail> {
         ))
     } else {
         Ok(())
+    }
+}
+
+/// Le parole con cui può cominciare l'enunciato di `query` (Ruling del
+/// Task 8 I1, come MySQL e SQL Server). `CALL`, `DO`, `NOTIFY`, `LISTEN`,
+/// `SET`, `RESET`, `DISCARD`, `COPY`, `LOCK`, `PREPARE`, `EXECUTE` e ogni
+/// altra parola restano fuori.
+///
+/// `EXPLAIN ANALYZE` esegue l'enunciato spiegato: non si rifiuta, perché
+/// gira come ogni lettura nella transazione `READ ONLY` che finisce sempre
+/// con `ROLLBACK` (una scrittura → `read_only`, ogni altro effetto
+/// transazionale si annulla).
+const READ_WORDS: [&str; 6] = ["SELECT", "WITH", "TABLE", "VALUES", "SHOW", "EXPLAIN"];
+/// Messaggio di `invalid_request` per una `query` che non è una lettura.
+const NOT_A_READ: &str = "query ammette solo letture (SELECT, WITH, TABLE, VALUES, SHOW, EXPLAIN): per scrivere usa db.execute";
+
+/// L'enunciato di `query` (§18.1): la prima parola dopo il rumore di
+/// [`skip_noise`] è una di [`READ_WORDS`], altrimenti `invalid_request`
+/// prima dell'apertura e dell'audit. Una parola attaccata a un numero in
+/// testa (`1CALL`) dà la parola vuota, quindi è rifiutata; il server non
+/// comincia mai un enunciato con un numero.
+pub(crate) fn check_query(sql: &str) -> Result<(), DbFail> {
+    if keyword_check_bypassed() || READ_WORDS.contains(&next_word(sql).0.as_str()) {
+        Ok(())
+    } else {
+        Err(DbFail::invalid(NOT_A_READ.to_string()))
     }
 }
 
@@ -1165,8 +1192,11 @@ impl PgConn {
         &self.budget
     }
 
-    /// `query` (§18.1): transazione `READ ONLY`, enunciato preparato,
-    /// parametri convertiti, portale fermato a `max_rows + 1` righe.
+    /// `query` (§18.1): solo le parole di lettura ([`check_query`]),
+    /// transazione `READ ONLY`, enunciato preparato, parametri convertiti,
+    /// portale fermato a `max_rows + 1` righe e sempre `ROLLBACK`, mai
+    /// `COMMIT`: `NOTIFY`, `pg_notify`, `set_config` e `SET ROLE` ammessi in
+    /// sola lettura non escono dalla transazione.
     /// `max_bytes` è il tetto della risposta: oltre, `too_large` senza
     /// leggere il resto.
     pub(crate) async fn query(
@@ -1176,6 +1206,7 @@ impl PgConn {
         max_rows: usize,
         max_bytes: usize,
     ) -> Result<QueryOut, DbFail> {
+        check_query(sql)?;
         self.busy = true;
         let result = self.query_inner(sql, params, max_rows, max_bytes).await;
         self.busy = false;
@@ -1224,7 +1255,7 @@ impl PgConn {
             }
             rows.push(object);
         }
-        tx.commit().await.map_err(pg)?;
+        tx.rollback().await.map_err(pg)?;
         Ok(QueryOut {
             columns,
             rows,
@@ -1530,6 +1561,56 @@ mod tests {
             "/* aperto",
         ] {
             assert!(!is_transaction_control(sql), "{sql}");
+        }
+    }
+
+    #[test]
+    fn query_accepts_only_reads() {
+        for sql in [
+            "SELECT 1",
+            "select 1",
+            "/* x */ SELECT 1",
+            "-- nota\rSELECT 1",
+            "(SELECT 1)",
+            "WITH a AS (SELECT 1) SELECT * FROM a",
+            "TABLE t",
+            "VALUES (1)",
+            "SHOW search_path",
+            "EXPLAIN SELECT 1",
+            "EXPLAIN ANALYZE SELECT 1",
+            "EXPLAIN (ANALYZE, FORMAT JSON) SELECT 1",
+            ";SELECT 1",
+        ] {
+            assert!(check_query(sql).is_ok(), "{sql:?}");
+        }
+        for sql in [
+            "CALL p()",
+            "DO $$ BEGIN END $$",
+            "NOTIFY c",
+            "LISTEN c",
+            "SET ROLE x",
+            "RESET ROLE",
+            "DISCARD ALL",
+            "COPY t TO STDOUT",
+            "LOCK t",
+            "PREPARE p AS SELECT 1",
+            "EXECUTE p",
+            "INSERT INTO t VALUES (1)",
+            "COMMIT",
+            "BEGIN",
+            "",
+            "/* aperto SELECT 1",
+            "-- SELECT 1",
+            // Parole attaccate a un numero: in testa la parola è vuota; in
+            // coda il numero non cambia la parola letta.
+            "1SELECT 1",
+            "0x1 SELECT 1",
+            "CALL1 p()",
+            "$$SELECT 1",
+        ] {
+            let fail = check_query(sql).unwrap_err();
+            assert_eq!(fail.code, DbCode::InvalidRequest, "{sql:?}");
+            assert_eq!(fail.message.as_deref(), Some(NOT_A_READ), "{sql:?}");
         }
     }
 

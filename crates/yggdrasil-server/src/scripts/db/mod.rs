@@ -633,9 +633,12 @@ impl DbMediator {
         if engine == DbEngine::Mongodb {
             return self.perform_mongo(index, at, req, until, record).await;
         }
-        // Controllo delle transazioni rifiutato prima dell'apertura e
-        // dell'audit: nulla arriva al server.
+        // Controllo delle transazioni e `query` che non è una lettura
+        // rifiutati prima dell'apertura e dell'audit: nulla arriva al server.
         pg::refuse_transaction_control_in(req)?;
+        if let DbRequest::Query { sql, .. } = req {
+            pg::check_query(sql)?;
+        }
         // Una connessione chiusa da noi (transazione rotta, controllo a
         // valle) non si riusa: la prossima apertura conta.
         if let Some(Conn::Pg(conn)) = &self.states[at].conn

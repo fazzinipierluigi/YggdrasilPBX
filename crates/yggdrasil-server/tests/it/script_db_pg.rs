@@ -700,11 +700,25 @@ async fn pg_query_write_is_read_only() {
     let pg = Pg::new();
     pg.setup("CREATE TABLE t (id int); \
               CREATE FUNCTION scrivi() RETURNS int LANGUAGE sql AS 'INSERT INTO t VALUES (1) RETURNING id'");
+    // `query` ammette solo le parole di lettura (come MySQL e SQL Server):
+    // `INSERT`, `CALL`, `DO`, `NOTIFY` non arrivano al server. Una scrittura
+    // nascosta in una lettura (funzione, CTE scrivibile, `EXPLAIN ANALYZE`)
+    // la ferma la transazione `READ ONLY`; ciò che la sola lettura ammette
+    // (`set_config`) si annulla con il `ROLLBACK`.
     let ops = r#"
       () => db.query("crm", "INSERT INTO t VALUES (1) RETURNING id"),
       () => db.query("crm", "SELECT scrivi()"),
       () => db.query("crm", "SELECT count(*) AS n FROM t"),
       () => db.query("crm", "SELECT 1; INSERT INTO t VALUES (2)"),
+      () => db.query("crm", "WITH x AS (INSERT INTO t VALUES (3) RETURNING id) SELECT * FROM x"),
+      () => db.query("crm", "EXPLAIN ANALYZE INSERT INTO t VALUES (4)"),
+      () => db.query("crm", "EXPLAIN (ANALYZE) INSERT INTO t VALUES (5)"),
+      () => db.query("crm", "CALL p()"),
+      () => db.query("crm", "DO $$ BEGIN END $$"),
+      () => db.query("crm", "NOTIFY c"),
+      () => db.query("crm", "/* x */ SELECT set_config('application_name', 'segno', false) AS s"),
+      () => db.query("crm", "SELECT current_setting('application_name') AS s"),
+      () => db.query("crm", "1SELECT 1"),
     "#;
     let audit = Arc::new(RecAudit::default());
     let run = prepare(
@@ -719,9 +733,25 @@ async fn pg_query_write_is_read_only() {
     let (r, _) = run.results().await;
     assert_eq!(
         codes(&r),
-        ["read_only", "read_only", "ok", "invalid_request"]
+        [
+            "invalid_request",
+            "read_only",
+            "ok",
+            "invalid_request",
+            "read_only",
+            "read_only",
+            "read_only",
+            "invalid_request",
+            "invalid_request",
+            "invalid_request",
+            "ok",
+            "ok",
+            "invalid_request",
+        ]
     );
     assert_eq!(r[2]["ok"]["rows"], json!([{ "n": 0 }]));
+    assert_eq!(r[10]["ok"]["rows"], json!([{ "s": "segno" }]));
+    assert_ne!(r[11]["ok"]["rows"], json!([{ "s": "segno" }]), "{r}");
     assert_eq!(pg.count("t"), 0);
     // Le letture non vanno nell'audit.
     assert!(audit.entries.lock().unwrap().is_empty());

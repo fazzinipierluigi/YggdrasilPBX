@@ -29991,11 +29991,11 @@ f5f_try "registro (f5f-privacy): esito database, indice 1, goto A; una voce db b
     'v == {"esito": "database", "indice": "1"} and d["outcome"] == "goto" and [(x["op"], x["verb"], x.get("error")) for x in db] == [("batch", "INSERT+INSERT", "database")]' "$f5f_ck_privacy"
 check "MariaDB: nessuna riga in chiamate per il cliente 77 (la prima INSERT è annullata)" test "$(f5f_calls my 77)" = 0
 
-echo "-- 8. query con INSERT: su PostgreSQL -> read_only (anche dentro una WITH); su SQL Server la riga non resta (ROLLBACK sempre)"
+echo "-- 8. query con INSERT: rifiutata prima del server su PostgreSQL e SQL Server (solo parole di lettura); la WITH che inserisce su PostgreSQL -> read_only; nessuna riga resta (ROLLBACK sempre)"
 check "POST f5f_sola (permessi pg e ms) -> 201" f5f_script f5f_sola "$(f5f_json 'script("sola", [use("pg"), use("ms")])')"
 check "f5f_prova: script f5f_sola con outputs pg, pg_cte e ms, poi goto A" f5f_lab 'lab(step("sola", timeout_s=15, outputs=["pg", "pg_cte", "ms"]))'
-f5f_try "registro (f5f-privacy): PostgreSQL read_only per INSERT e per la WITH che inserisce; SQL Server rifiutato (non ok)" \
-    'v["pg"] == "read_only" and v["pg_cte"] == "read_only" and v["ms"] != "ok" and d["outcome"] == "goto"' "$f5f_ck_privacy"
+f5f_try "registro (f5f-privacy): INSERT rifiutata su PostgreSQL (invalid_request); la WITH che inserisce read_only; SQL Server invalid_request o read_only" \
+    'v["pg"] == "invalid_request" and v["pg_cte"] == "read_only" and v["ms"] in ("invalid_request", "read_only") and d["outcome"] == "goto"' "$f5f_ck_privacy"
 echo "   | query con INSERT su SQL Server: $(json_get /root/ui-f5f-run-f5f_prova.body '{x["name"]: x["value"] for x in d["steps"][0]["vars"]}.get("ms")')"
 check "PostgreSQL e SQL Server: nessuna riga in chiamate per il cliente 88" test "$(f5f_calls pg 88) $(f5f_calls ms 88)" = "0 0"
 
