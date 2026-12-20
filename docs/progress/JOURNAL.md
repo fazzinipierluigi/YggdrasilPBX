@@ -5906,3 +5906,110 @@ note. Prossima azione: **Fase 5, in attesa dell'utente**, e la prova visiva sopr
   - **pagina «Crediti» nel sito docsify**, con i ringraziamenti e le licenze di ogni progetto su cui
     si regge Yggdrasil (richiesta dell'utente; il README ha già la sezione «Ringraziamenti e crediti»);
   - minori parcheggiati nel registro (`.superpowers/sdd/2026-12-19-phase5-python/progress.md`).
+
+## 2026-12-20 — Fase 5, pezzo 6: database negli script
+
+- **Cosa:** uno script (JavaScript o Python) legge e scrive su PostgreSQL, MySQL/MariaDB, SQL
+  Server e MongoDB con `db.query`, `execute`, `batch` (SQL) e `find`, `count`, `insert`, `update`,
+  `delete` (MongoDB). I driver girano **nel server**; il processo dello script resta senza rete e
+  manda un messaggio `db` (protocollo di `muspell` alla **versione 2**, `init.db_grants`,
+  `max_db` 20). Il permesso è `DatabaseGrant { name, secret_id, hosts }` (al più 4 per script), legato
+  a un segreto `database` del portafoglio (stringa di connessione); i problemi del dettaglio sono
+  `db_secret_missing`, `db_secret_invalid`, `db_host_not_granted`. Lista della piattaforma
+  `script_db_networks` per ammettere reti interne, loopback e link-local (solo con porte esplicite e
+  tenant); audit `script_db.networks.set`; ogni scrittura nell'audit **prima** di eseguirla;
+  registro con `script.db`; pannello (schede «Database» dello script e «Database degli script» in
+  Sicurezza), TUI, v1; prova end-to-end f5f; job `db` nella CI con il pool `db-pool.sh`; addendum
+  «Pezzo 6» dell'ADR-0008.
+- **Driver (versioni fissate, senza le feature predefinite):** `tokio-postgres` 0.7.19
+  (`postgres-types` 0.2.15), `mysql_async` 0.37.1 (`mysql_common` 0.37.3), `tiberius` 0.13.0 (`tds73`,
+  `rustls`), `mongodb` 3.9.1 con `socks5-proxy` (`fast-socks5` 0.10.0). Un solo `rustls` (0.23.45) e
+  un solo `tokio-rustls` (0.26.5); niente native-tls, OpenSSL né zlib C; 20 crate nuovi nel grafo
+  Linux, tutti MIT, Apache-2.0 o BSL-1.0 in alternativa. `THIRD-PARTY.md` invariato (nessuna licenza
+  nuova che chieda testi o avvisi).
+- **Decisioni dell'utente (2026-12-19):** lettura e scrittura con audit; basta il tenant (nessun
+  permesso della piattaforma per ogni database); reti private e locali chiuse salvo la lista della
+  piattaforma.
+- **Misure:** tarball 102 522 998 B contro un budget di **107 207 991 B** (misura della sonda del
+  Task 1, 102 102 848 B, più 5 %; i 110 000 000 provvisori della spec sono sostituiti); `yggdrasil`
+  ridotto +3,47 MB (+1,59 %) alla sonda; `muspell` invariato. Prove: suite `--all` **6233 passati, 2
+  saltati** (i 2 storici, non dei database né di `muspell`) prima dell'ondata di correzioni; f5f
+  **569 OK su debian-12, 571 su alpine-3.22**; f5e+f5f 763 OK; 0 FALLITO.
+  Giro completo e2e: in corso.
+- **Ruling P1-P12 del piano:**
+  - P1 pool persistente `db-pool.sh` (non testcontainers) e `testkit::db`; P2 prova delle forme
+    come test permanente `script_db_forms.rs` sui driver nudi;
+  - P3 `DbReplyError.index` per `batch`; P4 moduli `scripts/db/{mod,uri,connect,bridge,own_mongo,pg,
+    mysql,mssql,mongo,value,audit}.rs`; P5 `db_networks` e `own_mongo` in `ScriptsShared`, `own_mongo`
+    ricalcolato ogni 5 minuti;
+  - P6 una sola maschera per corsa (`Mediator::add_masked`); P7 risultato immutabile (`_DbResult`
+    in Python, `Object.freeze` profondo in JavaScript); P8 `ScriptOrigin` nell'audit;
+  - P9 adattatore TLS di PostgreSQL in `pg.rs` con le radici del sistema (come i webhook);
+    `tiberius` non accetta un `ClientConfig`; P10 CA di prova della f5f nell'archivio di sistema del
+    centralino (vale per PostgreSQL e SQL Server); P11 immagini della f5f uguali a quelle del pool;
+    P12 scheda «Database degli script» in Sicurezza dopo «Reti dei webhook».
+- **Ruling principali del controllore:**
+  - **`query` in sola lettura su ogni motore SQL:** solo parole iniziali di lettura, transazione
+    `READ ONLY`, sempre `ROLLBACK` (Task 8 I1; PostgreSQL corretto dalla revisione finale: aveva
+    `COMMIT` e nessuna lista di parole, I1);
+  - **lexer fedeli a ciascun server**, nel dubbio rifiutare: `--` di PostgreSQL chiuso a `\n` o `\r`,
+    quelli di MySQL solo a `\n`, `/*!` e `/*M!` rifiutati, commenti annidati di PostgreSQL e T-SQL,
+    parole attaccate a un numero; le query preparate hanno un solo enunciato;
+  - **MongoDB senza scoperta:** un client diretto per ogni host elencato, primario cercato fra gli
+    elencati, nessun membro non elencato mai contattato (Task 10 C1/I1); il ponte SOCKS5 ricalcola
+    permesso, ammissione e piano TLS a ogni `CONNECT`;
+  - **SQL Server, TLS:** `VerifyCa` e `trust_server_certificate` danno verifica completa (catena e
+    nome); un autofirmato in LAN solo con `encrypt=false` verso indirizzi interni;
+  - **`money` di SQL Server** esatto fino a ±2⁵⁰/10⁴, oltre `unsupported_type`;
+  - **indizio del portafoglio** (`value_hint`) dei segreti `database`: solo schema canonico, utente
+    se presente e primo host, mai gli ultimi caratteri della stringa (I2);
+  - **filtri del log** per `tokio_postgres`, `mysql_async`, `mongodb`, `tiberius`, `fast_socks5` (I3);
+  - **una sola risoluzione:** nessun driver riceve un nome; `mysql_async` con IP letterale,
+    nome TLS imposto e `prefer_socket(false)`; `own_mongo` mai risolto chiude per difetto, anche
+    sulla prima risoluzione parziale (M4);
+  - utente del database sempre dalla stringa; chiusura della connessione al drop di abort;
+    verbi di controllo delle transazioni rifiutati in `execute` e `batch`; ammissione per
+    famiglia di indirizzi del MongoDB del centralino; test dei database nella CI, SQL Server compreso.
+- **Scostamenti dalla spec:**
+  - `query` di PostgreSQL e MySQL chiude con `ROLLBACK` e ammette solo parole di lettura (la spec
+    diceva `COMMIT`; §18.1 e Ruling 15 corretti);
+  - MongoDB senza scoperta (la spec ammetteva i membri annunciati);
+  - SQL Server: verifica sempre completa (la spec ammetteva la sola catena); `money` limitato;
+  - `value_hint` dei segreti `database` nuovo (spec §12.4); §14.1 con la regola dell'indirizzo
+    dell'host sulla porta del MongoDB del centralino (R2);
+  - soglia del tarball 107 207 991 B al posto di 110 000 000; `max_allowed_packet` di MySQL a 4 MiB
+    per pacchetto (non per operazione).
+- **Revisione finale (0 Critical, 4 Important, 7 Minor) e correzioni** (ondata `b8f011c4`..`e73e8374`):
+  I1 PostgreSQL `query` (parole di lettura e `ROLLBACK`), I2 `value_hint`, I3 log di `tokio_postgres`,
+  I4 `<label>` nativo attorno a `Checkbox` (`CheckRow` comune e componente `HostChecks`), M1 prova dal
+  router dei problemi `db_*`, M2 spec, M3 `unwrap` di MySQL, M4 prima risoluzione parziale, M7 caso 8
+  della f5f.
+- **Backlog della Fase 11 (§33 della spec e minori rimandati):**
+  - **rischio residuo di MongoDB con TLS (2 GiB):** il driver riserva il buffer di un messaggio dalla
+    lunghezza dell'header, fino a `maxMessageSizeBytes` del server; in chiaro il ponte taglia, con TLS
+    non vede gli header. La riserva è virtuale e mai toccata (RSS invariato su glibc e musl); il
+    processo fa abort solo se il kernel rifiuta lo spazio virtuale (overcommit 2, RAM+swap sotto
+    2 GiB, `RLIMIT_AS` basso: con `ulimit -v` 1 GiB si ha abort 134). Rimedio: patch al driver
+    (`min(maxMessageSizeBytes, conto)` in `Message::read_from`, da proporre a monte) o avviso di
+    avvio con `vm.overcommit_memory=2`. **Da riferire all'utente alla pausa**;
+  - **nessuna guida dell'operatore esiste**: per il sito docsify scrivere TLS di SQL Server
+    (`VerifyCa`/`trust_server_certificate` = verifica completa; autofirmato in LAN solo con
+    `encrypt=false` verso interni), `money` ±2⁵⁰/10⁴, rischio del TLS di MongoDB, «elenca tutti i
+    membri nell'URI» (anche per il MongoDB del centralino), limiti noti di `query` (`SET GLOBAL` da
+    funzione, `INTO OUTFILE`, `dblink`, effetti fuori transazione di SQL Server), `secondary` che
+    legge dal primario se elencato, `money` di PostgreSQL con `lc_monetary` a 0 o 3 decimali;
+  - driver in un processo isolato (`muspell db`) e contatore di byte per MySQL; `mongodb+srv://`;
+    `aggregate`, `replace`, `findOneAndUpdate`; parametri binari e tipi di PostgreSQL in forma
+    propria; riepilogo non segreto dei segreti `database`; riuso di connessioni fra corse (Tool
+    Script della Fase 6); certificati client e CA private per tenant; autenticazione integrata di
+    SQL Server; controllo di `check-security` sugli indirizzi locali ammessi; statistiche per
+    tenant; ripristino o ritorno a un binario senza `databases` (campo perso alla prima scrittura);
+  - minori rimandati della revisione finale: M5 (membri dell'`hello` del centralino in `own_mongo`),
+    M6 (`needs_vault_write` con `same_host`), R1 (messaggio senza «indirizzo di questo host»), R3
+    (socket con porta TCP diversa da 27017), R4 (rotte locali IPv6 larghe), T11 M2-M5 e controllo
+    visivo di `HostChecks` nella demo, T12 M3 e test a 80 colonne del modulo, T14 M2-M5 (negativo sul
+    giornale vuoto, password di prova in stderr, `curl --data`, `update-ca-trust`), T9 M1 (finto
+    server TDS per il reindirizzamento) e N4 (falsi positivi di `query`), T10 N2/N4/N5/N6 (sondaggio
+    vecchio dopo step-down, host muto senza tetto per `hello`, segreti con escape JSON, semaforo sul
+    DNS), T7 n1/n2, THIRD-PARTY.md e un bundle completo degli avvisi MIT/Apache (`cargo-about`);
+  - minori parcheggiati nel registro (`.superpowers/sdd/2026-12-19-phase5-db/progress.md`).

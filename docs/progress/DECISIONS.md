@@ -734,7 +734,7 @@
 
 ### Pezzo 6 — Database negli script (addendum ad ADR-0008, 2026-12-19)
 
-- **Stato**: DECISA (2026-12-19, Fase 5, pezzo 6; decisioni dell'utente del 2026-12-19: lettura e
+- **Stato**: DECISA e SPEDITA (2026-12-19/20, Fase 5, pezzo 6; decisioni dell'utente del 2026-12-19: lettura e
   scrittura con audit, basta il tenant, reti private e locali chiuse salvo ammissione della
   piattaforma; il resto sono scelte del progettista). Spec:
   `docs/superpowers/specs/2026-12-19-phase5-db-design.md` (§9, Ruling 1-18 della §32); piano:
@@ -766,8 +766,35 @@
   - **Ammissione della piattaforma** per indirizzi interni, loopback e link-local, solo per i
     database, con porte esplicite e tenant.
   - **`query` in sola lettura** applicata dal motore; le scritture passano da `execute`, `batch`
-    e dalle scritture MongoDB, e ognuna è nell'audit **prima** di eseguirla.
+    e dalle scritture MongoDB, e ognuna è nell'audit **prima** di eseguirla. Nei tre motori SQL
+    (scostamento dalla spec, Ruling del Task 8 e correzione della revisione finale): solo
+    parole iniziali di lettura (`SELECT`, `WITH`, `TABLE`, `VALUES`, `SHOW`, `EXPLAIN`, più
+    `DESCRIBE`/`DESC` in MySQL), transazione `READ ONLY` e **sempre `ROLLBACK`**, mai `COMMIT`;
+    i lexer sono fedeli a ciascun server (commenti `--` di PostgreSQL chiusi a `\n` o `\r`,
+    quelli di MySQL solo a `\n`, `/*!` rifiutato, commenti annidati di PostgreSQL e T-SQL).
   - **Nessun pool fra corse**: al più una connessione per permesso, chiusa a fine corsa.
+  - **Scostamenti dalla spec** (chiusura del pezzo):
+    - MongoDB **senza scoperta** (Ruling del Task 10): un client diretto
+      (`direct_connection=true`) per ogni host elencato, il primario cercato fra gli elencati;
+      i membri non elencati non si contattano mai. Un replica set il cui primario non è nella
+      stringa non funziona finché non lo si aggiunge;
+    - SQL Server: `VerifyCa` e `trust_server_certificate` danno **verifica completa** (catena e
+      nome), perché `tiberius` non verifica la sola catena e `trust_cert()` è vietato; un
+      autofirmato in LAN solo con `encrypt=false` verso indirizzi interni;
+    - `money` e `smallmoney` di SQL Server esatti fino a ±2⁵⁰/10⁴, oltre `unsupported_type`;
+    - indizio dei segreti `database` (`value_hint`): solo schema canonico del motore, utente
+      se c'è, primo host canonico e `,…` se ce ne sono altri, mai ultimi caratteri della
+      stringa; gli indizi salvati con la forma vecchia si nascondono alla lettura;
+    - filtri del log per `tokio_postgres`, `mysql_async`, `mongodb`, `tiberius` e `fast_socks5`;
+    - `own_mongo`: la prima risoluzione parziale non segna «risolto» (nuovo tentativo a 10 s);
+    - tetto di `mysql_async` (`max_allowed_packet` 4 MiB) per pacchetto, non per operazione;
+      `prefer_socket(false)` sempre;
+    - soglia del tarball 107 207 991 B (misura 102 102 848 + 5 %), tarball finale
+      102 522 998 B;
+    - rischio residuo accettato: MongoDB con TLS, il driver riserva il buffer di un messaggio
+      fino a `maxMessageSizeBytes` del server (2 GiB), riserva virtuale mai toccata; abort solo
+      se il kernel rifiuta lo spazio virtuale (overcommit 2, `RLIMIT_AS` basso). Rimedio nel
+      backlog della Fase 11 (patch al driver o avviso di avvio).
 - **Conseguenze**: i parser di quattro protocolli girano nel processo del server; il tarball
   cresce (budget nella §28 della spec, misura nella prova del Task 1); `mongodb` attiva
   `socks5-proxy`; il protocollo di `muspell` passa alla versione 2.

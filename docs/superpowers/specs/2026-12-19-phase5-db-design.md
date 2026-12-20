@@ -391,6 +391,12 @@ quindi come `127.0.0.1` sulla porta predefinita 27017, con la stessa regola: la 
 su ogni indirizzo dell'host, alla connessione e al salvataggio della lista (§14), che rifiuta
 una voce che comprende un indirizzo dell'host su quella porta **[correzione del Task 6]**.
 
+Limiti dichiarati (revisione finale): i membri del replica set del centralino che l'URI non
+elenca non sono in `own_mongo`, quindi l'URI del centralino deve elencarli tutti (un'ammissione
+dell'amministratore che copre un membro non elencato lo raggiunge, senza credenziali); un MongoDB
+del centralino per socket Unix con una porta TCP diversa dalla 27017 e le rotte locali IPv6 più
+larghe di un host non sono coperti.
+
 ## 12. Stringa di connessione
 
 ### 12.1 Forma
@@ -448,7 +454,10 @@ Il server decide la modalità effettiva dalla stringa **e** dalla classe dell'in
   `verify-ca`: ammette solo `encrypt` e `trust_server_certificate`, §12.2). Un SQL Server in
   LAN con certificato autofirmato si raggiunge solo con `encrypt=false` (in chiaro), ammesso solo
   verso un indirizzo interno o locale. La guida dell'operatore lo dirà accanto agli esempi di
-  stringa.
+  stringa. Poiché oggi non esiste una guida dell'operatore, la nota (con il limite di `money`,
+  §17.1, e quello di §11.5 sui membri del replica set) è nel backlog del sito docsify della Fase
+  11 (§33): `VerifyCa` e `trust_server_certificate` danno verifica completa; autofirmato in LAN
+  solo con `encrypt=false` verso indirizzi interni; `money` esatto fino a ±2⁵⁰/10⁴.
 
 ### 12.4 Validazione nel portafoglio
 
@@ -543,7 +552,10 @@ Una lista di piattaforma, **solo per i database degli script**, nel documento
   il pannello) **[scelta nostra]** (Ruling 5).
 - `tenants`: slug esistenti o `null` per tutti (come `OpenNetwork`).
 - Al più 50 voci; una voce che comprende una coppia di `own_mongo` (§11.5) → 422
-  «comprende il MongoDB del centralino».
+  «comprende il MongoDB del centralino». Vale anche per una voce che comprende un indirizzo di
+  questo host sulla porta del MongoDB del centralino (regola di §11.5, correzione del Task 6),
+  e, finché `own_mongo` non è mai stato risolto, per ogni voce (chiuso per difetto: «il MongoDB
+  del centralino non è ancora noto»).
 
 ### 14.2 Servizio, audit, cache
 
@@ -1263,6 +1275,16 @@ spec prima del Task 2.
 - Statistiche di piattaforma delle operazioni `db` per tenant.
 - Ripristino o ritorno a un binario senza `databases`: il campo si perde alla prima scrittura
   dello script.
+- Nota per il sito docsify della Fase 11 (nessuna guida dell'operatore esiste oggi): TLS di SQL
+  Server (§12.3), `money` (§17.1), rischio residuo del TLS di MongoDB, «elenca tutti i membri nell'URI»
+  (anche per il MongoDB del centralino, §11.5), limiti noti della `query` (§18.1: `SET GLOBAL` da
+  una funzione, `INTO OUTFILE`, `dblink`, effetti fuori transazione di SQL Server) e di MySQL
+  (contatore di byte).
+- Dalla revisione finale, rimandati: M5 (membri dell'`hello` del centralino in `own_mongo`), M6
+  (`needs_vault_write` con `same_host`), R1 (messaggio senza «indirizzo di questo host»), R3, R4,
+  T11 M2-M5, T12 M3, T14 M2-M5, falsi positivi di `query` su SQL Server (un suggerimento «usa @P1»
+  nel messaggio), un tetto per `hello` di un host muto di MongoDB, `secondary` che legge dal
+  primario se elencato (§11.3).
 
 ## 34. Punti aperti
 

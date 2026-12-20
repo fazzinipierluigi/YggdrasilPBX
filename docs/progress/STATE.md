@@ -1,20 +1,19 @@
-# STATE
-
-Aggiornato: 2026-12-19 (Fase 5 in corso: **pezzo 5 — Python chiuso** sul branch
-`feat/phase5-python`: gli script si scrivono anche in Python 3.14 (RustPython 0.6.0) dentro lo stesso
-binario `muspell`, un interprete per processo costruito dopo Landlock e prima di seccomp, con
-`TZ=UTC0`, allocatore con tetto, elenco chiuso di 14 moduli (comodità, non barriera) e la stessa API
-`log`/`http`/`exec`/`vars` di JavaScript; linguaggio scelto alla creazione e immutabile, visibile nel
-pannello, nella TUI, nella v1 e nell'approvazione `exec`; licenze LGPL-3.0 (malachite), GPL-3.0 e
-`THIRD-PARTY.md` nel tarball; prova f5e. `muspell` 32,17 MiB (budget 36), `ready` p95 28,5-28,9 ms
-sulla release; f5e 608 OK su debian-12 e 611 su alpine-3.22. Suite `--all` 6034 passati, 2 saltati; giri completi
-con tutte le sezioni: debian-12 7823 OK (al terzo giro: i primi due si erano fermati su controlli di telefonia instabili, il numero del chiamante dal trunk e la coda rimessa da AstDB), alpine-3.22 7824 OK.
-**Prossima azione: Fase 5, pezzo 6 — driver dei database.** Finito il pezzo 6 la Fase 5 è chiusa e
-si fa **una pausa per sentire l'utente**, come da sua richiesta. Prima: pezzi 1-3 chiusi il
-2026-12-17, 4a il 2026-12-18, 4b e 5 il 2026-12-19)
+Aggiornato: 2026-12-20 (**Fase 5 completa: pezzo 6 — database negli script chiuso** sul branch
+`feat/phase5-db`: gli script leggono e scrivono su PostgreSQL, MySQL/MariaDB, SQL Server e MongoDB con un
+permesso `databases` legato a un segreto `database` del portafoglio; i driver girano nel server
+(`tokio-postgres` 0.7.19, `mysql_async` 0.37.1, `tiberius` 0.13.0, `mongodb` 3.9.1 con
+`fast-socks5` 0.10.0), il processo dello script resta senza rete; ogni connessione va solo a un
+indirizzo controllato, TLS obbligatorio verso i pubblici, reti interne, loopback e link-local solo
+con l'ammissione della piattaforma, MongoDB del centralino mai raggiungibile; `query` in sola
+lettura con `ROLLBACK`, scritture nell'audit prima di eseguirle; protocollo di `muspell` alla
+versione 2; pannello, TUI, v1; prova f5f. Tarball 102 522 998 B (budget 107 207 991). Suite `--all`
+6233 passati, 2 saltati (prima dell'ondata di correzioni); f5f debian-12 569 OK, alpine-3.22 571 OK,
+f5e+f5f 763 OK, 0 FALLITO. Giro completo e2e: in corso.
+**Prossima azione: pausa con l'utente** per un difetto estetico che ha segnalato, poi **Fase 6 (AI
+Agents v1)**. Prima: pezzi 1-3 chiusi il 2026-12-17, 4a il 2026-12-18, 4b, 5 e 6 il 2026-12-19/20)
 
 ## Fase corrente
-Fase 5 — Instradamento dinamico e Attuatori: **in corso** (scomposizione in
+Fase 5 — Instradamento dinamico e Attuatori: **completa** (pausa con l'utente prima della Fase 6) (scomposizione in
 `docs/superpowers/specs/2026-12-16-phase5-decomposition.md`, sei pezzi). Pezzo 1 (portafoglio
 credenziali; spec `docs/superpowers/specs/2026-12-16-phase5-vault-design.md`, piano
 `docs/superpowers/plans/2026-12-16-phase5-vault.md`) chiuso e in `develop` (JOURNAL del 2026-12-17). Pezzo 2
@@ -32,8 +31,11 @@ del 2026-12-18, «Fase 5, pezzo 4a»). Pezzo 4b (`ExecGrant`; spec
 sul branch `feat/phase5-exec-grant` (JOURNAL del 2026-12-19, «Fase 5, pezzo 4b»). Pezzo 5 (Python;
 spec `docs/superpowers/specs/2026-12-19-phase5-python-design.md`, piano
 `docs/superpowers/plans/2026-12-19-phase5-python.md`, addendum «Pezzo 5» dell'ADR-0008) chiuso sul
-branch `feat/phase5-python` (JOURNAL del 2026-12-19, «Fase 5, pezzo 5»). Resta il 6 (driver dei
-database); poi pausa con l'utente.
+branch `feat/phase5-python` (JOURNAL del 2026-12-19, «Fase 5, pezzo 5»). Pezzo 6 (database negli
+script; spec `docs/superpowers/specs/2026-12-19-phase5-db-design.md`, piano
+`docs/superpowers/plans/2026-12-19-phase5-db.md`, addendum «Pezzo 6» dell'ADR-0008) chiuso sul
+branch `feat/phase5-db` (JOURNAL del 2026-12-20, «Fase 5, pezzo 6»). **Fase 5 completa**; pausa con
+l'utente, poi Fase 6.
 
 Fase 4 — API/WebSocket/Web CTI: **in corso** (scomposizione in
 `docs/superpowers/specs/2026-12-08-phase4-decomposition.md`). Pezzo 7a (configurazione del
