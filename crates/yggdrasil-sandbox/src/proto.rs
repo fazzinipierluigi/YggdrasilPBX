@@ -1,4 +1,5 @@
-//! Messaggi fra il server e `muspell` (§9.3 della spec, Ruling P3).
+//! Messaggi fra il server e `muspell` (§9.3 della spec, Ruling P3; versione
+//! 2 con i database degli script, spec `2026-12-19-phase5-db-design.md` §15).
 //!
 //! Ogni messaggio è un oggetto JSON con il campo `t` (tipo, in snake_case) e
 //! nessun campo sconosciuto (`deny_unknown_fields`): un campo in più è un errore
@@ -7,15 +8,19 @@
 //!
 //! `Debug` è scritto a mano per ogni messaggio che porta dati dello script o
 //! della rete (codice, variabili, corpi, intestazioni, URL, testo dei log e
-//! degli errori): nei log finiscono solo tipo, identificativi e dimensioni.
+//! degli errori, SQL, parametri, filtri, documenti e righe dei database): nei
+//! log finiscono solo tipo, identificativi e dimensioni.
 
 use std::collections::BTreeMap;
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-/// Versione del protocollo, nel campo `v` di `init`.
-pub const PROTOCOL_VERSION: u32 = 1;
+/// Versione del protocollo, nel campo `v` di `init`. La 2 aggiunge i
+/// database degli script (`init.db_grants`, `init.limits.max_db`, `db`,
+/// `db_reply`): server e `muspell` stanno nella stessa cartella di versione,
+/// nessuna compatibilità all'indietro (spec dei database, §15.1).
+pub const PROTOCOL_VERSION: u32 = 2;
 
 /// Modo di `muspell` (primo e unico argomento del processo).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,6 +62,10 @@ pub struct ChildLimits {
     pub max_http: u32,
     pub max_exec: u32,
     pub max_log_lines: u32,
+    /// Operazioni `db` per corsa (versione 2). Assente in un `init` della
+    /// versione 1: vale 0, e la versione sbagliata si rifiuta comunque.
+    #[serde(default)]
+    pub max_db: u32,
 }
 
 /// Primo messaggio del server.
@@ -78,6 +87,11 @@ pub struct Init {
     /// Nomi dei permessi di credenziale, mai i valori.
     pub http_grants: Vec<String>,
     pub exec_grants: Vec<String>,
+    /// Nomi dei permessi di database (versione 2), mai segreti né host.
+    /// Assente in un `init` della versione 1: così un server vecchio riceve
+    /// l'errore `sandbox` della versione, non un campo mancante.
+    #[serde(default)]
+    pub db_grants: Vec<String>,
     /// Solo nel modo `exec`, e in quel modo con `code` vuoto (P11).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exec: Option<ExecSpec>,
@@ -167,6 +181,7 @@ impl fmt::Debug for Init {
             .field("destinations", &self.destinations.len())
             .field("http_grants", &self.http_grants.len())
             .field("exec_grants", &self.exec_grants.len())
+            .field("db_grants", &self.db_grants.len())
             .field("exec", &self.exec)
             .finish()
     }
@@ -229,8 +244,9 @@ impl fmt::Debug for ExecResponse {
 /// Dal server a `muspell`.
 ///
 /// Nelle risposte esattamente uno fra `ok` ed `err` è presente; chi legge
-/// tratta gli altri casi come errore di protocollo.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// tratta gli altri casi come errore di protocollo. `Debug` scritto a mano:
+/// `db_reply` porta righe e documenti.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case", deny_unknown_fields)]
 // `init` è un solo messaggio per processo: la differenza di dimensione con le
 // risposte non costa nulla, mentre `Box` cambierebbe ogni chi costruisce `Init`.
@@ -251,6 +267,195 @@ pub enum ServerMsg {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         err: Option<ReplyError>,
     },
+    /// Risposta a `db` (versione 2): `ok` è il risultato dell'operazione
+    /// (§16 della spec dei database), già mascherato.
+    DbReply {
+        id: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ok: Option<serde_json::Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        err: Option<DbReplyError>,
+    },
+}
+
+impl fmt::Debug for ServerMsg {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ServerMsg::Init(init) => f.debug_tuple("Init").field(init).finish(),
+            ServerMsg::HttpReply { id, ok, err } => f
+                .debug_struct("HttpReply")
+                .field("id", id)
+                .field("ok", ok)
+                .field("err", err)
+                .finish(),
+            ServerMsg::ExecReply { id, ok, err } => f
+                .debug_struct("ExecReply")
+                .field("id", id)
+                .field("ok", ok)
+                .field("err", err)
+                .finish(),
+            ServerMsg::DbReply { id, ok, err } => f
+                .debug_struct("DbReply")
+                .field("id", id)
+                .field("ok", &ok.is_some())
+                .field("err", err)
+                .finish(),
+        }
+    }
+}
+
+/// Un enunciato di `batch`. `Debug` senza SQL né parametri.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DbStatement {
+    pub sql: String,
+    pub params: Vec<serde_json::Value>,
+}
+
+impl fmt::Debug for DbStatement {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DbStatement")
+            .field("sql_bytes", &self.sql.len())
+            .field("params", &self.params.len())
+            .finish()
+    }
+}
+
+/// La richiesta di un messaggio `db` (§15.4 della spec dei database): `op` e
+/// i campi dell'operazione, ogni variante con `deny_unknown_fields`.
+/// `Debug` scritto a mano: mai SQL, parametri, filtri, documenti.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum DbRequest {
+    Query {
+        sql: String,
+        params: Vec<serde_json::Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_rows: Option<u32>,
+    },
+    Execute {
+        sql: String,
+        params: Vec<serde_json::Value>,
+    },
+    Batch {
+        statements: Vec<DbStatement>,
+    },
+    Find {
+        collection: String,
+        filter: serde_json::Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        projection: Option<serde_json::Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sort: Option<serde_json::Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        skip: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u32>,
+    },
+    Count {
+        collection: String,
+        filter: serde_json::Value,
+    },
+    Insert {
+        collection: String,
+        documents: Vec<serde_json::Value>,
+    },
+    Update {
+        collection: String,
+        filter: serde_json::Value,
+        update: serde_json::Value,
+        many: bool,
+        upsert: bool,
+    },
+    Delete {
+        collection: String,
+        filter: serde_json::Value,
+        many: bool,
+    },
+}
+
+impl DbRequest {
+    /// Il valore di `op`: `query`, `execute`, `batch`, `find`, `count`,
+    /// `insert`, `update`, `delete`.
+    pub fn op(&self) -> &'static str {
+        match self {
+            DbRequest::Query { .. } => "query",
+            DbRequest::Execute { .. } => "execute",
+            DbRequest::Batch { .. } => "batch",
+            DbRequest::Find { .. } => "find",
+            DbRequest::Count { .. } => "count",
+            DbRequest::Insert { .. } => "insert",
+            DbRequest::Update { .. } => "update",
+            DbRequest::Delete { .. } => "delete",
+        }
+    }
+}
+
+impl fmt::Debug for DbRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut out = f.debug_struct("DbRequest");
+        out.field("op", &self.op());
+        match self {
+            DbRequest::Query {
+                sql,
+                params,
+                max_rows,
+            } => out
+                .field("sql_bytes", &sql.len())
+                .field("params", &params.len())
+                .field("max_rows", max_rows),
+            DbRequest::Execute { sql, params } => out
+                .field("sql_bytes", &sql.len())
+                .field("params", &params.len()),
+            DbRequest::Batch { statements } => out.field("statements", &statements.len()),
+            DbRequest::Find {
+                projection,
+                sort,
+                skip,
+                limit,
+                ..
+            } => out
+                .field("projection", &projection.is_some())
+                .field("sort", &sort.is_some())
+                .field("skip", skip)
+                .field("limit", limit),
+            DbRequest::Count { .. } => &mut out,
+            DbRequest::Insert { documents, .. } => out.field("documents", &documents.len()),
+            DbRequest::Update { many, upsert, .. } => {
+                out.field("many", many).field("upsert", upsert)
+            }
+            DbRequest::Delete { many, .. } => out.field("many", many),
+        };
+        out.finish_non_exhaustive()
+    }
+}
+
+/// Errore di un'operazione `db` (§15.3, §20.1 della spec dei database, P3
+/// del piano): `message` solo per `database`, `invalid_request` e
+/// `unsupported_type`, già mascherato; `sqlstate` se il database lo dà;
+/// `index` l'enunciato di `batch` che ha fallito. `Debug` senza il
+/// messaggio.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DbReplyError {
+    pub code: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sqlstate: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index: Option<u32>,
+}
+
+impl fmt::Debug for DbReplyError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DbReplyError")
+            .field("code", &self.code)
+            .field("message", &self.message.is_some())
+            .field("sqlstate", &self.sqlstate)
+            .field("index", &self.index)
+            .finish()
+    }
 }
 
 /// Esito di un'`open` di prova del modo `probe` (Ruling P7).
@@ -314,6 +519,14 @@ pub enum ChildMsg {
         args: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         stdin: Option<String>,
+    },
+    /// Operazione su un database (versione 2): `grant` è il nome del
+    /// permesso, sincrona come `http`.
+    Db {
+        id: u32,
+        grant: String,
+        timeout_ms: u64,
+        req: DbRequest,
     },
     Log {
         level: LogLevel,
@@ -381,6 +594,18 @@ impl fmt::Debug for ChildMsg {
                 .field("grant", grant)
                 .field("args", &args.len())
                 .finish(),
+            ChildMsg::Db {
+                id,
+                grant,
+                timeout_ms,
+                req,
+            } => f
+                .debug_struct("Db")
+                .field("id", id)
+                .field("grant", grant)
+                .field("timeout_ms", timeout_ms)
+                .field("req", req)
+                .finish(),
             ChildMsg::Log { level, text } => f
                 .debug_struct("Log")
                 .field("level", level)
@@ -422,11 +647,13 @@ mod tests {
                 max_http: 10,
                 max_exec: 4,
                 max_log_lines: 50,
+                max_db: 20,
             },
             outputs: vec!["moroso".to_owned()],
             destinations: vec!["umano".to_owned()],
             http_grants: vec!["crm".to_owned()],
             exec_grants: Vec::new(),
+            db_grants: Vec::new(),
             exec: None,
         }
     }
@@ -652,7 +879,7 @@ mod tests {
     fn wire_names_are_the_documented_ones() {
         let init_json = serde_json::to_value(ServerMsg::Init(init())).unwrap();
         assert_eq!(init_json["t"], "init");
-        assert_eq!(init_json["v"], 1);
+        assert_eq!(init_json["v"], 2);
         assert_eq!(init_json["mode"], "run");
         assert_eq!(init_json["language"], "javascript");
         let tags: Vec<String> = server_messages()
@@ -786,5 +1013,290 @@ mod tests {
             serde_json::to_value(ErrorKind::ExecMissing).unwrap(),
             "exec_missing"
         );
+    }
+
+    #[test]
+    fn protocol_version_is_2() {
+        assert_eq!(PROTOCOL_VERSION, 2);
+        assert_eq!(init().v, 2);
+    }
+
+    /// Una richiesta per ogni `op`, con i campi facoltativi presenti dove ci
+    /// sono.
+    fn db_requests() -> Vec<DbRequest> {
+        use serde_json::json;
+        vec![
+            DbRequest::Query {
+                sql: "SELECT nome FROM clienti WHERE telefono = $1".to_owned(),
+                params: vec![json!("0612345678")],
+                max_rows: Some(10),
+            },
+            DbRequest::Query {
+                sql: "SELECT 1".to_owned(),
+                params: Vec::new(),
+                max_rows: None,
+            },
+            DbRequest::Execute {
+                sql: "UPDATE clienti SET scaduto = $1".to_owned(),
+                params: vec![json!(true)],
+            },
+            DbRequest::Batch {
+                statements: vec![DbStatement {
+                    sql: "INSERT INTO eco (testo) VALUES ($1)".to_owned(),
+                    params: vec![json!("PARAMETRO-X")],
+                }],
+            },
+            DbRequest::Find {
+                collection: "clienti".to_owned(),
+                filter: json!({"telefono": "0612345678"}),
+                projection: Some(json!({"nome": 1})),
+                sort: Some(json!({"nome": -1})),
+                skip: Some(5),
+                limit: Some(10),
+            },
+            DbRequest::Find {
+                collection: "clienti".to_owned(),
+                filter: json!({}),
+                projection: None,
+                sort: None,
+                skip: None,
+                limit: None,
+            },
+            DbRequest::Count {
+                collection: "clienti".to_owned(),
+                filter: json!({"scaduto": true}),
+            },
+            DbRequest::Insert {
+                collection: "chiamate".to_owned(),
+                documents: vec![json!({"cliente_id": 7, "nota": "DOCUMENTO-X"})],
+            },
+            DbRequest::Update {
+                collection: "clienti".to_owned(),
+                filter: json!({"telefono": "0612345678"}),
+                update: json!({"$set": {"scaduto": false}}),
+                many: false,
+                upsert: true,
+            },
+            DbRequest::Delete {
+                collection: "chiamate".to_owned(),
+                filter: json!({"cliente_id": 7}),
+                many: true,
+            },
+        ]
+    }
+
+    #[test]
+    fn db_messages_roundtrip_every_op() {
+        let mut ops = Vec::new();
+        for (n, req) in db_requests().into_iter().enumerate() {
+            ops.push(req.op());
+            let msg = ChildMsg::Db {
+                id: u32::try_from(n).unwrap(),
+                grant: "crm".to_owned(),
+                timeout_ms: 5000,
+                req,
+            };
+            let json = serde_json::to_value(&msg).unwrap();
+            assert_eq!(json["t"], "db");
+            assert_eq!(json["grant"], "crm");
+            assert_eq!(json["req"]["op"], ops[n]);
+            let back: ChildMsg = serde_json::from_value(json).unwrap();
+            assert_eq!(back, msg);
+        }
+        assert_eq!(
+            ops,
+            [
+                "query", "query", "execute", "batch", "find", "find", "count", "insert", "update",
+                "delete"
+            ]
+        );
+        let replies = [
+            ServerMsg::DbReply {
+                id: 1,
+                ok: Some(serde_json::json!({
+                    "rows": [{"nome": "Mario"}],
+                    "columns": ["nome"],
+                    "truncated": false
+                })),
+                err: None,
+            },
+            ServerMsg::DbReply {
+                id: 2,
+                ok: None,
+                err: Some(DbReplyError {
+                    code: "database".to_owned(),
+                    message: Some("relation \"x\" does not exist".to_owned()),
+                    sqlstate: Some("42P01".to_owned()),
+                    index: Some(2),
+                }),
+            },
+            ServerMsg::DbReply {
+                id: 3,
+                ok: None,
+                err: Some(DbReplyError {
+                    code: "not_granted".to_owned(),
+                    message: None,
+                    sqlstate: None,
+                    index: None,
+                }),
+            },
+        ];
+        for msg in replies {
+            let json = serde_json::to_string(&msg).unwrap();
+            let back: ServerMsg = serde_json::from_str(&json).unwrap();
+            assert_eq!(back, msg, "{json}");
+            assert_eq!(serde_json::to_value(&msg).unwrap()["t"], "db_reply");
+            assert!(
+                serde_json::from_str::<ServerMsg>(&with_extra_field(&json)).is_err(),
+                "campo sconosciuto accettato: {json}"
+            );
+        }
+        // Campi facoltativi assenti: né scritti né richiesti.
+        let bare = serde_json::to_value(ServerMsg::DbReply {
+            id: 3,
+            ok: None,
+            err: Some(DbReplyError {
+                code: "limit".to_owned(),
+                message: None,
+                sqlstate: None,
+                index: None,
+            }),
+        })
+        .unwrap();
+        assert_eq!(bare["err"], serde_json::json!({"code": "limit"}));
+        assert!(bare.get("ok").is_none());
+    }
+
+    #[test]
+    fn db_request_denies_unknown_fields() {
+        for req in db_requests() {
+            let msg = ChildMsg::Db {
+                id: 1,
+                grant: "crm".to_owned(),
+                timeout_ms: 5000,
+                req,
+            };
+            let json = serde_json::to_value(&msg).unwrap();
+            // Un campo in più nella richiesta.
+            let mut extra = json.clone();
+            extra["req"]["intruso"] = serde_json::Value::from(1);
+            assert!(
+                serde_json::from_value::<ChildMsg>(extra).is_err(),
+                "campo sconosciuto accettato in req: {json}"
+            );
+            // Un campo in più nel messaggio.
+            assert!(
+                serde_json::from_str::<ChildMsg>(&with_extra_field(&json.to_string())).is_err(),
+                "campo sconosciuto accettato: {json}"
+            );
+        }
+        // Un campo in più in un enunciato di `batch` e in `err`.
+        let mut batch = serde_json::to_value(ChildMsg::Db {
+            id: 1,
+            grant: "crm".to_owned(),
+            timeout_ms: 5000,
+            req: db_requests().remove(3),
+        })
+        .unwrap();
+        batch["req"]["statements"][0]["intruso"] = serde_json::Value::from(1);
+        assert!(serde_json::from_value::<ChildMsg>(batch).is_err());
+        let err = serde_json::json!({"t": "db_reply", "id": 1,
+            "err": {"code": "limit", "intruso": 1}});
+        assert!(serde_json::from_value::<ServerMsg>(err).is_err());
+        // `op` sconosciuta o mancante.
+        for req in [
+            serde_json::json!({"op": "drop", "collection": "x"}),
+            serde_json::json!({"sql": "SELECT 1", "params": []}),
+        ] {
+            let msg = serde_json::json!({"t": "db", "id": 1, "grant": "crm",
+                "timeout_ms": 10, "req": req});
+            assert!(serde_json::from_value::<ChildMsg>(msg).is_err());
+        }
+    }
+
+    #[test]
+    fn db_debug_hides_sql_params_rows() {
+        for req in db_requests() {
+            let msg = ChildMsg::Db {
+                id: 9,
+                grant: "crm".to_owned(),
+                timeout_ms: 5000,
+                req,
+            };
+            let text = format!("{msg:?}");
+            for secret in [
+                "SELECT",
+                "UPDATE",
+                "INSERT",
+                "clienti",
+                "chiamate",
+                "telefono",
+                "0612345678",
+                "PARAMETRO-X",
+                "DOCUMENTO-X",
+                "$set",
+                "nome",
+            ] {
+                assert!(!text.contains(secret), "{secret} in {text}");
+            }
+            assert!(text.contains("op"), "{text}");
+        }
+        let reply = ServerMsg::DbReply {
+            id: 1,
+            ok: Some(serde_json::json!({"rows": [{"nome": "RIGA-X"}]})),
+            err: None,
+        };
+        let text = format!("{reply:?}");
+        assert!(!text.contains("RIGA-X"), "{text}");
+        let reply = ServerMsg::DbReply {
+            id: 2,
+            ok: None,
+            err: Some(DbReplyError {
+                code: "database".to_owned(),
+                message: Some("MESSAGGIO-X".to_owned()),
+                sqlstate: Some("42P01".to_owned()),
+                index: Some(1),
+            }),
+        };
+        let text = format!("{reply:?}");
+        assert!(!text.contains("MESSAGGIO-X"), "{text}");
+        assert!(text.contains("database"), "{text}");
+        let statement = DbStatement {
+            sql: "DELETE FROM clienti".to_owned(),
+            params: vec![serde_json::json!("PARAMETRO-X")],
+        };
+        let text = format!("{statement:?}");
+        assert!(
+            !text.contains("DELETE") && !text.contains("PARAMETRO-X"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn init_with_db_grants_roundtrip() {
+        let mut with_db = init();
+        with_db.db_grants = vec!["crm".to_owned(), "erp".to_owned()];
+        let json = serde_json::to_value(ServerMsg::Init(with_db.clone())).unwrap();
+        assert_eq!(json["db_grants"], serde_json::json!(["crm", "erp"]));
+        assert_eq!(json["limits"]["max_db"], 20);
+        let back: ServerMsg = serde_json::from_value(json).unwrap();
+        assert_eq!(back, ServerMsg::Init(with_db.clone()));
+        // `Debug` dice quanti, non quali.
+        let text = format!("{with_db:?}");
+        assert!(text.contains("db_grants: 2"), "{text}");
+        // Un `init` della versione 1 (senza i campi nuovi) si legge: è la
+        // versione a rifiutarlo, con un errore chiaro.
+        let mut old = serde_json::to_value(ServerMsg::Init(init())).unwrap();
+        old["v"] = serde_json::Value::from(1);
+        old.as_object_mut().unwrap().remove("db_grants");
+        old["limits"].as_object_mut().unwrap().remove("max_db");
+        match serde_json::from_value::<ServerMsg>(old).unwrap() {
+            ServerMsg::Init(parsed) => {
+                assert_eq!(parsed.v, 1);
+                assert!(parsed.db_grants.is_empty());
+                assert_eq!(parsed.limits.max_db, 0);
+            }
+            other => panic!("atteso init: {other:?}"),
+        }
     }
 }

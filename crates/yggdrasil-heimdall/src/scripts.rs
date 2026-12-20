@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fmt;
 use yggdrasil_db::{DbError, collect_sorted, is_duplicate_key_error};
-use yggdrasil_wire::scripts::{CredentialGrant, ExecGrant, Language, NetworkGrant};
+use yggdrasil_wire::scripts::{CredentialGrant, DatabaseGrant, ExecGrant, Language, NetworkGrant};
 
 pub const SCRIPTS_COLLECTION: &str = "scripts";
 /// Indice unico sul nome (nome predefinito di MongoDB).
@@ -43,6 +43,9 @@ pub struct Script {
     pub credentials: Vec<CredentialGrant>,
     #[serde(default)]
     pub exec: Vec<ExecGrant>,
+    /// Permessi di database (pezzo 6): assente nei documenti precedenti.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub databases: Vec<DatabaseGrant>,
     /// Il codice è stato salvato senza la verifica della sintassi (limitatore
     /// pieno o isolamento non disponibile): il dettaglio lo segnala.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -63,6 +66,7 @@ impl fmt::Debug for Script {
             .field("network", &self.network.len())
             .field("credentials", &self.credentials.len())
             .field("exec", &self.exec.len())
+            .field("databases", &self.databases.len())
             .finish()
     }
 }
@@ -87,6 +91,8 @@ pub struct ScriptHead {
     pub credentials: Vec<CredentialGrant>,
     #[serde(default)]
     pub exec: Vec<ExecGrant>,
+    #[serde(default)]
+    pub databases: Vec<DatabaseGrant>,
     pub updated_at: DateTime,
 }
 
@@ -102,6 +108,7 @@ pub struct ScriptDraft {
     pub network: Vec<NetworkGrant>,
     pub credentials: Vec<CredentialGrant>,
     pub exec: Vec<ExecGrant>,
+    pub databases: Vec<DatabaseGrant>,
     /// Salvato senza la verifica della sintassi.
     pub unchecked: bool,
 }
@@ -115,6 +122,7 @@ impl fmt::Debug for ScriptDraft {
             .field("network", &self.network.len())
             .field("credentials", &self.credentials.len())
             .field("exec", &self.exec.len())
+            .field("databases", &self.databases.len())
             .finish()
     }
 }
@@ -240,6 +248,7 @@ pub async fn create_script(
         network: draft.network.clone(),
         credentials: draft.credentials.clone(),
         exec: draft.exec.clone(),
+        databases: draft.databases.clone(),
         unchecked: draft.unchecked,
         created_at: now,
         updated_at: now,
@@ -296,6 +305,7 @@ pub async fn update_script_from(
         network: draft.network.clone(),
         credentials: draft.credentials.clone(),
         exec: draft.exec.clone(),
+        databases: draft.databases.clone(),
         unchecked: draft.unchecked,
         created_at: current.created_at,
         updated_at,
@@ -387,6 +397,7 @@ mod tests {
             network: vec![],
             credentials: vec![],
             exec: vec![],
+            databases: vec![],
             unchecked: false,
             created_at: DateTime::from_millis(1_700_000_000_000),
             updated_at: DateTime::from_millis(1_700_000_000_000),

@@ -68,12 +68,16 @@ pub(crate) fn script_error(error: ServiceError) -> ManageError {
             "network" => ManageError::at("network", texts::INVALID_GRANTS),
             "credentials" => ManageError::at("credentials", texts::INVALID_GRANTS),
             "exec" => ManageError::at("exec", texts::INVALID_PROGRAMS),
+            "databases" => ManageError::at("databases", texts::INVALID_DATABASES),
             "language" => ManageError::at("language", texts::INVALID_LANGUAGE),
             _ => ManageError::at("payload", step_texts::INVALID_PAYLOAD),
         },
         ServiceError::FieldRows { field: "exec", .. } => {
             ManageError::at("exec", texts::INVALID_PROGRAMS)
         }
+        ServiceError::FieldRows {
+            field: "databases", ..
+        } => ManageError::at("databases", texts::INVALID_DATABASES),
         ServiceError::FieldRows { field, .. } => ManageError::at(field, texts::INVALID_GRANTS),
         ServiceError::NotFound => ManageError::general(texts::NOT_FOUND),
         ServiceError::Conflict { .. } => ManageError::at("name", texts::DUPLICATE_NAME),
@@ -145,6 +149,7 @@ fn row_of(summary: ScriptSummary) -> ScriptRow {
         network_count: summary.network_count,
         credential_count: summary.credential_count,
         exec_count: summary.exec_count,
+        database_count: summary.database_count,
         used_by_count: summary.used_by_count,
     }
 }

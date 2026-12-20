@@ -19,7 +19,10 @@ pub enum Language {
     Python,
 }
 
-/// Schema di un permesso di rete.
+/// Schema di un permesso di rete. Gli schemi dei database (pezzo 6, spec
+/// `2026-12-19-phase5-db-design.md` §13.1) valgono solo per i permessi di
+/// database: una richiesta `http` verso di loro non trova corrispondenza
+/// (`not_granted`). MariaDB usa `mysql`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Scheme {
@@ -27,6 +30,92 @@ pub enum Scheme {
     /// Si salva, ma a tempo di esecuzione vale solo verso le reti interne
     /// aperte al tenant (`insecure` altrimenti).
     Http,
+    /// PostgreSQL.
+    Postgres,
+    /// MySQL e MariaDB.
+    Mysql,
+    /// SQL Server.
+    Mssql,
+    /// MongoDB.
+    Mongodb,
+}
+
+impl Scheme {
+    /// La porta di un permesso di rete senza `port`.
+    pub fn default_port(self) -> u16 {
+        match self {
+            Scheme::Https => 443,
+            Scheme::Http => 80,
+            Scheme::Postgres => 5432,
+            Scheme::Mysql => 3306,
+            Scheme::Mssql => 1433,
+            Scheme::Mongodb => 27017,
+        }
+    }
+
+    /// Lo schema è quello di un motore di database.
+    pub fn is_database(self) -> bool {
+        matches!(
+            self,
+            Scheme::Postgres | Scheme::Mysql | Scheme::Mssql | Scheme::Mongodb
+        )
+    }
+}
+
+/// Motore di database di una stringa di connessione (lo dice lo schema
+/// della stringa, non un campo del permesso).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DbEngine {
+    Postgres,
+    /// MySQL e MariaDB.
+    Mysql,
+    Mssql,
+    Mongodb,
+}
+
+impl DbEngine {
+    /// Tutti i motori, nell'ordine della spec.
+    pub const ALL: [DbEngine; 4] = [
+        DbEngine::Postgres,
+        DbEngine::Mysql,
+        DbEngine::Mssql,
+        DbEngine::Mongodb,
+    ];
+
+    /// Lo schema dei permessi di rete del motore.
+    pub fn scheme(self) -> Scheme {
+        match self {
+            DbEngine::Postgres => Scheme::Postgres,
+            DbEngine::Mysql => Scheme::Mysql,
+            DbEngine::Mssql => Scheme::Mssql,
+            DbEngine::Mongodb => Scheme::Mongodb,
+        }
+    }
+
+    /// Il nome nel JSON, nel registro e nell'audit.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DbEngine::Postgres => "postgres",
+            DbEngine::Mysql => "mysql",
+            DbEngine::Mssql => "mssql",
+            DbEngine::Mongodb => "mongodb",
+        }
+    }
+}
+
+/// Permesso di database (§13.2 della spec dei database): lo script cita
+/// `name`; la stringa di connessione è il valore del segreto `secret_id`
+/// (tipo `database`), mai visibile allo script; ogni host della stringa sta
+/// in `hosts`, e ognuno di questi in `network` con lo schema del motore.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DatabaseGrant {
+    /// Identificatore con cui lo script lo cita, unico fra i permessi di
+    /// database dello script.
+    pub name: String,
+    pub secret_id: String,
+    pub hosts: Vec<String>,
 }
 
 /// Permesso di rete: corrispondenza esatta di schema, host e porta.
@@ -36,7 +125,8 @@ pub struct NetworkGrant {
     /// Nome DNS in minuscolo senza punto finale, o IP letterale.
     pub host: String,
     pub scheme: Scheme,
-    /// Assente: 443 per `https`, 80 per `http`.
+    /// Assente: [`Scheme::default_port`] (443 per `https`, 80 per `http`,
+    /// la porta del motore per i database).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub port: Option<u16>,
 }
@@ -329,6 +419,9 @@ pub struct ScriptSummary {
     pub network_count: u32,
     pub credential_count: u32,
     pub exec_count: u32,
+    /// Permessi di database (pezzo 6).
+    #[serde(default)]
+    pub database_count: u32,
     /// Lo stato peggiore fra le richieste `exec`, se ce ne sono.
     pub exec_status: Option<GrantStatus>,
     /// Attuatori e instradamenti che lo usano.
@@ -351,10 +444,14 @@ pub struct ScriptDetail {
     pub network: Vec<NetworkGrant>,
     pub credentials: Vec<CredentialGrant>,
     pub exec: Vec<ExecGrantView>,
+    /// Permessi di database (pezzo 6).
+    #[serde(default)]
+    pub databases: Vec<DatabaseGrant>,
     /// `actuator <numero> <nome>`, `dynamic_route <nome>`.
     pub used_by: Vec<String>,
     /// `sandbox_unavailable`, `not_checked`, `secret_missing:<nome>`,
-    /// `host_without_network:<nome>`.
+    /// `host_without_network:<nome>`, `db_secret_missing:<nome>`,
+    /// `db_secret_invalid:<nome>`, `db_host_not_granted:<nome>`.
     pub problems: Vec<String>,
     pub created_at: Option<Timestamp>,
     pub updated_at: Option<Timestamp>,
@@ -377,6 +474,9 @@ pub struct ScriptInput {
     pub credentials: Vec<CredentialGrant>,
     #[serde(default)]
     pub exec: Vec<ExecGrant>,
+    /// Permessi di database (pezzo 6).
+    #[serde(default)]
+    pub databases: Vec<DatabaseGrant>,
 }
 
 /// Modifica parziale: un campo assente resta com'è; le liste si
@@ -396,6 +496,8 @@ pub struct ScriptPatchInput {
     pub credentials: Option<Vec<CredentialGrant>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exec: Option<Vec<ExecGrant>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub databases: Option<Vec<DatabaseGrant>>,
 }
 
 /// Limiti degli script (§18), come li mostra `GET /api/v1/scripts/sandbox`.
@@ -428,6 +530,54 @@ pub struct ScriptLimitsView {
     pub python_modules: Vec<String>,
     /// Versione del linguaggio Python degli script.
     pub python_version: String,
+    /// Database degli script (pezzo 6): limiti della §19, motori, regole TLS.
+    #[serde(default)]
+    pub db: ScriptDbLimitsView,
+}
+
+/// Limiti dei database degli script (§19 della spec dei database), motori
+/// ammessi e regole di TLS, come li mostra `GET /api/v1/scripts/sandbox`.
+/// I valori vengono da `heimdall::limits`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScriptDbLimitsView {
+    /// Permessi di database per script.
+    pub max_grants: u32,
+    /// Host di un permesso di database.
+    pub max_grant_hosts: u32,
+    /// Operazioni `db` per corsa.
+    pub max_ops: u32,
+    /// Aperture di connessione per corsa.
+    pub max_connects: u32,
+    /// Righe per operazione se lo script non lo dice.
+    pub default_rows: u32,
+    /// Righe per operazione, al più.
+    pub max_rows: u32,
+    /// Byte della risposta allo script per operazione.
+    pub max_response_bytes: u32,
+    /// Byte di risposta allo script per corsa.
+    pub max_run_bytes: u32,
+    /// Byte ricevuti dal database per operazione.
+    pub max_wire_bytes: u32,
+    /// Testo SQL, in byte.
+    pub max_sql_bytes: u32,
+    /// Parametri di un enunciato.
+    pub max_params: u32,
+    /// Parametri di un enunciato, in tutto, in byte.
+    pub max_params_bytes: u32,
+    /// Enunciati di un `batch`.
+    pub max_batch: u32,
+    /// Documenti di un `insert`.
+    pub max_insert_docs: u32,
+    /// Filtro, modifica o documento, in byte.
+    pub max_doc_bytes: u32,
+    /// Tempo di un'operazione se lo script non lo dice, in millisecondi.
+    pub default_timeout_ms: u32,
+    /// Tempo di connessione, in secondi.
+    pub connect_timeout_s: u32,
+    /// Motori ammessi.
+    pub engines: Vec<DbEngine>,
+    /// Regole di TLS e di rete, una per voce (testo nostro).
+    pub tls_rules: Vec<String>,
 }
 
 /// Stato dell'isolamento (esito dell'ultima sonda) e limiti.
@@ -466,7 +616,9 @@ mod tests {
             "exec": [ { "name": "cancello", "path": "/usr/local/bin/apri-varco",
                         "args": [ { "literal": "--varco" }, { "pattern": "[0-9]{1,3}" } ],
                         "read_paths": ["/etc/apri-varco.conf"],
-                        "reason": "Apre il varco con il relè della centralina" } ]
+                        "reason": "Apre il varco con il relè della centralina" } ],
+            "databases": [ { "name": "anagrafe", "secret_id": "6760a1b2c3d4e5f607182933",
+                             "hosts": ["crm.example.com"] } ]
         })
     }
 
@@ -646,6 +798,7 @@ mod tests {
                 status: GrantStatus::Pending,
                 note: None,
             }],
+            databases: parsed.databases.clone(),
             used_by: vec!["actuator 600 cancello".into()],
             problems: vec!["sandbox_unavailable".into()],
             created_at: None,
@@ -791,5 +944,81 @@ mod tests {
         assert!(
             serde_json::from_value::<ApprovalDecision>(json!({"note": "x", "extra": 1})).is_err()
         );
+    }
+
+    #[test]
+    fn scheme_wire_names_and_default_ports() {
+        for (scheme, name, port, database) in [
+            (Scheme::Https, "https", 443, false),
+            (Scheme::Http, "http", 80, false),
+            (Scheme::Postgres, "postgres", 5432, true),
+            (Scheme::Mysql, "mysql", 3306, true),
+            (Scheme::Mssql, "mssql", 1433, true),
+            (Scheme::Mongodb, "mongodb", 27017, true),
+        ] {
+            assert_eq!(serde_json::to_value(scheme).unwrap(), json!(name));
+            assert_eq!(
+                serde_json::from_value::<Scheme>(json!(name)).unwrap(),
+                scheme
+            );
+            assert_eq!(scheme.default_port(), port, "{name}");
+            assert_eq!(scheme.is_database(), database, "{name}");
+        }
+        // MariaDB usa `mysql`; gli alias delle stringhe non sono schemi di rete.
+        for name in ["mariadb", "postgresql", "sqlserver", "mongodb+srv", "ftp"] {
+            assert!(
+                serde_json::from_value::<Scheme>(json!(name)).is_err(),
+                "{name} accettato"
+            );
+        }
+        for (engine, name) in DbEngine::ALL
+            .into_iter()
+            .zip(["postgres", "mysql", "mssql", "mongodb"])
+        {
+            assert_eq!(serde_json::to_value(engine).unwrap(), json!(name));
+            assert_eq!(engine.as_str(), name);
+            assert_eq!(serde_json::to_value(engine.scheme()).unwrap(), json!(name));
+            assert!(engine.scheme().is_database());
+        }
+        let grant: NetworkGrant =
+            serde_json::from_value(json!({"host": "db.example.com", "scheme": "postgres"}))
+                .unwrap();
+        assert_eq!(grant.scheme, Scheme::Postgres);
+        assert_eq!(grant.port, None);
+    }
+
+    #[test]
+    fn script_input_databases_default_empty() {
+        let minimal: ScriptInput =
+            serde_json::from_value(json!({"name": "a", "code": "x"})).unwrap();
+        assert!(minimal.databases.is_empty());
+        let parsed: ScriptInput = serde_json::from_value(input()).unwrap();
+        assert_eq!(
+            parsed.databases,
+            vec![DatabaseGrant {
+                name: "anagrafe".into(),
+                secret_id: "6760a1b2c3d4e5f607182933".into(),
+                hosts: vec!["crm.example.com".into()],
+            }]
+        );
+        let patch: ScriptPatchInput = serde_json::from_value(json!({"code": "y"})).unwrap();
+        assert_eq!(patch.databases, None);
+        assert!(
+            serde_json::to_value(&patch)
+                .unwrap()
+                .get("databases")
+                .is_none()
+        );
+        let patch: ScriptPatchInput = serde_json::from_value(json!({"databases": []})).unwrap();
+        assert_eq!(patch.databases, Some(vec![]));
+        // Campo sconosciuto nel permesso (il motore non è un campo).
+        let mut value = input();
+        value["databases"][0]["engine"] = json!("postgres");
+        assert!(serde_json::from_value::<ScriptInput>(value).is_err());
+        // La vista dei limiti senza `db` si legge con i predefiniti.
+        let mut limits = serde_json::to_value(ScriptLimitsView::default()).unwrap();
+        limits.as_object_mut().unwrap().remove("db");
+        let back: ScriptLimitsView = serde_json::from_value(limits).unwrap();
+        assert_eq!(back.db, ScriptDbLimitsView::default());
     }
 }

@@ -10,6 +10,11 @@
 //! «Card» «Programmi» (pezzo 4b) ha una riga per richiesta, con lo stato e
 //! la nota della piattaforma.
 //!
+//! La card «Database» (pezzo 6, spec dei database §26) ha una riga per
+//! permesso: nome, segreto di tipo `database` e host presi dalle righe di
+//! rete con lo schema di un motore. Come le credenziali, si cambia solo con
+//! `Vault: Scrittura`. Il riquadro «Libreria» documenta `db` in breve.
+//!
 //! Nessuna pagina esegue uno script («Verifica» compila soltanto) né
 //! mostra il valore di una credenziale: un permesso porta solo
 //! l'identificatore del segreto.
@@ -22,11 +27,10 @@ use crate::components::ui::alert_dialog::{
 };
 use crate::components::ui::badge::{Badge, BadgeVariant};
 use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
-use crate::components::ui::checkbox::Checkbox;
 use crate::components::ui::field::{Field, FieldDescription, FieldError, FieldLabel};
 use crate::components::ui::tabs::{Tabs, TabsContent, TabsList, TabsTrigger, TabsVariant};
 use crate::components::ui::textarea::Textarea;
-use crate::pages::flow_steps::{AreaRow, ChoiceRow, TextRow};
+use crate::pages::flow_steps::{AreaRow, CheckRow, ChoiceRow, TextRow};
 use crate::pages::manage::{
     DestructiveAlert, EmptyState, ErrorAlert, GridColumn, ListGrid, Loading, NoScriptNotice,
     SectionCard, SuccessNotice, WarningAlert, encode_query, field_error, general_error,
@@ -36,10 +40,11 @@ use crate::pages::users::{RowDialogButton, RowDialogKey};
 use crate::pages::{ConfirmActionDialog, PageHeader, TenantShell, go, path_param};
 use crate::scripts as texts;
 use crate::server::{
-    ArgRule, CredentialGrant, CredentialMode, ExecGrant, ExecGrantView, GrantStatus, NetworkGrant,
-    SandboxView, Scheme, ScriptCheck, ScriptEditorView, ScriptInput, ScriptPatchInput, ScriptRow,
-    ScriptSaved, ScriptsPage, SecretChoice, StepIssueRow, ui_script_check, ui_script_create,
-    ui_script_delete, ui_script_get, ui_script_update, ui_scripts_list,
+    ArgRule, CredentialGrant, CredentialMode, DatabaseGrant, ExecGrant, ExecGrantView, GrantStatus,
+    NetworkGrant, SandboxView, Scheme, ScriptCheck, ScriptEditorView, ScriptInput,
+    ScriptPatchInput, ScriptRow, ScriptSaved, ScriptsPage, SecretChoice, StepIssueRow,
+    ui_script_check, ui_script_create, ui_script_delete, ui_script_get, ui_script_update,
+    ui_scripts_list,
 };
 use icons::{Plus, Trash2};
 use leptos::prelude::*;
@@ -149,6 +154,7 @@ fn grant_badges(row: &ScriptRow) -> AnyView {
             {badge(texts::network_badge(row.network_count), row.network_count)}
             {badge(texts::credentials_badge(row.credential_count), row.credential_count)}
             {badge(texts::programs_badge(row.exec_count), row.exec_count)}
+            {badge(texts::databases_badge(row.database_count), row.database_count)}
         </span>
     }
     .into_any()
@@ -581,10 +587,49 @@ impl CredRow {
     }
 }
 
+/// Una riga dei permessi di database (pezzo 6).
+#[derive(Clone, Copy)]
+struct DbRow {
+    key: u32,
+    name: RwSignal<String>,
+    secret_id: RwSignal<String>,
+    hosts: RwSignal<Vec<String>>,
+}
+
+impl DbRow {
+    fn new(key: u32, grant: &DatabaseGrant) -> Self {
+        Self {
+            key,
+            name: RwSignal::new(grant.name.clone()),
+            secret_id: RwSignal::new(grant.secret_id.clone()),
+            hosts: RwSignal::new(grant.hosts.clone()),
+        }
+    }
+
+    fn grant(&self) -> DatabaseGrant {
+        DatabaseGrant {
+            name: self.name.get_untracked().trim().to_string(),
+            secret_id: self.secret_id.get_untracked().trim().to_string(),
+            hosts: self.hosts.get_untracked(),
+        }
+    }
+}
+
+/// Lo schema dal nome del JSON, l'inverso di [`scheme_code`]: un permesso si
+/// rilegge sempre con lo schema che aveva, mai riscritto in `https`.
+fn scheme_of(code: &str) -> Option<Scheme> {
+    serde_json::from_value(serde_json::Value::String(code.to_string())).ok()
+}
+
 fn scheme_code(scheme: Scheme) -> &'static str {
     match scheme {
         Scheme::Https => "https",
         Scheme::Http => "http",
+        // Schemi dei database (pezzo 6).
+        Scheme::Postgres => "postgres",
+        Scheme::Mysql => "mysql",
+        Scheme::Mssql => "mssql",
+        Scheme::Mongodb => "mongodb",
     }
 }
 
@@ -607,13 +652,16 @@ fn network_of(rows: &[NetRow]) -> Result<Vec<NetworkGrant>, Vec<StepIssueRow>> {
             });
             continue;
         };
+        let Some(scheme) = scheme_of(&row.scheme.get_untracked()) else {
+            issues.push(StepIssueRow {
+                path: format!("network.{index}.scheme"),
+                message: "schema non valido".to_string(),
+            });
+            continue;
+        };
         grants.push(NetworkGrant {
             host: row.host.get_untracked().trim().to_string(),
-            scheme: if row.scheme.get_untracked() == "http" {
-                Scheme::Http
-            } else {
-                Scheme::Https
-            },
+            scheme,
             port,
         });
     }
@@ -630,6 +678,22 @@ fn network_text(grant: &NetworkGrant) -> String {
         Some(port) => format!("{}://{}:{port}", scheme_code(grant.scheme), grant.host),
         None => format!("{}://{}", scheme_code(grant.scheme), grant.host),
     }
+}
+
+/// Un permesso di database in sola lettura: nome, segreto (per nome, se
+/// chi guarda vede il portafoglio) e host. Mai il valore.
+fn database_text(grant: &DatabaseGrant, secrets: Option<&[SecretChoice]>) -> String {
+    let secret = secrets
+        .and_then(|secrets| secrets.iter().find(|secret| secret.id == grant.secret_id))
+        .map_or_else(|| grant.secret_id.clone(), |secret| secret.name.clone());
+    texts::database_text(&grant.name, &secret, &grant.hosts)
+}
+
+/// La porta proposta per lo schema di una riga (segnaposto del campo).
+fn port_placeholder(scheme: &str) -> String {
+    scheme_of(scheme)
+        .map(texts::scheme_port)
+        .unwrap_or_default()
 }
 
 /// Una credenziale in sola lettura: nome, modalità, segreto e host.
@@ -650,8 +714,10 @@ fn credential_text(grant: &CredentialGrant, secrets: Option<&[SecretChoice]>) ->
     )
 }
 
+/// L'editor di uno script: intestazione, avvisi e le schede «Codice»,
+/// «Permessi» e «Uso». Pubblico per le prove di resa con dati già pronti.
 #[component]
-fn ScriptEditor(
+pub fn ScriptEditor(
     view: ScriptEditorView,
     tenant: String,
     tab: &'static str,
@@ -686,9 +752,20 @@ fn ScriptEditor(
         .as_ref()
         .map(|d| d.credentials.clone())
         .unwrap_or_default();
+    let original_databases: Vec<DatabaseGrant> = detail
+        .as_ref()
+        .map(|d| d.databases.clone())
+        .unwrap_or_default();
+    // Host citati da una credenziale o da un database: senza `Vault:
+    // Scrittura` non si cambiano né si tolgono.
     let cited: Vec<String> = original_credentials
         .iter()
         .flat_map(|grant| grant.hosts.iter().cloned())
+        .chain(
+            original_databases
+                .iter()
+                .flat_map(|grant| grant.hosts.iter().cloned()),
+        )
         .collect();
     let next_key = StoredValue::new(0u32);
     let take_key = move || {
@@ -718,6 +795,13 @@ fn ScriptEditor(
             .collect::<Vec<_>>(),
     );
 
+    let db_rows = RwSignal::new(
+        original_databases
+            .iter()
+            .map(|grant| DbRow::new(take_key(), grant))
+            .collect::<Vec<_>>(),
+    );
+
     let exec_rows = RwSignal::new(
         detail
             .as_ref()
@@ -738,6 +822,8 @@ fn ScriptEditor(
             let credentials: Vec<CredentialGrant> =
                 cred_rows.with_untracked(|rows| rows.iter().map(CredRow::grant).collect());
             let exec = exec_rows.with_untracked(|rows| exec_of(rows));
+            let databases: Vec<DatabaseGrant> =
+                db_rows.with_untracked(|rows| rows.iter().map(DbRow::grant).collect());
             let (name, description, code) = (
                 name.get_untracked().trim().to_string(),
                 description.get_untracked(),
@@ -768,6 +854,12 @@ fn ScriptEditor(
                                 Vec::new()
                             },
                             exec,
+                            // Come le credenziali: solo con `Vault: Scrittura`.
+                            databases: if can_use_secrets {
+                                databases
+                            } else {
+                                Vec::new()
+                            },
                         };
                         // Uno `ScriptInput` si scrive sempre in JSON.
                         let payload = serde_json::to_string(&input).unwrap_or_default();
@@ -781,6 +873,9 @@ fn ScriptEditor(
                             network: Some(network),
                             credentials: can_use_secrets.then_some(credentials),
                             exec: Some(exec),
+                            // Senza `Vault: Scrittura` assente: i permessi di
+                            // database restano com'erano.
+                            databases: can_use_secrets.then_some(databases),
                         };
                         // Uno `ScriptPatchInput` si scrive sempre in JSON.
                         let payload = serde_json::to_string(&patch).unwrap_or_default();
@@ -859,6 +954,11 @@ fn ScriptEditor(
         .as_ref()
         .map(|d| d.problems.clone())
         .unwrap_or_default();
+    let db_problems: Vec<String> = problems
+        .iter()
+        .filter(|problem| texts::is_database_problem(problem))
+        .cloned()
+        .collect();
     let problems_alert = (!problems.is_empty()).then(|| {
         let items = problems
             .iter()
@@ -966,6 +1066,16 @@ fn ScriptEditor(
                             secrets=secrets
                             take_key=Arc::new(take_key)
                         />
+                        <DatabasesCard
+                            rows=db_rows
+                            network=net_rows
+                            original=original_databases
+                            can_edit=can_write && can_use_secrets
+                            can_use_secrets=can_use_secrets
+                            secrets=secrets
+                            problems=db_problems
+                            take_key=Arc::new(take_key)
+                        />
                         <ProgramsCard rows=exec_rows can_write=can_write take_key=Arc::new(take_key) />
                     </div>
                 </TabsContent>
@@ -1062,6 +1172,44 @@ fn CodeTab(
     let note = move || match language.get() {
         Language::Javascript => texts::CONSOLE_NOTE,
         Language::Python => texts::PYTHON_NOTE,
+    };
+    // La libreria `db` (pezzo 6, §16-§18): funzioni, esempio della §16.2,
+    // segnaposto per motore, consigli e tabella dei tipi.
+    let db_library = move || {
+        let (lines, example): (&[&str], &str) = match language.get() {
+            Language::Javascript => (&texts::DB_LIBRARY, texts::DB_EXAMPLE_JAVASCRIPT),
+            Language::Python => (&texts::PYTHON_DB_LIBRARY, texts::DB_EXAMPLE_PYTHON),
+        };
+        let lines = lines
+            .iter()
+            .map(|line| view! { <li>{*line}</li> })
+            .collect_view();
+        let tips = [
+            texts::DB_PLACEHOLDERS,
+            texts::DB_NO_INTERPOLATION,
+            texts::DB_QUERY_READ_ONLY,
+            texts::REPLICA_SET_HINT,
+        ]
+        .into_iter()
+        .map(|tip| view! { <li>{tip}</li> })
+        .collect_view();
+        let types = texts::DB_TYPES
+            .iter()
+            .map(|line| view! { <li>{*line}</li> })
+            .collect_view();
+        view! {
+            <div class="flex flex-col gap-2" data-name="LibraryDb">
+                <p class="text-xs font-medium">{texts::DB_LIBRARY_TITLE}</p>
+                <ul class="flex list-disc flex-col gap-1.5 pl-5 text-xs">{lines}</ul>
+                <pre class="max-h-64 overflow-auto rounded-md border bg-muted/40 p-2 font-mono text-xs whitespace-pre">
+                    <code>{example}</code>
+                </pre>
+                <ul class="flex list-disc flex-col gap-1.5 pl-5 text-xs">{tips}</ul>
+                <p class="text-xs font-medium">{texts::DB_TYPES_TITLE}</p>
+                <ul class="flex list-disc flex-col gap-1 pl-5 text-xs" data-name="DbTypes">{types}</ul>
+                <p class="text-xs text-muted-foreground">{texts::DB_TYPES_NOTE}</p>
+            </div>
+        }
     };
     let python_limits = move || {
         (language.get() == Language::Python).then(|| {
@@ -1222,6 +1370,7 @@ fn CodeTab(
                     <div class="flex flex-col gap-2" data-name="LibraryCard">
                         <ul class="flex list-disc flex-col gap-1.5 pl-5 text-xs">{library}</ul>
                         <p class="text-xs text-muted-foreground">{note}</p>
+                        {db_library}
                     </div>
                 </SectionCard>
                 {python_limits}
@@ -1238,10 +1387,10 @@ fn NetworkCard(
     can_write: bool,
     take_key: Arc<dyn Fn() -> u32 + Send + Sync>,
 ) -> impl IntoView {
-    let schemes = vec![
-        ("https".to_string(), "https".to_string()),
-        ("http".to_string(), "http".to_string()),
-    ];
+    let schemes: Vec<(String, String)> = texts::SCHEMES
+        .iter()
+        .map(|(code, label)| ((*code).to_string(), (*label).to_string()))
+        .collect();
     let list = move || {
         let snapshot = rows.get();
         if snapshot.is_empty() {
@@ -1252,13 +1401,11 @@ fn NetworkCard(
             .into_iter()
             .map(|row| {
                 if row.locked || !can_write {
+                    // La riga viene da un permesso salvato: lo schema si
+                    // rilegge sempre; `https` solo per un testo impossibile.
                     let grant = NetworkGrant {
                         host: row.host.get_untracked(),
-                        scheme: if row.scheme.get_untracked() == "http" {
-                            Scheme::Http
-                        } else {
-                            Scheme::Https
-                        },
+                        scheme: scheme_of(&row.scheme.get_untracked()).unwrap_or(Scheme::Https),
                         port: row.port.get_untracked().trim().parse().ok(),
                     };
                     let note = if row.locked {
@@ -1276,8 +1423,30 @@ fn NetworkCard(
                 }
                 let id = format!("script-network-{}", row.key);
                 let key = row.key;
+                // Cambiato lo schema, la porta ancora vuota o uguale a quella
+                // proposta per lo schema di prima passa a quella del nuovo
+                // (5432 per PostgreSQL, …); una porta scritta a mano resta.
+                let previous = StoredValue::new(row.scheme.get_untracked());
+                Effect::new(move |_| {
+                    let scheme = row.scheme.get();
+                    let before = previous.get_value();
+                    if scheme == before {
+                        return;
+                    }
+                    previous.set_value(scheme.clone());
+                    let port = row.port.get_untracked();
+                    let port = port.trim();
+                    if port.is_empty() || port == port_placeholder(&before) {
+                        let proposed = match scheme_of(&scheme) {
+                            Some(scheme) if scheme.is_database() => texts::scheme_port(scheme),
+                            _ => String::new(),
+                        };
+                        row.port.set(proposed);
+                    }
+                });
+                let placeholder = port_placeholder(&row.scheme.get_untracked());
                 view! {
-                    <div class="grid items-end gap-2 sm:grid-cols-[7rem_minmax(0,1fr)_6rem_auto]" data-name="NetworkRow">
+                    <div class="grid items-end gap-2 sm:grid-cols-[9rem_minmax(0,1fr)_6rem_auto]" data-name="NetworkRow">
                         <ChoiceRow
                             id=format!("{id}-scheme")
                             label=texts::FIELD_SCHEME
@@ -1285,7 +1454,12 @@ fn NetworkCard(
                             value=row.scheme
                         />
                         <TextRow id=format!("{id}-host") label=texts::FIELD_HOST value=row.host />
-                        <TextRow id=format!("{id}-port") label=texts::FIELD_PORT value=row.port />
+                        <TextRow
+                            id=format!("{id}-port")
+                            label=texts::FIELD_PORT
+                            value=row.port
+                            placeholder=placeholder
+                        />
                         <Button
                             variant=ButtonVariant::Outline
                             size=ButtonSize::Icon
@@ -1641,6 +1815,42 @@ fn ProgramRow(
     .into_any()
 }
 
+/// Una casella per host ([`CheckRow`] di rust-ui), accesa se l'host è in
+/// `selected`: gli host ammessi di una credenziale o di un database.
+#[component]
+fn HostChecks(
+    #[prop(into)] id: String,
+    hosts: Vec<String>,
+    selected: RwSignal<Vec<String>>,
+) -> impl IntoView {
+    hosts
+        .into_iter()
+        .enumerate()
+        .map(|(index, host)| {
+            let (checked_host, toggled) = (host.clone(), host.clone());
+            view! {
+                <CheckRow
+                    id=format!("{id}-host-{index}")
+                    label=host
+                    checked=Signal::derive(move || {
+                        selected.with(|list| list.contains(&checked_host))
+                    })
+                    disabled=false
+                    on_change=Callback::new(move |on: bool| {
+                        selected.update(|list| {
+                            list.retain(|item| *item != toggled);
+                            if on {
+                                list.push(toggled.clone());
+                            }
+                        })
+                    })
+                />
+            }
+        })
+        .collect_view()
+        .into_any()
+}
+
 /// La `Card` «Credenziali»: nome nello script, segreto del portafoglio,
 /// modalità e host ammessi; in sola lettura senza `Vault: Scrittura`.
 #[component]
@@ -1762,36 +1972,7 @@ fn CredentialsCard(
                             }
                             .into_any();
                         }
-                        hosts
-                            .into_iter()
-                            .enumerate()
-                            .map(|(index, host)| {
-                                let box_id = format!("{id}-host-{index}");
-                                let label_for = box_id.clone();
-                                let (checked_host, toggled) = (host.clone(), host.clone());
-                                view! {
-                                    <label for=label_for class="flex cursor-pointer items-center gap-2 text-sm">
-                                        <Checkbox
-                                            attr:id=box_id
-                                            aria_label=host.clone()
-                                            checked=Signal::derive(move || {
-                                                row.hosts.with(|list| list.contains(&checked_host))
-                                            })
-                                            on_checked_change=Callback::new(move |on: bool| {
-                                                row.hosts.update(|list| {
-                                                    list.retain(|item| *item != toggled);
-                                                    if on {
-                                                        list.push(toggled.clone());
-                                                    }
-                                                })
-                                            })
-                                        />
-                                        <span class="font-mono">{host}</span>
-                                    </label>
-                                }
-                            })
-                            .collect_view()
-                            .into_any()
+                        view! { <HostChecks id=id.clone() hosts=hosts selected=row.hosts /> }.into_any()
                     }
                 };
                 view! {
@@ -1856,6 +2037,216 @@ fn CredentialsCard(
     .into_any()
 }
 
+/// La `Card` «Database» (pezzo 6, §13.2, §26): una riga per permesso, con
+/// il nome nello script, il segreto (solo quelli di tipo `database`) e gli
+/// host fra le righe di rete con lo schema di un database. Senza `Vault:
+/// Scrittura` in sola lettura con una nota; i problemi `db_…` del dettaglio
+/// in un `Alert`.
+#[component]
+#[allow(clippy::too_many_arguments)]
+fn DatabasesCard(
+    rows: RwSignal<Vec<DbRow>>,
+    network: RwSignal<Vec<NetRow>>,
+    original: Vec<DatabaseGrant>,
+    can_edit: bool,
+    can_use_secrets: bool,
+    secrets: StoredValue<Option<Vec<SecretChoice>>>,
+    problems: Vec<String>,
+    take_key: Arc<dyn Fn() -> u32 + Send + Sync>,
+) -> impl IntoView {
+    let problems_alert = (!problems.is_empty()).then(|| {
+        let items = problems
+            .iter()
+            .map(|problem| view! { <li>{texts::problem_label(problem)}</li> })
+            .collect_view();
+        view! {
+            <DestructiveAlert attr:role="alert" attr:data-name="DatabaseProblems">
+                <AlertTitle>{texts::DATABASE_PROBLEMS_TITLE}</AlertTitle>
+                <ul class="col-start-2 mt-1 flex list-disc flex-col gap-1 pl-5 text-sm">{items}</ul>
+            </DestructiveAlert>
+        }
+    });
+    let hints = view! {
+        <p class="text-xs text-muted-foreground">{texts::REPLICA_SET_HINT}</p>
+        <p class="text-xs text-muted-foreground">{texts::DATABASES_LIMITS_HINT}</p>
+    };
+    if !can_edit {
+        let items = if original.is_empty() {
+            view! { <p class="text-sm text-muted-foreground">{texts::NO_DATABASES}</p> }.into_any()
+        } else {
+            let items = original
+                .iter()
+                .map(|grant| {
+                    let text =
+                        secrets.with_value(|secrets| database_text(grant, secrets.as_deref()));
+                    view! { <li class="font-mono text-sm">{text}</li> }
+                })
+                .collect_view();
+            view! { <ul class="flex flex-col gap-1">{items}</ul> }.into_any()
+        };
+        let note = (!can_use_secrets).then(|| {
+            view! {
+                <p class="text-xs text-muted-foreground" data-name="DatabasesReadOnlyNote">
+                    {texts::DATABASES_READ_ONLY}
+                </p>
+            }
+        });
+        return view! {
+            <SectionCard title=texts::DATABASES_TITLE description=texts::DATABASES_DESCRIPTION>
+                <div class="flex flex-col gap-3" data-name="DatabasesReadOnly">
+                    {problems_alert}
+                    {items}
+                    {note}
+                    {hints}
+                </div>
+            </SectionCard>
+        }
+        .into_any();
+    }
+    // Solo i segreti di tipo `database`: il valore non arriva mai qui.
+    let secret_options = secrets.with_value(|secrets| {
+        secrets.as_ref().map(|secrets| {
+            secrets
+                .iter()
+                .filter(|secret| secret.kind == "database")
+                .map(|secret| (secret.id.clone(), secret.name.clone()))
+                .collect::<Vec<_>>()
+        })
+    });
+    // Gli host delle righe di rete con lo schema di un database.
+    let hosts = move || {
+        network.with(|rows| {
+            distinct_hosts(
+                rows.iter()
+                    .filter(|row| scheme_of(&row.scheme.get()).is_some_and(Scheme::is_database))
+                    .map(|row| row.host.get()),
+            )
+        })
+    };
+    let list = move || {
+        let snapshot = rows.get();
+        if snapshot.is_empty() {
+            return view! { <p class="text-sm text-muted-foreground">{texts::NO_DATABASES}</p> }
+                .into_any();
+        }
+        snapshot
+            .into_iter()
+            .map(|row| {
+                let id = format!("script-database-{}", row.key);
+                let key = row.key;
+                let secret = match secret_options.clone() {
+                    Some(options) => {
+                        let empty_hint = options.is_empty().then(|| {
+                            view! {
+                                <p class="text-xs text-muted-foreground">{texts::NO_DATABASE_SECRETS}</p>
+                            }
+                        });
+                        let current = row.secret_id.get_untracked();
+                        let options = crate::pages::flow_steps::with_empty(
+                            texts::CHOOSE_DATABASE_SECRET,
+                            options,
+                            &current,
+                        );
+                        view! {
+                            <ChoiceRow
+                                id=format!("{id}-secret")
+                                label=texts::FIELD_DATABASE_SECRET
+                                options=options
+                                value=row.secret_id
+                            />
+                            {empty_hint}
+                        }
+                        .into_any()
+                    }
+                    None => view! {
+                        <TextRow
+                            id=format!("{id}-secret")
+                            label=texts::FIELD_DATABASE_SECRET_ID
+                            value=row.secret_id
+                        />
+                        <p class="text-xs text-muted-foreground">{step_texts::NO_SECRETS_LIST}</p>
+                    }
+                    .into_any(),
+                };
+                let host_boxes = {
+                    let id = id.clone();
+                    move || {
+                        let hosts = hosts();
+                        if hosts.is_empty() {
+                            return view! {
+                                <p class="text-xs text-muted-foreground">{texts::NO_DATABASE_NETWORK}</p>
+                            }
+                            .into_any();
+                        }
+                        view! { <HostChecks id=id.clone() hosts=hosts selected=row.hosts /> }.into_any()
+                    }
+                };
+                view! {
+                    <div class="flex flex-col gap-3 rounded-lg border p-3" data-name="DatabaseRow">
+                        <TextRow
+                            id=format!("{id}-name")
+                            label=texts::FIELD_DATABASE_NAME
+                            hint=texts::FIELD_DATABASE_NAME_HINT
+                            value=row.name
+                        />
+                        {secret}
+                        <div class="flex flex-col gap-1.5" data-name="DatabaseHosts">
+                            <span class="text-sm font-medium">{texts::FIELD_DATABASE_HOSTS}</span>
+                            {host_boxes}
+                        </div>
+                        <div>
+                            <Button
+                                variant=ButtonVariant::Outline
+                                size=ButtonSize::Sm
+                                attr:r#type="button"
+                                on:click=move |_| rows.update(|rows| rows.retain(|row| row.key != key))
+                            >
+                                <Trash2 />
+                                {texts::REMOVE_ROW}
+                            </Button>
+                        </div>
+                    </div>
+                }
+                .into_any()
+            })
+            .collect_view()
+            .into_any()
+    };
+    view! {
+        <SectionCard title=texts::DATABASES_TITLE description=texts::DATABASES_DESCRIPTION>
+            <div class="flex flex-col gap-3" data-name="DatabasesCard">
+                {problems_alert}
+                {list}
+                {hints}
+                <div>
+                    <Button
+                        variant=ButtonVariant::Outline
+                        size=ButtonSize::Sm
+                        attr:r#type="button"
+                        on:click=move |_| {
+                            let key = take_key();
+                            rows.update(|rows| {
+                                rows.push(DbRow::new(
+                                    key,
+                                    &DatabaseGrant {
+                                        name: String::new(),
+                                        secret_id: String::new(),
+                                        hosts: Vec::new(),
+                                    },
+                                ))
+                            })
+                        }
+                    >
+                        <Plus />
+                        {texts::ADD_DATABASE}
+                    </Button>
+                </div>
+            </div>
+        </SectionCard>
+    }
+    .into_any()
+}
+
 /// Scheda «Uso»: attuatori e instradamenti che usano lo script, con i
 /// collegamenti alle loro pagine.
 #[component]
@@ -1911,6 +2302,24 @@ fn distinct_hosts(hosts: impl Iterator<Item = String>) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Ogni schema si rilegge com'è: una modifica dal pannello non riscrive in
+    /// `https` un permesso con lo schema di un database.
+    #[test]
+    fn scheme_codes_roundtrip() {
+        for scheme in [
+            Scheme::Https,
+            Scheme::Http,
+            Scheme::Postgres,
+            Scheme::Mysql,
+            Scheme::Mssql,
+            Scheme::Mongodb,
+        ] {
+            assert_eq!(scheme_of(scheme_code(scheme)), Some(scheme));
+        }
+        assert_eq!(scheme_of("ftp"), None);
+        assert_eq!(scheme_of("mariadb"), None);
+    }
 
     #[test]
     fn credential_hosts_listed_once() {

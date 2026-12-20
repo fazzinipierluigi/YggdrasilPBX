@@ -302,6 +302,29 @@ non è provato. Se il servizio non si collega su un sistema con SELinux attivo,
 `getenforce` dice se è in modalità `Enforcing` e `ausearch -m avc` mostra i rifiuti
 registrati (vedi `packaging/README.md`).
 
+## Dati dei database degli script
+
+Dal pezzo 6 della Fase 5 gli script possono interrogare database esterni. Nessuna migrazione:
+i campi sono facoltativi e i documenti precedenti si leggono ancora.
+
+- `scripts` (database del tenant): campo `databases`, lista di permessi
+  `{ name, secret_id, hosts }` (`name` è il nome con cui lo script cita il permesso, `secret_id`
+  il segreto `database` del portafoglio, `hosts` da 1 a 10 host presenti nei permessi di
+  `network`). Assente se vuota. Un binario precedente legge ancora lo script ma perde il campo
+  alla prima scrittura.
+- `flow_runs` (database del tenant): campo `script.db`, lista di al più 20 operazioni
+  `{ grant, engine, op, verb, sha, sql, params, rows, affected, count, truncated, bytes,
+  duration_ms, error, message }`. Mai i valori dei parametri né righe o documenti; `sql` (testo
+  o filtro mascherato) e `message` solo con `PersonalData: Lettura`.
+- `platform_config` (database di controllo): documento `_id: "script_db_networks"`,
+  `{ networks: [ { network, ports, tenants } ] }` con `network` in notazione CIDR tutta interna,
+  tutta loopback o tutta link-local, da 1 a 10 `ports`, `tenants` con gli slug o `null` per tutti,
+  al più 50 voci. È la lista degli indirizzi locali e privati che la piattaforma apre ai database
+  degli script; va nel backup di controllo insieme a `platform_config`.
+
+Il MongoDB del centralino non è mai raggiungibile da uno script, qualunque lista sia salvata: se
+il suo URI elenca più host, vanno elencati tutti i membri del replica set.
+
 ## Cosa non è stato provato
 
 - Replica set e URI `mongodb+srv://`.

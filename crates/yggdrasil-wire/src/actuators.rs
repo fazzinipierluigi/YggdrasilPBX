@@ -205,6 +205,9 @@ pub struct ScriptRunRow {
     pub http: Vec<ScriptHttpRow>,
     pub logs: Option<Vec<ScriptLogRow>>,
     pub error: Option<ScriptErrorRow>,
+    /// Operazioni sui database (pezzo 6, spec dei database §22).
+    #[serde(default)]
+    pub db: Vec<ScriptDbRow>,
 }
 
 fn default_script_language() -> String {
@@ -225,6 +228,38 @@ pub struct ScriptHttpRow {
     pub duration_ms: i64,
     /// Nome del permesso di credenziale usato.
     pub credential: Option<String>,
+}
+
+/// Un'operazione sui database di uno script (pezzo 6, spec dei database
+/// §22): mai i valori dei parametri, mai righe o documenti. `sql` (testo
+/// mascherato, o il filtro di MongoDB) e `message` sono `null` senza
+/// `PersonalData: Lettura`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ScriptDbRow {
+    /// Nome del permesso di database.
+    pub grant: String,
+    /// `postgres`, `mysql`, `mssql`, `mongodb`.
+    pub engine: String,
+    /// `query`, `execute`, `batch`, `find`, `count`, `insert`, `update`,
+    /// `delete`.
+    pub op: String,
+    /// Prima parola dell'SQL in maiuscolo, o la collezione per MongoDB.
+    pub verb: String,
+    /// 12 caratteri esadecimali dell'impronta del testo.
+    pub sha: String,
+    pub sql: Option<String>,
+    /// Numero dei parametri.
+    pub params: u32,
+    pub rows: Option<u32>,
+    pub affected: Option<i64>,
+    pub count: Option<i64>,
+    pub truncated: bool,
+    pub bytes: u32,
+    pub duration_ms: i64,
+    /// Codice di `DbError` se l'operazione è fallita.
+    pub error: Option<String>,
+    pub message: Option<String>,
 }
 
 /// Una riga di `log` dello script.

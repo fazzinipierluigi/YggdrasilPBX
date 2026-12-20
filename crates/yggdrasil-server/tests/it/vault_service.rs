@@ -172,7 +172,13 @@ async fn list_cursor_and_filters() {
         ("Delta crm", SecretKind::Token),
         ("Epsilon", SecretKind::Basic),
     ] {
-        vx.create(name, kind, "valore").await;
+        // Un segreto `database` vuole una stringa di connessione valida.
+        let value = if kind == SecretKind::Database {
+            "postgres://db.example.com/crm"
+        } else {
+            "valore"
+        };
+        vx.create(name, kind, value).await;
     }
     let state = &vx.state;
     let tenant = vx.tenant();

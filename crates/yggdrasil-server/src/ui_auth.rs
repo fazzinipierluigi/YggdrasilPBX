@@ -2489,6 +2489,20 @@ ui_server_fns! {
             op: "ui.platform.security_webhook_networks_set",
             probe: "networks=",
         },
+        // Lista dei database degli script (Fase 5, pezzo 6): sessione di
+        // piattaforma.
+        {
+            path: "/api/ui_script_db_networks",
+            access: PlatformSession,
+            op: "ui.platform.script_db_networks",
+            probe: "",
+        },
+        {
+            path: "/api/ui_set_script_db_networks",
+            access: PlatformSession,
+            op: "ui.platform.set_script_db_networks",
+            probe: "networks=",
+        },
         // Portafoglio credenziali (Fase 5, pezzo 1): `Vault` del tenant.
         {
             path: "/api/ui_vault_list",

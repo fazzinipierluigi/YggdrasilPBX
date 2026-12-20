@@ -334,12 +334,14 @@ HTTP.
 | PostgreSQL | **flusso nostro** | `TcpStream` aperto verso l'indirizzo controllato, avvolto in un contatore di byte (§11.4), consegnato a `Config::connect_raw`; il nome per TLS (SNI e verifica) è l'host della stringa. L'annullamento allo scadere del tempo usa `cancel_query_raw` con un secondo flusso aperto allo stesso modo. Più host nella stringa (`host=a,b`): rifiutato (§12.2). |
 | SQL Server | **flusso nostro** | Come PostgreSQL, consegnato a `tiberius::Client::connect`. Un `Routing { host, port }` (reindirizzamento di Azure SQL) si segue **una volta** solo se il nuovo host è coperto dal permesso e passa il controllo; altrimenti `not_granted`/`blocked`. |
 | MySQL/MariaDB | **indirizzo letterale** | `OptsBuilder::ip_or_hostname(<ip controllato>)` e `SslOpts::with_danger_tls_hostname_override(Some(<host>))`: il driver non risolve nulla e verifica il certificato sul nome vero. Il contatore di byte non è possibile (il driver apre il socket): limite dichiarato (§11.4). |
-| MongoDB | **ponte SOCKS5 locale** | Il server tiene un ascoltatore su `127.0.0.1` (porta effimera) che parla SOCKS5 con utente e password **casuali per corsa** (32 byte); `ClientOptions::socks5_proxy` li usa. Per ogni richiesta `CONNECT host:porta` del driver il ponte controlla host e porta contro il permesso della corsa e la §11.2, risolve, apre verso l'indirizzo controllato e copia i byte contando (§11.4). Così passano dal controllo anche i membri del replica set annunciati dal server remoto. Il TLS resta fra driver e database, con il nome vero. |
+| MongoDB | **ponte SOCKS5 locale** | Il server tiene un ascoltatore su `127.0.0.1` (porta effimera) che parla SOCKS5 con utente e password **casuali per corsa** (32 byte); `ClientOptions::socks5_proxy` li usa. Per ogni richiesta `CONNECT host:porta` del driver il ponte controlla host e porta contro il permesso della corsa e la §11.2, risolve, apre verso l'indirizzo controllato e copia i byte contando (§11.4). **Nessuna scoperta del replica set**: un client del driver per ogni host della stringa, in connessione diretta (topologia `Single`, il driver non aggiunge mai i membri annunciati). Nessun membro annunciato viene contattato; si raggiungono solo gli host della stringa. Il driver aprirebbe un membro annunciato `….sock` come socket Unix, **fuori** dal ponte, e migliaia di membri annunciati come migliaia di monitor: con la connessione diretta nessuno dei due casi apre nulla. Scritture, e letture con la `readPreference` predefinita, vanno al primo host elencato che si dichiara primario scrivibile (`hello`); nessun primario fra gli host della stringa → `network` con il motivo. Una `readPreference` che ammette i secondari, senza primario, legge dal primo host che risponde. Il TLS resta fra driver e database, con il nome vero. |
 
 Il ponte non dà privilegi a un processo locale che lo trovasse: senza le credenziali della corsa
 rifiuta, e con esse ammetterebbe solo ciò che il permesso del tenant già ammette **[scelta
 nostra]** (Ruling 4). È un ascoltatore unico per il server, creato al primo uso; le credenziali
-scadono a fine corsa. Il Task 1 prova le quattro forme; se una non regge, il piano lo dice
+scadono a fine corsa. Il ponte tiene al più 64 saluti in corso insieme. Il mediatore risolve gli
+host della stringa una volta, **solo per il controllo** (l'errore anticipato e il piano TLS);
+la connessione che si apre la risolve e la controlla il ponte, a ogni `CONNECT`. Il Task 1 prova le quattro forme; se una non regge, il piano lo dice
 prima del Task 2 e la spec si corregge.
 
 ### 11.4 Contatore di byte
@@ -350,6 +352,27 @@ non porta in memoria del server una riga da 1 GiB prima del controllo delle righ
 della risposta (§19). Per MySQL il limite viene da `mysql_async` se espone un tetto della
 dimensione dei pacchetti (il Task 1 lo cerca); altrimenti resta un limite noto (§33, approccio B).
 
+Per MongoDB il conto dei byte non basta da solo a limitare la memoria. Il driver riserva il buffer
+di ogni messaggio dalla lunghezza dell'header (`vec![0u8; length]`), prima di leggerlo, con un
+tetto che dichiara il server remoto (`maxMessageSizeBytes` dell'`hello`, fino a 2³¹−1; 48 MB se
+assente). Per questo:
+
+- **in chiaro** il ponte legge l'header di ogni risposta e chiude il conto dell'operazione (e
+  ogni tunnel della corsa, `network`) prima che arrivi al driver se il messaggio supera 48 MiB
+  o quanto resta del conto. La memoria di un'operazione resta sotto il conto: nessun messaggio
+  più grande di quanto l'operazione può ancora ricevere;
+- **con il TLS** il ponte non vede gli header. **Rischio residuo**, senza patch al driver:
+  - Un server ostile dichiara 2 GiB e manda un header da 2 GiB. Il driver riserva 2 GiB di
+    memoria virtuale azzerata, mai toccata, e il contatore chiude dopo 4 MiB. Le pagine si
+    impegnano solo al tocco (misura: `vec![0u8; 2 GiB]`, RSS invariato con glibc e con musl).
+  - La riserva fallisce, e Rust chiude l'intero processo (`abort`), solo dove il kernel rifiuta
+    lo spazio virtuale. Succede con `vm.overcommit_memory=2`, con la modalità predefinita 0 su
+    un host con RAM più swap sotto i 2 GiB, e con un `RLIMIT_AS` basso. Misura: con
+    `ulimit -v` a 1 GiB il programma di prova termina con `memory allocation … failed`, codice
+    134.
+  - Un database configurato da un tenant può quindi spegnere il centralino solo su host con
+    overcommit stretto. Rimedio nel backlog (§33).
+
 ### 11.5 MongoDB del centralino
 
 All'avvio (e quando cambia la configurazione) il server ricava dall'URI di MongoDB
@@ -357,17 +380,33 @@ All'avvio (e quando cambia la configurazione) il server ricava dall'URI di Mongo
 risolve i nomi e tiene l'insieme `own_mongo: Vec<(IpAddr, u16)>`, ricalcolato ogni 5 minuti. Ogni
 connessione di database verso una coppia dell'insieme è `blocked`, **qualunque** ammissione ci
 sia; la lista della piattaforma rifiuta al salvataggio una voce che comprende una di quelle
-coppie (§14). Un MongoDB del centralino per socket Unix non è raggiungibile comunque (nessuna
-connessione per socket Unix, §3).
+coppie (§14).
+
+Il MongoDB del centralino sul loopback, su `0.0.0.0` o su un indirizzo di questo host chiude la
+sua porta su **ogni** indirizzo dell'host (tutto `127.0.0.0/8`, `::1`, gli IP delle interfacce
+e le rotte locali): `mongod` in ascolto su `0.0.0.0` risponde da ognuno. Un MongoDB del
+centralino per socket Unix **non** è al sicuro per il solo fatto che gli script non aprono
+socket Unix (§3): `mongod` ascolta di norma anche su TCP sul loopback. Un URI per socket conta
+quindi come `127.0.0.1` sulla porta predefinita 27017, con la stessa regola: la 27017 è chiusa
+su ogni indirizzo dell'host, alla connessione e al salvataggio della lista (§14), che rifiuta
+una voce che comprende un indirizzo dell'host su quella porta **[correzione del Task 6]**.
+
+Limiti dichiarati (revisione finale): i membri del replica set del centralino che l'URI non
+elenca non sono in `own_mongo`, quindi l'URI del centralino deve elencarli tutti (un'ammissione
+dell'amministratore che copre un membro non elencato lo raggiunge, senza credenziali); un MongoDB
+del centralino per socket Unix con una porta TCP diversa dalla 27017 e le rotte locali IPv6 più
+larghe di un host non sono coperti.
 
 ## 12. Stringa di connessione
 
 ### 12.1 Forma
 
 Valore di un segreto `database` (pezzo 1, §7.1). Il server la legge **solo** con un parser suo
-(`scripts/db/uri.rs`, sopra il crate `url` già nel grafo) e costruisce la configurazione del
-driver campo per campo: la stringa non arriva mai al driver così com'è **[scelta nostra]**
-(Ruling 6).
+(`scripts/db/uri.rs`, parser scritto sopra `percent-encoding`, già dipendenza del server: `url`
+non è una dipendenza diretta del server e non legge la lista di host di MongoDB) e costruisce la
+configurazione del driver campo per campo: la stringa non arriva mai al driver così com'è
+**[scelta nostra]** (Ruling 6). Un host che `inet_aton` leggerebbe come IPv4 (`127.1`,
+`2130706433`, `0x7f.0.0.1`, `0177.0.0.1`) è rifiutato, qui e nei permessi di rete.
 
 | Motore | Schema | Porta predefinita | Esempio |
 |---|---|---|---|
@@ -408,6 +447,17 @@ Il server decide la modalità effettiva dalla stringa **e** dalla classe dell'in
 - verso un indirizzo **interno o locale ammesso**: vale la stringa (un database in LAN con
   certificato autofirmato o senza TLS è la norma). `prefer`/`preferred` diventano «TLS se il
   server lo offre», come nei driver.
+- **SQL Server** (Ruling del Task 9): tiberius non sa verificare la catena senza verificare anche
+  il nome, e `trust_cert()` (nessuna verifica) è vietato. Con TLS la verifica è quindi sempre
+  completa, catena e nome dell'host vero: `trust_server_certificate=true` diventa verifica
+  completa anche verso un interno (la stringa di SQL Server non sa chiedere la sola catena, alla
+  `verify-ca`: ammette solo `encrypt` e `trust_server_certificate`, §12.2). Un SQL Server in
+  LAN con certificato autofirmato si raggiunge solo con `encrypt=false` (in chiaro), ammesso solo
+  verso un indirizzo interno o locale. La guida dell'operatore lo dirà accanto agli esempi di
+  stringa. Poiché oggi non esiste una guida dell'operatore, la nota (con il limite di `money`,
+  §17.1, e quello di §11.5 sui membri del replica set) è nel backlog del sito docsify della Fase
+  11 (§33): `VerifyCa` e `trust_server_certificate` danno verifica completa; autofirmato in LAN
+  solo con `encrypt=false` verso indirizzi interni; `money` esatto fino a ±2⁵⁰/10⁴.
 
 ### 12.4 Validazione nel portafoglio
 
@@ -417,6 +467,13 @@ creazione e sostituzione di un valore non valido → 422 `field: "value"` con un
 dell'opzione sì, il valore no) **[scelta nostra]** (Ruling 7). I segreti `database` già salvati
 e non validi restano; uno script che li usa ha il problema `db_secret_invalid:<nome>` e a tempo
 di esecuzione riceve `invalid_secret`.
+
+`value_hint` di un segreto `database` **[scelta nostra]**: mai dalla stringa grezza (gli ultimi 4
+caratteri possono essere la password o l'utente quando l'host è corto). Si costruisce dalla
+stringa letta: schema canonico del motore, `…@` se c'è un utente, primo host (al più gli ultimi 40
+caratteri), `,…` se ce ne sono altri: `postgres://…@db.example`. Mai utente, password, porta,
+database né opzioni; vuoto se la stringa non si legge. Un indizio salvato nella forma di prima non
+si mostra (vuoto nelle risposte).
 
 ## 13. Permessi dello script
 
@@ -465,9 +522,9 @@ gli indirizzi non pubblici (§14).
   `field: "databases.N.hosts"` «un host della stringa di connessione non è fra gli host del
   permesso» (senza dire quale: l'host fa parte del valore del segreto) **[scelta nostra]**
   (Ruling 8).
-- Un membro di replica set annunciato dal server MongoDB ma assente da `hosts` si scopre solo a
-  tempo di esecuzione: il ponte lo rifiuta (`not_granted` nel registro della connessione) e il
-  driver usa gli altri; la UI consiglia di elencare tutti i membri.
+- MongoDB non scopre i membri del replica set (§11.3): un membro annunciato dal server ma assente
+  dalla stringa non si contatta mai, quindi nessun rifiuto da registrare. Le scritture vogliono il
+  primario fra gli host della stringa; la UI consiglia di elencare tutti i membri.
 - Una sostituzione del valore del segreto dopo il salvataggio non tocca lo script: il dettaglio
   mostra `db_host_not_granted:<nome>` se un host non è più coperto, e la corsa riceve
   `not_granted`.
@@ -495,7 +552,10 @@ Una lista di piattaforma, **solo per i database degli script**, nel documento
   il pannello) **[scelta nostra]** (Ruling 5).
 - `tenants`: slug esistenti o `null` per tutti (come `OpenNetwork`).
 - Al più 50 voci; una voce che comprende una coppia di `own_mongo` (§11.5) → 422
-  «comprende il MongoDB del centralino».
+  «comprende il MongoDB del centralino». Vale anche per una voce che comprende un indirizzo di
+  questo host sulla porta del MongoDB del centralino (regola di §11.5, correzione del Task 6),
+  e, finché `own_mongo` non è mai stato risolto, per ogni voce (chiuso per difetto: «il MongoDB
+  del centralino non è ancora noto»).
 
 ### 14.2 Servizio, audit, cache
 
@@ -508,10 +568,19 @@ connessione successiva, audit di piattaforma `script_db.networks.set` con sogget
 
 ### 15.1 Versione
 
-`PROTOCOL_VERSION` passa a **2** **[scelta nostra]** (Ruling 9): `init` cambia forma (campo
-nuovo con `deny_unknown_fields`), quindi un `muspell` e un server di versioni diverse falliscono
-con un errore di protocollo chiaro (`sandbox`) invece che con un campo sconosciuto. Server e
-`muspell` stanno nella stessa cartella di versione: nessuna compatibilità all'indietro.
+`PROTOCOL_VERSION` passa a **2** **[scelta nostra]** (Ruling 9): `init` cambia forma (campi
+nuovi `db_grants` e `limits.max_db`), quindi un `muspell` e un server di versioni diverse non
+eseguono script. Le due direzioni non sono simmetriche:
+
+- server v1 e `muspell` v2: i campi nuovi hanno un predefinito (`serde(default)`: nessun
+  permesso, 0 operazioni), l'`init` si legge e la versione lo rifiuta con l'errore di protocollo
+  chiaro (`sandbox`), uscita 4;
+- server v2 e `muspell` v1: l'`init` della v1 ha `deny_unknown_fields` e non legge i campi
+  nuovi; `muspell` esce con 4 **senza** cornice `error` (il binario v1 non si può cambiare). Il
+  server vede un figlio uscito prima di `ready`: la sonda fallisce e gli script restano non
+  disponibili (fail closed).
+
+Server e `muspell` stanno nella stessa cartella di versione: nessuna compatibilità all'indietro.
 
 ### 15.2 Campi nuovi
 
@@ -664,6 +733,18 @@ Al suo posto `db.batch`: fino a **16** enunciati SQL eseguiti nel server **in un
 dell'enunciato fallito (`DbError.index`). MongoDB: niente transazioni (richiedono un replica set
 e sessioni); ogni scrittura è atomica sul singolo documento.
 
+PostgreSQL, come la §18.1: in `execute` e in ogni enunciato di `batch` il controllo delle
+transazioni (`BEGIN`, `START`, `COMMIT`, `END`, `ROLLBACK`, `ABORT`, `SAVEPOINT`, `RELEASE`,
+`PREPARE TRANSACTION`, `COMMIT`/`ROLLBACK PREPARED`, `SET TRANSACTION`, `SET SESSION
+CHARACTERISTICS`; dopo spazi, `;` vuoti, commenti `--` chiusi da `\n` o `\r`, commenti a
+blocco annidati e parentesi, maiuscole o minuscole) →
+`invalid_request` prima di aprire la connessione e dell'audit; un enunciato per chiamata (il
+protocollo esteso rifiuta il resto); dopo ogni scrittura, se la sessione resta in un blocco di
+transazione, `ROLLBACK`, connessione chiusa e `invalid_request`. Il `batch` fissa la sua
+transazione (`txid_current()` e un segno `set_config(…, true)` dopo ogni enunciato): un id o un
+segno cambiati (`COMMIT`, `ROLLBACK`, `ROLLBACK TO` sfuggiti al controllo) → `ROLLBACK`,
+connessione chiusa, `invalid_request` per tutto il `batch`.
+
 ## 17. Tipi
 
 ### 17.1 Da SQL a JSON
@@ -679,10 +760,10 @@ linguaggio) **[scelta nostra]** (Ruling 14):
 | intero oltre ±(2⁵³−1) (`bigint`, `unsigned bigint`) | testo decimale | `int` |
 | `real`, `double`, `float` finito | numero | `float` |
 | `NaN`, `±Infinity` | testo `"NaN"`, `"Infinity"`, `"-Infinity"` | `float` |
-| `numeric`, `decimal`, `money` | testo decimale esatto (`"12.30"`) | `decimal` |
+| `numeric`, `decimal`, `money` | testo decimale esatto (`"12.30"`); `money` di PostgreSQL con 2 decimali (limite noto con un `lc_monetary` a 0 o 3 decimali: leggere `money::numeric`); `money` e `smallmoney` di SQL Server con 4 decimali, esatti fino a ±2⁵⁰/10⁴ (circa 112 miliardi: il driver li dà come `f64`), oltre `DbError("unsupported_type")` con il nome della colonna (leggere `CAST(col AS decimal(19,4))`) | `decimal` |
 | testo, `char`, `enum`, `xml` | testo | `text` |
 | `uuid`, `uniqueidentifier` | testo minuscolo con trattini | `uuid` |
-| `date` | `"YYYY-MM-DD"` | `date` |
+| `date` | `"YYYY-MM-DD"`; `±infinity` di PostgreSQL come testo `"infinity"`, `"-infinity"` (anche per `timestamp` e `timestamptz`) | `date` |
 | `time` | `"HH:MM:SS[.ffffff]"` | `time` |
 | `timestamp`, `datetime`, `datetime2` (senza fuso) | `"YYYY-MM-DDTHH:MM:SS[.ffffff]"` | `datetime` |
 | `timestamptz`, `datetimeoffset`, `TIMESTAMP` di MySQL | RFC 3339 in UTC con `Z` | `datetime_tz` |
@@ -721,17 +802,40 @@ script rimanda nei filtri senza conversioni.
 **[scelta nostra]** (Ruling 15). Così l'audit delle scritture (decisione 1) non dipende da
 un'analisi del testo SQL:
 
-- PostgreSQL: `BEGIN READ ONLY` → enunciato → `COMMIT`; una scrittura (anche dentro una
-  funzione) dà l'errore del motore 25006 → `DbError("read_only")`.
-- MySQL/MariaDB: `START TRANSACTION READ ONLY` → enunciato → `COMMIT` (il motore ammette solo
-  scritture su tabelle temporanee della sessione, che spariscono con la connessione).
-- SQL Server, che non ha transazioni di sola lettura: `SET XACT_ABORT ON; BEGIN TRANSACTION` →
+Per i tre motori SQL: l'enunciato comincia con una parola di lettura (dopo spazi, `;`,
+commenti e parentesi), altrimenti `invalid_request` prima di aprire la connessione e prima
+dell'audit; poi transazione in sola lettura e **sempre `ROLLBACK`, mai `COMMIT`** (Ruling del
+Task 8 I1).
+
+- PostgreSQL: parole di lettura `SELECT`, `WITH`, `TABLE`, `VALUES`, `SHOW`, `EXPLAIN` (fuori
+  `CALL`, `DO`, `NOTIFY`, `LISTEN`, `SET`, `RESET`, `DISCARD`, `COPY`, `LOCK`, `PREPARE`,
+  `EXECUTE` e ogni altra); `BEGIN READ ONLY` → enunciato → `ROLLBACK`. Una scrittura (anche
+  dentro una funzione, una `WITH` che inserisce o un `EXPLAIN ANALYZE`, che esegue l'enunciato
+  spiegato) dà l'errore del motore 25006 → `DbError("read_only")`. Ciò che la sola lettura
+  ammette (`NOTIFY` da `pg_notify`, `set_config`, `SET ROLE` dentro una funzione) si annulla
+  con il `ROLLBACK`: nessun effetto esce dalla transazione.
+- MySQL/MariaDB: parole di lettura `SELECT`, `WITH`, `SHOW`, `DESCRIBE`, `DESC`, `EXPLAIN`,
+  `TABLE`, `VALUES`, niente commenti eseguibili; `START TRANSACTION READ ONLY` con un segnaposto
+  → enunciato → `ROLLBACK` (il motore ammette solo scritture su tabelle temporanee della
+  sessione, che spariscono con la connessione).
+- SQL Server, che non ha transazioni di sola lettura: parole di lettura `SELECT` e `WITH`, senza
+  parole con effetti fuori transazione; `SET XACT_ABORT ON; BEGIN TRANSACTION` →
   enunciato → **`ROLLBACK` sempre**. Ogni effetto transazionale si annulla; restano solo effetti
   fuori transazione (sequenze, procedure estese), dichiarati nella UI. Un enunciato che chiude da
   sé la transazione → `invalid_request`.
 - MongoDB: `find` e `count` leggono per costruzione.
 
+Limite noto: la sola lettura vale per la sessione. Un'estensione che apre un'altra connessione
+(`dblink_exec` di PostgreSQL, i server collegati di SQL Server) scrive da `query` senza audit.
+Difesa: l'utente del database con i soli permessi necessari (§18.2), detto nella UI.
+
 ### 18.2 Cosa è una scrittura
+
+Per i motori SQL il database della stringa è quello predefinito della sessione, non un confine:
+nomi a tre parti (`altro.dbo.t`, `altro.t` di MySQL) e `USE` dentro l'enunciato raggiungono ogni
+database che i permessi del login ammettono. Il `subject` dell'audit (§21.2) riporta il database
+della stringa anche quando l'enunciato scrive altrove; il confine è il login con i soli permessi
+necessari (lo dice anche la UI).
 
 `execute`, `batch`, `insert`, `update`, `delete`. Ognuna va nell'audit (§21) e nel registro.
 Il consiglio nella UI resta: un utente del database con i soli permessi necessari (il centralino
@@ -786,7 +890,7 @@ Server e codice di MongoDB come testo), `index` (solo `batch`). `str(e)`/`e.mess
 | `code` | Quando |
 |---|---|
 | `not_granted` | nome del permesso sconosciuto; host della stringa non coperto da `hosts`/`network`; operazione SQL su un permesso MongoDB o il contrario; membro di replica set non elencato |
-| `invalid_request` | argomenti di tipo sbagliato; parametro non convertibile; operatore MongoDB vietato; colonne con lo stesso nome; più insiemi di risultati in `query` |
+| `invalid_request` | argomenti di tipo sbagliato; parametro non convertibile; operatore MongoDB vietato; colonne con lo stesso nome; più insiemi di risultati in `query`; più enunciati in un'operazione (PostgreSQL) |
 | `limit` | operazioni, aperture, parametri, enunciati, documenti oltre i limiti |
 | `timeout` | tempo dell'operazione o del passo |
 | `blocked` | indirizzo non ammesso (§11.2), MongoDB del centralino |
@@ -816,12 +920,22 @@ Server e codice di MongoDB come testo), `index` (solo `batch`). `str(e)`/`e.mess
 ### 20.3 Maschera
 
 Il `DbMediator` aggiunge alla maschera della corsa (la stessa di `Mediator`, `mask_secrets`) la
-stringa di connessione intera, la password (com'è e percent-decodificata) e l'utente di ogni
-permesso usato nella corsa. Passano per la maschera: messaggi d'errore, **valori testuali delle
-righe e dei documenti** prima di `db_reply`, righe di `log`, `vars` restituite. Un database
-ostile che rimanda la password in una riga (MySQL e SQL Server la ricevono durante
-l'autenticazione) non la consegna allo script. Limite noto, come per HTTP (ADR-0008): un'eco
-trasformata in altro modo non si riconosce.
+stringa di connessione intera e la password (com'è e percent-decodificata) di ogni permesso usato
+nella corsa; l'utente va in una maschera **dei soli testi**. Le regole:
+
+- **Testi** (messaggi d'errore, righe di `log`, `sql` e `message` del registro): ogni occorrenza
+  di stringa, password **e utente** diventa `***`, in ogni forma di `mask_secrets`.
+- **Dati** (valori testuali e chiavi delle righe e dei documenti, prima di `db_reply`): diventa
+  `***` solo un valore **uguale per intero** a una credenziale della corsa (stringa, password, una
+  credenziale HTTP). Mai sottostringhe: una cella che contiene la password, o l'utente (`app` in
+  `whatsapp`, `current_user`), arriva allo script com'è. I dati restituiti allo script non si
+  alterano in silenzio: uno script che legge e riscrive non corrompe il database del cliente.
+- `vars` restituite: come per HTTP (credenziali, non l'utente).
+
+Un database ostile che rimanda la password da sola in una riga (MySQL e SQL Server la ricevono
+durante l'autenticazione) non la consegna allo script. Limite noto, come per HTTP (ADR-0008): la
+password dentro un testo più lungo, o un'eco trasformata in altro modo, arriva allo script (ma
+non nei messaggi d'errore né nei `log`).
 
 ## 21. Audit delle scritture
 
@@ -1000,8 +1114,9 @@ prevede senza costruirli:
     diversa → `blocked`; indirizzo del MongoDB del test come `own_mongo` → `blocked` anche
     ammesso; nome che risolve prima pubblico e poi loopback (risolutore della politica dei test)
     → la connessione va all'indirizzo controllato;
-  - replica set MongoDB di un membro che annuncia un secondo host non elencato → il ponte lo
-    rifiuta, la lettura dal membro elencato riesce;
+  - replica set MongoDB di un membro che annuncia un secondo host non elencato, un membro
+    `….sock` e mille host → nessuno si contatta (il socket non riceve mai un `connect`, il ponte
+    vede solo l'host elencato), la lettura dal membro elencato riesce;
   - eco: database che restituisce la propria password in una riga → `***` nello script;
   - errori: messaggio del server per `database`, nessun testo del driver negli altri codici,
     nessuna stringa di connessione nel log catturato a `trace` né nello stderr di `muspell`;
@@ -1124,9 +1239,10 @@ spec prima del Task 2.
     tenuto mentre lo script calcola — costo: niente logica condizionale dentro una transazione.
 14. Ruling: tabella dei tipi unica per i due linguaggi, interi oltre 2⁵³ e decimali come testo —
     nessuna perdita silenziosa di precisione — costo: lo script converte da sé.
-15. Ruling: `query` in sola lettura applicata dal motore (transazione `READ ONLY`, `ROLLBACK` in
-    SQL Server) — l'audit delle scritture non dipende dall'analisi del testo — costo: due
-    andate e ritorno in più per lettura; in SQL Server gli effetti fuori transazione restano.
+15. Ruling: `query` in sola lettura applicata dal motore (parole di lettura in testa, transazione
+    `READ ONLY` in PostgreSQL e MySQL/MariaDB, sempre `ROLLBACK` nei tre motori SQL) — l'audit
+    delle scritture non dipende dall'analisi del testo — costo: due andate e ritorno in più per
+    lettura; in SQL Server gli effetti fuori transazione restano.
 16. Ruling: voce d'audit scritta prima di ogni scrittura, senza testo SQL né parametri; se fallisce
     la scrittura non parte — decisione 1 dell'utente senza buchi — costo: una scrittura in più su
     MongoDB per operazione e l'esito solo nel registro.
@@ -1140,6 +1256,11 @@ spec prima del Task 2.
 - Driver in un processo isolato (`muspell db`, §7 B) se si vuole togliere i parser dal processo
   del server; contatore di byte anche per MySQL.
 - `mongodb+srv://` con risoluzione SRV/TXT nel server e controllo di ogni host.
+- MongoDB con TLS: tetto della lunghezza dei messaggi indipendente da `maxMessageSizeBytes` del
+  server (§11.4, rischio residuo). Strade possibili:
+  - una patch al driver (`min(maxMessageSizeBytes, conto)` in `Message::read_from`), da
+    proporre anche a monte;
+  - un controllo di avvio che avvisi se `vm.overcommit_memory=2`.
 - `aggregate` senza `$out`/`$merge`/`$lookup` verso altri database; `replace`; `findOneAndUpdate`.
 - Parametri binari; tipi di PostgreSQL resi in forma propria (`interval`, `inet`, intervalli).
 - Riepilogo non segreto dei segreti `database` nel dettaglio del portafoglio (motore, host,
@@ -1154,6 +1275,16 @@ spec prima del Task 2.
 - Statistiche di piattaforma delle operazioni `db` per tenant.
 - Ripristino o ritorno a un binario senza `databases`: il campo si perde alla prima scrittura
   dello script.
+- Nota per il sito docsify della Fase 11 (nessuna guida dell'operatore esiste oggi): TLS di SQL
+  Server (§12.3), `money` (§17.1), rischio residuo del TLS di MongoDB, «elenca tutti i membri nell'URI»
+  (anche per il MongoDB del centralino, §11.5), limiti noti della `query` (§18.1: `SET GLOBAL` da
+  una funzione, `INTO OUTFILE`, `dblink`, effetti fuori transazione di SQL Server) e di MySQL
+  (contatore di byte).
+- Dalla revisione finale, rimandati: M5 (membri dell'`hello` del centralino in `own_mongo`), M6
+  (`needs_vault_write` con `same_host`), R1 (messaggio senza «indirizzo di questo host»), R3, R4,
+  T11 M2-M5, T12 M3, T14 M2-M5, falsi positivi di `query` su SQL Server (un suggerimento «usa @P1»
+  nel messaggio), un tetto per `hello` di un host muto di MongoDB, `secondary` che legge dal
+  primario se elencato (§11.3).
 
 ## 34. Punti aperti
 

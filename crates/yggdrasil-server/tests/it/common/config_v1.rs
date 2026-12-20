@@ -201,11 +201,16 @@ pub(crate) fn capture_logs() -> LogCapture {
         .get_or_init(|| {
             let capture = LogCapture::default();
             let writer = capture.clone();
-            let subscriber = tracing_subscriber::fmt()
-                .with_max_level(tracing::Level::TRACE)
-                .with_ansi(false)
-                .with_writer(move || writer.clone())
-                .finish();
+            // Lo stesso filtro dei driver del server (`main.rs`).
+            use tracing_subscriber::Layer as _;
+            use tracing_subscriber::layer::SubscriberExt as _;
+            let subscriber = tracing_subscriber::registry().with(
+                tracing_subscriber::fmt::layer()
+                    .with_ansi(false)
+                    .with_writer(move || writer.clone())
+                    .with_filter(tracing::level_filters::LevelFilter::TRACE)
+                    .with_filter(yggdrasil_server::logging::without_driver_text()),
+            );
             tracing::subscriber::set_global_default(subscriber)
                 .expect("un solo subscriber globale per processo di prova");
             capture

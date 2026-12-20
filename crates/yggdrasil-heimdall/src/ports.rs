@@ -6,8 +6,9 @@
 
 use crate::error::StepErrorCode;
 use crate::http::{HttpReply, PreparedRequest};
-use crate::runs::ScriptRecord;
+use crate::runs::{FlowKind, FlowRef, ScriptRecord};
 use futures::future::BoxFuture;
+use mongodb::bson::oid::ObjectId;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::time::Duration;
@@ -65,6 +66,49 @@ pub trait SecretPort: Send + Sync {
     fn resolve<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<SecretValue, ()>>;
 }
 
+/// Da dove parte una corsa di uno script (P8 del piano dei database, §21.2
+/// della spec): entra nel soggetto dell'audit delle scritture. La Fase 6
+/// aggiunge `agent_tool`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScriptOrigin {
+    /// Un attuatore, con il suo nome e l'id dell'esecuzione.
+    Actuator { name: String, run_id: String },
+    /// Un instradamento dinamico, con il suo nome e l'id dell'esecuzione.
+    DynamicRoute { name: String, run_id: String },
+}
+
+impl ScriptOrigin {
+    /// L'origine del flusso `flow` nell'esecuzione `run_id`. Il `match` su
+    /// [`FlowKind`] è completo: un tipo nuovo (Fase 6) è un errore di
+    /// compilazione qui, non un'etichetta sbagliata nell'audit. Un `kind`
+    /// sconosciuto (solo da un documento corrotto) vale `actuator`.
+    ///
+    /// Il nome del flusso può contenere spazi: il soggetto dell'audit si
+    /// legge da destra (`run <id>` è sempre l'ultima coppia).
+    pub fn from_flow(flow: &FlowRef, run_id: &ObjectId) -> ScriptOrigin {
+        let name = flow.name.clone();
+        let run_id = run_id.to_hex();
+        let kind = [FlowKind::Actuator, FlowKind::DynamicRoute]
+            .into_iter()
+            .find(|kind| kind.as_str() == flow.kind);
+        match kind {
+            Some(FlowKind::DynamicRoute) => ScriptOrigin::DynamicRoute { name, run_id },
+            Some(FlowKind::Actuator) | None => ScriptOrigin::Actuator { name, run_id },
+        }
+    }
+
+    /// Il testo dell'audit: `actuator <nome> run <id>`,
+    /// `dynamic_route <nome> run <id>`.
+    pub fn audit_text(&self) -> String {
+        match self {
+            ScriptOrigin::Actuator { name, run_id } => format!("actuator {name} run {run_id}"),
+            ScriptOrigin::DynamicRoute { name, run_id } => {
+                format!("dynamic_route {name} run {run_id}")
+            }
+        }
+    }
+}
+
 /// Una corsa di uno script chiesta dal motore. `Debug` scritto a mano: mai
 /// i valori né i nomi delle variabili (numeri, dati del CRM).
 #[derive(Clone, PartialEq, Eq)]
@@ -76,6 +120,8 @@ pub struct ScriptRun {
     pub outputs: Vec<String>,
     /// Chiavi delle destinazioni che lo script può scegliere.
     pub destinations: Vec<String>,
+    /// Da dove parte la corsa (audit delle scritture sui database).
+    pub origin: ScriptOrigin,
 }
 
 impl fmt::Debug for ScriptRun {
@@ -85,6 +131,7 @@ impl fmt::Debug for ScriptRun {
             .field("vars", &format_args!("<{} variabili>", self.vars.len()))
             .field("outputs", &self.outputs)
             .field("destinations", &self.destinations)
+            .field("origin", &self.origin)
             .finish()
     }
 }
@@ -158,6 +205,7 @@ mod tests {
             exec: vec![],
             logs: vec![],
             error: None,
+            db: vec![],
         }
     }
 
@@ -174,6 +222,10 @@ mod tests {
             vars: vars.clone(),
             outputs: vec!["moroso".into()],
             destinations: vec!["amministrazione".into()],
+            origin: ScriptOrigin::Actuator {
+                name: "a1".into(),
+                run_id: "6760a1b2c3d4e5f607182930".into(),
+            },
         };
         let text = format!("{run:?}");
         assert!(text.contains("6761a1b2c3d4e5f607182931"), "{text}");
@@ -196,5 +248,36 @@ mod tests {
             record: record(),
         };
         assert!(format!("{failure:?}").contains("Sandbox"));
+    }
+
+    #[test]
+    fn script_origin_audit_text() {
+        let run_id = ObjectId::parse_str("6760a1b2c3d4e5f607182930").unwrap();
+        let mut flow = FlowRef {
+            kind: FlowKind::Actuator.as_str().into(),
+            id: ObjectId::new(),
+            number: "600".into(),
+            name: "a1".into(),
+        };
+        let origin = ScriptOrigin::from_flow(&flow, &run_id);
+        assert_eq!(
+            origin,
+            ScriptOrigin::Actuator {
+                name: "a1".into(),
+                run_id: "6760a1b2c3d4e5f607182930".into(),
+            }
+        );
+        assert_eq!(
+            origin.audit_text(),
+            "actuator a1 run 6760a1b2c3d4e5f607182930"
+        );
+        flow.kind = FlowKind::DynamicRoute.as_str().into();
+        flow.name = "r1".into();
+        let origin = ScriptOrigin::from_flow(&flow, &run_id);
+        assert!(matches!(origin, ScriptOrigin::DynamicRoute { .. }));
+        assert_eq!(
+            origin.audit_text(),
+            "dynamic_route r1 run 6760a1b2c3d4e5f607182930"
+        );
     }
 }

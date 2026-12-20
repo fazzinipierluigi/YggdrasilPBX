@@ -16,6 +16,16 @@
 //! con il limitatore pieno si salva con `not_checked`. Nessuna di queste
 //! vie esegue il codice: `check` compila soltanto.
 //!
+//! Database (pezzo 6, spec `2026-12-19-phase5-db-design.md` §13): i
+//! permessi `databases` come le credenziali (`Vault: Scrittura` per
+//! cambiarli o per togliere da `network` un host che citano); al
+//! salvataggio la stringa di connessione si risolve dal portafoglio (in
+//! `Zeroizing`, mai nel log) e ogni suo host con la sua porta deve stare
+//! fra gli `hosts` del permesso e in `network` con lo schema del motore. Un
+//! loopback o un link-local in `network` con lo schema di un database si
+//! salva solo se la lista della piattaforma lo ammette per il tenant con
+//! quella porta (§13.1).
+//!
 //! Python (pezzo 5, spec `2026-12-19-phase5-python-design.md` §14, §22): la
 //! verifica usa il linguaggio dello script; il linguaggio si sceglie alla
 //! creazione e non si cambia (`PATCH` con `language` è 422 col messaggio
@@ -32,9 +42,12 @@ use yggdrasil_heimdall::error::StepIssue;
 use yggdrasil_heimdall::exec_approvals as approvals_store;
 use yggdrasil_heimdall::exec_rules::{request_sha256, validate_requests};
 use yggdrasil_heimdall::limits::{
-    DEFAULT_SCRIPT_TIMEOUT_S, MAX_CREDENTIAL_HOSTS, MAX_SCRIPT_CODE_BYTES,
-    MAX_SCRIPT_CREDENTIAL_GRANTS, MAX_SCRIPT_DESTINATIONS, MAX_SCRIPT_EXEC_GRANTS,
-    MAX_SCRIPT_HTTP_REQUESTS, MAX_SCRIPT_LOG_CHARS, MAX_SCRIPT_LOG_LINES,
+    DB_CONNECT_TIMEOUT_S, DEFAULT_DB_ROWS, DEFAULT_DB_TIMEOUT_MS, DEFAULT_SCRIPT_TIMEOUT_S,
+    MAX_CREDENTIAL_HOSTS, MAX_DB_BATCH, MAX_DB_DOC_BYTES, MAX_DB_GRANT_HOSTS, MAX_DB_INSERT_DOCS,
+    MAX_DB_PARAMS, MAX_DB_PARAMS_BYTES, MAX_DB_RESPONSE_BYTES, MAX_DB_ROWS, MAX_DB_RUN_BYTES,
+    MAX_DB_SQL_BYTES, MAX_DB_WIRE_BYTES, MAX_SCRIPT_CODE_BYTES, MAX_SCRIPT_CREDENTIAL_GRANTS,
+    MAX_SCRIPT_DB_CONNECTS, MAX_SCRIPT_DB_GRANTS, MAX_SCRIPT_DB_OPS, MAX_SCRIPT_DESTINATIONS,
+    MAX_SCRIPT_EXEC_GRANTS, MAX_SCRIPT_HTTP_REQUESTS, MAX_SCRIPT_LOG_CHARS, MAX_SCRIPT_LOG_LINES,
     MAX_SCRIPT_NETWORK_GRANTS, MAX_SCRIPT_OUTPUTS, MAX_SCRIPT_PROCESSES_PER_TENANT,
     MAX_SCRIPT_PROCESSES_PLATFORM, MAX_SCRIPT_REQUEST_BODY, MAX_SCRIPT_RESPONSE_BODY,
     MAX_SCRIPT_RESULT_BYTES, MAX_SCRIPTS_PER_TENANT, PYTHON_MODULES, PYTHON_VERSION,
@@ -54,15 +67,16 @@ use super::page::{Page, PageRequest};
 use super::users::{record_audit, with_admin_lock};
 use super::{ServiceError, audit, vault};
 use crate::scripts::child_language;
+use crate::scripts::db::{ScriptDbNetwork, uri};
 use crate::scripts::sandbox::child_limits;
 use crate::tenant::{AppState, TenantContext};
 use crate::webhooks::net::{AddressClass, classify};
 use yggdrasil_ui::scripts::{language_code, language_of};
 
 pub use yggdrasil_wire::scripts::{
-    ApprovalStatus, ArgRule, CredentialGrant, CredentialMode, ExecGrant, ExecGrantView,
-    GrantStatus, Language, NetworkGrant, SandboxView, Scheme, ScriptDetail, ScriptInput,
-    ScriptLimitsView, ScriptPatchInput, ScriptSummary,
+    ApprovalStatus, ArgRule, CredentialGrant, CredentialMode, DatabaseGrant, DbEngine, ExecGrant,
+    ExecGrantView, GrantStatus, Language, NetworkGrant, SandboxView, Scheme, ScriptDbLimitsView,
+    ScriptDetail, ScriptInput, ScriptLimitsView, ScriptPatchInput, ScriptSummary,
 };
 
 /// Il tipo dei riferimenti a un segreto che vengono da uno script (vault,
@@ -74,6 +88,10 @@ pub const PROBLEM_SANDBOX_UNAVAILABLE: &str = "sandbox_unavailable";
 pub const PROBLEM_NOT_CHECKED: &str = "not_checked";
 pub const PROBLEM_SECRET_MISSING: &str = "secret_missing";
 pub const PROBLEM_HOST_WITHOUT_NETWORK: &str = "host_without_network";
+/// Segnalazioni dei permessi di database (§13.5 della spec dei database).
+pub const PROBLEM_DB_SECRET_MISSING: &str = "db_secret_missing";
+pub const PROBLEM_DB_SECRET_INVALID: &str = "db_secret_invalid";
+pub const PROBLEM_DB_HOST_NOT_GRANTED: &str = "db_host_not_granted";
 
 /// Voci per pagina: massimo.
 const MAX_PAGE: u32 = 200;
@@ -98,14 +116,19 @@ const SANDBOX_BROKEN: &str = "La verifica del codice non è riuscita: l'isolamen
 non ha risposto come previsto.";
 const LANGUAGE_IMMUTABLE: &str = "Il linguaggio di uno script non si cambia: crea un nuovo script";
 const LANGUAGE_INVALID: &str = "Linguaggio non valido: «javascript» o «python».";
+/// Il 422 di un host della stringa fuori dal permesso: senza dire quale
+/// (l'host fa parte del valore del segreto, Ruling 8).
+const DB_HOST_NOT_GRANTED: &str =
+    "un host della stringa di connessione non è fra gli host del permesso";
 
 // ---------------------------------------------------------------------------
 // Forma del corpo (serde): i 422 dedicati
 // ---------------------------------------------------------------------------
 
 /// Campi della risorsa, per attribuire un errore di forma al suo campo.
-const FIELDS: [&str; 7] = [
+const FIELDS: [&str; 8] = [
     "credentials",
+    "databases",
     "network",
     "exec",
     "description",
@@ -265,6 +288,12 @@ fn host_issue(host: &str) -> Option<&'static str> {
     if host.is_empty() {
         return Some("host vuoto");
     }
+    // `127.1`, `2130706433`, `0x7f.0.0.1`: il risolutore li leggerebbe come
+    // IPv4, il controllo come nomi (stessa regola delle stringhe di
+    // connessione).
+    if uri::numeric_host(host) {
+        return Some("indirizzo IPv4 in forma abbreviata o numerica: scrivilo come a.b.c.d");
+    }
     if !valid_dns_name(host) {
         return Some(
             "host non valido: un nome DNS in minuscolo senza punto finale, o un indirizzo IP",
@@ -274,22 +303,70 @@ fn host_issue(host: &str) -> Option<&'static str> {
 }
 
 fn effective_port(grant: &NetworkGrant) -> u16 {
-    grant.port.unwrap_or(match grant.scheme {
-        Scheme::Https => 443,
-        Scheme::Http => 80,
-    })
+    grant.port.unwrap_or(grant.scheme.default_port())
 }
 
-fn network_rows(network: &[NetworkGrant]) -> Vec<StepIssue> {
+/// Loopback (`127.0.0.0/8`, `::1`) o link-local (`169.254.0.0/16`,
+/// `fe80::/10`), anche dentro un IPv6 mappato: le sole classi vietate che
+/// la lista dei database della piattaforma può aprire (§11.2).
+fn loopback_or_link_local(ip: IpAddr) -> bool {
+    match yggdrasil_telephony::security::canonical_ip(ip) {
+        IpAddr::V4(v4) => v4.is_loopback() || v4.is_link_local(),
+        IpAddr::V6(v6) => v6.is_loopback() || (v6.segments()[0] & 0xffc0) == 0xfe80,
+    }
+}
+
+/// Indirizzi non pubblici ammessi dalla piattaforma per i database degli
+/// script, visti dal tenant che salva (§13.1, §14).
+pub struct DbAdmissions<'a> {
+    pub networks: &'a [ScriptDbNetwork],
+    pub tenant: &'a str,
+    /// Permessi di rete già salvati che restano ammessi senza rileggere la
+    /// lista: in una modifica che non tocca `network` né `databases` (il
+    /// solo codice, il nome, la descrizione), così una voce tolta dalla
+    /// lista non blocca il salvataggio. La barriera vera è l'ammissione a
+    /// tempo di esecuzione. Vuoto alla creazione e quando cambiano.
+    pub saved: &'a [NetworkGrant],
+}
+
+impl DbAdmissions<'_> {
+    /// Una voce della lista ammette `ip` con `port` per il tenant.
+    fn admits(&self, ip: IpAddr, port: u16) -> bool {
+        let ip = yggdrasil_telephony::security::canonical_ip(ip);
+        self.networks.iter().any(|entry| {
+            entry.network.contains(ip)
+                && entry.ports.contains(&port)
+                && entry
+                    .tenants
+                    .as_ref()
+                    .is_none_or(|tenants| tenants.iter().any(|slug| slug == self.tenant))
+        })
+    }
+
+    /// Un permesso di rete con lo schema di un database verso un IP
+    /// letterale di loopback o link-local che la lista ammette con la sua
+    /// porta.
+    fn opens(&self, grant: &NetworkGrant) -> bool {
+        grant.scheme.is_database()
+            && grant.host.parse::<IpAddr>().is_ok_and(|ip| {
+                loopback_or_link_local(ip)
+                    && (self.saved.contains(grant) || self.admits(ip, effective_port(grant)))
+            })
+    }
+}
+
+fn network_rows(network: &[NetworkGrant], admissions: &DbAdmissions<'_>) -> Vec<StepIssue> {
     let mut rows = Vec::new();
     let mut seen = HashSet::new();
     for (index, grant) in network.iter().enumerate() {
-        if let Some(message) = host_issue(&grant.host) {
-            rows.push(row(format!("network.{index}.host"), message));
-            continue;
-        }
         if grant.port == Some(0) {
             rows.push(row(format!("network.{index}.port"), "porta non valida"));
+            continue;
+        }
+        if let Some(message) = host_issue(&grant.host)
+            && !admissions.opens(grant)
+        {
+            rows.push(row(format!("network.{index}.host"), message));
             continue;
         }
         if !seen.insert((grant.scheme, grant.host.clone(), effective_port(grant))) {
@@ -370,9 +447,64 @@ fn credential_rows(credentials: &[CredentialGrant], network: &[NetworkGrant]) ->
     rows
 }
 
+/// Le righe della forma dei permessi di database (senza leggere il
+/// portafoglio): nome unico, 1-10 host, ognuno presente in `network` con lo
+/// schema di un database (quello del motore lo controlla
+/// [`database_secret_rows`], che legge la stringa).
+fn database_rows(databases: &[DatabaseGrant], network: &[NetworkGrant]) -> Vec<StepIssue> {
+    let mut rows = Vec::new();
+    let mut names = HashSet::new();
+    for (index, grant) in databases.iter().enumerate() {
+        let base = format!("databases.{index}");
+        if !valid_identifier(&grant.name) {
+            rows.push(row(
+                format!("{base}.name"),
+                "nome non valido: da 1 a 64 caratteri fra lettere ASCII, cifre e «_»",
+            ));
+        } else if !names.insert(grant.name.as_str()) {
+            rows.push(row(format!("{base}.name"), "nome ripetuto"));
+        }
+        if grant.hosts.is_empty() {
+            rows.push(row(format!("{base}.hosts"), "almeno un host"));
+        } else if grant.hosts.len() > MAX_DB_GRANT_HOSTS {
+            rows.push(row(
+                format!("{base}.hosts"),
+                &format!("al più {MAX_DB_GRANT_HOSTS} host"),
+            ));
+        }
+        let mut seen = HashSet::new();
+        for (position, host) in grant.hosts.iter().enumerate() {
+            let path = format!("{base}.hosts.{position}");
+            let granted = network
+                .iter()
+                .any(|rule| rule.scheme.is_database() && same_host(&rule.host, host));
+            if !granted {
+                rows.push(row(
+                    path,
+                    "host non presente fra i permessi di rete con lo schema di un database",
+                ));
+            } else if !seen.insert(host.as_str()) {
+                rows.push(row(path, "host ripetuto"));
+            }
+        }
+    }
+    rows
+}
+
+fn databases_invalid(rows: Vec<StepIssue>) -> Result<(), ServiceError> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    Err(ServiceError::FieldRows {
+        field: "databases",
+        message: "Alcuni permessi di database non sono validi.".to_string(),
+        rows,
+    })
+}
+
 /// I campi di uno script prima di ogni lettura del database: 422 sul
 /// primo campo sbagliato, con le righe per le liste.
-fn validate_draft(draft: &ScriptDraft) -> Result<(), ServiceError> {
+fn validate_draft(draft: &ScriptDraft, admissions: &DbAdmissions<'_>) -> Result<(), ServiceError> {
     validate_name(&draft.name)?;
     if draft.description.chars().count() > MAX_DESCRIPTION_CHARS {
         return Err(ServiceError::invalid(
@@ -398,7 +530,7 @@ fn validate_draft(draft: &ScriptDraft) -> Result<(), ServiceError> {
             format!("Al più {MAX_SCRIPT_NETWORK_GRANTS} permessi di rete."),
         ));
     }
-    let rows = network_rows(&draft.network);
+    let rows = network_rows(&draft.network, admissions);
     if !rows.is_empty() {
         return Err(ServiceError::FieldRows {
             field: "network",
@@ -412,7 +544,14 @@ fn validate_draft(draft: &ScriptDraft) -> Result<(), ServiceError> {
             format!("Al più {MAX_SCRIPT_CREDENTIAL_GRANTS} permessi di credenziale."),
         ));
     }
-    credentials_invalid(credential_rows(&draft.credentials, &draft.network))
+    credentials_invalid(credential_rows(&draft.credentials, &draft.network))?;
+    if draft.databases.len() > MAX_SCRIPT_DB_GRANTS {
+        return Err(ServiceError::invalid(
+            "databases",
+            format!("Al più {MAX_SCRIPT_DB_GRANTS} permessi di database."),
+        ));
+    }
+    databases_invalid(database_rows(&draft.databases, &draft.network))
 }
 
 fn credentials_invalid(rows: Vec<StepIssue>) -> Result<(), ServiceError> {
@@ -474,6 +613,147 @@ async fn secret_rows(
         }
     }
     Ok(rows)
+}
+
+/// Esito della lettura della stringa di un permesso di database.
+enum DbSecret {
+    /// Il segreto non c'è o non si decifra con la chiave corrente.
+    Missing,
+    /// Il segreto non è di tipo `database`.
+    WrongKind,
+    /// La stringa non è valida (§12.2): il motivo, senza il valore.
+    Invalid(uri::UriError),
+    Valid(uri::DbUri),
+}
+
+/// La stringa di connessione del segreto, letta e scartata dal chiamante
+/// (valore in `Zeroizing`, mai nel log). Senza chiave maestra: 503.
+async fn read_db_secret(
+    state: &AppState,
+    tenant: &TenantContext,
+    secret_id: &str,
+) -> Result<DbSecret, ServiceError> {
+    let resolved = state
+        .vault
+        .resolve(&tenant.db, tenant.slug.as_str(), secret_id)
+        .await;
+    let secret = match resolved {
+        Ok(secret) => secret,
+        Err(
+            yggdrasil_vault::VaultError::KeyMissing | yggdrasil_vault::VaultError::KeyFileInvalid,
+        ) => {
+            return Err(ServiceError::VaultUnavailable);
+        }
+        Err(yggdrasil_vault::VaultError::Db(error)) => {
+            tracing::debug!("script: segreto di database non letto: {error}");
+            return Err(ServiceError::Internal);
+        }
+        Err(_) => return Ok(DbSecret::Missing),
+    };
+    if secret.kind != SecretKind::Database {
+        return Ok(DbSecret::WrongKind);
+    }
+    Ok(match uri::parse(&secret.value) {
+        Ok(parsed) => DbSecret::Valid(parsed),
+        Err(error) => DbSecret::Invalid(error),
+    })
+}
+
+/// Due host uguali: lo stesso IP (in qualunque forma testuale) o lo stesso
+/// nome.
+fn same_host(a: &str, b: &str) -> bool {
+    match (a.parse::<IpAddr>(), b.parse::<IpAddr>()) {
+        (Ok(x), Ok(y)) => {
+            yggdrasil_telephony::security::canonical_ip(x)
+                == yggdrasil_telephony::security::canonical_ip(y)
+        }
+        _ => a == b,
+    }
+}
+
+/// Ogni host della stringa, con la sua porta, sta fra gli `hosts` del
+/// permesso e in `network` con lo schema del motore; e ogni host del
+/// permesso ha in `network` lo schema del motore.
+pub(crate) fn db_hosts_covered(
+    grant: &DatabaseGrant,
+    parsed: &uri::DbUri,
+    network: &[NetworkGrant],
+) -> bool {
+    let scheme = parsed.engine.scheme();
+    let in_network = |host: &str, port: Option<u16>| {
+        network.iter().any(|rule| {
+            rule.scheme == scheme
+                && same_host(&rule.host, host)
+                && port.is_none_or(|port| effective_port(rule) == port)
+        })
+    };
+    let uri_hosts = parsed.hosts.iter().all(|(host, port)| {
+        grant.hosts.iter().any(|granted| same_host(granted, host)) && in_network(host, Some(*port))
+    });
+    uri_hosts && grant.hosts.iter().all(|host| in_network(host, None))
+}
+
+/// Ogni `secret_id` dei permessi di database esiste, è di tipo `database`,
+/// ha una stringa valida e i suoi host sono coperti (§13.4). Le righe non
+/// ripetono mai il valore né un suo host.
+async fn database_secret_rows(
+    state: &AppState,
+    tenant: &TenantContext,
+    databases: &[DatabaseGrant],
+    network: &[NetworkGrant],
+) -> Result<Vec<StepIssue>, ServiceError> {
+    let mut rows = Vec::new();
+    for (index, grant) in databases.iter().enumerate() {
+        let path = format!("databases.{index}.secret_id");
+        match read_db_secret(state, tenant, &grant.secret_id).await? {
+            DbSecret::Missing => rows.push(row(path, "la credenziale non esiste")),
+            DbSecret::WrongKind => rows.push(row(
+                path,
+                "un permesso di database richiede una credenziale di tipo «database»",
+            )),
+            DbSecret::Invalid(error) => rows.push(StepIssue {
+                path,
+                message: format!(
+                    "la stringa di connessione non è valida: {}",
+                    error.message()
+                ),
+            }),
+            DbSecret::Valid(parsed) => {
+                if !db_hosts_covered(grant, &parsed, network) {
+                    rows.push(row(format!("databases.{index}.hosts"), DB_HOST_NOT_GRANTED));
+                }
+            }
+        }
+    }
+    Ok(rows)
+}
+
+/// I permessi di database di uno script (§13.2, §13.4): forma e limiti,
+/// poi il portafoglio (segreto `database` con stringa valida, ogni host
+/// coperto). 422 `field: "databases"` con le righe `databases.N.…`.
+pub async fn validate_databases(
+    state: &AppState,
+    tenant: &TenantContext,
+    databases: &[DatabaseGrant],
+    network: &[NetworkGrant],
+) -> Result<(), ServiceError> {
+    if databases.len() > MAX_SCRIPT_DB_GRANTS {
+        return Err(ServiceError::invalid(
+            "databases",
+            format!("Al più {MAX_SCRIPT_DB_GRANTS} permessi di database."),
+        ));
+    }
+    databases_invalid(database_rows(databases, network))?;
+    databases_invalid(database_secret_rows(state, tenant, databases, network).await?)
+}
+
+/// La lista dei database della piattaforma vista dal tenant (presa una
+/// volta per salvataggio).
+fn db_networks(state: &AppState) -> std::sync::Arc<Vec<ScriptDbNetwork>> {
+    match state.scripts.db_networks.read() {
+        Ok(list) => list.clone(),
+        Err(poisoned) => poisoned.into_inner().clone(),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -568,6 +848,7 @@ async fn check_dialogue(child: &mut ScriptChild, language: Language, code: &str)
         destinations: Vec::new(),
         http_grants: Vec::new(),
         exec_grants: Vec::new(),
+        db_grants: Vec::new(),
         exec: None,
     });
     if child.send(&init).await.is_err() {
@@ -689,8 +970,51 @@ fn limits_view() -> ScriptLimitsView {
         max_processes_per_tenant: n(MAX_SCRIPT_PROCESSES_PER_TENANT),
         python_modules: PYTHON_MODULES.iter().map(|m| (*m).to_owned()).collect(),
         python_version: PYTHON_VERSION.to_owned(),
+        db: db_limits_view(),
     }
 }
+
+/// Limiti, motori e regole di TLS dei database degli script (§19, §11.2,
+/// §12.3 della spec dei database).
+fn db_limits_view() -> ScriptDbLimitsView {
+    let n = |value: usize| u32::try_from(value).unwrap_or(u32::MAX);
+    let n64 = |value: u64| u32::try_from(value).unwrap_or(u32::MAX);
+    ScriptDbLimitsView {
+        max_grants: n(MAX_SCRIPT_DB_GRANTS),
+        max_grant_hosts: n(MAX_DB_GRANT_HOSTS),
+        max_ops: n(MAX_SCRIPT_DB_OPS),
+        max_connects: n(MAX_SCRIPT_DB_CONNECTS),
+        default_rows: n(DEFAULT_DB_ROWS),
+        max_rows: n(MAX_DB_ROWS),
+        max_response_bytes: n(MAX_DB_RESPONSE_BYTES),
+        max_run_bytes: n(MAX_DB_RUN_BYTES),
+        max_wire_bytes: n(MAX_DB_WIRE_BYTES),
+        max_sql_bytes: n(MAX_DB_SQL_BYTES),
+        max_params: n(MAX_DB_PARAMS),
+        max_params_bytes: n(MAX_DB_PARAMS_BYTES),
+        max_batch: n(MAX_DB_BATCH),
+        max_insert_docs: n(MAX_DB_INSERT_DOCS),
+        max_doc_bytes: n(MAX_DB_DOC_BYTES),
+        default_timeout_ms: n64(DEFAULT_DB_TIMEOUT_MS),
+        connect_timeout_s: n64(DB_CONNECT_TIMEOUT_S),
+        engines: DbEngine::ALL.to_vec(),
+        tls_rules: DB_TLS_RULES.iter().map(|rule| (*rule).to_owned()).collect(),
+    }
+}
+
+/// Regole di rete e di TLS dei database degli script, come le mostra
+/// `GET /api/v1/scripts/sandbox` (§11.2, §11.5, §12.3 della spec dei
+/// database).
+const DB_TLS_RULES: &[&str] = &[
+    "Verso un indirizzo pubblico: TLS con verifica di certificato e nome, sempre; \
+     una stringa che chiede meno riceve «insecure» prima di mandare un byte.",
+    "Verso un indirizzo interno o locale ammesso: vale la stringa di connessione \
+     (anche senza TLS o con certificato autofirmato).",
+    "Indirizzi interni: solo nelle reti aperte al tenant per i webhook o nella lista \
+     dei database della piattaforma, con la porta.",
+    "Loopback e link-local: solo nella lista dei database della piattaforma, con la porta.",
+    "Il MongoDB del centralino non è mai raggiungibile dagli script.",
+];
 
 /// Stato dell'isolamento (esito dell'ultima sonda) e limiti (§22).
 pub fn sandbox(state: &AppState) -> SandboxView {
@@ -724,6 +1048,7 @@ fn summary_of(
         network_count: count(script.network.len()),
         credential_count: count(script.credentials.len()),
         exec_count: count(script.exec.len()),
+        database_count: count(script.databases.len()),
         exec_status,
         used_by_count,
         updated_at: timestamp(script.updated_at),
@@ -767,6 +1092,23 @@ async fn problems_of(
             .any(|host| !hosts.contains(host.as_str()))
         {
             problems.push(format!("{PROBLEM_HOST_WITHOUT_NETWORK}:{}", grant.name));
+        }
+    }
+    // Permessi di database (§13.5): la stringa si rilegge a ogni dettaglio,
+    // così una sostituzione del valore dopo il salvataggio si vede qui. Senza
+    // chiave maestra il segreto non si legge: «missing», come le credenziali.
+    for grant in &script.databases {
+        let problem = match read_db_secret(state, tenant, &grant.secret_id).await {
+            Ok(DbSecret::Missing) | Err(ServiceError::VaultUnavailable) => {
+                Some(PROBLEM_DB_SECRET_MISSING)
+            }
+            Ok(DbSecret::WrongKind | DbSecret::Invalid(_)) => Some(PROBLEM_DB_SECRET_INVALID),
+            Ok(DbSecret::Valid(parsed)) => (!db_hosts_covered(grant, &parsed, &script.network))
+                .then_some(PROBLEM_DB_HOST_NOT_GRANTED),
+            Err(error) => return Err(error),
+        };
+        if let Some(problem) = problem {
+            problems.push(format!("{problem}:{}", grant.name));
         }
     }
     Ok(problems)
@@ -923,6 +1265,7 @@ async fn detail_of(
         network: script.network,
         credentials: script.credentials,
         exec,
+        databases: script.databases,
         used_by,
         problems,
         created_at: timestamp(script.created_at),
@@ -1081,7 +1424,7 @@ pub async fn create(
     input: ScriptInput,
     may_use_secrets: bool,
 ) -> Result<ScriptDetail, ServiceError> {
-    if !input.credentials.is_empty() && !may_use_secrets {
+    if (!input.credentials.is_empty() || !input.databases.is_empty()) && !may_use_secrets {
         return Err(ServiceError::Forbidden);
     }
     let mut draft = ScriptDraft {
@@ -1092,9 +1435,16 @@ pub async fn create(
         network: input.network,
         credentials: input.credentials,
         exec: input.exec,
+        databases: input.databases,
         unchecked: false,
     };
-    validate_draft(&draft)?;
+    let networks = db_networks(state);
+    let admissions = DbAdmissions {
+        networks: &networks,
+        tenant: tenant.slug.as_str(),
+        saved: &[],
+    };
+    validate_draft(&draft, &admissions)?;
     draft.unchecked = check_for_save(state, tenant, draft.language, &draft.code).await?;
     let by = actor.audit_name();
     // La sincronizzazione delle richieste sta nello stesso lock del
@@ -1103,6 +1453,7 @@ pub async fn create(
     let (created, synced) = with_admin_lock(&tenant.db, async {
         ensure_name_free(tenant, &draft.name, None).await?;
         credentials_invalid(secret_rows(tenant, &draft.credentials).await?)?;
+        validate_databases(state, tenant, &draft.databases, &draft.network).await?;
         let created = store::create_script(&tenant.db, &draft, &by)
             .await
             .map_err(store_error)?;
@@ -1144,14 +1495,21 @@ fn changed_fields(before: &Script, after: &Script) -> Vec<String> {
     if before.exec != after.exec {
         changed.push("exec".to_string());
     }
+    if before.databases != after.databases {
+        changed.push("databases".to_string());
+    }
     changed
 }
 
-/// La modifica chiede `Vault: Scrittura` (Ruling P8): `credentials` diverse
-/// (confronto per valore della lista intera), oppure un permesso di
-/// `network` cambiato, aggiunto o tolto su un host che una credenziale cita.
+/// La modifica chiede `Vault: Scrittura` (Ruling P8): `credentials` o
+/// `databases` diverse (confronto per valore della lista intera), oppure un
+/// permesso di `network` cambiato, aggiunto o tolto su un host che una
+/// credenziale o un permesso di database cita (§13.3 della spec dei
+/// database).
 fn needs_vault_write(before: &Script, after: &ScriptDraft) -> bool {
-    if after.credentials != before.credentials {
+    // Permessi di database come le credenziali (§13.3 della spec dei
+    // database).
+    if after.credentials != before.credentials || after.databases != before.databases {
         return true;
     }
     // Sugli host citati da una credenziale conta la terna (schema, host,
@@ -1161,6 +1519,12 @@ fn needs_vault_write(before: &Script, after: &ScriptDraft) -> bool {
         .credentials
         .iter()
         .flat_map(|grant| grant.hosts.iter().map(String::as_str))
+        .chain(
+            before
+                .databases
+                .iter()
+                .flat_map(|grant| grant.hosts.iter().map(String::as_str)),
+        )
         .collect();
     let rules = |network: &'_ [NetworkGrant]| -> HashSet<(Scheme, String, u16)> {
         network
@@ -1197,23 +1561,41 @@ pub async fn update(
             .credentials
             .unwrap_or_else(|| before.credentials.clone()),
         exec: patch.exec.unwrap_or_else(|| before.exec.clone()),
+        databases: patch.databases.unwrap_or_else(|| before.databases.clone()),
         unchecked: before.unchecked,
     };
     if !may_use_secrets && needs_vault_write(&before, &draft) {
         return Err(ServiceError::Forbidden);
     }
-    validate_draft(&draft)?;
+    let networks = db_networks(state);
+    // La lista della piattaforma si rilegge solo se cambiano `network` o
+    // `databases`.
+    let untouched = draft.network == before.network && draft.databases == before.databases;
+    let admissions = DbAdmissions {
+        networks: &networks,
+        tenant: tenant.slug.as_str(),
+        saved: if untouched { &before.network } else { &[] },
+    };
+    validate_draft(&draft, &admissions)?;
     if draft.code != before.code {
         draft.unchecked = check_for_save(state, tenant, draft.language, &draft.code).await?;
     }
     let by = actor.audit_name();
     let credentials_changed = draft.credentials != before.credentials;
+    // La stringa si rilegge se cambiano i permessi di database o la rete:
+    // il solo codice (o il nome, la descrizione) non la tocca, anche se il
+    // valore del segreto nel frattempo non è più coperto (lo dice
+    // `problems`).
+    let databases_touched = draft.databases != before.databases || draft.network != before.network;
     let (after, synced) = with_admin_lock(&tenant.db, async {
         if draft.name != before.name {
             ensure_name_free(tenant, &draft.name, Some(&before.id)).await?;
         }
         if credentials_changed {
             credentials_invalid(secret_rows(tenant, &draft.credentials).await?)?;
+        }
+        if databases_touched {
+            validate_databases(state, tenant, &draft.databases, &draft.network).await?;
         }
         let after = update_script_from(&tenant.db, &before, &draft, &by)
             .await
@@ -1314,6 +1696,11 @@ mod tests {
             "a..b",
             "[::1]",
             "crm.example.com:443",
+            // Forme numeriche che `inet_aton` leggerebbe come IPv4.
+            "127.1",
+            "2130706433",
+            "0x7f.0.0.1",
+            "0177.0.0.1",
         ] {
             assert!(host_issue(bad).is_some(), "{bad}");
         }
@@ -1366,6 +1753,7 @@ mod tests {
             network: vec![grant("a.example"), grant("b.example")],
             credentials: vec![credential.clone()],
             exec: vec![],
+            databases: vec![],
             unchecked: false,
             created_at: mongodb::bson::DateTime::now(),
             updated_at: mongodb::bson::DateTime::now(),
@@ -1379,6 +1767,7 @@ mod tests {
             network,
             credentials,
             exec: vec![],
+            databases: vec![],
             unchecked: false,
         };
         let same = draft(before.network.clone(), vec![credential.clone()]);
@@ -1395,5 +1784,14 @@ mod tests {
             &before,
             &draft(before.network.clone(), vec![])
         ));
+        // Un permesso di database cambiato chiede `Vault: Scrittura` come le
+        // credenziali (§13.3 della spec dei database).
+        let mut with_db = same.clone();
+        with_db.databases = vec![DatabaseGrant {
+            name: "anagrafe".into(),
+            secret_id: "s".into(),
+            hosts: vec!["a.example".into()],
+        }];
+        assert!(needs_vault_write(&before, &with_db));
     }
 }

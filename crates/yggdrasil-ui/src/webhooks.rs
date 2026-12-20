@@ -6,6 +6,7 @@
 //! qui: [`url_display`] mostra solo origine e percorso accorciato.
 
 use crate::server::{ManageError, WebhookNetworkRow};
+use yggdrasil_wire::security::ScriptDbNetworkRow;
 
 // ------------------------------------------------------------ titoli ----
 
@@ -124,6 +125,44 @@ pub const NO_NETWORKS: &str = "Nessuna rete aperta";
 pub const NO_NETWORKS_HINT: &str = "Solo gli indirizzi pubblici sono raggiungibili dai webhook.";
 pub const NO_TENANTS_CHOSEN: &str = "Scegli almeno un tenant, o «Tutti i tenant».";
 
+// Database degli script (Fase 5, pezzo 6, spec dei database §14, §26, P12):
+// la scheda della sicurezza della piattaforma accanto alle reti dei webhook.
+pub const DB_NETWORKS_TAB: &str = "Database degli script";
+pub const DB_NETWORKS_TITLE: &str = "Indirizzi non pubblici dei database degli script";
+pub const DB_NETWORKS_DESCRIPTION: &str = "Di norma uno script raggiunge un database solo su un indirizzo pubblico, con TLS. Qui si ammettono reti interne, il loopback o il link-local, solo sulle porte indicate, per tutti i tenant o per alcuni. Le reti aperte ai webhook valgono già anche per i database; il MongoDB del centralino non si ammette mai.";
+pub const COL_PORTS: &str = "Porte";
+pub const FIELD_DB_NETWORK: &str = "Rete";
+pub const FIELD_DB_NETWORK_HINT: &str = "Una rete in notazione CIDR tutta interna, tutta nel loopback o tutta nel link-local, per esempio 10.20.0.0/24 o 127.0.0.1/32.";
+pub const FIELD_DB_PORTS: &str = "Porte";
+pub const FIELD_DB_PORTS_HINT: &str = "Da 1 a 10 porte separate da virgola, per esempio 5432, 1433. Sono obbligatorie: una rete locale senza porta aprirebbe anche i servizi del centralino.";
+pub const ADD_DB_NETWORK: &str = "Ammetti";
+pub const NO_DB_NETWORKS: &str = "Nessun indirizzo non pubblico ammesso";
+pub const NO_DB_NETWORKS_HINT: &str =
+    "Gli script raggiungono i database pubblici e quelli nelle reti aperte ai webhook.";
+pub const DB_NETWORKS_SAVED: &str =
+    "Indirizzi dei database salvati: valgono dalla connessione successiva";
+pub const DB_NETWORK_CONFIRM_DESCRIPTION: &str = "Gli script dei tenant scelti potranno collegarsi a un database a questi indirizzi e porte, anche in chiaro, dalla connessione successiva.";
+pub const REMOVE_DB_NETWORK_DESCRIPTION: &str = "Gli script che usano un database a questi indirizzi falliranno dalla connessione successiva con «blocked».";
+
+/// Le porte di una voce, separate da virgola.
+pub fn ports_label(ports: &[u16]) -> String {
+    ports
+        .iter()
+        .map(u16::to_string)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// La domanda della conferma prima di ammettere una voce: rete e porte.
+pub fn db_network_confirm_title(network: &str, ports: &[u16]) -> String {
+    format!("Ammettere {network} sulle porte {}?", ports_label(ports))
+}
+
+/// La domanda della conferma prima di togliere una voce: rete e porte.
+pub fn db_network_remove_title(network: &str, ports: &[u16]) -> String {
+    format!("Togliere {network} sulle porte {}?", ports_label(ports))
+}
+
 // ------------------------------------------------------------ errori ----
 //
 // Un messaggio per ogni rifiuto dei servizi dei webhook: tutti in
@@ -145,6 +184,19 @@ pub const NETWORK_PUBLIC_TEMPLATE: &str =
 pub const NETWORK_DUPLICATE_TEMPLATE: &str = "La rete {} è ripetuta nell'elenco";
 pub const NETWORK_TENANT_TEMPLATE: &str = "La rete {} nomina un tenant che non esiste";
 pub const NETWORKS_LIMIT: &str = "Al più 50 reti aperte ai webhook";
+// Lista della piattaforma per i database degli script (Fase 5, pezzo 6,
+// spec dei database §14): accanto alle reti dei webhook, con le porte.
+pub const DB_NETWORKS_INVALID: &str = "Indirizzi dei database non validi: ogni voce è una rete tutta interna, tutta nel loopback o tutta nel link-local, con da 1 a 10 porte, tenant esistenti, senza doppioni, al più 50 voci";
+/// Modelli con la rete (`{}`) per gli errori della lista dei database.
+pub const DB_NETWORK_CLASS_TEMPLATE: &str = "La rete {} non si ammette per i database: deve stare tutta fra le reti interne, tutta nel loopback o tutta nel link-local";
+pub const DB_NETWORK_PORTS_TEMPLATE: &str =
+    "La rete {} vuole da 1 a 10 porte, ognuna fra 1 e 65535";
+pub const DB_NETWORK_OWN_MONGO_TEMPLATE: &str =
+    "La rete {} comprende il MongoDB del centralino: scegli un'altra porta o un'altra rete";
+pub const DB_NETWORK_DUPLICATE_TEMPLATE: &str =
+    "La rete {} è ripetuta con le stesse porte e gli stessi tenant";
+pub const DB_NETWORKS_LIMIT: &str = "Al più 50 voci per i database degli script";
+pub const DB_NETWORKS_OWN_MONGO_UNKNOWN: &str = "Il MongoDB del centralino non è ancora noto: per ora nessuna voce si accetta. Riprova fra poco";
 pub const INVALID_FILTER: &str = "Filtro non valido: scegli uno stato dell'elenco";
 pub const PING_RUNNING: &str = "Una prova di questo webhook è già in corso: attendi il risultato";
 pub const RETRY_NOT_ALLOWED: &str =
@@ -169,6 +221,13 @@ pub const MESSAGES: &[&str] = &[
     NETWORK_DUPLICATE_TEMPLATE,
     NETWORK_TENANT_TEMPLATE,
     NETWORKS_LIMIT,
+    DB_NETWORKS_INVALID,
+    DB_NETWORK_CLASS_TEMPLATE,
+    DB_NETWORK_PORTS_TEMPLATE,
+    DB_NETWORK_OWN_MONGO_TEMPLATE,
+    DB_NETWORK_DUPLICATE_TEMPLATE,
+    DB_NETWORKS_LIMIT,
+    DB_NETWORKS_OWN_MONGO_UNKNOWN,
     INVALID_FILTER,
     PING_RUNNING,
     RETRY_NOT_ALLOWED,
@@ -391,6 +450,70 @@ pub fn networks_of(text: &str) -> Result<Vec<WebhookNetworkRow>, ManageError> {
     Ok(rows)
 }
 
+/// La lista dei database degli script in un solo campo di testo: voci
+/// separate da `;`, ognuna `<rete> <porte>[=<tenant>,…]` con le porte
+/// separate da virgola, per esempio `127.0.0.1/32 3306=acme;10.20.0.0/24
+/// 5432,1433`. Senza `=` la voce vale per tutti i tenant.
+pub fn db_networks_field(networks: &[ScriptDbNetworkRow]) -> String {
+    networks
+        .iter()
+        .map(|row| {
+            let ports = row
+                .ports
+                .iter()
+                .map(u16::to_string)
+                .collect::<Vec<_>>()
+                .join(",");
+            match &row.tenants {
+                None => format!("{} {ports}", row.network),
+                Some(tenants) => format!("{} {ports}={}", row.network, tenants.join(",")),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(";")
+}
+
+/// Inverso di [`db_networks_field`]. Una porta che non è un numero fra 0 e
+/// 65535 o un tenant vuoto dopo `=` sono un errore sul campo `networks`; le
+/// altre regole (porte da 1 a 10, classi delle reti) le controlla il server.
+pub fn db_networks_of(text: &str) -> Result<Vec<ScriptDbNetworkRow>, ManageError> {
+    let invalid = || ManageError::at("networks", DB_NETWORKS_INVALID);
+    let mut rows = Vec::new();
+    for entry in text.split(';').map(str::trim).filter(|e| !e.is_empty()) {
+        let (head, tenants) = match entry.split_once('=') {
+            None => (entry, None),
+            Some((head, tenants)) => {
+                let tenants: Vec<String> = tenants
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|tenant| !tenant.is_empty())
+                    .map(str::to_string)
+                    .collect();
+                if tenants.is_empty() {
+                    return Err(invalid());
+                }
+                (head, Some(tenants))
+            }
+        };
+        let (network, ports) = head
+            .trim()
+            .split_once(char::is_whitespace)
+            .unwrap_or((head, ""));
+        let ports = ports
+            .split(',')
+            .map(str::trim)
+            .filter(|port| !port.is_empty())
+            .map(|port| port.parse::<u16>().map_err(|_| invalid()))
+            .collect::<Result<Vec<u16>, ManageError>>()?;
+        rows.push(ScriptDbNetworkRow {
+            network: network.trim().to_string(),
+            ports,
+            tenants,
+        });
+    }
+    Ok(rows)
+}
+
 /// Le reti di una voce in una cella: i tenant separati da virgola o «Tutti».
 pub fn tenants_label(tenants: &Option<Vec<String>>) -> String {
     match tenants {
@@ -402,6 +525,34 @@ pub fn tenants_label(tenants: &Option<Vec<String>>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn db_networks_field_roundtrip() {
+        let rows = vec![
+            ScriptDbNetworkRow {
+                network: "127.0.0.1/32".to_string(),
+                ports: vec![3306],
+                tenants: Some(vec!["acme".to_string(), "beta".to_string()]),
+            },
+            ScriptDbNetworkRow {
+                network: "10.20.0.0/24".to_string(),
+                ports: vec![5432, 1433],
+                tenants: None,
+            },
+        ];
+        let field = db_networks_field(&rows);
+        assert_eq!(field, "127.0.0.1/32 3306=acme,beta;10.20.0.0/24 5432,1433");
+        assert_eq!(db_networks_of(&field).unwrap(), rows);
+        assert_eq!(
+            db_networks_of(" 10.0.0.0/8  5432 , 3306 ; ").unwrap()[0].ports,
+            vec![5432, 3306]
+        );
+        // Senza porte: la voce passa vuota e la rifiuta il server.
+        assert!(db_networks_of("10.0.0.0/8").unwrap()[0].ports.is_empty());
+        for bad in ["10.0.0.0/8 abc", "10.0.0.0/8 70000", "10.0.0.0/8 5432="] {
+            assert!(db_networks_of(bad).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn url_display_never_shows_query_or_credentials() {

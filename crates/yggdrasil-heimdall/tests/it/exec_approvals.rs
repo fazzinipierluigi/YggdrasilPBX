@@ -58,6 +58,7 @@ fn script(id: ObjectId, code_sha: &str, exec: Vec<ExecGrant>) -> Script {
         network: vec![],
         credentials: vec![],
         exec,
+        databases: vec![],
         unchecked: false,
         created_at: DateTime::now(),
         updated_at: DateTime::now(),

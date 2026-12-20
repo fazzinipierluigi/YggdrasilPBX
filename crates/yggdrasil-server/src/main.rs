@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
+use tracing_subscriber::Layer as _;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use yggdrasil_asterisk_supervisor::load_config as load_asterisk_config;
@@ -219,7 +220,9 @@ fn redact_mongo_uri(uri: &str) -> String {
 /// risultati (`backup chiave` stampa solo l'identità).
 fn init_cli_logging() {
     let (layer, _handle) = yggdrasil_server::logging::build_bootstrap_layer();
-    tracing_subscriber::registry().with(layer).init();
+    tracing_subscriber::registry()
+        .with(layer.with_filter(yggdrasil_server::logging::without_driver_text()))
+        .init();
 }
 
 /// `main` sincrono: il processo figlio `render-template` non deve avviare i
@@ -263,7 +266,10 @@ async fn async_main(args: Vec<String>) -> ExitCode {
 
 async fn service_main() {
     let (bootstrap_layer, logging_handle) = yggdrasil_server::logging::build_bootstrap_layer();
-    tracing_subscriber::registry().with(bootstrap_layer).init();
+    // Nessun evento dei driver che ripetono testi del database (§20.2).
+    tracing_subscriber::registry()
+        .with(bootstrap_layer.with_filter(yggdrasil_server::logging::without_driver_text()))
+        .init();
 
     let config_path = config_path_from_args();
 
@@ -560,6 +566,14 @@ async fn service_main() {
             vault.key_path().to_path_buf(),
         ),
         limiter: Default::default(),
+        // Lista dei database e MongoDB del centralino: vuote qui, le riempie
+        // `services::script_db_networks::run` (lettura all'avvio, ricalcolo
+        // di `own_mongo` ogni 5 minuti).
+        db_networks: Default::default(),
+        own_mongo: Default::default(),
+        own_mongo_resolved: Default::default(),
+        // Ponte SOCKS5 di MongoDB degli script: aperto al primo uso.
+        db_bridge: Default::default(),
     };
 
     let state = yggdrasil_server::AppState {
@@ -722,6 +736,15 @@ async fn service_main() {
     // consegne rimaste `pending`) e rilettura della cache, fino a
     // `shutdown_token`. Anche se Asterisk non risponde: la coda va svuotata.
     let webhooks = tokio::spawn(yggdrasil_server::webhooks::run(state.clone()));
+    // Database degli script: la lista della piattaforma e gli indirizzi del
+    // MongoDB del centralino (dall'URI, mai nel log), il primo giro prima
+    // di servire, poi ogni 5 minuti (ogni 10 secondi finché il MongoDB non
+    // è risolto), fino a `shutdown_token`.
+    yggdrasil_server::services::script_db_networks::first_refresh(&state, &mongo_uri).await;
+    let script_db_networks = tokio::spawn(yggdrasil_server::services::script_db_networks::run(
+        state.clone(),
+        mongo_uri.clone(),
+    ));
     // Backup pianificati, con lo stesso spegnimento.
     let backup_scheduler = tokio::spawn(yggdrasil_server::backup::schedule::run_backup_scheduler(
         state.backup.clone(),
@@ -815,6 +838,11 @@ async fn service_main() {
     }
     if let Err(error) = webhooks.await {
         tracing::error!("motore dei webhook terminato in modo anomalo: {error}");
+    }
+    if let Err(error) = script_db_networks.await {
+        tracing::error!(
+            "lista dei database degli script e MongoDB del centralino terminati in modo anomalo: {error}"
+        );
     }
     if let Err(error) = backup_scheduler.await {
         tracing::error!("pianificatore dei backup terminato in modo anomalo: {error}");

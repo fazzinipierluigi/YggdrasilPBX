@@ -22,8 +22,8 @@ use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
 use yggdrasil_heimdall::limits::{
-    MAX_SCRIPT_EXEC_PER_RUN, MAX_SCRIPT_HTTP_REQUESTS, MAX_SCRIPT_LOG_LINES, SCRIPT_HEAP_MB,
-    SCRIPT_STACK_KB,
+    MAX_SCRIPT_DB_OPS, MAX_SCRIPT_EXEC_PER_RUN, MAX_SCRIPT_HTTP_REQUESTS, MAX_SCRIPT_LOG_LINES,
+    SCRIPT_HEAP_MB, SCRIPT_STACK_KB,
 };
 use yggdrasil_sandbox::client::ScriptChild;
 use yggdrasil_sandbox::proto::{
@@ -115,6 +115,8 @@ pub(crate) fn child_limits() -> ChildLimits {
         // Il server conta di nuovo ogni messaggio `exec` (P17).
         max_exec: u32::try_from(MAX_SCRIPT_EXEC_PER_RUN).unwrap_or(u32::MAX),
         max_log_lines: u32::try_from(MAX_SCRIPT_LOG_LINES).unwrap_or(u32::MAX),
+        // Anche le operazioni `db` il server le conta di nuovo (§15.3).
+        max_db: u32::try_from(MAX_SCRIPT_DB_OPS).unwrap_or(u32::MAX),
     }
 }
 
@@ -301,6 +303,7 @@ async fn dialogue(child: &mut ScriptChild, paths: &[String]) -> Result<u8, &'sta
         destinations: Vec::new(),
         http_grants: Vec::new(),
         exec_grants: Vec::new(),
+        db_grants: Vec::new(),
         exec: None,
     });
     if child.send(&init).await.is_err() {

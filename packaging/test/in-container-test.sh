@@ -16,7 +16,7 @@
 #   in-container-test.sh               esegue il test
 #   in-container-test.sh --diagnostica stampa i log, segreti oscurati
 # E2E_SECTIONS (facoltativa): elenco di id di sezione separati da virgola
-# (16c..16v, f4a, f4b, f4c, f4d, f4e, f4f, f4g, f4h, f4i, f4j, f4k, f4l, f4m, f4n, f5a, f5b, f5c, f5d, f5e, 17, 18, 19, 19b, 20, 21; "post" = 17,18,19,19b,20,21). Assente o
+# (16c..16v, f4a, f4b, f4c, f4d, f4e, f4f, f4g, f4h, f4i, f4j, f4k, f4l, f4m, f4n, f5a, f5b, f5c, f5d, f5e, f5f, 17, 18, 19, 19b, 20, 21; "post" = 17,18,19,19b,20,21). Assente o
 # "all": gira tutto, come sempre. Con un elenco girano sempre le sezioni 1-16b
 # (installazione, controlli di base, UI) e solo le sezioni scelte, più quelle
 # da cui dipendono; le altre stampano «SALTATA <id> (E2E_SECTIONS)». Una
@@ -164,6 +164,20 @@
 #        /usr/local/bin/f5d-prog se manca (e lo toglie) e pulisce le
 #        approvazioni degli script f5e* con mongosh (f5d-exec-pulizia con il
 #        prefisso f5e, install-test.sh); non riavvia il servizio
+#   f5f: 16c (tenant acme, trunk prov, container dei telefoni e del
+#        provider, piattaforma); gira dopo la f5e con dati e aiuti propri
+#        (nomi f5f*, interni 698 e 699, attuatore 659, DID
+#        0612000910-0612000912, chiamanti 0699887911 e 0699887912, porte
+#        5158-5161, utente f5f-privacy), da sola o dopo la f5e; usa gli
+#        aiuti senza stato della f5d (f5d_logs, f5d_no_muspell,
+#        f5d_count_above) e quelli comuni (v1d, v_get, v_login, sipp_relay,
+#        sipp_count, reload_ok_since, mongo_rec, bk_login_platform…), che
+#        skip_section lascia definiti; vuole i quattro database di prova di
+#        install-test.sh (F5F_READY, F5F_NET, F5F_DB_PASSWORD, canale
+#        /relay/f5f-richiesta, CA in /relay/f5f/ca.crt): immagini postgres:17,
+#        mariadb:11.4, mcr.microsoft.com/mssql/server:2022-CU27-ubuntu-22.04
+#        e mongo:8 (quella del centralino); installa e toglie la CA di prova
+#        nell'archivio di sistema; non riavvia il servizio
 #   19b: 17 (sums_before)
 # Stato che una sezione saltata lascerebbe e che altre danno per scontato:
 # skip_prepare (oggi: la 16m toglie il trunk "reg" della 16c, che la 16r
@@ -571,9 +585,9 @@ e2e_filtered=0
 e2e_select() {
     local list="${E2E_SECTIONS:-all}" id dep
     local -a todo more
-    local -A deps=([16p]=16o [16q]=16p [16r]=16o [16s]=16o [16t]=16c [16u]=16c [16v]=16c [f4a]=16c [f4b]=16c [f4c]=16c [f4d]=16c [f4e]=16c [f4f]=16c [f4g]=16c [f4h]=16c [f4i]=16c [f4j]=16c [f4k]=16c [f4l]=16c [f4m]=16c [f4n]=16c [f5a]=f4a [f5b]=16c [f5c]=16c [f5d]=16c [f5e]=16c [19b]=17
+    local -A deps=([16p]=16o [16q]=16p [16r]=16o [16s]=16o [16t]=16c [16u]=16c [16v]=16c [f4a]=16c [f4b]=16c [f4c]=16c [f4d]=16c [f4e]=16c [f4f]=16c [f4g]=16c [f4h]=16c [f4i]=16c [f4j]=16c [f4k]=16c [f4l]=16c [f4m]=16c [f4n]=16c [f5a]=f4a [f5b]=16c [f5c]=16c [f5d]=16c [f5e]=16c [f5f]=16c [19b]=17
         [16f]=16d [16g]=16f [16k]="16i 16j" [16l]="16i 16j 16f" [16n]=16k)
-    local known=" 16c 16d 16e 16f 16g 16h 16i 16j 16k 16l 16m 16n 16o 16p 16q 16r 16s 16t 16u 16v f4a f4b f4c f4d f4e f4f f4g f4h f4i f4j f4k f4l f4m f4n f5a f5b f5c f5d f5e 17 18 19 19b 20 21 "
+    local known=" 16c 16d 16e 16f 16g 16h 16i 16j 16k 16l 16m 16n 16o 16p 16q 16r 16s 16t 16u 16v f4a f4b f4c f4d f4e f4f f4g f4h f4i f4j f4k f4l f4m f4n f5a f5b f5c f5d f5e f5f 17 18 19 19b 20 21 "
     list="${list// /}"
     case "$list" in "" | all) return 0 ;; esac
     e2e_filtered=1
@@ -14187,8 +14201,10 @@ check "OpenAPI 3.1 con la versione del pacchetto ($YGGDRASIL_VERSION)" \
 # provisioning, firmware, platform/provisioning, platform/tftp,
 # platform/firmware) le sezioni 16o-16s e 16v e quelle del pezzo 8b (sicurezza,
 # backup, SIP TLS: /api/v1/platform/security, platform/backup,
-# platform/sip-tls): qui restano fuori dal confronto.
-f4a_routes=$(v_get f4a openapi '"|".join(sorted(m.upper() + " " + p for p, ops in d["paths"].items() for m in ops if m in ("get", "post", "put", "patch", "delete") and not p.startswith(("/api/v1/applications", "/api/v1/credential", "/api/v1/contacts", "/api/v1/me/contacts", "/api/v1/me/settings", "/api/v1/cdr", "/api/v1/calls", "/api/v1/platform/calls", "/api/v1/presence", "/api/v1/extensions", "/api/v1/hot-desks", "/api/v1/trunks", "/api/v1/outbound-routes", "/api/v1/inbound-routes", "/api/v1/classes-of-service", "/api/v1/schedules", "/api/v1/settings", "/api/v1/sounds", "/api/v1/ivrs", "/api/v1/ring-groups", "/api/v1/page-groups", "/api/v1/parking-lots", "/api/v1/conference-rooms", "/api/v1/voicemail-boxes", "/api/v1/recordings", "/api/v1/queues", "/api/v1/phones", "/api/v1/phone-models", "/api/v1/phone-templates", "/api/v1/phone-files", "/api/v1/provisioning", "/api/v1/firmware", "/api/v1/platform/provisioning", "/api/v1/platform/tftp", "/api/v1/platform/firmware", "/api/v1/platform/security", "/api/v1/platform/backup", "/api/v1/platform/sip-tls", "/api/v1/platform/webhook-networks", "/api/v1/platform/script-approvals", "/api/v1/me/tokens", "/api/v1/personal-tokens", "/api/v1/vault", "/api/v1/actuators", "/api/v1/dynamic-routes", "/api/v1/scripts")) and p not in ("/api/v1/events", "/api/v1/events/types")))')
+# platform/sip-tls), e quelle della lista dei database degli script (Fase 5,
+# pezzo 6: /api/v1/platform/script-db-networks, sezione f5f): qui restano
+# fuori dal confronto.
+f4a_routes=$(v_get f4a openapi '"|".join(sorted(m.upper() + " " + p for p, ops in d["paths"].items() for m in ops if m in ("get", "post", "put", "patch", "delete") and not p.startswith(("/api/v1/applications", "/api/v1/credential", "/api/v1/contacts", "/api/v1/me/contacts", "/api/v1/me/settings", "/api/v1/cdr", "/api/v1/calls", "/api/v1/platform/calls", "/api/v1/presence", "/api/v1/extensions", "/api/v1/hot-desks", "/api/v1/trunks", "/api/v1/outbound-routes", "/api/v1/inbound-routes", "/api/v1/classes-of-service", "/api/v1/schedules", "/api/v1/settings", "/api/v1/sounds", "/api/v1/ivrs", "/api/v1/ring-groups", "/api/v1/page-groups", "/api/v1/parking-lots", "/api/v1/conference-rooms", "/api/v1/voicemail-boxes", "/api/v1/recordings", "/api/v1/queues", "/api/v1/phones", "/api/v1/phone-models", "/api/v1/phone-templates", "/api/v1/phone-files", "/api/v1/provisioning", "/api/v1/firmware", "/api/v1/platform/provisioning", "/api/v1/platform/tftp", "/api/v1/platform/firmware", "/api/v1/platform/security", "/api/v1/platform/backup", "/api/v1/platform/sip-tls", "/api/v1/platform/webhook-networks", "/api/v1/platform/script-approvals", "/api/v1/platform/script-db-networks", "/api/v1/me/tokens", "/api/v1/personal-tokens", "/api/v1/vault", "/api/v1/actuators", "/api/v1/dynamic-routes", "/api/v1/scripts")) and p not in ("/api/v1/events", "/api/v1/events/types")))')
 echo "   | rotte: $f4a_routes"
 check "le rotte dell'OpenAPI, tolte quelle dei pezzi 2, 7a, 7b, 8a e 8b (telefoni, provisioning, firmware, TFTP, sicurezza, backup, SIP TLS) e le due degli eventi, sono esattamente le 20 di §10.2 e §10.3" test "$f4a_routes" = "$f4a_routes_expected"
 
@@ -20423,7 +20439,14 @@ PYEOF
 # f4j_leaks <file>: quante righe del file contengono una riga di
 # $f4j_tmp/segreti.txt o di $f4j_tmp/testi.txt (mai stampate).
 f4j_leaks() {
-    cat "$f4j_tmp/segreti.txt" "$f4j_tmp/testi.txt" | grep -cF -f - "$1" || true
+    # Dalla Fase 5, pezzo 6, l'OpenAPI e la guida nominano lo schema
+    # `mongodb://` (stringhe di connessione degli script): nelle risposte e
+    # nell'audit si cerca un URI con le credenziali, `mongodb://…@`; i log
+    # restano confrontati con il testo intero (ciclo del caso 13).
+    local fixed uri
+    fixed=$(cat "$f4j_tmp/segreti.txt" "$f4j_tmp/testi.txt" | grep -vxF 'mongodb://' | grep -cF -f - "$1" || true)
+    uri=$(grep -cE 'mongodb://[^[:space:]"`]*@' "$1" || true)
+    echo $(( ${fixed:-0} + ${uri:-0} ))
 }
 # f4j_restore: pulizia anche se un controllo fallisce: accesso, regole e
 # impostazioni dei backup come all'inizio, reti e blocco tolti, backup e
@@ -27535,10 +27558,11 @@ check "la chiave del portafoglio esiste (bersaglio della sonda)" wait_for 10 tes
 python3 - "$f5d_tmp" <<'PYEOF'
 import json, struct, sys
 for name, code in (("probe.in", "/var/lib/yggdrasil/vault/master.key\n/etc/passwd"), ("probe1.in", "/etc/passwd")):
-    init = {"t": "init", "v": 1, "mode": "probe", "language": "javascript", "code": code, "vars": {},
+    # Protocollo versione 2 (pezzo 6: max_db e db_grants).
+    init = {"t": "init", "v": 2, "mode": "probe", "language": "javascript", "code": code, "vars": {},
             "deadline_ms": 2000,
-            "limits": {"heap_mb": 64, "stack_kb": 512, "max_http": 0, "max_exec": 0, "max_log_lines": 50},
-            "outputs": [], "destinations": [], "http_grants": [], "exec_grants": []}
+            "limits": {"heap_mb": 64, "stack_kb": 512, "max_http": 0, "max_exec": 0, "max_log_lines": 50, "max_db": 0},
+            "outputs": [], "destinations": [], "http_grants": [], "exec_grants": [], "db_grants": []}
     data = json.dumps(init, separators=(",", ":")).encode()
     open("%s/%s" % (sys.argv[1], name), "wb").write(struct.pack(">I", len(data)) + data)
 PYEOF
@@ -29322,6 +29346,781 @@ check "nessun file f5e-* resta in /root né in /var/tmp (cookie, dump, giornale,
 
 else
     skip_section f5e
+fi
+if want f5f; then
+echo "== f5f. database negli script: segreti database, lista della piattaforma, PostgreSQL in un instradamento (lettura e scrittura con audit), MariaDB, SQL Server e MongoDB in un attuatore, batch, sola lettura, MongoDB del centralino, TLS, tempo, limiti, marcatore assente"
+# Spec dei database negli script (Fase 5, pezzo 6), §30.2 casi 1-14, P10 e
+# P11 del piano. Chiede solo la 16c (tenant acme, trunk prov approvato,
+# container dei telefoni e del provider, piattaforma); ha dati e aiuti propri
+# (nomi f5f*) e usa dalla f5d solo gli aiuti senza stato (f5d_logs,
+# f5d_no_muspell, f5d_count_above) e gli aiuti comuni (v1d, v_get, v_login,
+# sipp_relay, sipp_count, reload_ok_since, mongo_rec, bk_login_platform,
+# ca_endpoint_loaded…), che skip_section lascia definiti: gira anche da sola
+# (E2E_SECTIONS=f5f). Non riavvia il servizio.
+#
+# Database: quattro container avviati da install-test.sh sulla rete del test
+# (F5F_NET), con immagini fissate come nel pool dei test (P1, P11):
+# PostgreSQL postgres:17 (alias f5f-pg e f5f-pg-alias, TLS con il certificato
+# f5f-pg di una CA di prova, in /relay/f5f/ca.crt), MariaDB mariadb:11.4
+# (f5f-my), SQL Server mcr.microsoft.com/mssql/server:2022-CU27-ubuntu-22.04
+# (f5f-ms, encrypt=false: certificato autofirmato dell'immagine) e un secondo
+# MongoDB, l'immagine del centralino (mongo:8), sulla porta 27018 (f5f-mo).
+# Utente f5f e database f5f in tutti, password = il marcatore della sezione
+# (F5F_DB_PASSWORD). Tabelle clienti (id, nome, telefono, scaduto), chiamate
+# (cliente_id, ora) ed eco (testo, una riga con la password); in MongoDB le
+# collezioni clienti ed eco. Il test interroga i database dall'host con
+# f5f_db (canale /relay/f5f-richiesta, f5f_relay di install-test.sh).
+# F5F_READY=0 (un database non partito, anche l'immagine di SQL Server non
+# scaricata): la sezione fallisce al primo controllo, non salta.
+#
+# Telefoni: due vmphone.py nel container dei telefoni (f5fpa, interno A 698,
+# porta 5158; f5fpb, interno B 699, porta 5159; rispondono da soli) e due nel
+# container del provider che chiamano dal trunk prov (f5fpm, moroso
+# 0699887911, cliente 1 scaduto, porta 5160; f5fpg, buono 0699887912,
+# cliente 2, porta 5161).
+#
+# Oggetti: lo script f5f_pg (§16.2, Python) nell'instradamento f5f_route (DID
+# 0612000910: passo script con la destinazione «amministrazione» verso A, poi
+# goto B; ripiego B); l'instradamento di laboratorio f5f_prova (DID
+# 0612000911: passo script, poi goto A; ripiego B), i cui passi cambiano nei
+# casi 7-13; l'attuatore 659 f5f_att (DID 0612000912: script f5f_multi, poi
+# audio f5f_breve).
+#
+# Dati della sezione, verificati liberi nell'intero script e in install-test.sh
+# il 2026-12-20: interni 698 e 699, attuatore 659, DID 0612000910-0612000912,
+# chiamanti 0699887911 e 0699887912, porte 5158-5161, nomi f5f* (script,
+# instradamenti, rotte, attuatore; utente e ruolo f5f-privacy, audio
+# f5f_breve, segreti f5f-pg, f5f-my, f5f-ms, f5f-mo, f5f-mc, f5f-pgtls,
+# f5f-pgalias, lista della piattaforma dei database, rete /32 del MongoDB del
+# centralino aperta per acme nel caso 9, CA di prova f5f-ca.crt, file
+# /var/tmp/f5f).
+f5f_tmp=/var/tmp/f5f
+f5f_ext_a=698
+f5f_ext_b=699
+f5f_act=659
+f5f_did=0612000910
+f5f_did_lab=0612000911
+f5f_did_act=0612000912
+f5f_bad=0699887911
+f5f_good=0699887912
+f5f_admin_password=password123
+f5f_admin=
+f5f_ck=
+f5f_ck_privacy=
+f5f_uid_privacy=
+f5f_nets_old='[]'
+declare -A f5f_id=()
+declare -A f5f_kind=()
+f5f_marker=${F5F_DB_PASSWORD:-}
+export F5F_EXT_A="$f5f_ext_a" F5F_EXT_B="$f5f_ext_b"
+export F5F_IDS= F5F_SECRETS= F5F_MCIP=
+
+f5f_v() {
+    v1d "f5f-$1" "${@:2}"
+}
+f5f_cmd_n=0
+f5f_ph() {
+    f5f_cmd_n=$((f5f_cmd_n + 1))
+    sipp_relay tel ctl "$1" "$((f5f_cmd_n * 1000000000 + RANDOM * 10000 + RANDOM % 10000))" "${@:2}"
+}
+f5f_pv() {
+    f5f_cmd_n=$((f5f_cmd_n + 1))
+    sipp_relay prov ctl "$1" "$((f5f_cmd_n * 1000000000 + RANDOM * 10000 + RANDOM % 10000))" "${@:2}"
+}
+# f5f_timed_call <telefono del provider> <numero> [S]: chiama e mette in
+# f5f_elapsed i secondi fino alla risposta.
+f5f_elapsed=0
+f5f_timed_call() {
+    local t0=$SECONDS status=0
+    f5f_pv "$1" call "$2" "${3:-20}" || status=$?
+    f5f_elapsed=$((SECONDS - t0))
+    return "$status"
+}
+f5f_login_admin() {
+    f5f_admin=$(v_login f5f "login-admin-$1" "$tenant_slug" mrossi "$f5f_admin_password")
+    [ -n "$f5f_admin" ]
+}
+# f5f_make_privacy: mrossi non può dare PersonalData: la piattaforma crea
+# l'utente f5f-privacy e gli dà tenant-admin e privacy-admin (vede variabili,
+# testi SQL e messaggi del registro).
+f5f_make_privacy() {
+    local first second="F5f-f5f-privacy-2" status
+    status=$(f5f_v utente-privacy POST "/api/v1/platform/tenants/$tenant_slug/users" "$platform_cookie" \
+        '{"username":"f5f-privacy","display_name":"Privacy f5f"}')
+    [ "$status" = 201 ] || return 1
+    first=$(v_get f5f utente-privacy 'd["generated_password"]')
+    f5f_uid_privacy=$(v_get f5f utente-privacy 'd["user"]["id"]')
+    status=$(f5f_v ruoli-privacy PUT "/api/v1/platform/tenants/$tenant_slug/users/$f5f_uid_privacy/roles" "$platform_cookie" \
+        '{"roles":["tenant-admin","privacy-admin"]}')
+    [ "$status" = 200 ] || return 1
+    f5f_ck_privacy=$(v_login f5f login-privacy-0 "$tenant_slug" f5f-privacy "$first")
+    [ -n "$f5f_ck_privacy" ] || return 1
+    status=$(v1 f5f-cambio-privacy POST /api/v1/me/password "$f5f_ck_privacy" \
+        "$(python3 -c 'import json, sys; print(json.dumps({"current_password": sys.argv[1], "new_password": sys.argv[2]}))' "$first" "$second")")
+    [ "$status" = 204 ] || return 1
+    f5f_ck_privacy=$(v_login f5f login-privacy-1 "$tenant_slug" f5f-privacy "$second")
+    [ -n "$f5f_ck_privacy" ]
+}
+# f5f_json <espressione Python>: il corpo JSON, con gli aiuti di
+# $f5f_tmp/f5f.py (script, use, step, route, act, goto, play, …).
+f5f_json() {
+    python3 "$f5f_tmp/f5f.py" "$1"
+}
+# f5f_secret <nome> <stringa di connessione>: POST /api/v1/vault/secrets di
+# tipo database; il codice HTTP va in f5f_status; con 201 l'id va in
+# F5F_SECRETS (per questo non si chiama dentro $(…)). La stringa passa a
+# python3 dall'ambiente, mai negli argomenti.
+f5f_status=
+f5f_secret() {
+    f5f_status=$(f5f_v "segreto-$1" POST /api/v1/vault/secrets "$f5f_admin" \
+        "$(F5F_VALUE="$2" python3 -c 'import json, os, sys; print(json.dumps({"name": sys.argv[1], "kind": "database", "value": os.environ["F5F_VALUE"]}))' "$1")")
+    if [ "$f5f_status" = 201 ]; then
+        F5F_SECRETS="$F5F_SECRETS $1=$(v_get f5f "segreto-$1" 'd["id"]')"
+    fi
+}
+# f5f_uri <schema> <host> <porta> <opzioni>: la stringa di connessione
+# dell'utente f5f verso il database f5f (la password è il marcatore).
+f5f_uri() {
+    printf '%s://f5f:%s@%s:%s/f5f%s' "$1" "$f5f_marker" "$2" "$3" "${4:+?$4}"
+}
+# f5f_script <nome> <corpo JSON>: POST /api/v1/scripts -> 201; l'id va in
+# f5f_id[<nome>] e in F5F_IDS (per i passi).
+f5f_script() {
+    local status
+    status=$(f5f_v "script-$1" POST /api/v1/scripts "$f5f_admin" "$2")
+    [ "$status" = 201 ] || { echo "   POST /api/v1/scripts $1 -> $status"; return 1; }
+    f5f_id[$1]=$(v_get f5f "script-$1" 'd["id"]')
+    [ -n "${f5f_id[$1]}" ] || return 1
+    F5F_IDS="$F5F_IDS $1=${f5f_id[$1]}"
+}
+# f5f_flow <actuators|dynamic-routes> <nome> <corpo JSON>: creazione -> 201.
+f5f_flow() {
+    local status
+    status=$(f5f_v "crea-$2" POST "/api/v1/$1" "$f5f_admin" "$3")
+    [ "$status" = 201 ] || { echo "   POST /api/v1/$1 $2 -> $status"; return 1; }
+    f5f_id[$2]=$(v_get f5f "crea-$2" 'd["id"]')
+    f5f_kind[$2]=$1
+    [ -n "${f5f_id[$2]}" ]
+}
+# f5f_patch <nome del flusso> <corpo JSON>: PATCH e attesa della rigenerazione.
+f5f_patch() {
+    local status t
+    t=$(date +%s)
+    status=$(f5f_v "patch-$1" PATCH "/api/v1/${f5f_kind[$1]}/${f5f_id[$1]}" "$f5f_admin" "$2")
+    [ "$status" = 200 ] || { echo "   PATCH /api/v1/${f5f_kind[$1]} $1 -> $status"; return 1; }
+    wait_for 40 reload_ok_since "$t"
+}
+# f5f_lab <espressione Python dei passi>: i passi dell'instradamento di
+# laboratorio f5f_prova.
+f5f_lab() {
+    f5f_patch f5f_prova "{\"steps\":$(f5f_json "$1")}"
+}
+f5f_inbound() {
+    local status
+    status=$(f5f_v "rotta-$1" POST /api/v1/inbound-routes "$f5f_admin" \
+        "{\"name\":\"$1\",\"trunk\":\"prov\",\"did\":\"$2\",\"destination\":{\"kind\":\"$3\",\"number\":\"$4\"}}")
+    [ "$status" = 201 ] || { echo "   POST /api/v1/inbound-routes $1 -> $status"; return 1; }
+}
+f5f_upload() {
+    local post put
+    post=$(f5f_v "suono-$1-voce" POST /api/v1/sounds "$f5f_admin" "{\"name\":\"$1\",\"description\":\"Prova f5f\"}")
+    put=$(v1_file "f5f-suono-$1" "/api/v1/sounds/$1/file" "$f5f_admin" audio/wav "$2")
+    echo "$post/$put"
+}
+# f5f_phone <nome> <interno> <porta>: interno e telefono che risponde da solo.
+f5f_phone() {
+    local status user password
+    status=$(f5f_v "int-$2" POST /api/v1/extensions "$f5f_admin" "{\"number\":\"$2\",\"display_name\":\"Prova f5f $2\"}")
+    [ "$status" = 201 ] || return 1
+    user=$(v_get f5f "int-$2" 'd["sip_username"]')
+    password=$(v_get f5f "int-$2" 'd["sip_password"]')
+    wait_for 30 ca_endpoint_loaded "$user" || return 1
+    sipp_relay tel pystart "$1" vmphone.py --pbx "$pbx" "--user=$user" "--password=$password" \
+        --port "$3" --name "$1" || return 1
+    f5f_ph "$1" reg && f5f_ph "$1" mode answer
+}
+# f5f_db <pg|my|ms|mo> <comando>: install-test.sh esegue il comando (SQL, o
+# JavaScript per mongosh con f5f, il database f5f) nel container del motore;
+# l'uscita va in $f5f_tmp/db.out, il codice d'uscita è quello del client.
+f5f_db() {
+    local deadline=$((SECONDS + 90)) status
+    rm -f /relay/f5f-risposta
+    printf '%s\n%s\n' "$1" "$(printf '%s' "$2" | base64 | tr -d '\n')" >/relay/f5f-richiesta.parziale
+    mv -f /relay/f5f-richiesta.parziale /relay/f5f-richiesta
+    while [ "$SECONDS" -lt "$deadline" ]; do
+        if [ -f /relay/f5f-risposta ] && [ ! -e /relay/f5f-richiesta ]; then
+            status=$(head -n 1 /relay/f5f-risposta)
+            tail -n +2 /relay/f5f-risposta | tr -d '\r' >"$f5f_tmp/db.out"
+            rm -f /relay/f5f-risposta
+            return "$status"
+        fi
+        sleep 0.2
+    done
+    echo "   nessuna risposta dal canale dei database entro 90 s"
+    return 1
+}
+# f5f_q <motore> <comando>: l'ultima riga non vuota dell'uscita.
+f5f_q() {
+    f5f_db "$1" "$2" || { sed 's/^/   | /' "$f5f_tmp/db.out" >&2; return 1; }
+    sed '/^[[:space:]]*$/d' "$f5f_tmp/db.out" | tail -n 1
+}
+# f5f_calls <motore> <cliente>: righe di chiamate del cliente (in MongoDB il
+# contatore chiamate del documento del cliente).
+f5f_calls() {
+    case "$1" in
+    pg | my) f5f_q "$1" "SELECT COUNT(*) FROM chiamate WHERE cliente_id = $2;" ;;
+    ms) f5f_q ms "SET NOCOUNT ON; SELECT COUNT(*) FROM chiamate WHERE cliente_id = $2;" ;;
+    mo) f5f_q mo "print(f5f.clienti.findOne({_id: $2}).chiamate || 0);" ;;
+    esac
+}
+# Il registro delle esecuzioni di un flusso (con la sessione f5f_ck, o quella
+# di mrossi).
+f5f_runs() {
+    [ "$(v1 "f5f-runs-$1" GET "/api/v1/${f5f_kind[$1]}/${f5f_id[$1]}/runs?limit=200${2:+&outcome=$2}" "${f5f_ck:-$f5f_admin}")" = 200 ]
+}
+f5f_nruns() {
+    f5f_runs "$@" && json_get "/root/ui-f5f-runs-$1.body" 'len(d["items"])'
+}
+# f5f_last <flusso>: il dettaglio dell'esecuzione più recente in
+# /root/ui-f5f-run-<flusso>.body (id in f5f_run_id).
+f5f_run_id=
+f5f_last() {
+    f5f_runs "$1" || return 1
+    f5f_run_id=$(json_get "/root/ui-f5f-runs-$1.body" "d['items'][0]['id']")
+    [ -n "$f5f_run_id" ] && [ "$(v1 "f5f-run-$1" GET "/api/v1/${f5f_kind[$1]}/${f5f_id[$1]}/runs/$f5f_run_id" "${f5f_ck:-$f5f_admin}")" = 200 ]
+}
+f5f_run_is() {
+    f5f_last "$1" && [ "$(json_get "/root/ui-f5f-run-$1.body" "$2")" = "True" ]
+}
+# f5f_new_run_is <flusso> <quante prima> <espressione>: c'è un'esecuzione in
+# più e l'ultima soddisfa l'espressione (d è il dettaglio, db le operazioni
+# sui database del primo passo, v le sue variabili).
+f5f_new_run_is() {
+    [ "$(f5f_nruns "$1")" -gt "$2" ] 2>/dev/null && f5f_run_is "$1" "$f5f_pre$3"
+}
+f5f_pre='(lambda db, v: '
+f5f_post=')(d["steps"][0]["script"].get("db", []), {x["name"]: x.get("value") for x in d["steps"][0].get("vars", [])})'
+# f5f_check_run <descrizione> <flusso> <quante prima> <espressione> [sessione]:
+# check di f5f_new_run_is (entro 20 s), con il dettaglio stampato se fallisce.
+f5f_check_run() {
+    local f5f_ck=${5:-}
+    if ! wait_for 20 f5f_new_run_is "$2" "$3" "$4$f5f_post"; then
+        f5f_show_last "$2"
+    fi
+    check "$1" f5f_new_run_is "$2" "$3" "$4$f5f_post"
+}
+f5f_show_last() {
+    f5f_last "$1" >/dev/null 2>&1 && echo "   | ultima esecuzione di $1: $(head -c 2500 "/root/ui-f5f-run-$1.body")" || true
+}
+# f5f_try <descrizione> <espressione> [sessione]: il buono chiama il DID di
+# laboratorio (risponde A o B) e chiude; l'ultima esecuzione di f5f_prova
+# soddisfa l'espressione.
+f5f_try() {
+    local before
+    before=$(f5f_nruns f5f_prova)
+    check "il buono chiama $f5f_did_lab e riceve risposta" f5f_pv f5fpg call "$f5f_did_lab" 20
+    check "il buono chiude" f5f_pv f5fpg bye
+    f5f_check_run "$1" f5f_prova "$before" "$2" "${3:-}"
+}
+f5f_dump() {
+    mongo_rec f5d-dump >/dev/null || { echo "dump di MongoDB non riuscito" >&2; return 1; }
+    cp "$rec_relay_file" /root/f5f-dump.txt
+}
+# f5f_audit <espressione Python>: valutata su a, le coppie (utente, soggetto)
+# delle voci script.db_write del dump.
+f5f_audit() {
+    python3 -c '
+import json, re, sys
+a = []
+for line in open(sys.argv[1], encoding="utf-8"):
+    if line.startswith("voce "):
+        try:
+            e = json.loads(line[5:])
+        except ValueError:
+            continue
+        if e.get("action") == "script.db_write":
+            a.append((e.get("user"), e.get("subject")))
+print(eval(sys.argv[2]))' /root/f5f-dump.txt "$1"
+}
+f5f_audit_is() {
+    f5f_dump && [ "$(f5f_audit "$1")" = "True" ]
+}
+f5f_leaks() {
+    local n
+    f5f_dump || return 1
+    f5d_logs >/root/f5f-giornale.txt 2>&1 || true
+    n=$( (cat /root/ui-f5f-* /root/f5f-dump.txt /root/f5f-giornale.txt 2>/dev/null || true) | grep -cF -- "$f5f_marker" || true)
+    echo "   | f5f-fughe: $n (risposte, giornale, audit, scripts, flow_runs)" >&2
+    echo "$n"
+}
+f5f_nets_put() {
+    v1 f5f-reti PUT /api/v1/platform/webhook-networks "$platform_cookie" "{\"networks\":$1}"
+}
+f5f_dbnets_put() {
+    f5f_v "$1" PUT /api/v1/platform/script-db-networks "$platform_cookie" "{\"networks\":$2}"
+}
+# La CA di prova (P10) nell'archivio di sistema: PostgreSQL legge le radici
+# del sistema alla prima connessione TLS del servizio (OnceLock), quindi la
+# CA si installa prima di ogni connessione a PostgreSQL della sezione.
+f5f_ca_add() {
+    mkdir -p /usr/local/share/ca-certificates
+    install -m 0644 /relay/f5f/ca.crt /usr/local/share/ca-certificates/f5f-ca.crt
+    update-ca-certificates >/dev/null 2>&1 &&
+        grep -qF "$(sed -n 2p /relay/f5f/ca.crt)" /etc/ssl/certs/ca-certificates.crt
+}
+f5f_ca_del() {
+    rm -f /usr/local/share/ca-certificates/f5f-ca.crt
+    update-ca-certificates --fresh >/dev/null 2>&1 || update-ca-certificates >/dev/null 2>&1 || true
+}
+f5f_resolve() {
+    python3 -c 'import socket, sys; print(socket.getaddrinfo(sys.argv[1], None, socket.AF_INET)[0][4][0])' "$1" 2>/dev/null || true
+}
+# f5f_journal_warn <id dello script>: nel giornale l'avviso del MongoDB del
+# centralino con il tenant e lo script.
+f5f_journal_warn() {
+    f5d_logs >/root/f5f-giornale.txt 2>&1 || true
+    grep -F "MongoDB del centralino rifiutata" /root/f5f-giornale.txt | grep -F "$tenant_slug" | grep -qF "$1"
+}
+
+rm -rf "$f5f_tmp"
+mkdir -p "$f5f_tmp"
+chmod 0700 "$f5f_tmp"
+# Gli aiuti dei corpi JSON e il codice degli script. Nessuna riga
+# «nome=valore» a inizio riga: skip_section la eseguirebbe.
+cat >"$f5f_tmp/f5f.py" <<'PYEOF'
+import json, os, sys
+E = os.environ
+EXT_A, EXT_B = E["F5F_EXT_A"], E["F5F_EXT_B"]
+IDS = dict(x.split("=", 1) for x in E.get("F5F_IDS", "").split())
+SECRETS = dict(x.split("=", 1) for x in E.get("F5F_SECRETS", "").split())
+CODE = {
+    "pg": r"""def main(vars):
+    r = db.query("crm",
+                 "SELECT id, nome, scaduto FROM clienti WHERE telefono = $1",
+                 [vars["caller.number"]], max_rows=1)
+    if not r.rows:
+        return {"vars": {"cliente": "no"}}
+    c = r.rows[0]
+    db.execute("crm", "INSERT INTO chiamate (cliente_id, ora) VALUES ($1, now())", [c["id"]])
+    if c["scaduto"]:
+        return {"vars": {"cliente": c["nome"], "moroso": "si"}, "destination": "amministrazione"}
+    return {"vars": {"cliente": c["nome"], "moroso": "no"}}
+""",
+    "multi": r"""def main(vars):
+    n = vars["caller.number"]
+    out = {}
+    r = db.query("my", "SELECT id, nome FROM clienti WHERE telefono = ?", [n], max_rows=1)
+    out["my_nome"] = r.rows[0]["nome"]
+    out["my_scritte"] = str(db.execute("my", "INSERT INTO chiamate (cliente_id, ora) VALUES (?, UTC_TIMESTAMP())", [r.rows[0]["id"]]).affected)
+    r = db.query("ms", "SELECT id, nome FROM clienti WHERE telefono = @P1", [n], max_rows=1)
+    out["ms_nome"] = r.rows[0]["nome"]
+    out["ms_scritte"] = str(db.execute("ms", "INSERT INTO chiamate (cliente_id, ora) VALUES (@P1, SYSUTCDATETIME())", [r.rows[0]["id"]]).affected)
+    r = db.find("mo", "clienti", {"telefono": n}, limit=1)
+    out["mo_nome"] = r.docs[0]["nome"]
+    out["mo_modificati"] = str(db.update("mo", "clienti", {"telefono": n}, {"$inc": {"chiamate": 1}}).modified)
+    return {"vars": out}
+""",
+    "batch": r"""def main(vars):
+    try:
+        db.batch("my", [
+            {"sql": "INSERT INTO chiamate (cliente_id, ora) VALUES (?, UTC_TIMESTAMP())", "params": [77]},
+            {"sql": "INSERT INTO tabella_assente (x) VALUES (1)"},
+        ])
+        return {"vars": {"esito": "ok", "indice": "-"}}
+    except DbError as e:
+        return {"vars": {"esito": e.code, "indice": str(e.index)}}
+""",
+    "sola": r"""def prova(g, sql):
+    try:
+        db.query(g, sql)
+        return "ok"
+    except DbError as e:
+        return e.code
+
+
+def main(vars):
+    return {"vars": {
+        "pg": prova("pg", "INSERT INTO chiamate (cliente_id, ora) VALUES (88, now())"),
+        "pg_cte": prova("pg", "WITH x AS (INSERT INTO chiamate (cliente_id, ora) VALUES (88, now()) RETURNING 1) SELECT * FROM x"),
+        "ms": prova("ms", "INSERT INTO chiamate (cliente_id, ora) VALUES (88, SYSUTCDATETIME())"),
+    }}
+""",
+    "centralino": r"""def main(vars):
+    try:
+        db.count("mc", "platform_config", {})
+        return {"vars": {"esito": "ok"}}
+    except DbError as e:
+        return {"vars": {"esito": e.code}}
+""",
+    "tls": r"""def prova(g):
+    try:
+        r = db.query(g, "SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()")
+        return "ssl " + str(r.rows[0]["ssl"]).lower()
+    except DbError as e:
+        return e.code
+
+
+def main(vars):
+    return {"vars": {"giusto": prova("giusto"), "alias": prova("alias")}}
+""",
+    "lento": r"""def main(vars):
+    db.query("crm", "SELECT pg_sleep(10)")
+    return None
+""",
+    "limiti": r"""def main(vars):
+    r = db.query("crm", "SELECT g FROM generate_series(1, 1500) AS g", max_rows=1000)
+    out = {"righe": str(len(r.rows)), "troncato": str(r.truncated).lower(), "limite": "nessuno"}
+    n = 1
+    try:
+        while n < 25:
+            db.query("crm", "SELECT 1 AS uno")
+            n += 1
+    except DbError as e:
+        out["limite"] = e.code
+    out["operazioni"] = str(n)
+    return {"vars": out}
+""",
+    "eco": r"""def leggi(g):
+    try:
+        if g == "mo":
+            return db.find("mo", "eco", {}, limit=1).docs[0]["testo"]
+        return db.query(g, "SELECT testo FROM eco", max_rows=1).rows[0]["testo"]
+    except DbError as e:
+        return "errore " + e.code
+
+
+def main(vars):
+    return {"vars": {"pg": leggi("pg"), "my": leggi("my"), "ms": leggi("ms"), "mo": leggi("mo")}}
+""",
+}
+# I permessi standard: nome del permesso -> (segreto, schema, host, porta).
+STD = {
+    "pg": ("f5f-pg", "postgres", "f5f-pg", 5432),
+    "my": ("f5f-my", "mysql", "f5f-my", 3306),
+    "ms": ("f5f-ms", "mssql", "f5f-ms", 1433),
+    "mo": ("f5f-mo", "mongodb", "f5f-mo", 27018),
+}
+def use(grant, key=None, secret=None, scheme=None, host=None, port=None):
+    s, sc, h, p = STD[key or grant] if (key or grant) in STD else (None, None, None, None)
+    return (grant, secret or s, scheme or sc, host or h, port or p)
+def script(name, grants, code=None, **extra):
+    network = []
+    for (_, _, scheme, host, port) in grants:
+        entry = {"host": host, "scheme": scheme, "port": port}
+        if entry not in network:
+            network.append(entry)
+    body = {"name": "f5f_" + name, "description": "Prova f5f " + name, "language": "python",
+            "code": CODE[name] if code is None else code, "network": network, "credentials": [],
+            "databases": [{"name": g, "secret_id": SECRETS[s], "hosts": [h]} for (g, s, _, h, _) in grants]}
+    body.update(extra)
+    return body
+def dest(kind, number):
+    return {"kind": kind, "number": number}
+def goto(kind, number):
+    return {"type": "goto", "destination": dest(kind, number)}
+def play(sound):
+    return {"type": "play", "sound": sound}
+def step(name, timeout_s=None, outputs=(), dests=()):
+    s = {"type": "script", "script_id": IDS["f5f_" + name], "outputs": list(outputs)}
+    if timeout_s is not None:
+        s["timeout_s"] = timeout_s
+    if dests:
+        s["destinations"] = [{"key": k, "destination": dest("extension", n)} for k, n in dests]
+    return s
+def lab(*steps):
+    return list(steps) + [goto("extension", EXT_A)]
+def route(name, steps, fallback=None):
+    return {"name": name, "fallback": fallback or dest("extension", EXT_B), "steps": steps}
+def act(number, name, steps):
+    return {"number": number, "name": name, "steps": steps}
+print(json.dumps(eval(sys.argv[1]), ensure_ascii=False))
+PYEOF
+
+echo "-- 0. preparazione: database di prova pronti, CA di prova nell'archivio di sistema, login, utente con PersonalData, audio, interni A e B, telefoni"
+check "i database di prova della f5f (PostgreSQL, MariaDB, SQL Server, MongoDB) sono pronti (F5F_READY=${F5F_READY:-assente}, rete ${F5F_NET:-assente}), con la password di prova" \
+    test "${F5F_READY:-0}" = 1 -a -n "$f5f_marker" -a -n "${F5F_NET:-}"
+check "PostgreSQL: i due clienti di prova (lettura dall'host)" test "$(f5f_q pg 'SELECT COUNT(*) FROM clienti;')" = 2
+check "MariaDB: i due clienti di prova" test "$(f5f_q my 'SELECT COUNT(*) FROM clienti;')" = 2
+check "SQL Server: i due clienti di prova" test "$(f5f_q ms 'SET NOCOUNT ON; SELECT COUNT(*) FROM clienti;')" = 2
+check "MongoDB di prova: i due clienti di prova" test "$(f5f_q mo 'print(f5f.clienti.countDocuments({}));')" = 2
+check "CA di prova f5f nell'archivio di sistema (update-ca-certificates)" f5f_ca_add
+check "i nomi f5f-pg, f5f-pg-alias, f5f-my, f5f-ms e f5f-mo si risolvono nella rete del test" \
+    test -n "$(f5f_resolve f5f-pg)" -a -n "$(f5f_resolve f5f-pg-alias)" -a -n "$(f5f_resolve f5f-my)" -a -n "$(f5f_resolve f5f-ms)" -a -n "$(f5f_resolve f5f-mo)"
+F5F_MCIP=$(f5f_resolve mongodb)
+check "indirizzo del MongoDB del centralino ($F5F_MCIP)" test -n "$F5F_MCIP"
+check "login di mrossi in $tenant_slug" f5f_login_admin 1
+check "login della piattaforma (sessione nuova)" bk_login_platform
+check "utente f5f-privacy (tenant-admin e privacy-admin dati dalla piattaforma: vede variabili e testi del registro)" f5f_make_privacy
+ui_status=$(v1 f5f-reti-lette GET /api/v1/platform/webhook-networks "$platform_cookie")
+f5f_nets_old=$(json_get /root/ui-f5f-reti-lette.body '__import__("json").dumps(d["networks"])')
+check "GET .../webhook-networks -> 200, reti di partenza $f5f_nets_old (stato $ui_status)" test "$ui_status" = "200" -a -n "$f5f_nets_old"
+python3 - "$f5f_tmp" <<'PYEOF'
+import math, struct, sys, wave
+with wave.open("%s/f5f-breve.wav" % sys.argv[1], "wb") as w:
+    w.setnchannels(1)
+    w.setsampwidth(2)
+    w.setframerate(16000)
+    w.writeframes(b"".join(struct.pack("<h", int(9000 * math.sin(i * 0.15))) for i in range(16000 * 3)))
+PYEOF
+ui_status=$(f5f_upload f5f_breve "$f5f_tmp/f5f-breve.wav")
+check "audio f5f_breve caricato: POST e PUT -> 201/200 (stato $ui_status)" test "$ui_status" = "201/200"
+f5f_t=$(date +%s)
+check "interno A $f5f_ext_a e telefono f5fpa (porta 5158, risponde da solo)" f5f_phone f5fpa "$f5f_ext_a" 5158
+check "interno B $f5f_ext_b e telefono f5fpb (porta 5159, risponde da solo)" f5f_phone f5fpb "$f5f_ext_b" 5159
+check "telefono del moroso f5fpm ($f5f_bad, porta 5160) nel container del provider" sipp_relay prov pystart f5fpm vmphone.py --pbx "$pbx" \
+    "--user=$f5f_bad" --password=nessuna --port 5160 --name f5fpm
+check "telefono del buono f5fpg ($f5f_good, porta 5161) nel container del provider" sipp_relay prov pystart f5fpg vmphone.py --pbx "$pbx" \
+    "--user=$f5f_good" --password=nessuna --port 5161 --name f5fpg
+check "reload riuscito entro 40 s" wait_for 40 reload_ok_since "$f5f_t"
+
+echo "-- 1. segreti database f5f-pg, f5f-my, f5f-ms, f5f-mo (password marcatore) -> 201; sslmode=bogus e mongodb+srv:// -> 422 senza il valore nel messaggio"
+f5f_secret f5f-pg "$(f5f_uri postgres f5f-pg 5432 sslmode=disable)"; ui_status=$f5f_status
+check "segreto f5f-pg (postgres://, sslmode=disable) -> 201 (stato $ui_status)" test "$ui_status" = 201
+f5f_secret f5f-my "$(f5f_uri mysql f5f-my 3306 ssl-mode=disabled)"; ui_status=$f5f_status
+check "segreto f5f-my (mysql://, ssl-mode=disabled) -> 201 (stato $ui_status)" test "$ui_status" = 201
+f5f_secret f5f-ms "$(f5f_uri mssql f5f-ms 1433 encrypt=false)"; ui_status=$f5f_status
+check "segreto f5f-ms (mssql://, encrypt=false) -> 201 (stato $ui_status)" test "$ui_status" = 201
+f5f_secret f5f-mo "$(f5f_uri mongodb f5f-mo 27018 authSource=admin)"; ui_status=$f5f_status
+check "segreto f5f-mo (mongodb://, porta 27018, authSource=admin) -> 201 (stato $ui_status)" test "$ui_status" = 201
+check "il 201 dei segreti non ripete il valore" not grep -qF -- "$f5f_marker" /root/ui-f5f-segreto-f5f-pg.body /root/ui-f5f-segreto-f5f-my.body /root/ui-f5f-segreto-f5f-ms.body /root/ui-f5f-segreto-f5f-mo.body
+f5f_secret f5f-bogus "$(f5f_uri postgres f5f-pg 5432 sslmode=bogus)"; ui_status=$f5f_status
+check "postgres:// con sslmode=bogus -> 422 sul campo value, il messaggio nomina l'opzione ma non il valore né la password (stato $ui_status)" \
+    eval '[ "$ui_status" = 422 ] && [ "$(v_get f5f segreto-f5f-bogus "d[\"error\"][\"field\"]")" = value ] && v_get f5f segreto-f5f-bogus "d[\"error\"][\"message\"]" | grep -q sslmode && ! grep -qF -e bogus -e "$f5f_marker" /root/ui-f5f-segreto-f5f-bogus.body'
+echo "   | 422 di sslmode=bogus: $(v_get f5f segreto-f5f-bogus 'd["error"]["message"]')"
+f5f_secret f5f-srv "mongodb+srv://f5f:$f5f_marker@f5f-mo/f5f"; ui_status=$f5f_status
+# Il messaggio nomina lo schema rifiutato («mongodb+srv:// non è supportato»),
+# mai il resto del valore: né la password né l'host.
+check "mongodb+srv:// -> 422 sul campo value senza la password né l'host (stato $ui_status)" \
+    eval '[ "$ui_status" = 422 ] && [ "$(v_get f5f segreto-f5f-srv "d[\"error\"][\"field\"]")" = value ] && ! grep -qF -e "$f5f_marker" -e f5f-mo /root/ui-f5f-segreto-f5f-srv.body'
+echo "   | 422 di mongodb+srv: $(v_get f5f segreto-f5f-srv 'd["error"]["message"]')"
+ui_status=$(f5f_v segreti GET /api/v1/vault/secrets "$f5f_admin")
+check "l'elenco dei segreti ha i quattro segreti database f5f e nessuno dei rifiutati (stato $ui_status)" \
+    test "$ui_status $(v_get f5f segreti 'sorted((i["name"], i["kind"]) for i in (d["items"] if isinstance(d, dict) else d) if i["name"].startswith("f5f-"))')" \
+    = "200 [('f5f-mo', 'database'), ('f5f-ms', 'database'), ('f5f-my', 'database'), ('f5f-pg', 'database')]"
+
+echo "-- 2. lista della piattaforma vuota: f5f_pg (rete postgres verso f5f-pg, permesso crm) -> 201; la chiamata riceve DbError blocked (rete privata non ammessa), ripiego B"
+ui_status=$(f5f_dbnets_put dbreti-vuote '[]')
+check "PUT .../script-db-networks con la lista vuota -> 200 (stato $ui_status)" test "$ui_status" = 200
+check "POST /api/v1/scripts f5f_pg (Python, §16.2: rete postgres f5f-pg:5432, permesso crm con f5f-pg) -> 201" \
+    f5f_script f5f_pg "$(f5f_json 'script("pg", [use("crm", "pg")])')"
+check "corpo del 201: il permesso crm con il segreto e l'host, nessun problema" \
+    test "$(v_get f5f script-f5f_pg '([(g["name"], g["hosts"]) for g in d["databases"]], d["network"], d["problems"])')" \
+    = "([('crm', ['f5f-pg'])], [{'host': 'f5f-pg', 'scheme': 'postgres', 'port': 5432}], [])"
+check "f5f_route -> 201" f5f_flow dynamic-routes f5f_route \
+    "$(f5f_json 'route("f5f_route", [step("pg", outputs=["cliente", "moroso"], dests=[("amministrazione", EXT_A)]), goto("extension", EXT_B)])')"
+check "f5f_prova (laboratorio dei casi 7-13) -> 201" f5f_flow dynamic-routes f5f_prova \
+    "$(f5f_json 'route("f5f_prova", lab(step("pg", outputs=["cliente"])))')"
+f5f_t=$(date +%s)
+check "rotta in entrata $f5f_did -> dynamic_route f5f_route" f5f_inbound f5f_route "$f5f_did" dynamic_route f5f_route
+check "rotta in entrata $f5f_did_lab -> dynamic_route f5f_prova" f5f_inbound f5f_prova "$f5f_did_lab" dynamic_route f5f_prova
+check "reload riuscito entro 40 s" wait_for 40 reload_ok_since "$f5f_t"
+check "il dialplan ha il context tenant-$tenant_slug-dyn_f5f_route con Stasis(yggdrasil-heimdall" \
+    wait_for 20 eval 'ast_cli "dialplan show tenant-$tenant_slug-dyn_f5f_route" | grep -q "Stasis(yggdrasil-heimdall"'
+f5f_before=$(f5f_nruns f5f_route)
+f5f_inv=$(sipp_count tel f5fpb 'INVITE sip:')
+check "il moroso chiama $f5f_did e riceve risposta" f5f_pv f5fpm call "$f5f_did" 20
+check "risponde B (ripiego): B ha ricevuto un INVITE in più ($f5f_inv prima)" f5d_count_above tel f5fpb 'INVITE sip:' "$f5f_inv"
+check "il moroso chiude" f5f_pv f5fpm bye
+f5f_check_run "registro: failed con fallback verso B, una sola operazione db (crm, postgres, query, SELECT) con errore blocked" \
+    f5f_route "$f5f_before" 'd["outcome"] == "failed" and d["fallback"] is True and d["destination"]["number"] == "'"$f5f_ext_b"'" and [(x["grant"], x["engine"], x["op"], x["verb"], x.get("error")) for x in db] == [("crm", "postgres", "query", "SELECT", "blocked")]'
+check "PostgreSQL: nessuna riga in chiamate per il moroso" test "$(f5f_calls pg 1)" = 0
+
+echo "-- 3. piattaforma: PUT .../script-db-networks con la rete del test e le quattro porte per $tenant_slug -> 200, audit script_db.networks.set; una voce sulla porta del MongoDB del centralino -> 422"
+f5f_dbnets="[{\"network\":\"$F5F_NET\",\"ports\":[5432,3306,1433,27018],\"tenants\":[\"$tenant_slug\"]}]"
+ui_status=$(f5f_dbnets_put dbreti "$f5f_dbnets")
+check "PUT con $F5F_NET porte 5432, 3306, 1433 e 27018 per $tenant_slug -> 200 (stato $ui_status)" test "$ui_status" = 200
+ui_status=$(f5f_v dbreti-lette GET /api/v1/platform/script-db-networks "$platform_cookie")
+check "GET .../script-db-networks -> 200 con la voce salvata (stato $ui_status)" \
+    test "$ui_status $(v_get f5f dbreti-lette '[(n["network"], sorted(n["ports"]), n["tenants"]) for n in d["networks"]]')" \
+    = "200 [('$F5F_NET', [1433, 3306, 5432, 27018], ['$tenant_slug'])]"
+check "audit della piattaforma: script_db.networks.set con la rete e le porte nel soggetto (mongosh)" \
+    eval 'mongo_rec sicurezza && grep "^audit " "$rec_relay_file" | grep -F "\"script_db.networks.set\"" | grep -F "$F5F_NET" | grep -q 27018'
+ui_status=$(f5f_dbnets_put dbreti-centralino "[{\"network\":\"$F5F_NET\",\"ports\":[27017],\"tenants\":[\"$tenant_slug\"]}]")
+check "PUT con la rete del test sulla porta 27017 (il MongoDB del centralino è $F5F_MCIP:27017) -> 422 «comprende il MongoDB del centralino» (stato $ui_status)" \
+    eval '[ "$ui_status" = 422 ] && grep -qF "comprende il MongoDB del centralino" /root/ui-f5f-dbreti-centralino.body'
+ui_status=$(f5f_v dbreti-dopo GET /api/v1/platform/script-db-networks "$platform_cookie")
+check "il 422 non ha cambiato la lista: resta la voce con le quattro porte (stato $ui_status)" \
+    test "$ui_status $(v_get f5f dbreti-dopo '[sorted(n["ports"]) for n in d["networks"]]')" = "200 [[1433, 3306, 5432, 27018]]"
+
+echo "-- 4. f5f_route ($f5f_did): lo script legge da PostgreSQL il cliente del chiamante e sceglie «amministrazione» se è scaduto; dal moroso squilla A, dal buono B; registro con le voci db (verbo SELECT, righe, durata)"
+f5f_before=$(f5f_nruns f5f_route)
+f5f_inv=$(sipp_count tel f5fpa 'INVITE sip:')
+f5f_pg_bad=$(f5f_calls pg 1)
+check "il moroso chiama $f5f_did e riceve risposta" f5f_pv f5fpm call "$f5f_did" 20
+check "A ha ricevuto un INVITE in più ($f5f_inv prima)" f5d_count_above tel f5fpa 'INVITE sip:' "$f5f_inv"
+check "il moroso riceve l'audio di A (almeno 20 pacchetti RTP in 3 s)" f5f_pv f5fpm rtpin 3 20
+check "il moroso chiude" f5f_pv f5fpm bye
+f5f_check_run "registro: goto verso A, fallback false; db: query SELECT con 1 riga e poi execute INSERT con 1 riga toccata, durate presenti, nessun errore" \
+    f5f_route "$f5f_before" 'd["outcome"] == "goto" and d["fallback"] is False and d["destination"] == {"kind": "extension", "number": "'"$f5f_ext_a"'"} and [(x["grant"], x["engine"], x["op"], x["verb"], x.get("rows"), x.get("affected"), x.get("error")) for x in db] == [("crm", "postgres", "query", "SELECT", 1, None, None), ("crm", "postgres", "execute", "INSERT", None, 1, None)] and all(isinstance(x["duration_ms"], int) and x["duration_ms"] >= 0 and len(x["sha"]) == 12 for x in db)'
+check "registro di mrossi (senza PersonalData): nessun testo SQL nelle voci db" \
+    eval 'f5f_last f5f_route && [ "$(json_get /root/ui-f5f-run-f5f_route.body "[x.get(\"sql\") for x in d[\"steps\"][0][\"script\"][\"db\"]]")" = "[None, None]" ]'
+f5f_check_run "registro (f5f-privacy, con PersonalData): cliente Moroso Srl, moroso si, testo SQL della query nella prima voce" \
+    f5f_route "$f5f_before" 'v == {"cliente": "Moroso Srl", "moroso": "si"} and db[0].get("sql", "").startswith("SELECT id, nome, scaduto FROM clienti")' "$f5f_ck_privacy"
+f5f_before=$(f5f_nruns f5f_route)
+f5f_inv=$(sipp_count tel f5fpb 'INVITE sip:')
+check "il buono chiama $f5f_did e riceve risposta" f5f_pv f5fpg call "$f5f_did" 20
+check "B ha ricevuto un INVITE in più ($f5f_inv prima)" f5d_count_above tel f5fpb 'INVITE sip:' "$f5f_inv"
+check "il buono chiude" f5f_pv f5fpg bye
+f5f_check_run "registro (f5f-privacy): goto B dal passo 2, fallback false, cliente Buono Spa, moroso no, SELECT e INSERT" \
+    f5f_route "$f5f_before" 'd["outcome"] == "goto" and d["fallback"] is False and d["destination"]["number"] == "'"$f5f_ext_b"'" and v == {"cliente": "Buono Spa", "moroso": "no"} and [x["verb"] for x in db] == ["SELECT", "INSERT"]' "$f5f_ck_privacy"
+
+echo "-- 5. scrittura: la riga di chiamate è nel database (psql dall'host); audit del tenant con script.db_write e il soggetto della §21.2, senza testo SQL né numero"
+check "PostgreSQL: una riga in più in chiamate per il moroso ($f5f_pg_bad prima) e una per il buono" \
+    test "$(f5f_calls pg 1) $(f5f_calls pg 2)" = "$((f5f_pg_bad + 1)) 1"
+check "audit (mongosh): due voci script.db_write di f5f_pg, utente script:<id>, soggetto «f5f_pg db crm postgres f5f-pg:5432/f5f execute INSERT sha <12> da dynamic_route f5f_route run <id>»" \
+    wait_for 10 f5f_audit_is 'len([1 for u, s in a if u == "script:'"${f5f_id[f5f_pg]}"'" and re.fullmatch(r"f5f_pg db crm postgres f5f-pg:5432/f5f execute INSERT sha [0-9a-f]{12} da dynamic_route f5f_route run \S+", s)]) == 2'
+echo "   | audit script.db_write: $(f5f_audit 'a' | cut -c1-1500)"
+check "nessuna voce d'audit con il testo SQL, i numeri dei chiamanti o la password" \
+    test "$(f5f_audit 'any(("INTO" in s or "clienti" in s or "'"$f5f_bad"'" in s or "'"$f5f_good"'" in s) for u, s in a)')" = False
+
+echo "-- 6. MariaDB, SQL Server, MongoDB: l'attuatore $f5f_act f5f_att con lo script Python f5f_multi (lettura e scrittura per motore, find e update su MongoDB); verifica nei database e nell'audit"
+check "POST f5f_multi (permessi my, ms e mo) -> 201" f5f_script f5f_multi "$(f5f_json 'script("multi", [use("my"), use("ms"), use("mo")])')"
+check "attuatore $f5f_act f5f_att (f5f_multi con timeout_s 20, poi audio f5f_breve) -> 201" f5f_flow actuators f5f_att \
+    "$(f5f_json 'act("'"$f5f_act"'", "f5f_att", [step("multi", timeout_s=20, outputs=["my_nome", "my_scritte", "ms_nome", "ms_scritte", "mo_nome", "mo_modificati"]), play("f5f_breve")])')"
+f5f_t=$(date +%s)
+check "rotta in entrata $f5f_did_act -> attuatore $f5f_act" f5f_inbound f5f_att "$f5f_did_act" actuator "$f5f_act"
+check "reload riuscito entro 40 s" wait_for 40 reload_ok_since "$f5f_t"
+f5f_my_good=$(f5f_calls my 2)
+f5f_ms_good=$(f5f_calls ms 2)
+f5f_before=$(f5f_nruns f5f_att)
+check "il buono chiama $f5f_did_act e riceve risposta" f5f_pv f5fpg call "$f5f_did_act" 30
+check "il buono chiude" f5f_pv f5fpg bye
+f5f_check_run "registro (f5f-privacy): i tre nomi letti, una riga scritta per MariaDB e per SQL Server, un documento modificato in MongoDB; sei operazioni db senza errori" \
+    f5f_att "$f5f_before" 'v == {"my_nome": "Buono Spa", "my_scritte": "1", "ms_nome": "Buono Spa", "ms_scritte": "1", "mo_nome": "Buono Spa", "mo_modificati": "1"} and [(x["grant"], x["engine"], x["op"], x.get("error")) for x in db] == [("my", "mysql", "query", None), ("my", "mysql", "execute", None), ("ms", "mssql", "query", None), ("ms", "mssql", "execute", None), ("mo", "mongodb", "find", None), ("mo", "mongodb", "update", None)]' "$f5f_ck_privacy"
+check "MariaDB (dall'host): una riga in più in chiamate per il buono ($f5f_my_good prima)" test "$(f5f_calls my 2)" = "$((f5f_my_good + 1))"
+check "SQL Server (dall'host): una riga in più in chiamate per il buono ($f5f_ms_good prima)" test "$(f5f_calls ms 2)" = "$((f5f_ms_good + 1))"
+check "MongoDB di prova (dall'host): il documento del buono ha chiamate = 1" test "$(f5f_calls mo 2)" = 1
+check "audit: le tre scritture di f5f_multi, con motore, host, porta, database, operazione e verbo, e l'origine dell'attuatore" \
+    wait_for 10 f5f_audit_is 'sorted(re.sub(r" sha [0-9a-f]{12} da actuator f5f_att run \S+$", "", s) for u, s in a if u == "script:'"${f5f_id[f5f_multi]}"'") == ["f5f_multi db mo mongodb f5f-mo:27018/f5f update clienti", "f5f_multi db ms mssql f5f-ms:1433/f5f execute INSERT", "f5f_multi db my mysql f5f-my:3306/f5f execute INSERT"] and all(re.search(r" sha [0-9a-f]{12} da actuator f5f_att run \S+$", s) for u, s in a if u == "script:'"${f5f_id[f5f_multi]}"'")'
+
+echo "-- 7. batch su MariaDB con errore al secondo enunciato -> nessuna riga scritta; DbError.index = 1 in outputs"
+check "POST f5f_batch (permesso my) -> 201" f5f_script f5f_batch "$(f5f_json 'script("batch", [use("my")])')"
+check "f5f_prova: script f5f_batch con outputs esito e indice, poi goto A" f5f_lab 'lab(step("batch", outputs=["esito", "indice"]))'
+f5f_try "registro (f5f-privacy): esito database, indice 1, goto A; una voce db batch INSERT+INSERT con errore database" \
+    'v == {"esito": "database", "indice": "1"} and d["outcome"] == "goto" and [(x["op"], x["verb"], x.get("error")) for x in db] == [("batch", "INSERT+INSERT", "database")]' "$f5f_ck_privacy"
+check "MariaDB: nessuna riga in chiamate per il cliente 77 (la prima INSERT è annullata)" test "$(f5f_calls my 77)" = 0
+
+echo "-- 8. query con INSERT: rifiutata prima del server su PostgreSQL e SQL Server (solo parole di lettura); la WITH che inserisce su PostgreSQL -> read_only; nessuna riga resta (ROLLBACK sempre)"
+check "POST f5f_sola (permessi pg e ms) -> 201" f5f_script f5f_sola "$(f5f_json 'script("sola", [use("pg"), use("ms")])')"
+check "f5f_prova: script f5f_sola con outputs pg, pg_cte e ms, poi goto A" f5f_lab 'lab(step("sola", timeout_s=15, outputs=["pg", "pg_cte", "ms"]))'
+f5f_try "registro (f5f-privacy): INSERT rifiutata su PostgreSQL (invalid_request); la WITH che inserisce read_only; SQL Server invalid_request o read_only" \
+    'v["pg"] == "invalid_request" and v["pg_cte"] == "read_only" and v["ms"] in ("invalid_request", "read_only") and d["outcome"] == "goto"' "$f5f_ck_privacy"
+echo "   | query con INSERT su SQL Server: $(json_get /root/ui-f5f-run-f5f_prova.body '{x["name"]: x["value"] for x in d["steps"][0]["vars"]}.get("ms")')"
+check "PostgreSQL e SQL Server: nessuna riga in chiamate per il cliente 88" test "$(f5f_calls pg 88) $(f5f_calls ms 88)" = "0 0"
+
+echo "-- 9. MongoDB del centralino: permesso mongodb verso $F5F_MCIP:27017 con la rete aperta anche ai webhook -> blocked; nel giornale l'avviso con tenant e script"
+ui_status=$(f5f_nets_put "$(python3 -c 'import json, sys; n = json.loads(sys.argv[1]); n.append({"network": sys.argv[2] + "/32", "tenants": [sys.argv[3]]}); print(json.dumps(n))' "$f5f_nets_old" "$F5F_MCIP" "$tenant_slug")")
+check "PUT .../webhook-networks: $F5F_MCIP/32 aperta per $tenant_slug -> 200 (stato $ui_status)" test "$ui_status" = 200
+f5f_secret f5f-mc "mongodb://f5f:$f5f_marker@$F5F_MCIP:27017/yggdrasil_control?authSource=admin"; ui_status=$f5f_status
+check "segreto f5f-mc verso il MongoDB del centralino -> 201 (stato $ui_status)" test "$ui_status" = 201
+check "POST f5f_centralino (rete mongodb $F5F_MCIP:27017, permesso mc) -> 201" \
+    f5f_script f5f_centralino "$(f5f_json 'script("centralino", [use("mc", secret="f5f-mc", scheme="mongodb", host=os.environ["F5F_MCIP"], port=27017)])')"
+check "f5f_prova: script f5f_centralino con outputs esito, poi goto A" f5f_lab 'lab(step("centralino", outputs=["esito"]))'
+f5f_try "registro (f5f-privacy): esito blocked, una voce db count con errore blocked" \
+    'v == {"esito": "blocked"} and [(x["op"], x.get("error")) for x in db] == [("count", "blocked")]' "$f5f_ck_privacy"
+check "giornale: avviso «MongoDB del centralino rifiutata» con il tenant $tenant_slug e l'id dello script" \
+    wait_for 10 f5f_journal_warn "${f5f_id[f5f_centralino]}"
+ui_status=$(f5f_nets_put "$f5f_nets_old")
+check "PUT: le reti dei webhook tornano com'erano -> 200 (stato $ui_status)" test "$ui_status" = 200
+
+echo "-- 10. TLS: PostgreSQL con sslmode=verify-full verso f5f-pg (il nome del certificato) -> riuscita in TLS; verso f5f-pg-alias (alias non nel certificato) -> tls"
+f5f_secret f5f-pgtls "$(f5f_uri postgres f5f-pg 5432 sslmode=verify-full)"; ui_status=$f5f_status
+check "segreto f5f-pgtls (verify-full verso f5f-pg) -> 201 (stato $ui_status)" test "$ui_status" = 201
+f5f_secret f5f-pgalias "$(f5f_uri postgres f5f-pg-alias 5432 sslmode=verify-full)"; ui_status=$f5f_status
+check "segreto f5f-pgalias (verify-full verso f5f-pg-alias) -> 201 (stato $ui_status)" test "$ui_status" = 201
+check "POST f5f_tls (permessi giusto e alias) -> 201" \
+    f5f_script f5f_tls "$(f5f_json 'script("tls", [use("giusto", "pg", secret="f5f-pgtls"), use("alias", "pg", secret="f5f-pgalias", host="f5f-pg-alias")])')"
+check "f5f_prova: script f5f_tls con outputs giusto e alias, poi goto A" f5f_lab 'lab(step("tls", outputs=["giusto", "alias"]))'
+f5f_try "registro (f5f-privacy): giusto = ssl true (connessione cifrata e verificata), alias = tls" \
+    'v == {"giusto": "ssl true", "alias": "tls"} and d["outcome"] == "goto"' "$f5f_ck_privacy"
+
+echo "-- 11. tempo: SELECT pg_sleep(10) con timeout_s 2 -> timeout, ripiego B entro 4 s; nessuna query attiva in pg_stat_activity dopo 1 s; nessun processo muspell residuo"
+check "POST f5f_lento (permesso crm) -> 201" f5f_script f5f_lento "$(f5f_json 'script("lento", [use("crm", "pg")])')"
+check "f5f_prova: script f5f_lento con timeout_s 2, poi goto A" f5f_lab 'lab(step("lento", timeout_s=2))'
+f5f_before=$(f5f_nruns f5f_prova)
+f5f_inv=$(sipp_count tel f5fpb 'INVITE sip:')
+check "il buono chiama $f5f_did_lab: risponde B (ripiego)" f5f_timed_call f5fpg "$f5f_did_lab" 20
+check "B ha ricevuto un INVITE in più" f5d_count_above tel f5fpb 'INVITE sip:' "$f5f_inv"
+check "risposta di B entro 4 s dalla chiamata ($f5f_elapsed s)" test "$f5f_elapsed" -le 4
+sleep 1
+check "1 s dopo: nessuna query pg_sleep attiva in pg_stat_activity (annullamento lato server)" \
+    test "$(f5f_q pg "SELECT COUNT(*) FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND state = 'active' AND query LIKE '%pg_sleep(10)%';")" = 0
+check "nessun processo muspell dell'utente yggdrasil (pgrep -u yggdrasil -x muspell)" f5d_no_muspell
+check "il buono chiude" f5f_pv f5fpg bye
+f5f_check_run "registro: failed con fallback verso B, la voce db query con errore timeout" \
+    f5f_prova "$f5f_before" 'd["outcome"] == "failed" and d["fallback"] is True and d["destination"]["number"] == "'"$f5f_ext_b"'" and [(x["op"], x.get("error")) for x in db] == [("query", "timeout")]'
+
+echo "-- 12. limiti: 1500 righe con max_rows 1000 -> truncated nel registro; la 21ª operazione -> limit"
+check "POST f5f_limiti (permesso crm) -> 201" f5f_script f5f_limiti "$(f5f_json 'script("limiti", [use("crm", "pg")])')"
+check "f5f_prova: script f5f_limiti con timeout_s 15 e outputs righe, troncato, limite e operazioni, poi goto A" \
+    f5f_lab 'lab(step("limiti", timeout_s=15, outputs=["righe", "troncato", "limite", "operazioni"]))'
+f5f_try "registro (f5f-privacy): 1000 righe e truncated, limit alla 21ª operazione (20 riuscite), 20 voci db, la prima con truncated e 1000 righe" \
+    'v == {"righe": "1000", "troncato": "true", "limite": "limit", "operazioni": "20"} and len(db) == 20 and db[0]["truncated"] is True and db[0]["rows"] == 1000 and d["outcome"] == "goto"' "$f5f_ck_privacy"
+
+echo "-- 13. segreti: il marcatore (la password) non compare in risposte v1, giornale, audit, scripts e flow_runs (mongoexport), né negli outputs di uno script che legge la tabella eco dove il test l'ha scritta"
+check "POST f5f_eco (permessi pg, my, ms e mo) -> 201" f5f_script f5f_eco "$(f5f_json 'script("eco", [use("pg"), use("my"), use("ms"), use("mo")])')"
+check "f5f_prova: script f5f_eco con timeout_s 15 e outputs pg, my, ms e mo, poi goto A" \
+    f5f_lab 'lab(step("eco", timeout_s=15, outputs=["pg", "my", "ms", "mo"]))'
+f5f_try "registro (f5f-privacy): la cella uguale alla password arriva allo script come *** da tutti e quattro i motori" \
+    'v == {"pg": "***", "my": "***", "ms": "***", "mo": "***"} and d["outcome"] == "goto"' "$f5f_ck_privacy"
+check "nel database la riga di eco ha ancora la password (la maschera non scrive nulla)" \
+    test "$(f5f_q pg "SELECT COUNT(*) FROM eco WHERE testo LIKE 'f5f-%-Z7k8L9';")" = 1
+check "marcatore assente da risposte, giornale, audit, scripts e flow_runs" test "$(f5f_leaks)" = "0"
+check "MongoDB: script, esecuzioni e audit script.* presenti (la prova non è vuota)" \
+    grep -qE '^script=[1-9][0-9]* esecuzioni=[1-9][0-9]* audit=[0-9]+ audit-script=[1-9][0-9]*' /root/f5f-dump.txt
+check "scripts e flow_runs non hanno stringhe di connessione: nessun «postgres://», «mysql://», «mssql://» né «mongodb://»" \
+    not grep -qE '^(script|esecuzione) .*(postgres|mysql|mssql|mongodb)://' /root/f5f-dump.txt
+check "nessuna morte per SIGSYS: il giornale non ha avvisi di violazione dell'isolamento" \
+    not grep -qi "violazione dell.isolamento" /root/f5f-giornale.txt
+check "nessun processo muspell residuo entro 5 s" wait_for 5 f5d_no_muspell
+
+echo "-- 14. pulizia: rotte, instradamenti, attuatore, script, segreti, audio, interni, utente, liste della piattaforma, telefoni, CA di prova"
+for f5f_name in f5f_route f5f_prova f5f_att; do
+    ui_status=$(f5f_v "pulizia-rotta-$f5f_name" DELETE "/api/v1/inbound-routes/$f5f_name" "$f5f_admin")
+    check "DELETE della rotta $f5f_name -> 204 (stato $ui_status)" test "$ui_status" = "204"
+done
+for f5f_name in f5f_route f5f_prova f5f_att; do
+    ui_status=$(f5f_v "pulizia-$f5f_name" DELETE "/api/v1/${f5f_kind[$f5f_name]}/${f5f_id[$f5f_name]}" "$f5f_admin")
+    check "DELETE di $f5f_name (${f5f_kind[$f5f_name]}) -> 204 (stato $ui_status)" test "$ui_status" = "204"
+done
+for f5f_name in f5f_pg f5f_multi f5f_batch f5f_sola f5f_centralino f5f_tls f5f_lento f5f_limiti f5f_eco; do
+    ui_status=$(f5f_v "pulizia-script-$f5f_name" DELETE "/api/v1/scripts/${f5f_id[$f5f_name]}" "$f5f_admin")
+    check "DELETE dello script $f5f_name -> 204 (stato $ui_status)" test "$ui_status" = "204"
+done
+ui_status=$(f5f_v pulizia-elenco GET "/api/v1/scripts?limit=200" "$f5f_admin")
+check "nessuno script f5f* resta (stato $ui_status)" \
+    test "$ui_status $(v_get f5f pulizia-elenco '[i["name"] for i in d["items"] if i["name"].startswith("f5f_")]')" = "200 []"
+for f5f_pair in $F5F_SECRETS; do
+    ui_status=$(f5f_v "pulizia-segreto-${f5f_pair%%=*}" DELETE "/api/v1/vault/secrets/${f5f_pair#*=}" "$f5f_admin")
+    check "DELETE del segreto ${f5f_pair%%=*} -> 204 (stato $ui_status)" test "$ui_status" = "204"
+done
+ui_status=$(f5f_v pulizia-audio DELETE /api/v1/sounds/f5f_breve "$f5f_admin")
+check "DELETE dell'audio f5f_breve -> 204 (stato $ui_status)" test "$ui_status" = "204"
+f5f_ph f5fpa quit >/dev/null || true
+f5f_ph f5fpb quit >/dev/null || true
+f5f_pv f5fpm quit >/dev/null || true
+f5f_pv f5fpg quit >/dev/null || true
+for f5f_ext in "$f5f_ext_a" "$f5f_ext_b"; do
+    ui_status=$(f5f_v "pulizia-int-$f5f_ext" DELETE "/api/v1/extensions/$f5f_ext" "$f5f_admin")
+    check "DELETE dell'interno $f5f_ext -> 204 (stato $ui_status)" test "$ui_status" = "204"
+done
+ui_status=$(f5f_v pulizia-ruoli-privacy PUT "/api/v1/platform/tenants/$tenant_slug/users/$f5f_uid_privacy/roles" "$platform_cookie" '{"roles":[]}')
+check "la piattaforma toglie i ruoli a f5f-privacy -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(f5f_v pulizia-utente-privacy DELETE "/api/v1/users/$f5f_uid_privacy" "$f5f_admin")
+check "DELETE dell'utente f5f-privacy -> 204 (stato $ui_status)" test "$ui_status" = "204"
+ui_status=$(f5f_dbnets_put pulizia-dbreti '[]')
+check "PUT: la lista della piattaforma dei database torna vuota -> 200 (stato $ui_status)" test "$ui_status" = "200"
+ui_status=$(f5f_nets_put "$f5f_nets_old")
+check "PUT: le reti dei webhook sono com'erano -> 200 (stato $ui_status)" test "$ui_status" = "200"
+f5f_ca_del
+check "la CA di prova f5f non è più nell'archivio di sistema" not grep -qF "$(sed -n 2p /relay/f5f/ca.crt)" /etc/ssl/certs/ca-certificates.crt
+rm -rf "$f5f_tmp"
+rm -f /root/ui-f5f-* /root/f5f-*
+check "nessun file f5f-* resta in /root né in /var/tmp (cookie, dump, giornale, audio)" \
+    test "$(find /root /var/tmp -maxdepth 1 \( -name 'f5f-*' -o -name 'ui-f5f-*' -o -name f5f \) | wc -l)" = "0"
+
+else
+    skip_section f5f
 fi
 if [ "$e2e_filtered" = 1 ]; then
     # Sezioni 16 saltate o riavvii di sezioni scelte: i PID di riferimento

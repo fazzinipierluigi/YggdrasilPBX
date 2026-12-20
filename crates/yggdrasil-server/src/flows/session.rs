@@ -26,6 +26,7 @@ use super::script_port::{ServerScripts, TenantScripts};
 use super::{FlowsContext, Sessions};
 use crate::call_services::ServicesAri;
 use crate::contacts::lookup::lookup_name_in;
+use crate::scripts::db::audit::TenantDbAudit;
 use crate::scripts::exec::ControlApprovals;
 use jiff::Zoned;
 use jiff::tz::TimeZone;
@@ -84,6 +85,7 @@ impl ScriptPort for UnavailableScripts {
                     http: Vec::new(),
                     exec: Vec::new(),
                     logs: Vec::new(),
+                    db: Vec::new(),
                     error: Some(ScriptErrorRecord {
                         kind: "sandbox".to_string(),
                         message: None,
@@ -307,6 +309,7 @@ async fn session(
             };
             let input = RunInput {
                 flow: flow.clone(),
+                run_id,
                 compiled,
                 total: Duration::from_secs(u64::from(total_s)),
                 predefined,
@@ -327,6 +330,7 @@ async fn session(
                         control: context.mongo.control(),
                     }),
                     timezone: tenant_zone_name(&db, &slug).await,
+                    audit: Arc::new(TenantDbAudit { db: db.clone() }),
                 })
             } else {
                 Box::new(UnavailableScripts)

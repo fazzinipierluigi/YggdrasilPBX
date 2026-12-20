@@ -96,6 +96,7 @@ fn draft(name: &str, code: &str) -> ScriptDraft {
         network: vec![],
         credentials: vec![],
         exec: vec![],
+        databases: vec![],
         unchecked: false,
     }
 }

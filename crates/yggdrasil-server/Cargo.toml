@@ -35,7 +35,8 @@ axum = { workspace = true, features = ["ws"] }
 axum-server = { workspace = true, features = ["tls-rustls"] }
 rustls = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "signal", "time", "sync", "io-util", "fs", "process"] }
-tokio-util = { workspace = true, features = ["io"] }
+# `compat`: flusso tokio verso i tratti di `futures` per `tiberius` (SQL Server).
+tokio-util = { workspace = true, features = ["io", "compat"] }
 serde = { workspace = true }
 toml = { workspace = true }
 thiserror = { workspace = true }
@@ -91,6 +92,15 @@ hmac = { workspace = true }
 # unificazione già attive.
 reqwest = { workspace = true }
 x509-parser = { workspace = true }
+# Database negli script (Fase 5, pezzo 6): driver nel server, connessioni solo
+# verso indirizzi controllati (spec §11).
+tokio-postgres = { workspace = true }
+postgres-types = { workspace = true }
+mysql_async = { workspace = true }
+tiberius = { workspace = true }
+# Adattatore TLS di PostgreSQL (P9): radici del sistema come i webhook.
+tokio-rustls = { workspace = true }
+rustls-native-certs = { workspace = true }
 
 [dev-dependencies]
 yggdrasil-server = { path = ".", features = ["test-fixtures"] }

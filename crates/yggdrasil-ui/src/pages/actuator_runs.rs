@@ -420,9 +420,10 @@ fn destination_text(kind: &str, number: &str) -> String {
 }
 
 /// La voce `script` di un passo eseguito (spec degli script, §19): nome e
-/// revisione con il collegamento allo script, richieste, righe di log ed
-/// errore. URL, righe e messaggio arrivano `null` senza `PersonalData:
-/// Lettura`: la pagina lo dice.
+/// revisione con il collegamento allo script, richieste, operazioni sui
+/// database (pezzo 6, §22), righe di log ed errore. URL, righe, testo SQL e
+/// messaggi arrivano `null` senza `PersonalData: Lettura`: la pagina lo
+/// dice.
 fn script_detail(script: &ScriptRunRow, tenant: &str) -> AnyView {
     let href = format!("/{tenant}/admin/scripts/{}", script.id);
     let label = script_texts::run_script_label(&script.name, script.revision);
@@ -459,6 +460,7 @@ fn script_detail(script: &ScriptRunRow, tenant: &str) -> AnyView {
             </div>
         }
     });
+    let database = (!script.db.is_empty()).then(|| db_operations(&script.db));
     let logs = match &script.logs {
         Some(logs) if logs.is_empty() => None,
         Some(logs) => {
@@ -505,8 +507,66 @@ fn script_detail(script: &ScriptRunRow, tenant: &str) -> AnyView {
                 </Badge>
             </div>
             {requests}
+            {database}
             {logs}
             {error}
+        </div>
+    }
+    .into_any()
+}
+
+/// La tabella delle operazioni `db` di uno script: permesso e motore,
+/// operazione con il verbo, esito senza valori, durata e, solo con
+/// `PersonalData: Lettura`, il testo mascherato e il messaggio del
+/// database.
+fn db_operations(ops: &[yggdrasil_wire::actuators::ScriptDbRow]) -> AnyView {
+    let hidden = ops
+        .iter()
+        .all(|op| op.sql.is_none() && op.message.is_none());
+    let rows = ops
+        .iter()
+        .map(|op| {
+            let text = [op.sql.clone(), op.message.clone()]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" — ");
+            let grant = format!("{} ({})", op.grant, script_texts::engine_name(&op.engine));
+            let operation = format!("{} {}", op.op, op.verb);
+            let result = script_texts::db_result_label(op);
+            let duration = format!("{} ms", op.duration_ms);
+            view! {
+                <TableRow>
+                    <TableCell>{grant}</TableCell>
+                    <TableCell class="font-mono text-xs">{operation}</TableCell>
+                    <TableCell class="text-xs">{result}</TableCell>
+                    <TableCell class="tabular-nums">{duration}</TableCell>
+                    <TableCell class="max-w-80 font-mono text-xs whitespace-pre-wrap break-all">{text}</TableCell>
+                </TableRow>
+            }
+        })
+        .collect_view();
+    let note = hidden.then(|| {
+        view! { <p class="text-xs text-muted-foreground">{script_texts::RUN_DB_HIDDEN}</p> }
+    });
+    view! {
+        <div class="flex flex-col gap-1" data-name="ScriptDbOps">
+            <span class="text-xs text-muted-foreground">{script_texts::RUN_DB}</span>
+            <TableWrapper>
+                <Table>
+                    <TableHeader>
+                        <TableRow>
+                            <TableHead>{script_texts::COL_DB_GRANT}</TableHead>
+                            <TableHead>{script_texts::COL_DB_OPERATION}</TableHead>
+                            <TableHead>{script_texts::COL_DB_RESULT}</TableHead>
+                            <TableHead>{script_texts::COL_DB_DURATION}</TableHead>
+                            <TableHead>{script_texts::COL_DB_TEXT}</TableHead>
+                        </TableRow>
+                    </TableHeader>
+                    <TableBody>{rows}</TableBody>
+                </Table>
+            </TableWrapper>
+            {note}
         </div>
     }
     .into_any()

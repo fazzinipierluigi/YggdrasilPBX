@@ -79,6 +79,7 @@ async fn fixture_with(isolated: bool) -> Fixture {
         ScriptsShared {
             sandbox,
             limiter: ScriptLimiter::default(),
+            ..Default::default()
         }
     } else {
         ScriptsShared::default()
@@ -929,6 +930,7 @@ fn run_doc(actuator_id: &str, script_id: &str) -> FlowRun {
                 revision: 3,
                 language: yggdrasil_wire::scripts::Language::Javascript,
                 sha: "0123456789ab".to_string(),
+                db: Vec::new(),
                 http: vec![ScriptHttpRecord {
                     method: "GET".to_string(),
                     url: Some(RUN_URL.to_string()),
@@ -1156,6 +1158,7 @@ async fn python_script(fx: &Fixture, name: &str) -> String {
         network: Vec::new(),
         credentials: Vec::new(),
         exec: Vec::new(),
+        databases: vec![],
         unchecked: false,
     };
     yggdrasil_heimdall::scripts::create_script(&db(&fx.state), &draft, "test")

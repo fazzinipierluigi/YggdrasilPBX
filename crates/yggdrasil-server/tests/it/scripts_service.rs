@@ -89,6 +89,7 @@ async fn probed(master_key: PathBuf) -> ScriptsShared {
     ScriptsShared {
         sandbox,
         limiter: ScriptLimiter::default(),
+        ..Default::default()
     }
 }
 
@@ -324,6 +325,36 @@ async fn syntax_error_has_line_and_column() {
     ));
 }
 
+/// Gli schemi dei database in `network` si salvano con le regole della
+/// §13.1 della spec dei database (Task 4): verso un host pubblico come gli
+/// altri schemi, con la porta predefinita del motore. Il loopback e i
+/// permessi `databases` sono in `script_db_service`.
+#[tokio::test]
+async fn network_database_scheme_saves() {
+    let sx = sfx(false).await;
+    for scheme in ["postgres", "mysql", "mssql", "mongodb"] {
+        let body = json!({"name": format!("rete_{scheme}"), "code": CODE, "network": [
+            {"host": "crm.example.com", "scheme": "https"},
+            {"host": "db.example.com", "scheme": scheme}]});
+        let created = sx.create(input(body), false).await.unwrap();
+        assert_eq!(created.network.len(), 2, "{scheme}");
+        assert!(created.databases.is_empty());
+    }
+    // Lo stesso host con due schemi di database sono due permessi; lo
+    // stesso schema ripetuto no.
+    let body = json!({"name": "ripetuto", "code": CODE, "network": [
+        {"host": "db.example.com", "scheme": "postgres"},
+        {"host": "db.example.com", "scheme": "mysql"},
+        {"host": "db.example.com", "scheme": "postgres", "port": 5432}]});
+    let error = sx.create(input(body), false).await.unwrap_err();
+    let ServiceError::FieldRows { field, rows, .. } = error else {
+        panic!("atteso FieldRows");
+    };
+    assert_eq!(field, "network");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].path, "network.2");
+}
+
 #[tokio::test]
 async fn sandbox_unavailable_saves_with_problem() {
     let sx = sfx(false).await;
@@ -359,6 +390,7 @@ async fn limiter_full_saves_not_checked() {
         scripts: ScriptsShared {
             sandbox: sx.state.scripts.sandbox.clone(),
             limiter: ScriptLimiter::new(32, 0),
+            ..Default::default()
         },
         ..sx.state.clone()
     };
@@ -836,6 +868,7 @@ fn script_run(kind: &str, id: &str, number: &str, name: &str) -> FlowRun {
                 revision: 3,
                 language: Language::Javascript,
                 sha: "0123456789ab".to_string(),
+                db: Vec::new(),
                 http: vec![ScriptHttpRecord {
                     method: "GET".to_string(),
                     url: Some("https://crm.example.com/clienti/+393331234567".to_string()),

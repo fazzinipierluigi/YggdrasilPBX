@@ -16,8 +16,8 @@ use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 
 pub use yggdrasil_wire::scripts::{
-    ArgRule, CredentialGrant, CredentialMode, ExecGrant, ExecGrantView, GrantStatus, Language,
-    NetworkGrant, SandboxView, Scheme, ScriptDetail, ScriptInput, ScriptPatchInput,
+    ArgRule, CredentialGrant, CredentialMode, DatabaseGrant, ExecGrant, ExecGrantView, GrantStatus,
+    Language, NetworkGrant, SandboxView, Scheme, ScriptDetail, ScriptInput, ScriptPatchInput,
 };
 
 /// Una riga dell'elenco degli script (senza codice).
@@ -31,6 +31,9 @@ pub struct ScriptRow {
     pub network_count: u32,
     pub credential_count: u32,
     pub exec_count: u32,
+    /// Permessi di database (pezzo 6).
+    #[serde(default)]
+    pub database_count: u32,
     /// Attuatori e instradamenti che lo usano.
     pub used_by_count: u32,
 }
@@ -54,8 +57,8 @@ pub struct ScriptEditorView {
     pub detail: Option<ScriptDetail>,
     /// Chi guarda ha `Scripts: Scrittura`.
     pub can_write: bool,
-    /// Chi guarda ha `Vault: Scrittura`: solo così cambia le credenziali e
-    /// gli host che citano.
+    /// Chi guarda ha `Vault: Scrittura`: solo così cambia le credenziali, i
+    /// database e gli host che citano.
     pub can_use_secrets: bool,
     /// Credenziali del portafoglio (`None` senza `Vault: Elenco`).
     pub secrets: Option<Vec<SecretChoice>>,

@@ -28,8 +28,8 @@ use yggdrasil_ui::security::{
 };
 use yggdrasil_ui::server::{
     self as ui, AccessView, BanInput, BanRow, BansView, CheckRow, DetectionSettings, EventView,
-    ManageError, ManageFuture, NetworkInput, NetworkRow, NetworksView, SecurityBackend,
-    SettingsForm, WebhookNetworkRow,
+    ManageError, ManageFuture, NetworkInput, NetworkRow, NetworksView, ScriptDbNetworkRow,
+    SecurityBackend, SettingsForm, WebhookNetworkRow,
 };
 
 pub const BACKEND: SecurityBackend = SecurityBackend {
@@ -46,6 +46,8 @@ pub const BACKEND: SecurityBackend = SecurityBackend {
     check,
     ui_security_webhook_networks,
     ui_security_webhook_networks_set,
+    ui_script_db_networks,
+    ui_set_script_db_networks,
 };
 
 /// Marca le `Parts` sintetiche del canale locale della TUI: da lì, e solo
@@ -465,6 +467,76 @@ fn ui_security_webhook_networks_set(
             .await
             .map_err(fail_security)?;
         Ok(saved)
+    })
+}
+
+/// Errore della lista dei database degli script: il testo nostro scelto dal
+/// tipo di rifiuto, con la rete come parametro quando il servizio la nomina
+/// (scritta da `Cidr`); mai il messaggio del dominio.
+fn script_db_networks_error(error: ServiceError) -> ManageError {
+    use yggdrasil_ui::webhooks as texts;
+    let ServiceError::Invalid { message, .. } = &error else {
+        return fail(error, Entity::Settings);
+    };
+    if message == crate::services::script_db_networks::OWN_MONGO_UNKNOWN_TEXT {
+        return with_status(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            ManageError::at("networks", texts::DB_NETWORKS_OWN_MONGO_UNKNOWN),
+        );
+    }
+    let network = message
+        .strip_prefix("la rete ")
+        .and_then(|rest| rest.split_whitespace().next())
+        .filter(|word| word.contains('/'));
+    let template = if message.contains(crate::services::script_db_networks::OWN_MONGO_TEXT) {
+        Some(texts::DB_NETWORK_OWN_MONGO_TEMPLATE)
+    } else if message.contains("ripetuta") {
+        Some(texts::DB_NETWORK_DUPLICATE_TEMPLATE)
+    } else if message.contains("porte") || message.contains("porta 0") {
+        Some(texts::DB_NETWORK_PORTS_TEMPLATE)
+    } else if message.contains("tenant sconosciuto") {
+        Some(texts::NETWORK_TENANT_TEMPLATE)
+    } else if message.contains("pubblica")
+        || message.contains("non si ammette")
+        || message.contains("classe ammessa")
+    {
+        Some(texts::DB_NETWORK_CLASS_TEMPLATE)
+    } else {
+        None
+    };
+    let shown = match (template, network) {
+        (Some(template), Some(network)) => {
+            ManageError::with_params(Some("networks"), template, &[network])
+        }
+        _ if message.contains("al più") => ManageError::at("networks", texts::DB_NETWORKS_LIMIT),
+        _ => ManageError::at("networks", texts::DB_NETWORKS_INVALID),
+    };
+    with_status(StatusCode::UNPROCESSABLE_ENTITY, shown)
+}
+
+/// Indirizzi non pubblici ammessi per i database degli script (Fase 5,
+/// pezzo 6).
+fn ui_script_db_networks() -> ManageFuture<Vec<ScriptDbNetworkRow>> {
+    Box::pin(async move {
+        require_platform().await?;
+        let state = app_state()?;
+        crate::services::script_db_networks::script_db_networks(&state)
+            .await
+            .map_err(script_db_networks_error)
+    })
+}
+
+/// Sostituisce la lista intera; risponde con quella riletta. Senza
+/// `ClientAddr` 403, come le altre modifiche della piattaforma.
+fn ui_set_script_db_networks(
+    rows: Vec<ScriptDbNetworkRow>,
+) -> ManageFuture<Vec<ScriptDbNetworkRow>> {
+    Box::pin(async move {
+        let ctx = platform_ctx().await?;
+        let state = app_state()?;
+        crate::services::script_db_networks::set_script_db_networks(&state, &ctx, rows)
+            .await
+            .map_err(script_db_networks_error)
     })
 }
 

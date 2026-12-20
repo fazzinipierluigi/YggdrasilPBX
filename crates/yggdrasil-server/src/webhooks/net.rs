@@ -145,7 +145,7 @@ fn in_v6(ip: Ipv6Addr, nets: &[V6Net]) -> bool {
 /// L'IPv4 contenuto in un IPv6 mappato (`::ffff:0:0/96`), tradotto SIIT
 /// (`::ffff:0:0:0/96`), IPv4-compatibile (`::/96`, deprecato), NAT64
 /// (`64:ff9b::/96`) o 6to4 (`2002::/16`).
-fn embedded_v4(ip: Ipv6Addr) -> Option<Ipv4Addr> {
+pub(crate) fn embedded_v4(ip: Ipv6Addr) -> Option<Ipv4Addr> {
     if let Some(v4) = ip.to_ipv4_mapped() {
         return Some(v4);
     }
@@ -204,7 +204,7 @@ enum Admission {
 }
 
 /// L'indirizzo (o l'IPv4 che contiene) sta in una rete aperta per `tenant`.
-fn in_open_network(ip: IpAddr, tenant: &str, networks: &[OpenNetwork]) -> bool {
+pub(crate) fn in_open_network(ip: IpAddr, tenant: &str, networks: &[OpenNetwork]) -> bool {
     let embedded = match ip {
         IpAddr::V6(v6) => embedded_v4(v6).map(IpAddr::V4),
         IpAddr::V4(_) => None,

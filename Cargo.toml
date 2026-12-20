@@ -44,7 +44,11 @@ yggdrasil-ui = { path = "crates/yggdrasil-ui" }
 yggdrasil-tui = { path = "crates/yggdrasil-tui" }
 yggdrasil-testkit = { path = "crates/yggdrasil-testkit" }
 yggdrasil-wire = { path = "crates/yggdrasil-wire" }
-mongodb = "3.9.1"
+# `socks5-proxy` (Fase 5, pezzo 6, spec §11.3): ogni connessione del driver
+# degli script, membri del replica set compresi, passa dal ponte SOCKS5 locale
+# del server. Innocua per yggdrasil-db, che non imposta alcun proxy. Porta
+# `fast-socks5` (MIT).
+mongodb = { version = "3.9.1", features = ["socks5-proxy"] }
 serde = { version = "1.0.229", features = ["derive"] }
 thiserror = "2.0.20"
 futures = "0.3.34"
@@ -173,6 +177,33 @@ zeroize = "1.9.0"
 # Motore dei passi degli attuatori (Fase 5, pezzo 2): espressioni regolari
 # delle condizioni `regex`, con `size_limit` (già nel Cargo.lock, indiretta).
 regex = "1.13.1"
+# Database negli script (Fase 5, pezzo 6, addendum «Pezzo 6» di ADR-0008):
+# driver nel server, versioni fissate dal Task 1 con `cargo info` e misurate in
+# docs/progress/tasks/2026-12-19-prova-db.md. Tutti senza le feature
+# predefinite: solo rustls 0.23 / tokio-rustls 0.26 (già nel grafo), niente
+# native-tls, OpenSSL né zlib C.
+# PostgreSQL: `cargo info tokio-postgres@0.7.19`. Senza `runtime`: nessuna
+# connessione aperta dal driver, solo `Config::connect_raw` e
+# `CancelToken::cancel_query_raw` su flussi nostri (spec §11.3).
+tokio-postgres = { version = "0.7.19", default-features = false }
+# Conversioni dei tipi di PostgreSQL (`cargo info postgres-types@0.2.15`):
+# `json`/`jsonb` con serde_json, `uuid`, date e ore con jiff 0.2 (tutti già
+# nel Cargo.lock).
+postgres-types = { version = "0.2.15", default-features = false, features = ["with-serde_json-1", "with-uuid-1", "with-jiff-0_2"] }
+# MySQL/MariaDB: `cargo info mysql_async@0.37.1`. `minimal-rust`: flate2 con
+# miniz_oxide (Rust) al posto di zlib; `rustls-tls` (radici webpki-roots
+# integrate, provider di rustls quello installato dal server); `tls12` per i
+# server che non parlano TLS 1.3.
+mysql_async = { version = "0.37.1", default-features = false, features = ["minimal-rust", "rustls-tls", "tls12"] }
+# SQL Server: `cargo info tiberius@0.13.0`. `tds73`: tipi di data e ora
+# (`date`, `time`, `datetime2`, `datetimeoffset`); `rustls`: TLS con le
+# radici del sistema (rustls-native-certs); niente `winauth` né native-tls.
+tiberius = { version = "0.13.0", default-features = false, features = ["tds73", "rustls"] }
+# Adattatore TLS di PostgreSQL (P9, Task 7): `tokio-rustls` sopra il rustls del
+# server e le radici del sistema come i webhook (`rustls-native-certs`). Stesse
+# versioni già nel Cargo.lock (via reqwest e tiberius): nessun crate nuovo.
+tokio-rustls = { version = "0.26.5", default-features = false }
+rustls-native-certs = "0.8.4"
 
 # Build di sviluppo e test: solo le tabelle delle righe (backtrace con file e
 # riga) per i crate del workspace, nessun debuginfo per le dipendenze. Con il

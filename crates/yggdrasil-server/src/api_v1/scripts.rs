@@ -9,6 +9,11 @@
 //! Nessuna rotta esegue uno script: la sola via è il passo `script`;
 //! `check` compila senza eseguire.
 //!
+//! Pezzo 6 (spec `2026-12-19-phase5-db-design.md` §25): `databases` nella
+//! risorsa (schema `DatabaseGrantBody`), schemi dei database in `network`,
+//! `limits.db` nella vista della sandbox (schema `ScriptDbLimitsBody`) e la
+//! libreria `db` nella descrizione del tag ([`DB`]).
+//!
 //! Pezzo 5 (spec `2026-12-19-phase5-python-design.md` §22): `language`
 //! `javascript` | `python` nell'OpenAPI come enum ([`ScriptLanguageBody`]);
 //! un altro valore è 422 `field: "language"`, `PATCH` con `language` è 422
@@ -35,7 +40,7 @@ use std::collections::BTreeMap;
 use utoipa::{IntoParams, Modify, OpenApi, ToSchema};
 use yggdrasil_acl::{Level, Module};
 use yggdrasil_heimdall::limits::PYTHON_VERSION;
-use yggdrasil_wire::scripts::{CredentialGrant, NetworkGrant};
+use yggdrasil_wire::scripts::{CredentialGrant, DatabaseGrant, NetworkGrant};
 
 /// Rotte del modulo.
 pub const ROUTES: &[V1Route] = &[
@@ -172,7 +177,8 @@ dei moduli è in `GET /api/v1/scripts/sandbox` (`limits.python_modules`, \
 `limits.python_version`).\n\n\
 **Permessi** (nessuno per default): `network` (al più 10) con `host` (nome DNS in minuscolo \
 senza punto finale, o IP non in una classe vietata; niente caratteri jolly), `scheme` \
-(`https`, `http` solo verso le reti interne aperte al tenant) e `port`, a corrispondenza esatta; \
+(`https`, `http` solo verso le reti interne aperte al tenant; `postgres`, `mysql`, `mssql`, \
+`mongodb` solo per i permessi di database) e `port`, a corrispondenza esatta; \
 `credentials` (al più 10) con `name`, `secret_id` del portafoglio, `mode` (`bearer`, `basic`, \
 `header` con `header_name`, `query` con `param`) e `hosts` (1-10, ognuno fra quelli di \
 `network`): il valore entra solo nelle richieste verso quegli host e lo script non lo legge mai \
@@ -181,10 +187,11 @@ richieste: `name`, `path` sotto una cartella dei programmi, `args` come regole `
 `pattern`, `read_paths`, `reason`) non dà nulla finché la piattaforma non approva: nel \
 dettaglio ogni richiesta ha `status` (`pending`, `approved`, `refused`, `revoked`) e la `note` \
 della piattaforma; un codice o una richiesta cambiati chiedono una nuova approvazione. \
-`pbx_api` e `fs` sono 422.\n\n\
+`pbx_api` e `fs` sono 422. `databases` (al più 4): vedi «Database».\n\n\
 **Chi cambia cosa**: `Scripts: Scrittura` per nome, descrizione, codice e `network`. Cambiare \
-`credentials` (o togliere un host citato da una credenziale) richiede anche `Vault: Scrittura` \
-(403 senza); cambiare il solo codice no.\n\n\
+`credentials` o `databases` (o togliere da `network` un host citato da una credenziale o da un \
+permesso di database) richiede anche `Vault: Scrittura` (403 senza); cambiare il solo codice \
+no.\n\n\
 **Salvataggio**: codice da 1 B a 64 KiB, UTF-8, senza NUL; al più 200 script per tenant (409 \
 `limit_reached`); nome unico (409 `conflict`). La sintassi si verifica con `muspell check` \
 (2 secondi): un errore è 422 `field: \"code\"` con «riga R, colonna C». Con i processi tutti \
@@ -192,11 +199,83 @@ occupati per 2 secondi lo script si salva con `problems: [\"not_checked\"]`. La 
 ogni modifica del codice; l'audit registra «codice, revisione N», mai il contenuto. Uno script \
 usato da un passo non si cancella (409 `in_use` con `users`).";
 
+/// La libreria `db` e le sue regole (spec dei database §11-§21), in coda
+/// alla descrizione del tag `scripts` (la aggiunge [`PythonVersion`]).
+const DB: &str = "\n\n**Database** (pezzo 6): lo script legge e scrive in PostgreSQL, \
+MySQL/MariaDB, SQL Server e MongoDB con l'oggetto globale `db` (e l'eccezione `DbError`), uguale \
+in JavaScript e Python. I driver girano nel server: il processo dello script non apre \
+connessioni e non vede mai la stringa di connessione.\n\n\
+**Permesso** `DatabaseGrant`: `{ name, secret_id, hosts }`. `name` è il nome con cui lo script \
+lo cita (unico fra i permessi di database dello script), `secret_id` una credenziale del \
+portafoglio di tipo `database` il cui valore è la stringa di connessione, `hosts` 1-10 host, \
+ognuno presente in `network` con lo schema del motore. Al più 4 permessi per script. Al \
+salvataggio ogni host della stringa, con la sua porta, deve stare in `hosts` e in `network` con \
+lo schema del motore: altrimenti 422 `field: \"databases\"` con la riga `databases.N.hosts` «un \
+host della stringa di connessione non è fra gli host del permesso» (senza dire quale). Nel \
+dettaglio, `problems` segnala `db_secret_missing:<nome>`, `db_secret_invalid:<nome>`, \
+`db_host_not_granted:<nome>`. Un segreto citato da un permesso non si cancella (409 `in_use` con \
+`script <nome>`).\n\n\
+**Stringa di connessione** (valore del segreto, 422 `field: \"value\"` se non valida, senza \
+ripetere il valore): `postgres://`/`postgresql://` (porta 5432), `mysql://`/`mariadb://` (3306), \
+`mssql://`/`sqlserver://` (1433), `mongodb://` (27017); utente e password percent-encoded; il \
+database è il percorso (obbligatorio per MongoDB). Un solo host, salvo MongoDB (al più 10); IPv6 \
+tra parentesi quadre. Opzioni ammesse: PostgreSQL `sslmode` (`disable`, `prefer`, `require`, \
+`verify-ca`, `verify-full`), `application_name`; MySQL/MariaDB `ssl-mode` (`disabled`, \
+`preferred`, `required`, `verify_ca`, `verify_identity`); SQL Server `encrypt`, \
+`trust_server_certificate` (`true`/`false`); MongoDB `tls`, `tlsAllowInvalidCertificates`, \
+`directConnection` (`true`/`false`), `authSource`, `authMechanism` (`SCRAM-SHA-1`, \
+`SCRAM-SHA-256`), `replicaSet`, `readPreference`, `appName`. Ogni altra opzione o valore rende la \
+stringa non valida; rifiutati `mongodb+srv://`, socket Unix, `host`/`hostaddr` di PostgreSQL, \
+`instance` di SQL Server, `socket`/`prefer_socket` di MySQL, certificati e file di radici.\n\n\
+**Rete e TLS**: ogni connessione risolve il nome una volta nel server e va solo a indirizzi \
+controllati. Un indirizzo pubblico vuole TLS con verifica di certificato e nome (una stringa che \
+chiede meno riceve `insecure` prima di mandare un byte); un indirizzo interno vale solo in una \
+rete aperta al tenant per i webhook o nella lista dei database della piattaforma, con la porta, \
+e lì vale la stringa (anche in chiaro). Loopback e link-local solo nella lista della piattaforma \
+con la porta (anche al salvataggio: un IP letterale di loopback o link-local in `network` con lo \
+schema di un database si salva solo se la lista lo ammette per il tenant con quella porta). Il \
+MongoDB del centralino non è mai raggiungibile.\n\n\
+**SQL**: `db.query(nome, sql, params, { max_rows, timeout_ms })` → `{ columns: [{ name, type }], \
+rows, truncated }` in sola lettura (una scrittura dà `read_only`; in SQL Server la transazione si \
+annulla sempre); `db.execute(nome, sql, params, { timeout_ms })` → `{ affected }`; \
+`db.batch(nome, [{ sql, params }], { timeout_ms })` → `{ affected: [n, …] }`, al più 16 enunciati \
+in una transazione (`DbError.index` dice quale è fallito). Solo parametri posizionali nativi \
+(`$1` PostgreSQL, `?` MySQL, `@P1` SQL Server), al più 100 e 64 KiB; una colonna senza nome è \
+`col<N>`, due colonne con lo stesso nome sono `invalid_request`. Nessuna transazione interattiva. \
+**MongoDB**: `db.find(nome, collezione, filtro, { projection, sort, skip, limit, timeout_ms })` → \
+`{ docs, truncated }`, `db.count` → `{ count }`, `db.insert` (documento o lista, al più 100) → \
+`{ inserted_ids }`, `db.update(nome, collezione, filtro, modifica, { many, upsert })` → \
+`{ matched, modified, upserted_id }` (solo con operatori), `db.delete(nome, collezione, filtro, \
+{ many })` → `{ deleted }`; documenti in Extended JSON v2; `$where`, `$function`, `$accumulator` \
+rifiutati a ogni profondità. In Python le opzioni sono argomenti per nome e il risultato è un \
+oggetto di sola lettura con attributi.\n\n\
+**Tipi** (`columns[].type`): `NULL` → `null`; booleani → `bool`; interi → numero (`int`), oltre \
+±(2^53−1) testo decimale; `real`/`double` → numero (`float`; `NaN` e infiniti come testo); \
+`numeric`/`decimal`/`money` → testo decimale esatto (`decimal`); testi → `text`; `uuid` → testo \
+minuscolo (`uuid`); `date` → `YYYY-MM-DD`; `time` → `HH:MM:SS[.ffffff]`; `timestamp` senza fuso \
+→ `YYYY-MM-DDTHH:MM:SS[.ffffff]` (`datetime`); con fuso → RFC 3339 in UTC (`datetime_tz`); JSON \
+→ valore (`json`); binari → base64 (`binary`); array di PostgreSQL → lista (`array`); ogni altro \
+tipo → testo del server, se c'è, altrimenti `unsupported_type` (`other`). Sessioni in UTC.\n\n\
+**Errori** (`DbError.code`): `not_granted`, `invalid_request`, `limit`, `timeout`, `blocked`, \
+`insecure`, `tls`, `network`, `auth`, `read_only`, `database`, `unsupported_type`, `too_large`, \
+`secret_unavailable`, `invalid_secret`, `audit`. Il messaggio («operazione sul database non \
+riuscita: <code>») porta un dettaglio solo per `database` (il testo del server di database, al \
+più 512 caratteri, mascherato), `invalid_request` e `unsupported_type`; `sqlstate` solo per \
+`database`. Mai il testo d'errore del driver.\n\n\
+**Audit e limiti**: ogni scrittura (`execute`, `batch`, `insert`, `update`, `delete`) si \
+registra nell'audit del tenant (`script.db_write`, senza SQL né parametri) **prima** di \
+eseguirla; se la voce non si scrive la scrittura non parte (`audit`). Al più 20 operazioni e 4 \
+aperture di connessione per corsa, 100 righe predefinite (al più 1000; oltre: `truncated`), \
+256 KiB di risposta per operazione e 1 MiB per corsa, SQL 16 KiB, tempo 5 s predefinito dentro \
+quello del passo, connessione 3 s. I valori sono in `GET /api/v1/scripts/sandbox` \
+(`limits.db`, schema `ScriptDbLimitsBody`).";
+
 /// Segnaposto della versione di Python nella descrizione del tag.
 const PYTHON_VERSION_MARK: &str = "{python_version}";
 
-/// Mette [`PYTHON_VERSION`] nella descrizione del tag `scripts` (un
-/// attributo di `utoipa` non accetta una `const` composta).
+/// Mette [`PYTHON_VERSION`] nella descrizione del tag `scripts` e vi
+/// aggiunge la libreria `db` ([`DB`]): un attributo di `utoipa` non accetta
+/// una `const` composta.
 struct PythonVersion;
 
 impl Modify for PythonVersion {
@@ -204,6 +283,9 @@ impl Modify for PythonVersion {
         for tag in openapi.tags.iter_mut().flatten() {
             if let Some(description) = tag.description.as_mut() {
                 *description = description.replace(PYTHON_VERSION_MARK, PYTHON_VERSION);
+                if tag.name == "scripts" {
+                    description.push_str(DB);
+                }
             }
         }
     }
@@ -226,6 +308,8 @@ impl Modify for PythonVersion {
         NetworkGrantBody,
         CredentialGrantBody,
         ExecGrantBody,
+        DatabaseGrantBody,
+        ScriptDbLimitsBody,
         ScriptLanguageBody,
     ))
 )]
@@ -293,9 +377,11 @@ impl From<ScriptSummary> for ScriptBody {
 pub struct NetworkGrantBody {
     /// Nome DNS in minuscolo senza punto finale, o IP letterale.
     pub host: String,
-    /// `https` o `http`.
+    /// `https`, `http`, oppure per i permessi di database `postgres`,
+    /// `mysql` (anche MariaDB), `mssql`, `mongodb`.
     pub scheme: String,
-    /// Assente: 443 per `https`, 80 per `http`.
+    /// Assente: 443 per `https`, 80 per `http`, 5432 per `postgres`, 3306
+    /// per `mysql`, 1433 per `mssql`, 27017 per `mongodb`.
     pub port: Option<u16>,
 }
 
@@ -316,6 +402,68 @@ pub struct CredentialGrantBody {
     pub param: Option<String>,
     /// 1-10 host, ognuno presente in `network`.
     pub hosts: Vec<String>,
+}
+
+/// Permesso di database (pezzo 6): lo script cita `name`; la stringa di
+/// connessione è il valore del segreto `secret_id` (tipo `database`) e non
+/// arriva mai allo script. Cambiarlo richiede anche `Vault: Scrittura`.
+#[derive(ToSchema)]
+#[allow(dead_code)]
+pub struct DatabaseGrantBody {
+    /// Nome con cui lo script lo cita (`db.query(nome, …)`): 1-64 caratteri
+    /// fra lettere ASCII, cifre e `_`, unico fra i permessi di database.
+    pub name: String,
+    /// Id di una credenziale del portafoglio di tipo `database`.
+    pub secret_id: String,
+    /// 1-10 host, ognuno presente in `network` con lo schema del motore;
+    /// ogni host della stringa di connessione sta fra questi.
+    pub hosts: Vec<String>,
+}
+
+/// Limiti dei database degli script (`limits.db` di `GET
+/// /api/v1/scripts/sandbox`).
+#[derive(ToSchema)]
+#[allow(dead_code)]
+pub struct ScriptDbLimitsBody {
+    /// Permessi di database per script (4).
+    pub max_grants: u32,
+    /// Host di un permesso di database (10).
+    pub max_grant_hosts: u32,
+    /// Operazioni `db` per corsa (20).
+    pub max_ops: u32,
+    /// Aperture di connessione per corsa (4).
+    pub max_connects: u32,
+    /// Righe per operazione se lo script non lo dice (100).
+    pub default_rows: u32,
+    /// Righe per operazione, al più (1000).
+    pub max_rows: u32,
+    /// Byte della risposta allo script per operazione (256 KiB).
+    pub max_response_bytes: u32,
+    /// Byte di risposta allo script per corsa (1 MiB).
+    pub max_run_bytes: u32,
+    /// Byte ricevuti dal database per operazione (4 MiB).
+    pub max_wire_bytes: u32,
+    /// Testo SQL, in byte (16 KiB).
+    pub max_sql_bytes: u32,
+    /// Parametri di un enunciato (100).
+    pub max_params: u32,
+    /// Parametri di un enunciato, in tutto, in byte (64 KiB).
+    pub max_params_bytes: u32,
+    /// Enunciati di un `batch` (16).
+    pub max_batch: u32,
+    /// Documenti di un `insert` (100).
+    pub max_insert_docs: u32,
+    /// Filtro, modifica o documento, in byte (64 KiB).
+    pub max_doc_bytes: u32,
+    /// Tempo di un'operazione se lo script non lo dice, in millisecondi
+    /// (5000).
+    pub default_timeout_ms: u32,
+    /// Tempo di connessione, in secondi (3).
+    pub connect_timeout_s: u32,
+    /// Motori ammessi: `postgres`, `mysql`, `mssql`, `mongodb`.
+    pub engines: Vec<String>,
+    /// Regole di rete e di TLS, una per voce.
+    pub tls_rules: Vec<String>,
 }
 
 /// Richiesta di lanciare un programma: pezzo 4b (oggi 422).
@@ -352,10 +500,13 @@ pub struct ScriptDetailBody {
     pub credentials: Vec<CredentialGrant>,
     #[schema(value_type = Vec<ExecGrantBody>)]
     pub exec: Vec<ExecGrantView>,
+    #[schema(value_type = Vec<DatabaseGrantBody>)]
+    pub databases: Vec<DatabaseGrant>,
     /// `actuator <numero> <nome>`, `dynamic_route <nome>`.
     pub used_by: Vec<String>,
     /// `sandbox_unavailable`, `not_checked`, `secret_missing:<nome>`,
-    /// `host_without_network:<nome>`.
+    /// `host_without_network:<nome>`, `db_secret_missing:<nome>`,
+    /// `db_secret_invalid:<nome>`, `db_host_not_granted:<nome>`.
     pub problems: Vec<String>,
     /// RFC 3339.
     pub created_at: Option<String>,
@@ -377,6 +528,7 @@ impl From<ScriptDetail> for ScriptDetailBody {
             network: detail.network,
             credentials: detail.credentials,
             exec: detail.exec,
+            databases: detail.databases,
             used_by: detail.used_by,
             problems: detail.problems,
             created_at: rfc3339(detail.created_at),
@@ -404,6 +556,8 @@ pub struct NewScriptBody {
     pub credentials: Option<Vec<CredentialGrantBody>>,
     /// Vuota (pezzo 4b).
     pub exec: Option<Vec<ExecGrantBody>>,
+    /// Al più 4; richiede anche `Vault: Scrittura`.
+    pub databases: Option<Vec<DatabaseGrantBody>>,
 }
 
 /// Corpo della modifica: almeno un campo; le liste sono intere. Senza
@@ -418,6 +572,8 @@ pub struct ScriptPatchBody {
     /// Cambiarle richiede anche `Vault: Scrittura`.
     pub credentials: Option<Vec<CredentialGrantBody>>,
     pub exec: Option<Vec<ExecGrantBody>>,
+    /// Cambiarli richiede anche `Vault: Scrittura`.
+    pub databases: Option<Vec<DatabaseGrantBody>>,
 }
 
 /// Corpo della verifica della sintassi.
@@ -447,7 +603,8 @@ pub struct SandboxBody {
     pub reason: Option<String>,
     /// RFC 3339: fine dell'ultima sonda.
     pub checked_at: Option<String>,
-    /// Limiti degli script (§18 della spec).
+    /// Limiti degli script (§18 della spec); `limits.db` ha la forma di
+    /// `ScriptDbLimitsBody`.
     #[schema(value_type = Object)]
     pub limits: ScriptLimitsView,
 }

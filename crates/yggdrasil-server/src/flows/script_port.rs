@@ -49,8 +49,8 @@ use mongodb::bson::oid::ObjectId;
 use yggdrasil_heimdall::error::StepErrorCode;
 use yggdrasil_heimdall::exec_rules::request_sha256;
 use yggdrasil_heimdall::limits::{
-    MAX_EXEC_STDIN, MAX_SCRIPT_EXEC_PER_RUN, MAX_SCRIPT_HTTP_REQUESTS, MAX_SCRIPT_LOG_CHARS,
-    MAX_SCRIPT_LOG_LINES, MAX_SCRIPT_RESULT_BYTES, SCRIPT_EXIT_GRACE_MS,
+    MAX_EXEC_STDIN, MAX_LOGGED_DB_OPS, MAX_SCRIPT_EXEC_PER_RUN, MAX_SCRIPT_HTTP_REQUESTS,
+    MAX_SCRIPT_LOG_CHARS, MAX_SCRIPT_LOG_LINES, MAX_SCRIPT_RESULT_BYTES, SCRIPT_EXIT_GRACE_MS,
 };
 use yggdrasil_heimdall::ports::{ScriptFailure, ScriptOutcome, ScriptPort, ScriptRun, SecretPort};
 use yggdrasil_heimdall::runs::{
@@ -60,11 +60,14 @@ use yggdrasil_heimdall::scripts::{Script, find_script};
 use yggdrasil_sandbox::client::{ClientError, ExitInfo, ScriptChild};
 use yggdrasil_sandbox::frame::FrameError;
 use yggdrasil_sandbox::proto::{
-    ChildMsg, ErrorKind, ExecResponse, Init, LogLevel, Mode, PROTOCOL_VERSION, ReplyError,
-    ServerMsg,
+    ChildMsg, DbReplyError, ErrorKind, ExecResponse, Init, LogLevel, Mode, PROTOCOL_VERSION,
+    ReplyError, ServerMsg,
 };
 use yggdrasil_wire::scripts::Language as ScriptLanguage;
 
+use crate::scripts::db::audit::DbAuditSink;
+use crate::scripts::db::connect::{ConnectCtx, DbCode};
+use crate::scripts::db::{DbMediator, DbRunContext};
 use crate::scripts::exec::{
     EXEC_MARGIN, ExecApprovalSource, ExecCode, LIMITER_WAIT, MIN_EXEC_TIME, authorize, check_name,
     launch,
@@ -126,6 +129,8 @@ pub struct ServerScripts {
     pub approvals: Arc<dyn ExecApprovalSource>,
     /// Fuso IANA del tenant, già validato: `TZ` dei programmi (P18).
     pub timezone: String,
+    /// Audit delle scritture sui database degli script (pezzo 6, §21).
+    pub audit: Arc<dyn DbAuditSink>,
 }
 
 impl ScriptPort for ServerScripts {
@@ -136,6 +141,15 @@ impl ScriptPort for ServerScripts {
     ) -> BoxFuture<'_, Result<ScriptOutcome, ScriptFailure>> {
         Box::pin(self.execute(request, timeout))
     }
+}
+
+/// Conteggi del log di fine passo: richieste HTTP, operazioni `db` e
+/// scritture.
+#[derive(Default)]
+struct Counts {
+    requests: usize,
+    db: usize,
+    db_writes: usize,
 }
 
 /// Fine della conversazione con `muspell`.
@@ -175,10 +189,11 @@ impl ServerScripts {
             exec: Vec::new(),
             logs: Vec::new(),
             error: None,
+            db: Vec::new(),
         };
-        let mut requests = 0usize;
+        let mut counts = Counts::default();
         let result = self
-            .attempt(&request, stop_at, &mut record, &mut requests)
+            .attempt(&request, stop_at, &mut record, &mut counts)
             .await;
         let outcome = match &result {
             Ok(_) => "ok",
@@ -190,8 +205,10 @@ impl ServerScripts {
             revision = record.revision,
             outcome,
             duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-            requests,
+            requests = counts.requests,
             exec = record.exec.len(),
+            db = counts.db,
+            db_writes = counts.db_writes,
             "script: passo eseguito"
         );
         match result {
@@ -211,7 +228,7 @@ impl ServerScripts {
         request: &ScriptRun,
         stop_at: Instant,
         record: &mut ScriptRecord,
-        requests: &mut usize,
+        counts: &mut Counts,
     ) -> Result<(BTreeMap<String, String>, Option<String>), StepErrorCode> {
         let script = match self.source.find(&request.script_id).await {
             Ok(Some(script)) => script,
@@ -256,12 +273,26 @@ impl ServerScripts {
             stop_at,
             sent: 0,
         };
+        let mut dbs = DbMediator::new(DbRunContext {
+            tenant: self.tenant.clone(),
+            script_id: script.id.to_hex(),
+            script_name: script.name.clone(),
+            grants: script.databases.clone(),
+            network: script.network.clone(),
+            secrets: self.secrets.clone(),
+            deadline: stop_at,
+            origin: request.origin.clone(),
+            audit: self.audit.clone(),
+            connect: ConnectCtx::current(&self.tenant, &self.webhooks, &self.scripts),
+            bridge: self.scripts.db_bridge.clone(),
+        });
         let end = tokio::time::timeout_at(
             tokio::time::Instant::from_std(stop_at),
             converse(
                 &mut child,
                 &mut mediator,
                 &mut execs,
+                &mut dbs,
                 &script,
                 request,
                 stop_at,
@@ -269,7 +300,9 @@ impl ServerScripts {
             ),
         )
         .await;
-        *requests = mediator.sent();
+        counts.requests = mediator.sent();
+        counts.db = dbs.ops();
+        counts.db_writes = dbs.writes();
         // Ogni attesa dopo l'ultimo messaggio resta entro `stop_at`: il motore
         // lascia cadere il futuro allo scadere del passo, e il risultato con
         // lui. Oltre, `wait_exit` uccide il gruppo e raccoglie il processo.
@@ -286,6 +319,14 @@ impl ServerScripts {
                 {
                     record.http.push(entry);
                 }
+                if let Some(entry) = dbs.interrupted(&mediator)
+                    && record.db.len() < MAX_LOGGED_DB_OPS
+                {
+                    record.db.push(entry);
+                }
+                // Connessioni chiuse e operazione in corso annullata sul
+                // server prima di rispondere.
+                drop(dbs);
                 child.kill_group();
                 child.wait_exit(Duration::ZERO).await;
                 Err(fail(record, StepErrorCode::Timeout, "timeout", None, None))
@@ -473,10 +514,14 @@ fn accept(
 }
 
 /// `init`, `ready`, poi i messaggi dello script fino a quello finale.
+// Un argomento per ognuno dei mediatori della corsa (rete, `exec`, database)
+// più lo stato del passo: raggrupparli non toglie nulla.
+#[allow(clippy::too_many_arguments)]
 async fn converse(
     child: &mut ScriptChild,
     mediator: &mut Mediator<'_>,
     execs: &mut ExecContext<'_>,
+    dbs: &mut DbMediator,
     script: &Script,
     request: &ScriptRun,
     stop_at: Instant,
@@ -495,6 +540,7 @@ async fn converse(
         destinations: request.destinations.clone(),
         http_grants: script.credentials.iter().map(|c| c.name.clone()).collect(),
         exec_grants: script.exec.iter().map(|e| e.name.clone()).collect(),
+        db_grants: script.databases.iter().map(|d| d.name.clone()).collect(),
         exec: None,
     });
     if child.send(&init).await.is_err() {
@@ -647,6 +693,50 @@ async fn converse(
                     Err(_) => return End::Broken,
                 }
             }
+            // Database degli script (pezzo 6): il `DbMediator` conta le
+            // operazioni (oltre `max_db` → `limit`), controlla permesso e
+            // limiti, scrive l'audit prima delle scritture e maschera.
+            ChildMsg::Db {
+                id,
+                grant,
+                timeout_ms,
+                req,
+            } => {
+                let (reply, entry) = dbs.handle(&grant, timeout_ms, req, mediator).await;
+                if record.db.len() < MAX_LOGGED_DB_OPS {
+                    record.db.push(entry);
+                }
+                let (ok, err) = match reply {
+                    Ok(value) => (Some(value), None),
+                    Err(error) => (None, Some(error)),
+                };
+                match child.send(&ServerMsg::DbReply { id, ok, err }).await {
+                    Ok(()) => {}
+                    // La risposta serializzata supera 1 MiB: `too_large`
+                    // (i limiti della §19 la tengono comunque sotto).
+                    Err(ClientError::Frame(FrameError::TooLarge)) => {
+                        if let Some(last) = record.db.last_mut() {
+                            last.error = Some(DbCode::TooLarge.as_str().to_string());
+                            last.rows = None;
+                            last.bytes = 0;
+                        }
+                        let reply = ServerMsg::DbReply {
+                            id,
+                            ok: None,
+                            err: Some(DbReplyError {
+                                code: DbCode::TooLarge.as_str().to_string(),
+                                message: None,
+                                sqlstate: None,
+                                index: None,
+                            }),
+                        };
+                        if child.send(&reply).await.is_err() {
+                            return End::Broken;
+                        }
+                    }
+                    Err(_) => return End::Broken,
+                }
+            }
             ChildMsg::Log { level, text } => {
                 if record.logs.len() < MAX_SCRIPT_LOG_LINES {
                     let level = match level {
@@ -655,7 +745,7 @@ async fn converse(
                     };
                     record.logs.push(ScriptLogRecord {
                         level: level.to_string(),
-                        text: truncate_chars(&mediator.mask(&text), MAX_SCRIPT_LOG_CHARS),
+                        text: truncate_chars(&mediator.mask_text(&text), MAX_SCRIPT_LOG_CHARS),
                     });
                 }
             }
@@ -683,8 +773,8 @@ async fn converse(
                     }
                 };
                 let hidden = matches!(kind, ErrorKind::Sandbox);
-                let message =
-                    (!hidden).then(|| truncate_chars(&mediator.mask(&message), MAX_ERROR_CHARS));
+                let message = (!hidden)
+                    .then(|| truncate_chars(&mediator.mask_text(&message), MAX_ERROR_CHARS));
                 fail(record, code, name, message, line);
                 return End::Failed(code);
             }

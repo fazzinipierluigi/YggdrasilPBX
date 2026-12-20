@@ -53,6 +53,7 @@ pub mod roles;
 pub mod routes;
 pub mod schedules;
 pub mod script_approvals;
+pub mod script_db_networks;
 pub mod scripts;
 pub mod secretary;
 pub mod security;
@@ -83,8 +84,8 @@ use yggdrasil_wire::Timestamp;
 /// Chi usa un segreto fra i flussi del tenant (spec §13 del pezzo 3):
 /// attuatori (`Reference { kind: "actuator", id, name: "<numero> <nome>" }`),
 /// instradamenti dinamici (`Reference { kind: "dynamic_route", id, name:
-/// "<nome>" }`) e script con una credenziale che lo cita (`Reference {
-/// kind: "script", id, name: "<nome>" }`). È il registro dei riferimenti dello stato
+/// "<nome>" }`) e script con una credenziale o un permesso di database che
+/// lo cita (`Reference { kind: "script", id, name: "<nome>" }`). È il registro dei riferimenti dello stato
 /// dell'applicazione: la cancellazione di un segreto in uso è rifiutata.
 pub struct FlowSecretReferences;
 
@@ -133,12 +134,16 @@ impl SecretReferences for FlowSecretReferences {
                         name: route.name,
                     }),
             );
-            // Gli script: una credenziale che cita il segreto (spec degli
-            // script §14.2).
+            // Gli script: una credenziale (spec degli script §14.2) o un
+            // permesso di database (§24 della spec dei database) che cita il
+            // segreto.
             found.extend(
                 yggdrasil_heimdall::scripts::list_script_heads(
                     db,
-                    mongodb::bson::doc! { "credentials.secret_id": secret_id },
+                    mongodb::bson::doc! { "$or": [
+                        { "credentials.secret_id": secret_id },
+                        { "databases.secret_id": secret_id },
+                    ] },
                 )
                 .await
                 .map_err(VaultError::Db)?

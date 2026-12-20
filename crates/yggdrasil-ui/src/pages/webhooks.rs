@@ -10,6 +10,9 @@
 //!   registro delle consegne con il dettaglio in un pannello laterale.
 //! - Reti interne raggiungibili dai webhook ([`WebhookNetworksSection`], nella
 //!   sicurezza della piattaforma).
+//! - Indirizzi non pubblici dei database degli script
+//!   ([`ScriptDbNetworksSection`], Fase 5, pezzo 6, P12): la scheda
+//!   «Database degli script» della sicurezza della piattaforma, con le porte.
 //!
 //! Le regole (spec §8-§13) le decidono i servizi: qui arrivano già come
 //! `can_act`, `allowed` e `can_retry`. Solo componenti e blocchi rust-ui;
@@ -22,7 +25,6 @@ use crate::components::ui::alert_dialog::{
 };
 use crate::components::ui::badge::{Badge, BadgeVariant};
 use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
-use crate::components::ui::checkbox::Checkbox;
 use crate::components::ui::dialog::{
     Dialog, DialogBody, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader,
     DialogTitle, DialogTrigger,
@@ -37,6 +39,7 @@ use crate::components::ui::table::{
     Table, TableBody, TableCell, TableHead, TableHeader, TableRow, TableWrapper,
 };
 use crate::pages::dashboard::format_restart;
+use crate::pages::flow_steps::CheckRow;
 use crate::pages::manage::{
     CopyField, ErrorAlert, GridColumn, InfoNotice, ListGrid, Loading, NoScriptNotice, SectionCard,
     SelectField, SuccessNotice, TextInput, Toast, field_error, general_error, link_button_class,
@@ -47,11 +50,12 @@ use crate::pages::users::reload_when_closed;
 use crate::pages::{ActionError, ConfirmActionDialog, PageHeader, TenantShell, go, path_param};
 use crate::server::{
     CreatedSecretView, DeliveriesPage, DeliveryDetailView, DeliveryRow, EventChoice, ManageError,
-    PlatformTenantRow, WebhookDetail, WebhookNetworkRow, WebhookRow, WebhooksView,
-    ui_platform_tenants_list, ui_security_webhook_networks, ui_security_webhook_networks_set,
-    ui_webhooks_create, ui_webhooks_delete, ui_webhooks_deliveries, ui_webhooks_delivery,
-    ui_webhooks_delivery_retry, ui_webhooks_get, ui_webhooks_list, ui_webhooks_ping,
-    ui_webhooks_rotate_secret, ui_webhooks_update,
+    PlatformTenantRow, ScriptDbNetworkRow, WebhookDetail, WebhookNetworkRow, WebhookRow,
+    WebhooksView, ui_platform_tenants_list, ui_script_db_networks, ui_security_webhook_networks,
+    ui_security_webhook_networks_set, ui_set_script_db_networks, ui_webhooks_create,
+    ui_webhooks_delete, ui_webhooks_deliveries, ui_webhooks_delivery, ui_webhooks_delivery_retry,
+    ui_webhooks_get, ui_webhooks_list, ui_webhooks_ping, ui_webhooks_rotate_secret,
+    ui_webhooks_update,
 };
 use crate::webhooks as texts;
 use icons::{Play, Trash2, TriangleAlert};
@@ -127,35 +131,6 @@ fn delivery_badge(status: &str) -> AnyView {
 }
 
 // ------------------------------------------------------ tipi di evento ----
-
-/// Una casella con la sua etichetta (`label for`) e la spiegazione.
-#[component]
-fn CheckRow(
-    #[prop(into)] id: String,
-    #[prop(into)] label: String,
-    #[prop(optional, into)] description: String,
-    #[prop(into)] checked: Signal<bool>,
-    #[prop(into)] disabled: Signal<bool>,
-    on_change: Callback<bool>,
-) -> impl IntoView {
-    view! {
-        <div class="flex items-start gap-2 rounded-md px-2 py-1">
-            <Checkbox
-                attr:id=id.clone()
-                aria_label=label.clone()
-                checked=checked
-                disabled=disabled
-                on_checked_change=on_change
-            />
-            <div class="flex min-w-0 flex-col">
-                <FieldLabel html_for=id class="font-mono">{label}</FieldLabel>
-                {(!description.is_empty())
-                    .then(|| view! { <FieldDescription class="text-xs">{description}</FieldDescription> })}
-            </div>
-        </div>
-    }
-    .into_any()
-}
 
 /// «Tutti gli eventi permessi» e una casella per ogni tipo del catalogo; i
 /// tipi che l'applicazione non può avere sono spenti, con la spiegazione.
@@ -1699,9 +1674,344 @@ fn RemoveNetworkDialog(
     .into_any()
 }
 
+// ------------------------------- database degli script (pezzo 6) ----
+
+/// Scheda «Database degli script» della sicurezza della piattaforma (P12):
+/// la lista degli indirizzi non pubblici ammessi, con le porte e i tenant.
+#[component]
+pub fn ScriptDbNetworksSection() -> impl IntoView {
+    let networks = OnceResource::new(ui_script_db_networks());
+    let tenants = OnceResource::new(ui_platform_tenants_list());
+    view! {
+        <div data-name="ScriptDbNetworks">
+            <SectionCard title=texts::DB_NETWORKS_TITLE description=texts::DB_NETWORKS_DESCRIPTION>
+                <Suspense fallback=Loading>
+                    {move || {
+                        Suspend::new(async move {
+                            let networks = networks.await;
+                            let tenants = tenants.await;
+                            match (networks, tenants) {
+                                (Ok(networks), Ok(tenants)) => {
+                                    view! { <DbNetworksBody rows=networks tenants=tenants /> }
+                                        .into_any()
+                                }
+                                (Err(error), _) | (_, Err(error)) => {
+                                    view! { <ErrorAlert error=error tenant="platform" /> }.into_any()
+                                }
+                            }
+                        })
+                    }}
+                </Suspense>
+            </SectionCard>
+        </div>
+    }
+    .into_any()
+}
+
+/// Azione che salva la lista intera dei database e, riuscita, ricarica la
+/// pagina sulla scheda con l'avviso.
+fn save_db_networks_action()
+-> Action<Vec<ScriptDbNetworkRow>, Result<Vec<ScriptDbNetworkRow>, ManageError>> {
+    let save = Action::new(move |rows: &Vec<ScriptDbNetworkRow>| {
+        ui_set_script_db_networks(texts::db_networks_field(rows))
+    });
+    Effect::new(move |_| {
+        if let Some(Ok(_)) = save.value().get() {
+            go(&crate::pages::security::done_path(
+                "database",
+                "reti_database",
+            ));
+        }
+    });
+    save
+}
+
+/// Le porte scritte nel campo («5432, 1433»); `None` se una non è un
+/// numero fra 0 e 65535 (le altre regole le controlla il server).
+fn ports_of(text: &str) -> Option<Vec<u16>> {
+    text.split(',')
+        .map(str::trim)
+        .filter(|port| !port.is_empty())
+        .map(|port| port.parse::<u16>().ok())
+        .collect()
+}
+
+fn db_row_key(row: &ScriptDbNetworkRow) -> String {
+    format!(
+        "{} {} {}",
+        row.network,
+        texts::ports_label(&row.ports),
+        texts::tenants_label(&row.tenants)
+    )
+}
+
+#[component]
+fn DbNetworksBody(rows: Vec<ScriptDbNetworkRow>, tenants: Vec<PlatformTenantRow>) -> impl IntoView {
+    let columns = vec![
+        GridColumn::new("network", texts::COL_NETWORK, 200)
+            .primary()
+            .class("font-mono"),
+        GridColumn::new("ports", texts::COL_PORTS, 140).class("font-mono"),
+        GridColumn::new("tenants", texts::COL_TENANTS, 260).grow(),
+    ];
+    let cell = Arc::new(
+        |row: &ScriptDbNetworkRow, column: &'static str| match column {
+            "network" => row.network.clone().into_any(),
+            "ports" => texts::ports_label(&row.ports).into_any(),
+            _ => texts::tenants_label(&row.tenants).into_any(),
+        },
+    );
+    let all_rows = StoredValue::new(rows.clone());
+    let actions = Arc::new(move |row: &ScriptDbNetworkRow| {
+        view! { <RemoveDbNetworkDialog row=row.clone() all=all_rows /> }.into_any()
+    });
+    let content = if rows.is_empty() {
+        view! {
+            <Empty>
+                <EmptyHeader>
+                    <EmptyTitle>{texts::NO_DB_NETWORKS}</EmptyTitle>
+                    <EmptyDescription>{texts::NO_DB_NETWORKS_HINT}</EmptyDescription>
+                </EmptyHeader>
+            </Empty>
+        }
+        .into_any()
+    } else {
+        view! {
+            <ListGrid
+                label=texts::DB_NETWORKS_TITLE
+                columns=columns
+                rows=Signal::stored(rows)
+                row_key=Arc::new(db_row_key)
+                cell=cell
+                row_href=Arc::new(|_: &ScriptDbNetworkRow| None)
+                actions=actions
+                actions_width=110
+                empty=|| texts::NO_DB_NETWORKS
+                unbounded=true
+            />
+        }
+        .into_any()
+    };
+    view! {
+        <div class="flex flex-col gap-4" data-name="ScriptDbNetworksBody">
+            {content}
+            <AddDbNetwork tenants=tenants all=all_rows />
+        </div>
+    }
+    .into_any()
+}
+
+/// «Ammetti»: rete, porte e tenant, poi un `AlertDialog` che ripete rete e
+/// porte prima di salvare la lista intera con la voce in più.
+#[component]
+fn AddDbNetwork(
+    tenants: Vec<PlatformTenantRow>,
+    all: StoredValue<Vec<ScriptDbNetworkRow>>,
+) -> impl IntoView {
+    let hydrated = use_hydrated();
+    let network = RwSignal::new(String::new());
+    let ports = RwSignal::new(String::new());
+    let everyone = RwSignal::new(true);
+    let chosen = RwSignal::new(Vec::<String>::new());
+    let local_error = RwSignal::new(None::<ManageError>);
+    let save = save_db_networks_action();
+    let pending = save.pending();
+    let error = Signal::derive(move || {
+        local_error
+            .get()
+            .or_else(|| save.value().get().and_then(Result::err))
+    });
+    let title = move || {
+        let parsed = ports_of(&ports.get()).unwrap_or_default();
+        texts::db_network_confirm_title(network.get().trim(), &parsed)
+    };
+    let submit = move |_| {
+        let Some(parsed) = ports_of(&ports.get_untracked()) else {
+            local_error.set(Some(ManageError::at(
+                "networks",
+                texts::DB_NETWORKS_INVALID,
+            )));
+            return;
+        };
+        let tenants = if everyone.get_untracked() {
+            None
+        } else {
+            let chosen = chosen.get_untracked();
+            if chosen.is_empty() {
+                local_error.set(Some(ManageError::at("networks", texts::NO_TENANTS_CHOSEN)));
+                return;
+            }
+            Some(chosen)
+        };
+        local_error.set(None);
+        let mut rows = all.get_value();
+        rows.push(ScriptDbNetworkRow {
+            network: network.get_untracked().trim().to_string(),
+            ports: parsed,
+            tenants,
+        });
+        save.dispatch(rows);
+    };
+    let list = tenants
+        .into_iter()
+        .map(|tenant| {
+            let slug = tenant.slug.clone();
+            let checked_slug = tenant.slug.clone();
+            let toggle_slug = tenant.slug.clone();
+            view! {
+                <CheckRow
+                    id=format!("db-network-tenant-{slug}")
+                    label=tenant.slug
+                    description=tenant.display_name
+                    checked=Signal::derive(move || chosen.with(|list| list.contains(&checked_slug)))
+                    disabled=everyone
+                    on_change=Callback::new(move |on| {
+                        chosen
+                            .update(|list| {
+                                list.retain(|slug| *slug != toggle_slug);
+                                if on {
+                                    list.push(toggle_slug.clone());
+                                }
+                            });
+                    })
+                />
+            }
+        })
+        .collect_view();
+    view! {
+        <div class="flex flex-col gap-3 rounded-lg border p-3" data-name="AddDbNetwork">
+            {move || {
+                general_error(error.get(), &["networks"])
+                    .map(|error| view! { <ErrorAlert error=error tenant="platform" /> })
+            }}
+            <div class="grid gap-3 sm:grid-cols-2">
+                <TextInput
+                    id="db-network-cidr"
+                    field="networks"
+                    label=texts::FIELD_DB_NETWORK
+                    hint=texts::FIELD_DB_NETWORK_HINT
+                    value=network
+                    error=error
+                />
+                <TextInput
+                    id="db-network-ports"
+                    field="ports"
+                    label=texts::FIELD_DB_PORTS
+                    hint=texts::FIELD_DB_PORTS_HINT
+                    value=ports
+                    error=error
+                />
+            </div>
+            <div class="flex flex-col gap-1">
+                <span class="text-sm font-medium">{texts::FIELD_NETWORK_TENANTS}</span>
+                <CheckRow
+                    id="db-network-all"
+                    label=texts::ALL_TENANTS
+                    checked=everyone
+                    disabled=false
+                    on_change=Callback::new(move |on| everyone.set(on))
+                />
+                <div class="flex max-h-64 flex-col overflow-y-auto rounded-md border p-1">{list}</div>
+            </div>
+            <div>
+                <AlertDialog>
+                    <AlertDialogTrigger
+                        variant=ButtonVariant::Default
+                        size=ButtonSize::Sm
+                        attr:data-webhook-action="add-db-network"
+                    >
+                        {texts::ADD_DB_NETWORK}
+                    </AlertDialogTrigger>
+                    <AlertDialogContent class="max-w-lg">
+                        <AlertDialogBody>
+                            <AlertDialogHeader>
+                                <AlertDialogTitle>{title}</AlertDialogTitle>
+                                <AlertDialogDescription>
+                                    {texts::DB_NETWORK_CONFIRM_DESCRIPTION}
+                                </AlertDialogDescription>
+                            </AlertDialogHeader>
+                            <ActionError error=error tenant="platform".to_string() />
+                            <AlertDialogFooter>
+                                <AlertDialogClose>{texts::CANCEL}</AlertDialogClose>
+                                <Button
+                                    attr:r#type="button"
+                                    attr:disabled=move || !hydrated.get() || pending.get()
+                                    on:click=submit
+                                >
+                                    {texts::ADD_DB_NETWORK}
+                                </Button>
+                            </AlertDialogFooter>
+                        </AlertDialogBody>
+                    </AlertDialogContent>
+                </AlertDialog>
+            </div>
+        </div>
+    }
+    .into_any()
+}
+
+/// «Togli» una voce, con un `AlertDialog` che ripete rete e porte: salva la
+/// lista senza la voce.
+#[component]
+fn RemoveDbNetworkDialog(
+    row: ScriptDbNetworkRow,
+    all: StoredValue<Vec<ScriptDbNetworkRow>>,
+) -> impl IntoView {
+    let hydrated = use_hydrated();
+    let save = save_db_networks_action();
+    let pending = save.pending();
+    let error = Signal::derive(move || save.value().get().and_then(Result::err));
+    let title = texts::db_network_remove_title(&row.network, &row.ports);
+    let removed = StoredValue::new(row);
+    view! {
+        <AlertDialog>
+            <AlertDialogTrigger variant=ButtonVariant::Destructive size=ButtonSize::Sm>
+                {texts::REMOVE_NETWORK}
+            </AlertDialogTrigger>
+            <AlertDialogContent class="max-w-lg">
+                <AlertDialogBody>
+                    <AlertDialogHeader>
+                        <AlertDialogTitle>{title}</AlertDialogTitle>
+                        <AlertDialogDescription>{texts::REMOVE_DB_NETWORK_DESCRIPTION}</AlertDialogDescription>
+                    </AlertDialogHeader>
+                    <ActionError error=error tenant="platform".to_string() />
+                    <AlertDialogFooter>
+                        <AlertDialogClose>{texts::CANCEL}</AlertDialogClose>
+                        <Button
+                            variant=ButtonVariant::Destructive
+                            attr:r#type="button"
+                            attr:disabled=move || !hydrated.get() || pending.get()
+                            on:click=move |_| {
+                                let removed = removed.get_value();
+                                let rows: Vec<ScriptDbNetworkRow> = all
+                                    .get_value()
+                                    .into_iter()
+                                    .filter(|entry| *entry != removed)
+                                    .collect();
+                                save.dispatch(rows);
+                            }
+                        >
+                            {texts::REMOVE_NETWORK}
+                        </Button>
+                    </AlertDialogFooter>
+                </AlertDialogBody>
+            </AlertDialogContent>
+        </AlertDialog>
+    }
+    .into_any()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ports_field_parses_or_refuses() {
+        assert_eq!(ports_of(" 5432 , 1433 "), Some(vec![5432, 1433]));
+        assert_eq!(ports_of(""), Some(Vec::new()));
+        assert_eq!(ports_of("5432, abc"), None);
+        assert_eq!(ports_of("70000"), None);
+    }
 
     fn choice(name: &str, allowed: bool) -> EventChoice {
         EventChoice {
