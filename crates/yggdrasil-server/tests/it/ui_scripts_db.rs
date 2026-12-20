@@ -42,7 +42,8 @@ use yggdrasil_ui::pages::scripts::ScriptEditor;
 use yggdrasil_ui::scripts as texts;
 use yggdrasil_ui::server::{ScriptEditorView, SecretChoice};
 use yggdrasil_ui::webhooks as webhook_texts;
-use yggdrasil_vault::{VAULT_MIGRATIONS, Vault};
+use yggdrasil_vault::store::StoredValue;
+use yggdrasil_vault::{VAULT_MIGRATIONS, VAULT_SECRETS_COLLECTION, Vault};
 use yggdrasil_wire::scripts::{
     DatabaseGrant, Language, NetworkGrant, SandboxView, Scheme, ScriptDetail, ScriptLimitsView,
 };
@@ -624,6 +625,101 @@ async fn database_card_shows_problems() {
         .find("data-name=\"ProgramsCard\"")
         .unwrap_or(card.len());
     assert!(!card[..end].contains("crm_token"), "{card}");
+}
+
+/// I problemi `db_*` dal servizio fino alla pagina, passando dal router:
+/// un segreto cancellato, un valore non valido scritto direttamente nel
+/// database del tenant e un host della stringa fuori dal permesso.
+#[tokio::test]
+async fn database_problems_from_the_router() {
+    let fx = fixture().await;
+    let admin = person(&fx.state, "admin", &["tenant-admin"]).await;
+    let grant = |secret_id: &str| DatabaseGrant {
+        name: "crm".to_string(),
+        secret_id: secret_id.to_string(),
+        hosts: vec!["db.example.com".to_string()],
+    };
+    let rete = || vec![network("db.example.com", Scheme::Postgres)];
+
+    // Segreto cancellato: l'id non c'è più nel portafoglio.
+    let missing = insert_script(
+        &fx,
+        "sparito",
+        Language::Javascript,
+        rete(),
+        vec![grant("6760a1b2c3d4e5f6071829ff")],
+    )
+    .await;
+
+    // Valore non valido salvato senza passare dal servizio.
+    let invalid_secret = secret(&fx, &admin, "rotto_pg", "database", SECRET_VALUE).await;
+    let sealed = fx
+        .state
+        .vault
+        .seal("acme", &invalid_secret, b"non-una-stringa")
+        .unwrap();
+    let stored = mongodb::bson::to_bson(&StoredValue::from_sealed(&sealed)).unwrap();
+    db(&fx.state)
+        .collection::<mongodb::bson::Document>(VAULT_SECRETS_COLLECTION)
+        .update_one(
+            mongodb::bson::doc! {"_id": ObjectId::parse_str(&invalid_secret).unwrap()},
+            mongodb::bson::doc! {"$set": {"value": stored}},
+        )
+        .await
+        .unwrap();
+    let invalid = insert_script(
+        &fx,
+        "rotto",
+        Language::Javascript,
+        rete(),
+        vec![grant(&invalid_secret)],
+    )
+    .await;
+
+    // L'host della stringa non è fra gli host del permesso.
+    let other_secret = secret(
+        &fx,
+        &admin,
+        "altro_pg",
+        "database",
+        "postgres://crm:pw-SEGRETA-7731@altro.example.com/crm",
+    )
+    .await;
+    let other = insert_script(
+        &fx,
+        "altrove",
+        Language::Javascript,
+        rete(),
+        vec![grant(&other_secret)],
+    )
+    .await;
+
+    for (id, problem) in [
+        (missing, "db_secret_missing:crm"),
+        (invalid, "db_secret_invalid:crm"),
+        (other, "db_host_not_granted:crm"),
+    ] {
+        let html = page(&fx, &format!("/acme/admin/scripts/{id}"), &admin).await;
+        assert_eq!(html.status, StatusCode::OK, "{}", html.body);
+        assert!(!html.body.contains("pw-SEGRETA-7731"), "{}", html.body);
+        let card = from_marker(&html.body, "DatabasesCard");
+        let alert = from_marker(card, "DatabaseProblems");
+        assert!(alert.contains("role=\"alert\""), "{alert}");
+        let alert = &alert[..alert.find("</ul>").unwrap()];
+        assert_text(alert, &texts::problem_label(problem));
+        for other in [
+            "db_secret_missing:crm",
+            "db_secret_invalid:crm",
+            "db_host_not_granted:crm",
+        ] {
+            if other != problem {
+                assert!(
+                    !has_text(alert, &texts::problem_label(other)),
+                    "{other}: {alert}"
+                );
+            }
+        }
+    }
 }
 
 #[tokio::test]

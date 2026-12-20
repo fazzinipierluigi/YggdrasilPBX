@@ -25,7 +25,6 @@ use crate::components::ui::alert_dialog::{
 };
 use crate::components::ui::badge::{Badge, BadgeVariant};
 use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
-use crate::components::ui::checkbox::Checkbox;
 use crate::components::ui::dialog::{
     Dialog, DialogBody, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader,
     DialogTitle, DialogTrigger,
@@ -40,6 +39,7 @@ use crate::components::ui::table::{
     Table, TableBody, TableCell, TableHead, TableHeader, TableRow, TableWrapper,
 };
 use crate::pages::dashboard::format_restart;
+use crate::pages::flow_steps::CheckRow;
 use crate::pages::manage::{
     CopyField, ErrorAlert, GridColumn, InfoNotice, ListGrid, Loading, NoScriptNotice, SectionCard,
     SelectField, SuccessNotice, TextInput, Toast, field_error, general_error, link_button_class,
@@ -131,35 +131,6 @@ fn delivery_badge(status: &str) -> AnyView {
 }
 
 // ------------------------------------------------------ tipi di evento ----
-
-/// Una casella con la sua etichetta (`label for`) e la spiegazione.
-#[component]
-fn CheckRow(
-    #[prop(into)] id: String,
-    #[prop(into)] label: String,
-    #[prop(optional, into)] description: String,
-    #[prop(into)] checked: Signal<bool>,
-    #[prop(into)] disabled: Signal<bool>,
-    on_change: Callback<bool>,
-) -> impl IntoView {
-    view! {
-        <div class="flex items-start gap-2 rounded-md px-2 py-1">
-            <Checkbox
-                attr:id=id.clone()
-                aria_label=label.clone()
-                checked=checked
-                disabled=disabled
-                on_checked_change=on_change
-            />
-            <div class="flex min-w-0 flex-col">
-                <FieldLabel html_for=id class="font-mono">{label}</FieldLabel>
-                {(!description.is_empty())
-                    .then(|| view! { <FieldDescription class="text-xs">{description}</FieldDescription> })}
-            </div>
-        </div>
-    }
-    .into_any()
-}
 
 /// «Tutti gli eventi permessi» e una casella per ogni tipo del catalogo; i
 /// tipi che l'applicazione non può avere sono spenti, con la spiegazione.

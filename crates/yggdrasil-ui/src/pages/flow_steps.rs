@@ -30,6 +30,7 @@ use crate::actuators::{
 use crate::components::ui::alert::{AlertDescription, AlertTitle};
 use crate::components::ui::badge::{Badge, BadgeVariant};
 use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
+use crate::components::ui::checkbox::Checkbox;
 use crate::components::ui::field::{Field, FieldDescription, FieldError, FieldLabel};
 use crate::components::ui::input::{Input, InputType};
 use crate::components::ui::select_native::SelectNative;
@@ -164,6 +165,37 @@ fn close_sheet(target: &str) {
 }
 
 // ------------------------------------------------------- campi comuni ----
+
+/// Una casella con la sua etichetta (`label for`) e la spiegazione: `Checkbox`
+/// e `FieldLabel` di rust-ui, nessun `<label>` nativo. La usano i webhook e
+/// gli script.
+#[component]
+pub fn CheckRow(
+    #[prop(into)] id: String,
+    #[prop(into)] label: String,
+    #[prop(optional, into)] description: String,
+    #[prop(into)] checked: Signal<bool>,
+    #[prop(into)] disabled: Signal<bool>,
+    on_change: Callback<bool>,
+) -> impl IntoView {
+    view! {
+        <div class="flex items-start gap-2 rounded-md px-2 py-1">
+            <Checkbox
+                attr:id=id.clone()
+                aria_label=label.clone()
+                checked=checked
+                disabled=disabled
+                on_checked_change=on_change
+            />
+            <div class="flex min-w-0 flex-col">
+                <FieldLabel html_for=id class="font-mono">{label}</FieldLabel>
+                {(!description.is_empty())
+                    .then(|| view! { <FieldDescription class="text-xs">{description}</FieldDescription> })}
+            </div>
+        </div>
+    }
+    .into_any()
+}
 
 /// Campo di testo di una riga: etichetta, suggerimento ed errore.
 #[component]

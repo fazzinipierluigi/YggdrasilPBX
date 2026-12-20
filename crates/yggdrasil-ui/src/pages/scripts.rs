@@ -27,11 +27,10 @@ use crate::components::ui::alert_dialog::{
 };
 use crate::components::ui::badge::{Badge, BadgeVariant};
 use crate::components::ui::button::{Button, ButtonSize, ButtonVariant};
-use crate::components::ui::checkbox::Checkbox;
 use crate::components::ui::field::{Field, FieldDescription, FieldError, FieldLabel};
 use crate::components::ui::tabs::{Tabs, TabsContent, TabsList, TabsTrigger, TabsVariant};
 use crate::components::ui::textarea::Textarea;
-use crate::pages::flow_steps::{AreaRow, ChoiceRow, TextRow};
+use crate::pages::flow_steps::{AreaRow, CheckRow, ChoiceRow, TextRow};
 use crate::pages::manage::{
     DestructiveAlert, EmptyState, ErrorAlert, GridColumn, ListGrid, Loading, NoScriptNotice,
     SectionCard, SuccessNotice, WarningAlert, encode_query, field_error, general_error,
@@ -1816,6 +1815,42 @@ fn ProgramRow(
     .into_any()
 }
 
+/// Una casella per host ([`CheckRow`] di rust-ui), accesa se l'host è in
+/// `selected`: gli host ammessi di una credenziale o di un database.
+#[component]
+fn HostChecks(
+    #[prop(into)] id: String,
+    hosts: Vec<String>,
+    selected: RwSignal<Vec<String>>,
+) -> impl IntoView {
+    hosts
+        .into_iter()
+        .enumerate()
+        .map(|(index, host)| {
+            let (checked_host, toggled) = (host.clone(), host.clone());
+            view! {
+                <CheckRow
+                    id=format!("{id}-host-{index}")
+                    label=host
+                    checked=Signal::derive(move || {
+                        selected.with(|list| list.contains(&checked_host))
+                    })
+                    disabled=false
+                    on_change=Callback::new(move |on: bool| {
+                        selected.update(|list| {
+                            list.retain(|item| *item != toggled);
+                            if on {
+                                list.push(toggled.clone());
+                            }
+                        })
+                    })
+                />
+            }
+        })
+        .collect_view()
+        .into_any()
+}
+
 /// La `Card` «Credenziali»: nome nello script, segreto del portafoglio,
 /// modalità e host ammessi; in sola lettura senza `Vault: Scrittura`.
 #[component]
@@ -1937,36 +1972,7 @@ fn CredentialsCard(
                             }
                             .into_any();
                         }
-                        hosts
-                            .into_iter()
-                            .enumerate()
-                            .map(|(index, host)| {
-                                let box_id = format!("{id}-host-{index}");
-                                let label_for = box_id.clone();
-                                let (checked_host, toggled) = (host.clone(), host.clone());
-                                view! {
-                                    <label for=label_for class="flex cursor-pointer items-center gap-2 text-sm">
-                                        <Checkbox
-                                            attr:id=box_id
-                                            aria_label=host.clone()
-                                            checked=Signal::derive(move || {
-                                                row.hosts.with(|list| list.contains(&checked_host))
-                                            })
-                                            on_checked_change=Callback::new(move |on: bool| {
-                                                row.hosts.update(|list| {
-                                                    list.retain(|item| *item != toggled);
-                                                    if on {
-                                                        list.push(toggled.clone());
-                                                    }
-                                                })
-                                            })
-                                        />
-                                        <span class="font-mono">{host}</span>
-                                    </label>
-                                }
-                            })
-                            .collect_view()
-                            .into_any()
+                        view! { <HostChecks id=id.clone() hosts=hosts selected=row.hosts /> }.into_any()
                     }
                 };
                 view! {
@@ -2172,36 +2178,7 @@ fn DatabasesCard(
                             }
                             .into_any();
                         }
-                        hosts
-                            .into_iter()
-                            .enumerate()
-                            .map(|(index, host)| {
-                                let box_id = format!("{id}-host-{index}");
-                                let label_for = box_id.clone();
-                                let (checked_host, toggled) = (host.clone(), host.clone());
-                                view! {
-                                    <label for=label_for class="flex cursor-pointer items-center gap-2 text-sm">
-                                        <Checkbox
-                                            attr:id=box_id
-                                            aria_label=host.clone()
-                                            checked=Signal::derive(move || {
-                                                row.hosts.with(|list| list.contains(&checked_host))
-                                            })
-                                            on_checked_change=Callback::new(move |on: bool| {
-                                                row.hosts.update(|list| {
-                                                    list.retain(|item| *item != toggled);
-                                                    if on {
-                                                        list.push(toggled.clone());
-                                                    }
-                                                })
-                                            })
-                                        />
-                                        <span class="font-mono">{host}</span>
-                                    </label>
-                                }
-                            })
-                            .collect_view()
-                            .into_any()
+                        view! { <HostChecks id=id.clone() hosts=hosts selected=row.hosts /> }.into_any()
                     }
                 };
                 view! {
