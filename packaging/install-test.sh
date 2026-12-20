@@ -46,6 +46,11 @@
 # indirizzo suo: due trunk dello stesso tenant non possono condividere
 # l'host; serve al failover e alla scelta per costo della sezione 16h). Il
 # test nel container li comanda attraverso /relay (vedi relay_loop).
+# Database degli script (sezione f5f, che chiede la 16c): con la f5f fra le
+# sezioni scelte (o con tutte) quattro container di database sulla stessa
+# rete, PostgreSQL, MariaDB, SQL Server 2022 e un secondo MongoDB (vedi
+# f5f_start), comandati dal test attraverso /relay (f5f_relay) e rimossi a
+# fine script anche dopo un errore.
 # Richiede Docker (container --privileged, solo quello con l'init), rete (i
 # pacchetti delle immagini di test) e una CPU con AVX (MongoDB). Non tocca
 # l'host: container, rete e immagini di test vengono rimossi a fine script.
@@ -253,6 +258,11 @@ sipp_prov_name="yggdrasil-test-sipp-prov-$$"
 sipp_tel_name="yggdrasil-test-sipp-tel-$$"
 sipp_alt_name="yggdrasil-test-sipp-alt-$$"
 sipp_image="yggdrasil-install-test-sipp-$$:latest"
+# Database della sezione f5f (vedi più sotto): avviati solo se la f5f gira.
+f5f_pg_name="yggdrasil-f5f-pg-$$"
+f5f_my_name="yggdrasil-f5f-my-$$"
+f5f_ms_name="yggdrasil-f5f-ms-$$"
+f5f_mo_name="yggdrasil-f5f-mo-$$"
 keep_image="${YGGDRASIL_INSTALL_TEST_KEEP_IMAGE:-0}"
 case "$keep_image" in
 0) test_image="yggdrasil-install-test-$$:$system_id" ;;
@@ -267,6 +277,7 @@ esac
 remove_docker_objects() {
     # -v: anche i volumi anonimi (i dati di MongoDB).
     timeout -k 10 60 docker rm -f -v "$name" "$mongo_name" "$sipp_prov_name" "$sipp_tel_name" "$sipp_alt_name" >/dev/null 2>&1 || true
+    timeout -k 10 120 docker rm -f -v "$f5f_pg_name" "$f5f_my_name" "$f5f_ms_name" "$f5f_mo_name" >/dev/null 2>&1 || true
     timeout -k 10 60 docker network rm "$network" >/dev/null 2>&1 || true
     timeout -k 10 60 docker image rm "$sipp_image" >/dev/null 2>&1 || true
     if [ "$keep_image" != "1" ]; then
@@ -469,6 +480,178 @@ case "$created" in
     exit 1
     ;;
 esac
+
+# Database degli script (sezione f5f del test nel container; Fase 5, pezzo
+# 6, spec 2026-12-19-phase5-db-design.md §30.2, P10 e P11 del piano): quattro
+# container di database sulla rete del test, accanto al MongoDB del
+# centralino, avviati solo se la f5f gira (E2E_SECTIONS assente, "all" o con
+# f5f nell'elenco) e rimossi a fine script con gli altri (remove_docker_objects):
+# - PostgreSQL ($f5f_pg_image) con TLS su un certificato di una CA di prova
+#   generata qui con openssl (CN e SAN f5f-pg); alias di rete f5f-pg e
+#   f5f-pg-alias (il secondo non è nel certificato: caso 10 della f5f);
+# - MariaDB ($f5f_my_image), alias f5f-my, senza TLS;
+# - SQL Server 2022 (la stessa immagine del pool dei test), 2 GiB di memoria,
+#   attesa dell'avvio fino a 120 s, alias f5f-ms, certificato autofirmato
+#   dell'immagine (la f5f usa encrypt=false, ammesso verso gli interni);
+# - un secondo MongoDB (l'immagine del centralino) con autenticazione, sulla
+#   porta 27018: la 27017 della rete è quella del MongoDB del centralino, che
+#   la lista della piattaforma non può comprendere; alias f5f-mo.
+# L'utente f5f di ogni database ha la stessa password, il marcatore della
+# sezione: il test la scrive nelle stringhe di connessione e la cerca in ciò
+# che il servizio scrive. Le tabelle di prova (clienti, chiamate, eco) le
+# crea questo script; eco ha già una riga con la password (caso 13). Le
+# password non compaiono mai negli argomenti di un comando: passano a docker
+# dall'ambiente (-e NOME senza valore) e i testi SQL vanno sullo stdin.
+# La CA di prova va al test nel container in /relay/f5f/ca.crt (la installa
+# nell'archivio di sistema). Un database che non parte non ferma lo script:
+# F5F_READY resta 0 e la f5f fallisce al primo controllo (i casi di SQL
+# Server falliscono, non si saltano).
+f5f_pg_image=postgres:17
+f5f_my_image=mariadb:11.4
+f5f_ms_image=mcr.microsoft.com/mssql/server:2022-CU27-ubuntu-22.04
+# Numeri dei clienti di prova: gli stessi chiamanti della f5f.
+f5f_bad=0699887911
+f5f_good=0699887912
+f5f_wanted=0
+case ",${E2E_SECTIONS:-all}," in
+,all, | *,f5f,*) f5f_wanted=1 ;;
+esac
+f5f_ready=0
+f5f_net=""
+f5f_db_password="f5f-$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')-Z7k8L9"
+f5f_my_root_password=$(random_token 18)
+f5f_ms_sa_password="Sa-$(random_token 18)-9x"
+f5f_tls="$work/f5f-tls"
+# Il MongoDB di prova si raggiunge col nome del container: durante
+# l'inizializzazione l'immagine avvia un mongod provvisorio solo su 127.0.0.1.
+# shellcheck disable=SC2016 # JavaScript per mongosh: nessuna espansione di bash.
+f5f_mo_prelude='
+const f5f = new Mongo("mongodb://f5f:" + encodeURIComponent(process.env.F5F_PW) + "@" + require("os").hostname() + ":27018/admin").getDB("f5f");
+'
+# f5f_exec <pg|my|ms|mo> [database di SQL Server]: esegue lo stdin (SQL, o
+# JavaScript per mongosh con f5f, il database f5f) nel container del motore
+# e stampa l'uscita. PostgreSQL per il socket locale (trust dell'immagine),
+# MariaDB come root, SQL Server come sa, MongoDB come f5f.
+f5f_exec() {
+    case "$1" in
+    pg) timeout -k 5 60 docker exec -i "$f5f_pg_name" psql -X -q -tA -v ON_ERROR_STOP=1 -U f5f -d f5f -f - ;;
+    my)
+        MYSQL_PWD="$f5f_my_root_password" timeout -k 5 60 docker exec -i -e MYSQL_PWD "$f5f_my_name" \
+            mariadb -h 127.0.0.1 -uroot -N -B f5f
+        ;;
+    ms)
+        SQLCMDPASSWORD="$f5f_ms_sa_password" timeout -k 5 60 docker exec -i -e SQLCMDPASSWORD "$f5f_ms_name" \
+            /opt/mssql-tools18/bin/sqlcmd -C -b -l 5 -S 127.0.0.1 -U sa -d "${2:-f5f}" -h -1 -W -s '|' -i /dev/stdin
+        ;;
+    mo)
+        F5F_PW="$f5f_db_password" timeout -k 5 60 docker exec -i -e F5F_PW "$f5f_mo_name" \
+            mongosh --quiet --nodb --eval "$f5f_mo_prelude$(cat)"
+        ;;
+    *) return 2 ;;
+    esac
+}
+# f5f_health <motore>: il server del motore accetta connessioni (quello
+# definitivo, non quello provvisorio dell'inizializzazione dell'immagine).
+f5f_health() {
+    case "$1" in
+    pg) timeout -k 5 20 docker exec "$f5f_pg_name" pg_isready -q -h 127.0.0.1 -U f5f >/dev/null 2>&1 ;;
+    my) timeout -k 5 20 docker exec "$f5f_my_name" healthcheck.sh --connect --innodb_initialized >/dev/null 2>&1 ;;
+    ms) printf 'SELECT 1\n' | f5f_exec ms master >/dev/null 2>&1 ;;
+    mo) printf 'print(f5f.runCommand({ping: 1}).ok)\n' | f5f_exec mo 2>/dev/null | grep -qx 1 ;;
+    esac
+}
+f5f_wait() {
+    local deadline=$((SECONDS + $2))
+    while [ "$SECONDS" -lt "$deadline" ]; do
+        if f5f_health "$1"; then
+            return 0
+        fi
+        sleep 2
+    done
+    echo "database di prova $1 non pronto entro $2 s" >&2
+    return 1
+}
+f5f_make_tls() {
+    mkdir -m 0755 "$f5f_tls" &&
+        openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
+            -keyout "$f5f_tls/ca.key" -out "$f5f_tls/ca.crt" -days 2 -subj "/CN=yggdrasil f5f CA" \
+            -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,cRLSign" 2>/dev/null &&
+        openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
+            -keyout "$f5f_tls/server.key" -out "$f5f_tls/server.csr" -subj "/CN=f5f-pg" 2>/dev/null &&
+        printf 'subjectAltName=DNS:f5f-pg\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n' >"$f5f_tls/server.ext" &&
+        openssl x509 -req -in "$f5f_tls/server.csr" -CA "$f5f_tls/ca.crt" -CAkey "$f5f_tls/ca.key" \
+            -CAcreateserial -days 2 -extfile "$f5f_tls/server.ext" -out "$f5f_tls/server.crt" 2>/dev/null &&
+        chmod 0644 "$f5f_tls"/* &&
+        chmod 0600 "$f5f_tls/ca.key"
+}
+f5f_start() {
+    # PostgreSQL rifiuta una chiave leggibile da altri o non sua: la copia
+    # nel container diventa di postgres, 0600.
+    POSTGRES_PASSWORD="$f5f_db_password" run timeout -k 10 600 docker run -d --name "$f5f_pg_name" \
+        --network "$network" --network-alias f5f-pg --network-alias f5f-pg-alias --memory 512m \
+        -v "$f5f_tls:/tls:ro" -e POSTGRES_USER=f5f -e POSTGRES_DB=f5f -e POSTGRES_PASSWORD \
+        --entrypoint sh "$f5f_pg_image" -c \
+        'cp /tls/server.key /tmp/server.key && chown postgres:postgres /tmp/server.key && chmod 600 /tmp/server.key && exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tls/server.crt -c ssl_key_file=/tmp/server.key' \
+        >/dev/null || return 1
+    MARIADB_ROOT_PASSWORD="$f5f_my_root_password" MARIADB_PASSWORD="$f5f_db_password" \
+        run timeout -k 10 600 docker run -d --name "$f5f_my_name" --network "$network" --network-alias f5f-my \
+        --memory 768m -e MARIADB_ROOT_PASSWORD -e MARIADB_USER=f5f -e MARIADB_PASSWORD -e MARIADB_DATABASE=f5f \
+        "$f5f_my_image" --innodb-buffer-pool-size=64M >/dev/null || return 1
+    MSSQL_SA_PASSWORD="$f5f_ms_sa_password" run timeout -k 10 900 docker run -d --name "$f5f_ms_name" \
+        --network "$network" --network-alias f5f-ms --memory 2560m \
+        -e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD -e MSSQL_MEMORY_LIMIT_MB=2048 -e MSSQL_PID=Developer \
+        "$f5f_ms_image" >/dev/null || return 1
+    MONGO_INITDB_ROOT_USERNAME=f5f MONGO_INITDB_ROOT_PASSWORD="$f5f_db_password" \
+        run timeout -k 10 300 docker run -d --name "$f5f_mo_name" --network "$network" --network-alias f5f-mo \
+        -e MONGO_INITDB_ROOT_USERNAME -e MONGO_INITDB_ROOT_PASSWORD "$mongo_image" --port 27018 >/dev/null
+}
+# Tabelle di prova (P11): clienti (id, nome, telefono, scaduto), chiamate
+# (cliente_id, ora), eco (testo) con la password; in MongoDB la collezione
+# clienti e la collezione eco.
+f5f_init() {
+    printf '%s\n' \
+        "CREATE TABLE clienti (id integer PRIMARY KEY, nome text NOT NULL, telefono text NOT NULL, scaduto boolean NOT NULL);" \
+        "CREATE TABLE chiamate (cliente_id integer NOT NULL, ora timestamptz NOT NULL);" \
+        "CREATE TABLE eco (testo text NOT NULL);" \
+        "INSERT INTO clienti VALUES (1, 'Moroso Srl', '$f5f_bad', true), (2, 'Buono Spa', '$f5f_good', false);" \
+        "INSERT INTO eco VALUES ('$f5f_db_password');" | f5f_exec pg >/dev/null || return 1
+    printf '%s\n' \
+        "CREATE TABLE clienti (id INT PRIMARY KEY, nome VARCHAR(100) NOT NULL, telefono VARCHAR(32) NOT NULL, scaduto BOOLEAN NOT NULL);" \
+        "CREATE TABLE chiamate (cliente_id INT NOT NULL, ora DATETIME NOT NULL);" \
+        "CREATE TABLE eco (testo VARCHAR(200) NOT NULL);" \
+        "INSERT INTO clienti VALUES (1, 'Moroso Srl', '$f5f_bad', TRUE), (2, 'Buono Spa', '$f5f_good', FALSE);" \
+        "INSERT INTO eco VALUES ('$f5f_db_password');" | f5f_exec my >/dev/null || return 1
+    printf '%s\n' \
+        "CREATE DATABASE f5f;" "GO" \
+        "CREATE LOGIN f5f WITH PASSWORD = '$f5f_db_password', CHECK_POLICY = OFF;" "GO" \
+        "USE f5f;" "GO" \
+        "CREATE USER f5f FOR LOGIN f5f;" \
+        "ALTER ROLE db_owner ADD MEMBER f5f;" \
+        "CREATE TABLE clienti (id INT PRIMARY KEY, nome NVARCHAR(100) NOT NULL, telefono NVARCHAR(32) NOT NULL, scaduto BIT NOT NULL);" \
+        "CREATE TABLE chiamate (cliente_id INT NOT NULL, ora DATETIME2 NOT NULL);" \
+        "CREATE TABLE eco (testo NVARCHAR(200) NOT NULL);" \
+        "INSERT INTO clienti VALUES (1, N'Moroso Srl', N'$f5f_bad', 1), (2, N'Buono Spa', N'$f5f_good', 0);" \
+        "INSERT INTO eco VALUES (N'$f5f_db_password');" "GO" | f5f_exec ms master >/dev/null || return 1
+    printf '%s\n' \
+        "f5f.clienti.insertMany([{_id: 1, nome: \"Moroso Srl\", telefono: \"$f5f_bad\", scaduto: true}, {_id: 2, nome: \"Buono Spa\", telefono: \"$f5f_good\", scaduto: false}]);" \
+        'f5f.eco.insertOne({testo: process.env.F5F_PW});' \
+        'print("f5f-mongo-pronto");' | f5f_exec mo | grep -qx f5f-mongo-pronto
+}
+if [ "$f5f_wanted" = 1 ]; then
+    echo "==> database della f5f: $f5f_pg_name, $f5f_my_name, $f5f_ms_name, $f5f_mo_name"
+    f5f_net=$(timeout -k 5 30 docker network inspect -f '{{(index .IPAM.Config 0).Subnet}}' "$network" || true)
+    if f5f_make_tls && mkdir -m 0755 "$work/relay/f5f" && cp "$f5f_tls/ca.crt" "$work/relay/f5f/ca.crt" &&
+        f5f_start && f5f_wait pg 60 && f5f_wait my 120 && f5f_wait ms 120 && f5f_wait mo 120 && f5f_init &&
+        [[ "$f5f_net" =~ ^[0-9.]+/[0-9]+$ ]]; then
+        f5f_ready=1
+        echo "==> database della f5f pronti (rete $f5f_net)"
+    else
+        echo "database della f5f non pronti: la sezione f5f fallirà" >&2
+        for f5f_name in "$f5f_pg_name" "$f5f_my_name" "$f5f_ms_name" "$f5f_mo_name"; do
+            timeout -k 5 30 docker logs "$f5f_name" 2>&1 | tail -n 15 >&2 || true
+        done
+    fi
+fi
 
 # Il test nel container non ha un client MongoDB (non esiste un pacchetto
 # comune a tutte le distribuzioni). Quando gli serve il documento "asterisk"
@@ -1055,6 +1238,29 @@ sipp_relay() {
     mv -f "$work/relay/sipp-risposta.parziale" "$work/relay/sipp-risposta"
     rm -f "$work/relay/sipp-richiesta"
 }
+# Comandi sui database della f5f chiesti dal test nel container:
+# /relay/f5f-richiesta ha il motore (pg, my, ms, mo) sulla prima riga e il
+# comando (SQL, o JavaScript per mongosh) in base64 sulla seconda; f5f_exec
+# lo esegue nel container del motore. Risposta in /relay/f5f-risposta: il
+# codice d'uscita sulla prima riga, poi l'output.
+# shellcheck disable=SC2329
+f5f_relay() {
+    local engine="" payload="" status output
+    { read -r engine && read -r payload; } <"$work/relay/f5f-richiesta" || true
+    status=0
+    case "$engine" in
+    pg | my | ms | mo)
+        output=$(printf '%s' "$payload" | base64 -d | f5f_exec "$engine" 2>&1) || status=$?
+        ;;
+    *)
+        output="motore sconosciuto: '$engine'"
+        status=2
+        ;;
+    esac
+    printf '%s\n%s\n' "$status" "$output" >"$work/relay/f5f-risposta.parziale"
+    mv -f "$work/relay/f5f-risposta.parziale" "$work/relay/f5f-risposta"
+    rm -f "$work/relay/f5f-richiesta"
+}
 # Eseguita in background: shellcheck non vede la chiamata.
 # shellcheck disable=SC2329
 relay_loop() {
@@ -1107,6 +1313,9 @@ relay_loop() {
         fi
         if [ -e "$work/relay/sipp-richiesta" ]; then
             sipp_relay
+        fi
+        if [ -e "$work/relay/f5f-richiesta" ]; then
+            f5f_relay
         fi
         sleep 0.2
     done
@@ -1171,9 +1380,10 @@ status=0
 # sezioni 16k, 16l e 16m (sicurezza: due riavvii e un blocco che scade dopo
 # un minuto) hanno avvicinato anche l'ora.
 MONGODB_URI="$mongodb_uri" MONGO_APP_PASSWORD="$mongo_app_password" \
-    MONGO_APP_PASSWORD_ENCODED="$mongo_app_password_encoded" \
+    MONGO_APP_PASSWORD_ENCODED="$mongo_app_password_encoded" F5F_DB_PASSWORD="$f5f_db_password" \
     run timeout -k 10 5400 docker exec \
     -e MONGODB_URI -e MONGO_APP_PASSWORD -e MONGO_APP_PASSWORD_ENCODED \
+    -e F5F_DB_PASSWORD -e F5F_READY="$f5f_ready" -e F5F_NET="$f5f_net" \
     -e INIT_SYSTEM="$system_init" \
     -e PKG_FAMILY="$system_family" \
     -e VERIFY_TOOL_SHA256="$verify_tool_sha256" \
@@ -1205,8 +1415,10 @@ check_muspell() {
         echo "FALLITO: $exe non è un file regolare eseguibile di yggdrasil:yggdrasil 755 sotto versions/" >&2
         return 1
     fi
-    json='{"t":"init","v":1,"mode":"probe","language":"javascript","code":"/var/lib/yggdrasil/vault/master.key\n/etc/passwd","vars":{},"deadline_ms":2000,"limits":{"heap_mb":64,"stack_kb":512,"max_http":0,"max_exec":0,"max_log_lines":50},"outputs":[],"destinations":[],"http_grants":[],"exec_grants":[]}'
-    # Cornice: lunghezza u32 big-endian, poi il JSON. Il JSON è fisso (293
+    json='{"t":"init","v":2,"mode":"probe","language":"javascript","code":"/var/lib/yggdrasil/vault/master.key\n/etc/passwd","vars":{},"deadline_ms":2000,"limits":{"heap_mb":64,"stack_kb":512,"max_http":0,"max_exec":0,"max_log_lines":50,"max_db":0},"outputs":[],"destinations":[],"http_grants":[],"exec_grants":[],"db_grants":[]}'
+    # Protocollo versione 2 (pezzo 6: max_db e db_grants; la versione 1 si
+    # rifiuta con «messaggio iniziale non valido»).
+    # Cornice: lunghezza u32 big-endian, poi il JSON. Il JSON è fisso (319
     # byte oggi, ben sotto 1 MiB): i primi due byte dell'intestazione sono NUL
     # e il printf di bash li scrive (\x00); i quattro byte si calcolano
     # comunque dalla lunghezza, che vale per ogni valore. ${#json} conta
