@@ -112,7 +112,8 @@ nel tenant (maiuscole ignorate), un tipo non modificabile dopo la creazione (`to
 1-8192 byte. Il valore entra solo nella creazione (`value`) e nella sostituzione \
 (`PUT …/value`) e **non esce mai**: nessuna risposta lo riporta. Le risposte dicono `value_set`, \
 `value_updated_at` e un `value_hint` (gli ultimi 4 caratteri se il valore ne ha almeno 16, \
-altrimenti vuoto). Il valore è cifrato a riposo con XChaCha20-Poly1305, con una chiave per tenant \
+altrimenti vuoto; per `database` solo schema e primo host, come `postgres://…@db.example`, mai \
+utente, password, porta, database né opzioni). Il valore è cifrato a riposo con XChaCha20-Poly1305, con una chiave per tenant \
 derivata dalla chiave maestra del server, che sta nel file `vault/master.key` della cartella dati \
 e va nel backup: senza quel file i segreti non si decifrano e le rotte che cifrano rispondono 503 \
 `vault_unavailable`. Il dettaglio dice anche se il valore si decifra con la chiave corrente \

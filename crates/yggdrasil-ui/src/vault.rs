@@ -110,10 +110,13 @@ pub fn value_hint_text(kind: &str) -> &'static str {
     }
 }
 
-/// Indizio come lo mostra la tabella: `…abcd` o «—» se vuoto.
+/// Indizio come lo mostra la tabella: `…abcd` o «—» se vuoto. L'indizio di
+/// una stringa di connessione (`postgres://…@db`) si mostra com'è.
 pub fn hint_display(hint: &str) -> String {
     if hint.is_empty() {
         NONE.to_string()
+    } else if hint.contains("://") {
+        hint.to_string()
     } else {
         format!("…{hint}")
     }
@@ -191,6 +194,7 @@ mod tests {
     fn hint_shows_dots_or_dash() {
         assert_eq!(hint_display(""), "—");
         assert_eq!(hint_display("abcd"), "…abcd");
+        assert_eq!(hint_display("postgres://…@db"), "postgres://…@db");
     }
 
     #[test]

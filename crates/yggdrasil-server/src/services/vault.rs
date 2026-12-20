@@ -213,14 +213,65 @@ pub fn validate_value(kind: SecretKind, value: &str) -> Result<(), ServiceError>
     Ok(())
 }
 
+/// Caratteri dell'host nell'indizio di una stringa di connessione, al più
+/// (oltre, solo la coda dopo `…`).
+const MAX_HINT_HOST_CHARS: usize = 40;
+
 /// Indizio sul valore: gli ultimi 4 caratteri se ne ha almeno 16, altrimenti
-/// vuoto.
-pub fn value_hint(value: &str) -> String {
+/// vuoto. Per il tipo `database` mai dalla stringa grezza (la coda può
+/// essere la password o l'utente): schema e primo host della stringa letta,
+/// come `postgres://…@db.example` ([`database_hint`]).
+pub fn value_hint(kind: SecretKind, value: &str) -> String {
+    if kind == SecretKind::Database {
+        return database_hint(value);
+    }
     let count = value.chars().count();
     if count < 16 {
         return String::new();
     }
     value.chars().skip(count - 4).collect()
+}
+
+/// L'indizio di una stringa di connessione: lo schema canonico del motore,
+/// `…@` se la stringa ha un utente, il primo host (nome in minuscolo o IP
+/// canonico, già controllato dal parser: niente percent-encoding) e `,…` se
+/// ce ne sono altri. Mai utente, password, porta, database né opzioni.
+/// Vuoto se la stringa non si legge.
+fn database_hint(value: &str) -> String {
+    let Ok(uri) = crate::scripts::db::uri::parse(value) else {
+        return String::new();
+    };
+    let Some((host, _)) = uri.hosts.first() else {
+        return String::new();
+    };
+    let count = host.chars().count();
+    let mut host = if count > MAX_HINT_HOST_CHARS {
+        let tail: String = host.chars().skip(count - MAX_HINT_HOST_CHARS).collect();
+        format!("…{tail}")
+    } else {
+        host.clone()
+    };
+    if host.contains(':') {
+        host = format!("[{host}]");
+    }
+    let user = if uri.username.is_some() { "…@" } else { "" };
+    let more = if uri.hosts.len() > 1 { ",…" } else { "" };
+    format!("{}://{user}{host}{more}", uri.engine.as_str())
+}
+
+/// L'indizio salvato, come si mostra: per il tipo `database` solo nella
+/// forma di [`database_hint`]. Un indizio di prima (gli ultimi 4 caratteri
+/// della stringa grezza, che possono essere della password) non esce.
+fn shown_hint(kind: SecretKind, hint: &str) -> String {
+    if kind != SecretKind::Database {
+        return hint.to_string();
+    }
+    let canonical = ["postgres://", "mysql://", "mssql://", "mongodb://"];
+    if canonical.iter().any(|scheme| hint.starts_with(scheme)) {
+        hint.to_string()
+    } else {
+        String::new()
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -264,7 +315,7 @@ fn view_of(secret: &SecretDoc) -> VaultSecretView {
         kind: secret.kind,
         username: secret.username.clone(),
         value_set: true,
-        value_hint: secret.value_hint.clone(),
+        value_hint: shown_hint(secret.kind, &secret.value_hint),
         value_updated_at: secret.value_updated_at,
         created_at: secret.created_at,
         updated_at: secret.updated_at,
@@ -512,7 +563,7 @@ pub async fn create(
             kind: new.kind,
             username,
             value: StoredValue::from_sealed(&sealed),
-            value_hint: value_hint(&new.value),
+            value_hint: value_hint(new.kind, &new.value),
             value_updated_at: now,
             created_at: now,
             updated_at: now,
@@ -626,7 +677,7 @@ pub async fn set_value(
                 doc! { "_id": oid },
                 doc! { "$set": {
                     "value": stored,
-                    "value_hint": value_hint(&value),
+                    "value_hint": value_hint(current.kind, &value),
                     "value_updated_at": now,
                     "updated_at": now,
                 } },
@@ -739,13 +790,81 @@ mod tests {
 
     #[test]
     fn value_hint_rules() {
-        assert_eq!(value_hint(&"a".repeat(15)), "");
-        assert_eq!(value_hint(""), "");
-        assert_eq!(value_hint("0123456789abcdef"), "cdef");
-        assert_eq!(value_hint(&format!("{}wxyz", "a".repeat(20))), "wxyz");
+        let hint = |value: &str| value_hint(SecretKind::Token, value);
+        assert_eq!(hint(&"a".repeat(15)), "");
+        assert_eq!(hint(""), "");
+        assert_eq!(hint("0123456789abcdef"), "cdef");
+        assert_eq!(hint(&format!("{}wxyz", "a".repeat(20))), "wxyz");
         // Contano i caratteri, non i byte: 15 caratteri multibyte (30 byte).
-        assert_eq!(value_hint(&"è".repeat(15)), "");
-        assert_eq!(value_hint(&format!("{}àèìò", "x".repeat(12))), "àèìò");
+        assert_eq!(hint(&"è".repeat(15)), "");
+        assert_eq!(hint(&format!("{}àèìò", "x".repeat(12))), "àèìò");
+        assert_eq!(value_hint(SecretKind::Basic, "0123456789abcdef"), "cdef");
+    }
+
+    #[test]
+    fn database_hint_has_only_scheme_and_host() {
+        let hint = |value: &str| value_hint(SecretKind::Database, value);
+        // Ogni schema, con l'host corto che prima lasciava passare la
+        // password o l'utente negli ultimi 4 caratteri.
+        for (value, expected) in [
+            ("postgres://app:hunter2@db", "postgres://…@db"),
+            ("postgresql://app:hunter2@db/crm", "postgres://…@db"),
+            ("mysql://root:pass1234@h", "mysql://…@h"),
+            ("mysql://utentelungo@h", "mysql://…@h"),
+            ("mariadb://root:pass1234@h:3307/crm", "mysql://…@h"),
+            ("mssql://sa:Segreto-1@ms/crm", "mssql://…@ms"),
+            ("sqlserver://sa:Segreto-1@ms:1433", "mssql://…@ms"),
+            ("mongodb://u:Segreto-1@m1,m2:27018/crm", "mongodb://…@m1,…"),
+            (
+                "mongodb://u:Segreto-1@M1.Example/crm",
+                "mongodb://…@m1.example",
+            ),
+            ("postgres://u:pw@[::1]/crm", "postgres://…@[::1]"),
+            ("postgres://db.example/crm", "postgres://db.example"),
+            // `@` codificato nella password: il parser prende l'ultima `@`
+            // dell'autorità, l'indizio non vede la password.
+            ("postgres://u:p%40ss%40w0rd@db/crm", "postgres://…@db"),
+            ("mysql://u%40x:p%40@h/crm", "mysql://…@h"),
+        ] {
+            assert_eq!(hint(value), expected, "{value}");
+        }
+        // Opzioni con una password (non ammesse): stringa non valida,
+        // nessun indizio; mai le opzioni nell'indizio.
+        assert_eq!(hint("postgres://u@db/crm?password=Segreto-1"), "");
+        assert_eq!(hint("mssql://u@ms/crm?password=Segreto-1"), "");
+        let with_option = hint("postgres://u:Segreto-1@db/crm?sslmode=require&application_name=x");
+        assert_eq!(with_option, "postgres://…@db");
+        // Host lungo: solo la coda.
+        let long = format!("postgres://u:pw@{}.example/crm", "a".repeat(60));
+        let long_hint = hint(&long);
+        assert!(long_hint.starts_with("postgres://…@…"), "{long_hint}");
+        assert!(long_hint.ends_with("aaaa.example"), "{long_hint}");
+        // Stringa illeggibile: vuoto.
+        assert_eq!(hint("non una stringa con password Segreto-1"), "");
+        for value in [
+            "postgres://app:hunter2@db",
+            "mysql://root:pass1234@h",
+            "mysql://u:p%40ss@h",
+        ] {
+            let shown = hint(value);
+            for secret in ["hunter2", "pass1234", "p%40ss", "p@ss", "app", "root"] {
+                assert!(!shown.contains(secret), "{secret} in {shown}");
+            }
+        }
+    }
+
+    #[test]
+    fn stored_database_hint_of_the_old_form_is_not_shown() {
+        // Indizi salvati prima della correzione (ultimi 4 caratteri).
+        assert_eq!(shown_hint(SecretKind::Database, "2@db"), "");
+        assert_eq!(shown_hint(SecretKind::Database, "go@h"), "");
+        assert_eq!(shown_hint(SecretKind::Database, ""), "");
+        assert_eq!(
+            shown_hint(SecretKind::Database, "postgres://…@db"),
+            "postgres://…@db"
+        );
+        assert_eq!(shown_hint(SecretKind::Token, "cdef"), "cdef");
+        assert_eq!(shown_hint(SecretKind::Basic, "2@db"), "2@db");
     }
 
     #[test]
